@@ -1,0 +1,25 @@
+{
+  "properties": {
+    "archival_refs": {},
+    "destination_work_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kind": {
+      "enum": [
+        "cancel",
+        "transfer"
+      ],
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "work_id": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

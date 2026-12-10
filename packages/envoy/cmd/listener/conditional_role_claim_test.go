@@ -40,7 +40,7 @@ func newConditionalClaimRig(t *testing.T, sessionIDs ...string) *conditionalClai
 	t.Helper()
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	// A claim this route lands hands the role's kept lane to its new holder (runKeptRoleDrain),
+	// A claim this route lands hands the role's kept lane to its new holder (runTakenRoleDrain),
 	// so the route needs the delivery configuration that drain runs on, as every other test that
 	// claims through it gives it.
 	deps := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions})

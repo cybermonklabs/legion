@@ -138,8 +138,9 @@ type dispatchBrokerRig struct {
 	// tokens is what the broker's introspection answered for each broker token the proxy saw, by
 	// its digest, read while that token was live.
 	tokens map[string]rigToken
-	// documentsOfP is the id of every document and file of P's issues, which names reads a
-	// request of /api/v1/artifacts/{id} by; K4 fills it once the run with P's tokens is over.
+	// documentsOfP holds the IDs of P's issue documents and files, so names can classify reads
+	// of /api/v1/artifacts/{id} and /api/v2/artifacts/{id}.
+	// K4 fills it once the run with P's tokens is over.
 	documentsOfP map[string]bool
 	// direct is the HTTP client of the rig's own setup, outside the proxy.
 	direct *http.Client
@@ -210,6 +211,10 @@ func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerR
 		"DISPATCH_APP_CLIENT_ID=Iv1.rig",
 		"DISPATCH_APP_PEM_B64=" + rigAppKey(t),
 		"DISPATCH_GITHUB_API_BASE=" + github.URL,
+		// Canonical-work entry on, so the daemon script's canonical-work writes reach their
+		// handlers (daemonWorkScript); a deployed Dispatch's default is off. No other row of the
+		// rig reads the setting: only the canonical-work routes do.
+		"DISPATCH_CANONICAL_WORKFLOWS_ENABLED=true",
 	}})
 	r.proxy.forward(r.dispatch.base)
 	r.registrar = r.file("daemon-account-token", r.broker.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour))
@@ -703,14 +708,14 @@ func (r *dispatchBrokerRig) daemonSubject() (string, string) {
 func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, http.RoundTripper) {
 	r.t.Helper()
 	cfg := config.Config{Project: rigP, DispatchURL: r.url, DispatchTokenBroker: true}
-	transport, err := dispatchCredential(context.Background(), cfg, "", getenvOf(map[string]string{
+	transport, err := settledDispatch(context.Background(), cfg, "", getenvOf(map[string]string{
 		cipherclient.BrokerURLVar: r.broker.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar: subject,
 	}), quietLogger())
 	if err != nil {
 		r.t.Fatalf("the daemon's boot under dispatch_token_broker: %v", err)
 	}
-	return daemonDispatchClient(cfg, transport), transport
+	return daemonDispatchClient(cfg, transport, "", quietLogger()), transport
 }
 
 // sharedDaemonClient is the daemon's Dispatch client of project P as boot builds it without
@@ -719,11 +724,11 @@ func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, 
 func (r *dispatchBrokerRig) sharedDaemonClient(sharedTokenFile string) *dispatch.HTTPClient {
 	r.t.Helper()
 	cfg := config.Config{Project: rigP, DispatchURL: r.url, DispatchTokenFile: sharedTokenFile}
-	transport, err := dispatchCredential(context.Background(), cfg, r.dispatch.token, getenvOf(nil), quietLogger())
+	transport, err := settledDispatch(context.Background(), cfg, r.dispatch.token, getenvOf(nil), quietLogger())
 	if err != nil {
 		r.t.Fatalf("the daemon's boot without dispatch_token_broker: %v", err)
 	}
-	return daemonDispatchClient(cfg, transport)
+	return daemonDispatchClient(cfg, transport, "", quietLogger())
 }
 
 // otherProjectDaemonClient is the daemon's client built from the same pieces (cipherclient's
@@ -1256,7 +1261,11 @@ func (p *rigReport) write(name string) string {
 // that belongs to no issue — a session's own conversation, a direct message, the caller itself.
 func (r *dispatchBrokerRig) names(record proxyRecord) string {
 	route, _, _ := strings.Cut(record.Route, "?")
-	parts := strings.Split(strings.TrimPrefix(route, "/api/v1/"), "/")
+	rest, ok := strings.CutPrefix(route, "/api/v1/")
+	if !ok {
+		rest = strings.TrimPrefix(route, "/api/v2/")
+	}
+	parts := strings.Split(rest, "/")
 	switch {
 	case len(parts) >= 2 && parts[0] == "issues":
 		project, _, _ := strings.Cut(parts[1], "-")
@@ -1355,12 +1364,17 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	onQ := r.daemonCall("PostMessage on "+r.qIssue, false, func() error {
 		return client.PostMessage(ctx, r.qIssue, "The daemon's notice on an issue of another project.")
 	})
-	// The other writes of a daemon that runs a claim on the issue of Q: its status, and its
-	// records with the values daemonScript writes.
-	var writtenOnQ dispatch.Issue
-	statusOnQ := r.daemonCall("SetStatus on "+r.qIssue, false, func() error {
+	// The other writes of a daemon that runs a claim on the issue of Q: its status, at the sequence
+	// of its read of the issue, and its records with the values daemonScript writes.
+	var shownQ, writtenOnQ dispatch.Issue
+	readOfQ := r.daemonCall("IssueRow on "+r.qIssue, true, func() error {
 		var err error
-		writtenOnQ, err = client.SetStatus(ctx, r.qIssue, "in_progress")
+		shownQ, err = client.IssueRow(ctx, r.qIssue)
+		return err
+	})
+	statusOnQ := r.daemonCall("SetStatusAt on "+r.qIssue, false, func() error {
+		var err error
+		writtenOnQ, err = client.SetStatusAt(ctx, shownQ, "in_progress")
 		return err
 	})
 	stepID, step := uuid.NewString(), daemonStep(r.qIssue, time.Now().UTC())
@@ -1376,12 +1390,17 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	holdersOnQ := r.daemonCall("PutRoleHolders on "+r.qIssue, false, func() error {
 		return client.PutRoleHolders(ctx, r.qIssue, []dispatch.RoleHolder{})
 	})
-	// A status on the daemon's own issue of P, and the event logs of both issues, which the
-	// daemon's intake decodes below.
-	var writtenOnP dispatch.Issue
-	statusOnP := r.daemonCall("SetStatus on "+r.pDaemon, false, func() error {
+	// A status on the daemon's own issue of P, at the sequence of its read of the issue, and the
+	// event logs of both issues, which the daemon's intake decodes below.
+	var shownP, writtenOnP dispatch.Issue
+	readOfP := r.daemonCall("IssueRow on "+r.pDaemon, true, func() error {
 		var err error
-		writtenOnP, err = client.SetStatus(ctx, r.pDaemon, "in_progress")
+		shownP, err = client.IssueRow(ctx, r.pDaemon)
+		return err
+	})
+	statusOnP := r.daemonCall("SetStatusAt on "+r.pDaemon, false, func() error {
+		var err error
+		writtenOnP, err = client.SetStatusAt(ctx, shownP, "in_progress")
 		return err
 	})
 	var eventsOfP, eventsOfQ []json.RawMessage
@@ -1431,7 +1450,7 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	}
 
 	report.say("The daemon's client of project %s, with dispatch_token_broker on: its pod identity is the rig's DaemonExchangeAccount, traded at the broker %s; Dispatch is reached through the proxy %s, which DISPATCH_PROOF_ORIGINS names, and %s, which it does not.", rigP, r.broker.URL, r.url, r.outside)
-	report.writes("The setting on", []rigWrite{boot, onP, onQ, statusOnQ, stepOnQ, ratingOnQ, planOnQ, holdersOnQ, statusOnP, readP, readQ, outside}, time.Time{})
+	report.writes("The setting on", []rigWrite{boot, onP, onQ, readOfQ, statusOnQ, stepOnQ, ratingOnQ, planOnQ, holdersOnQ, readOfP, statusOnP, readP, readQ, outside}, time.Time{})
 	report.say("The daemon's intake, for project %s, decodes the status event at sequence %d of %s, the daemon's own issue, as %s.", rigP, writtenOnP.LastSeq, r.pDaemon, decodedFact(factOfP, errOfP))
 	report.say("It decodes each event of %s, an issue of %s, the status event of the daemon's write at sequence %d among them: %s.", r.qIssue, rigQ, writtenOnQ.LastSeq, strings.Join(decodesOfQ, "; "))
 	report.say("`dispatch whoami` in the environment of the role %s, a registered session of an ExchangeRolesAccount pod of %s (%s):", role.session, rigP, whoamiOn.outcome())
@@ -1448,6 +1467,11 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	for _, write := range []rigWrite{onQ, statusOnQ, stepOnQ, ratingOnQ, planOnQ, holdersOnQ, statusOnP} {
 		if write.err != nil || len(write.records) != 1 || write.records[0].Scheme != "DPoP" || write.records[0].Status/100 != 2 {
 			t.Errorf("under the setting the daemon's %s = %s; the proxy recorded %+v; want one request under DPoP, answered 2xx", write.write, write.outcome, write.records)
+		}
+	}
+	for _, read := range []rigWrite{readOfQ, readOfP} {
+		if read.err != nil {
+			t.Errorf("under the setting the daemon's %s = %s, want the issue its status write is fenced on", read.write, read.outcome)
 		}
 	}
 	for _, read := range []rigWrite{readP, readQ} {
@@ -1699,7 +1723,7 @@ func (r *dispatchBrokerRig) commandScript(role *rigRole, env []string, run strin
 	issue := r.pIssue
 	body := r.file("handoff-"+run+".json", fmt.Sprintf(`{"schemaVersion": 1, "phase": "implement", "issue": %q, "summary": "the %s run's handoff through the dispatch command"}`, issue, run))
 	command("handoff-write", "handoff-write", "--issue", issue, "--phase", "implement", "--body-file", body)
-	command("result", "result", "--issue", issue, "--check", rigCheck, "--role", "tester", "--verdict", "pass", "--commit", rigCommit,
+	command("result", "result", "--issue", issue, "--check", rigCheck, "--verdict", "pass", "--commit", rigCommit,
 		"--surface", "api", "--run", "bash scripts/e2e/dispatch-broker.sh", "--observed", "the "+run+" run's result through the dispatch command",
 		"--negative-control", "a token of another session is refused 403 SESSION_SCOPE on an upload into the conversation of this role")
 	command("comment", "comment", "--issue", issue, "--body", "The "+run+" run's comment through the dispatch command.")
@@ -1787,10 +1811,13 @@ func (r *dispatchBrokerRig) pluginScript(clients *rigClients, role *rigRole, run
 // daemonRefs are the objects the daemon's script reads that its run with a token of P made, or
 // that the role's did: the document it uploads, read back as an approval, the role's handoff
 // record, the role's document that its plugin's doc-edit gave a second version, whose two
-// versions the script reads the changes between, and the ask the role's plugin opened, which the
-// script reads by its id.
+// versions the script reads the changes between, the ask the role's plugin opened, which the
+// script reads by its id, and the two originals its canonical-work selection registered on the
+// daemon's issue, by their WorkIDs, which the reservation and the transition of every run name:
+// the plan's workflow, which the selection composes, and the plan's one task.
 type daemonRefs struct {
 	document, handoff, edited, ask string
+	composition, task              string
 }
 
 // daemonStep is the step record the rig's daemon writes on the issue key: a retro's start at
@@ -1813,12 +1840,27 @@ func daemonPlan() dispatch.PlanWrite {
 }
 
 // daemonScript is K4's script through the daemon's client: one call of each method of
-// internal/dispatch's HTTPClient, its thirteen writes and every read, Whoami among them, on the
-// daemon's issue of P. The document UploadArtifact writes is named for the run, as the role
-// scripts' documents are, so each run's upload is a first upload, which names no token. The step
-// record PutStep writes is a fresh one at each run of the script, the first write of its run
-// (daemonStep); PutStepRating rates that same record, a retro's, PutStepExperiment writes its
-// issue's experiment and variant onto it, and PutPlan writes a fresh default plan of the run.
+// internal/dispatch's HTTPClient, its writes and every read, Whoami among them, on the
+// daemon's issue of P.
+// The document UploadArtifact writes is named for the run, as the role
+// scripts' documents are, so each run's upload is a first upload, which names no token.
+// ArtifactToken reads that document's whole-document token by the slug the upload answered, and
+// UploadArtifactOver writes the document again over that token, as the close_wait_publish row
+// writes close-wait.md (outbox_close_wait.go). The step record PutStep writes is a fresh one at
+// each run of the script, the first write of its run (daemonStep); PutStepRating rates that same
+// record, a retro's, PutStepExperiment writes its issue's experiment and variant onto it,
+// PutStepCommits writes onto it the commits its run started and ended at, rigCommit both, and
+// PutPlan writes a fresh default plan of the run, which the canonical-work calls after it are
+// built from (daemonWorkScript). PutProjectController publishes P's controller
+// as the daemon's boot with none registered publishes it, no session at revision 0
+// (TestBrokerDaemonPublishesProjectController); a credential that is no daemon's sends the same
+// clear, whose revision Dispatch ignores. SetAcceptanceStatus is sign_off's acceptance of the
+// issue, retro under a key of its own at the sequence of the read just before it, the script's
+// last write of the issue; retro is no close, so the next run moves the issue's status as this
+// one did. DeliveryRank asks the rank of the issue as the one key starting and waiting for a
+// slot, which writes no row; ListChildren and IssueChildren read the issue's children, which it
+// has none of; IssueResults and IssueResultsAt read the checks of its Verification document,
+// which it has none of either, the second compared with rigCommit alone.
 func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string, refs *daemonRefs, since time.Time) []rigWrite {
 	r.t.Helper()
 	ctx := context.Background()
@@ -1831,32 +1873,53 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	var issue dispatch.Issue
 	readIssue := func() error {
 		var err error
-		issue, err = client.GetIssue(ctx, issueKey)
+		issue, err = client.IssueRow(ctx, issueKey)
 		return err
 	}
 	call("Whoami", true, func() error { _, err := client.Whoami(ctx); return err })
 	call("ListIssues", true, func() error { _, err := client.ListIssues(ctx, rigP, nil); return err })
-	call("GetIssue", true, readIssue)
+	call("ParkedLabelled", true, func() error { _, err := client.ParkedLabelled(ctx, rigP); return err })
+	call("ListChildren", true, func() error { _, err := client.ListChildren(ctx, issueKey); return err })
+	call("DeliveryRank", true, func() error {
+		_, err := client.DeliveryRank(ctx, rigP, nil, []string{issueKey}, nil, []string{issueKey})
+		return err
+	})
+	call("IssueRow", true, readIssue)
+	call("IssueChildren", true, func() error { _, err := client.IssueChildren(ctx, issueKey); return err })
 	call("WebhookAppInstalled", true, func() error {
 		_, err := client.WebhookAppInstalled(ctx, "example-org/example-repo")
 		return err
 	})
-	call("SetStatus", false, func() error { _, err := client.SetStatus(ctx, issueKey, "todo"); return err })
-	call("GetIssue", true, readIssue)
 	call("SetStatusAt", false, func() error { _, err := client.SetStatusAt(ctx, issue, "in_progress"); return err })
-	call("GetIssue", true, readIssue)
+	call("IssueRow", true, readIssue)
+	call("SetStatusMarked", false, func() error {
+		_, err := client.SetStatusMarked(ctx, issue, "in_progress", uuid.NewString(), 0)
+		return err
+	})
+	call("IssueRow", true, readIssue)
 	call("HandOver", false, func() error { return client.HandOver(ctx, issue, "todo") })
 	call("PostMessage", false, func() error { return client.PostMessage(ctx, issueKey, "The daemon's notice on its own issue.") })
-	slug := ""
+	name, slug := "rig-"+run+"-daemon.md", ""
 	call("UploadArtifact", false, func() error {
 		var err error
-		slug, err = client.UploadArtifact(ctx, issueKey, "rig-"+run+"-daemon.md", "# The "+run+" run's daemon document\n")
+		slug, err = client.UploadArtifact(ctx, issueKey, name, "# The "+run+" run's daemon document\n")
 		return err
 	})
 	if refs.document == "" && slug != "" {
 		refs.document = r.artifacts(issueKey)[slug]
 	}
+	var standing dispatch.DocumentToken
+	call("ArtifactToken", true, func() error {
+		var err error
+		standing, err = client.ArtifactToken(ctx, issueKey, slug)
+		return err
+	})
+	call("UploadArtifactOver", false, func() error {
+		_, err := client.UploadArtifactOver(ctx, issueKey, name, "# The "+run+" run's daemon document, written over its token\n", standing.Token)
+		return err
+	})
 	call("PutGatedSteps", false, func() error { return client.PutGatedSteps(ctx, rigP, []string{}) })
+	call("PutProjectController", false, func() error { _, err := client.PutProjectController(ctx, rigP, nil, 0); return err })
 	call("PutDesignGates", false, func() error { return client.PutDesignGates(ctx, issueKey, []dispatch.DesignGateDocument{}) })
 	call("PutRoleHolders", false, func() error { return client.PutRoleHolders(ctx, issueKey, []dispatch.RoleHolder{}) })
 	stepID, step := uuid.NewString(), daemonStep(issueKey, time.Now().UTC())
@@ -1865,8 +1928,20 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("PutStepExperiment", false, func() error {
 		return client.PutStepExperiment(ctx, issueKey, stepID, step, dispatch.StepExperiment{Experiment: "memory", Variant: "off"})
 	})
-	call("PutPlan", false, func() error { return client.PutPlan(ctx, issueKey, uuid.NewString(), daemonPlan()) })
+	call("PutStepCommits", false, func() error {
+		return client.PutStepCommits(ctx, issueKey, stepID, step, dispatch.StepCommits{StartCommit: rigCommit, EndCommit: rigCommit})
+	})
+	planID, plan := uuid.NewString(), daemonPlan()
+	call("PutPlan", false, func() error { return client.PutPlan(ctx, issueKey, planID, plan) })
+	writes = append(writes, r.daemonWorkScript(client, run, refs, planID, plan)...)
 	call("ReleaseClaim", false, func() error { return client.ReleaseClaim(ctx, issueKey) })
+	call("IssueRow", true, readIssue)
+	call("SetAcceptanceStatus", false, func() error {
+		_, err := client.SetAcceptanceStatus(ctx, dispatch.AcceptanceWrite{
+			Key: "legion:sign_off:" + issueKey + ":" + uuid.NewString(), Issue: issueKey, Status: "retro", Sequence: issue.LastSeq,
+		})
+		return err
+	})
 	call("Artifacts", true, func() error { _, err := client.Artifacts(ctx, issueKey); return err })
 	call("Ask", true, func() error { _, err := client.Ask(ctx, refs.ask); return err })
 	call("Reviews", true, func() error { _, err := client.Reviews(ctx, refs.document); return err })
@@ -1878,7 +1953,128 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("ArtifactChanges", true, func() error { _, err := client.ArtifactChanges(ctx, refs.edited, 1, 2); return err })
 	call("PlanDocument", true, func() error { _, err := client.PlanDocument(ctx, refs.document, 1); return err })
 	call("Handoff", true, func() error { _, err := client.Handoff(ctx, refs.handoff); return err })
+	call("IssueResults", true, func() error { _, err := client.IssueResults(ctx, issueKey); return err })
+	call("IssueResultsAt", true, func() error { _, err := client.IssueResultsAt(ctx, issueKey, rigCommit); return err })
 	return writes
+}
+
+// daemonWorkScript is the canonical-work part of daemonScript, made just after its PutPlan wrote
+// plan under planID on the daemon's issue of P: calls to all six canonical-work methods, on the
+// rig's Dispatch, which starts with canonical-work entry on, each
+// built from that plan and from what the script reads back. WorkCapability reads the entry the
+// setting grants. IssueWork reads the issue's control state before the selection, for the
+// composition's revision, and again after it, for the originals' WorkIDs and revisions.
+// PostWorkSelection selects the plan's workflow as the issue's composition and binds the plan's
+// one task to the issue as its view, the daemon's own session its source writer and no manager.
+// PostWorkReservation acquires that task's execution reservation for a worker's claim on the
+// issue, and PostWorkTransition puts the task under the composition workflow. Each write is
+// prepared on the plan the script wrote. WorkOperation reads the selection's receipt back by its
+// operation id. The daemon's token holds legion-status and proves the session that wrote the plan,
+// so Dispatch takes the daemon for the source of both originals, every consent a write needs is
+// the daemon's own, and each write commits at once, 200, as committedWork requires. A token of
+// another session is no source of them, and Dispatch refuses each write 403 WORK_UNAUTHORIZED.
+func (r *dispatchBrokerRig) daemonWorkScript(client *dispatch.HTTPClient, run string, refs *daemonRefs, planID string, plan dispatch.PlanWrite) []rigWrite {
+	r.t.Helper()
+	ctx := context.Background()
+	issueKey := r.pDaemon
+	var writes []rigWrite
+	call := func(name string, read bool, do func() error) {
+		r.t.Helper()
+		writes = append(writes, r.daemonCall(name, read, do))
+	}
+	var view dispatch.IssueWork
+	readWork := func() error {
+		var err error
+		view, err = client.IssueWork(ctx, issueKey)
+		return err
+	}
+	// management is the management revision of the original id's active binding in the view the
+	// script read last, 0 for an original the view binds nowhere.
+	management := func(id string) int64 {
+		for _, binding := range view.Bindings {
+			if binding.WorkID == id {
+				return binding.ManagementRevision
+			}
+		}
+		return 0
+	}
+	prepared := json.RawMessage(`{"plan":"` + planID + `"}`)
+
+	call("WorkCapability", true, func() error {
+		if entry := client.WorkCapability(ctx); !entry.Granted() {
+			return entry.Unavailable()
+		}
+		return nil
+	})
+	call("IssueWork", true, readWork)
+	var compositionRevision int64
+	if view.Selection != nil {
+		compositionRevision = view.Selection.CompositionRevision
+	}
+	revisions := map[string]int64{}
+	for _, binding := range view.Bindings {
+		revisions[binding.WorkID] = binding.ManagementRevision
+	}
+	// generation is the plan's generation as the canonical-work coordinates spell one, Dispatch's
+	// int64, where the plan's own write spells it uint64.
+	generation := int64(plan.Generation)
+	task := dispatch.WorkSource{Kind: dispatch.WorkKindTask, Issue: issueKey, Block: plan.Tasks[0].ID, Generation: generation}
+	selection := "rig-" + run + "-selection-" + uuid.NewString()
+	call("PostWorkSelection", false, func() error {
+		return committedWork(client.PostWorkSelection(ctx, "rig-"+run+"-selection", dispatch.WorkSelection{
+			OperationID: selection, PreparedState: prepared,
+			Composition:      dispatch.WorkSource{Kind: dispatch.WorkKindWorkflow, Issue: issueKey, Generation: generation},
+			CompositionIssue: issueKey, ExpectedCompositionRevision: compositionRevision, ExpectedManagementRevisions: revisions,
+			Bindings: []dispatch.WorkBindingInput{{Source: task, ViewIssue: issueKey, SourceWriter: dispatch.DaemonSession(rigP)}},
+		}))
+	})
+	call("IssueWork", true, readWork)
+	// The P run's view names the originals its selection registered; the Q run's selection is
+	// refused, so it writes on those same originals.
+	for _, work := range view.Works {
+		if work.OriginGeneration != generation {
+			continue
+		}
+		switch {
+		case refs.composition == "" && work.Kind == dispatch.WorkKindWorkflow:
+			refs.composition = work.WorkID
+		case refs.task == "" && work.Kind == dispatch.WorkKindTask && work.OriginBlock == task.Block:
+			refs.task = work.WorkID
+		}
+	}
+	var execution int64
+	for _, reservation := range view.Reservations {
+		if reservation.WorkID == refs.task && reservation.Kind == "execution" {
+			execution = reservation.Revision
+		}
+	}
+	call("PostWorkReservation", false, func() error {
+		return committedWork(client.PostWorkReservation(ctx, "rig-"+run+"-reservation", refs.task, dispatch.WorkReservation{
+			OperationID: "rig-" + run + "-reservation-" + uuid.NewString(), PreparedState: prepared,
+			Kind: "execution", Action: "acquire", ExpectedRevision: execution,
+			HolderSession: "rig-" + run + "-worker", HolderClaim: "rig-" + run + "-worker-claim", HolderClaimIssue: issueKey,
+		}))
+	})
+	call("PostWorkTransition", false, func() error {
+		parent := refs.composition
+		return committedWork(client.PostWorkTransition(ctx, "rig-"+run+"-transition", refs.task, dispatch.WorkTransition{
+			OperationID: "rig-" + run + "-transition-" + uuid.NewString(), PreparedState: prepared,
+			ExpectedManagementRevision: management(refs.task), ExpectedManagementRevisions: map[string]int64{parent: management(parent)},
+			ParentChange: &dispatch.WorkParentChange{Kind: dispatch.WorkParentReparent, ContainingWorkflowID: &parent},
+		}))
+	})
+	call("WorkOperation", true, func() error { return committedWork(client.WorkOperation(ctx, selection)) })
+	return writes
+}
+
+// committedWork is err, the error of a canonical-work call of the rig's daemon, or, where there is
+// none, an error naming the receipt where Dispatch did not commit the operation: every consent
+// the daemon's own writes need is its own (daemonWorkScript), so each commits at once.
+func committedWork(receipt dispatch.WorkReceipt, err error) error {
+	if err == nil && receipt.Status != dispatch.WorkCommitted {
+		return fmt.Errorf("Dispatch answered the operation %s %s, want it committed", receipt.OperationID, receipt.Status)
+	}
+	return err
 }
 
 // TestARoleWritesEveryKindWithItsOwnToken is K4: with a role's broker token for P, one write of
@@ -1896,12 +2092,14 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 // Control: the same scripts with a token of OtherProjectAccount (project Q), whose entry fixes the
 // session other-project-worker. A token that names one project writes another project's objects
 // (INFRA-4799's R8), so each write of the control on P's objects is accepted, but for the records
-// only a Legion daemon's session writes: the daemon's script's step record, its rating and its
-// plan are refused 403 STEP_WRITER, and its role holders 403 ROLE_HOLDER_FORBIDDEN, because
-// other-project-worker is no daemon's session. The table names each request that names no issue,
-// which this control cannot tell apart: the conversation file's upload to the caller's own session
-// among them. Its upload to the role of P's session, another session's conversation, is refused
-// 403 SESSION_SCOPE, which the control shows too.
+// only a Legion daemon's session writes: the daemon's script's step record, its rating, its
+// experiment, its commits and its plan are refused 403 STEP_WRITER, and its role holders 403
+// ROLE_HOLDER_FORBIDDEN, because other-project-worker is no daemon's session; its canonical-work
+// selection, reservation and transition are refused 403 WORK_UNAUTHORIZED, because it is no
+// source writer of P's originals and its token holds no legion-status. The table names each
+// request that names no issue, which this control cannot tell apart: the conversation file's
+// upload to the caller's own session among them. Its upload to the role of P's session, another
+// session's conversation, is refused 403 SESSION_SCOPE, which the control shows too.
 func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
@@ -1972,7 +2170,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	scoped.ok, scoped.outcome = intoP.OK, intoP.outcome()
 
 	report := r.report("K4: a role writes every kind with its own token")
-	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the four records only a Legion daemon's session writes. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP)
+	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the six records only a Legion daemon's session writes. The control's three canonical-work writes are also refused, since Dispatch takes them only from a caller with source authority. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP)
 	report.writes("With the tokens of "+rigP, withP, time.Time{})
 	report.writes("The control: the same script with tokens of "+rigQ, withQ, time.Time{})
 	report.writes("The control's conversation file in another session's conversation", []rigWrite{scoped}, time.Time{})
@@ -1992,9 +2190,15 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 			t.Errorf("with the token of %s, the role's %s = %s, and the proxy recorded no write (%+v); want it sent to Dispatch and accepted", rigP, write.write, write.outcome, write.records)
 		}
 	}
-	// The control's five records rows, and the code each is refused with: only a Legion daemon's
+	// The control's six records rows, and the code each is refused with: only a Legion daemon's
 	// session writes them, and other-project-worker is none.
-	refusedRecords := map[string]string{"PutStep": steprecord.CodeWriter, "PutStepRating": steprecord.CodeWriter, "PutStepExperiment": steprecord.CodeWriter, "PutPlan": steprecord.CodeWriter, "PutRoleHolders": "ROLE_HOLDER_FORBIDDEN"}
+	refusedRecords := map[string]string{"PutStep": steprecord.CodeWriter, "PutStepRating": steprecord.CodeWriter, "PutStepExperiment": steprecord.CodeWriter, "PutStepCommits": steprecord.CodeWriter, "PutPlan": steprecord.CodeWriter, "PutRoleHolders": "ROLE_HOLDER_FORBIDDEN"}
+	// The control's three canonical-work writes, and the code each is refused with: Dispatch takes
+	// a canonical-work write only from the source writer of the originals it changes, the session of
+	// P's daemon proven by a token that holds legion-status, and other-project-worker is neither.
+	// Their paths identify a WorkID or no object, rather than an issue.
+	// Check them here before classifying each write by the issue it names.
+	refusedWork := map[string]string{"PostWorkSelection": "WORK_UNAUTHORIZED", "PostWorkReservation": "WORK_UNAUTHORIZED", "PostWorkTransition": "WORK_UNAUTHORIZED"}
 	for _, write := range withQ {
 		if write.read {
 			continue
@@ -2009,6 +2213,18 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 			for _, record := range write.records {
 				if r.namesP(record) {
 					t.Errorf("the control's %s through %s addressed %s %s", write.write, write.client, record.Method, record.Route)
+				}
+			}
+			continue
+		}
+		if code, refused := refusedWork[write.write]; refused && write.client == "the daemon's client" {
+			mutations := write.mutations()
+			if len(mutations) == 0 {
+				t.Errorf("the control's %s through %s sent no write (%s; the proxy recorded %+v), want it sent and refused 403 %s", write.write, write.client, write.outcome, write.records, code)
+			}
+			for _, record := range mutations {
+				if record.Status != http.StatusForbidden || record.Code != code {
+					t.Errorf("the control's %s through %s: %s %s was answered %d %s, want 403 %s, since %s is no source writer of %s's originals", write.write, write.client, record.Method, record.Route, record.Status, record.Code, code, other.session, rigP)
 				}
 			}
 			continue
@@ -2491,7 +2707,7 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 			earlier, later := sessionTokens[i-1], sessionTokens[i]
 			earlierExpiry := r.tokens[earlier].expiry()
 			if earlierExpiry.IsZero() {
-				continue // the loop below reports a zero expiry
+				continue
 			}
 			halfLife := earlierExpiry.Add(-proxyLifetime / 2)
 			renewed := presented[later][0].At

@@ -28,7 +28,7 @@ import (
 //
 // The first three are exported because they are the vocabulary a command that stands in for the
 // check exits with as well — `legion leak-check`, which a pre-push hook runs — and a second copy
-// of the three numbers is one an edit here would silently part from. StatusWantsStdin stays
+// of the three numbers is one an edit here would silently part from. checkWantsStdin stays
 // unexported: it is a step of the gh shape's own handshake (Guard.askAgain), never a status this
 // package answers a caller with. `legion leak-check` also exits StatusSetupFailure for a
 // destination GitHub answers 404 for (a *NotFound), a write it has not cleared either.
@@ -163,7 +163,9 @@ func NoneNamed(err error) bool {
 // path a variable, an option or a pointer file names is not there or is no executable file
 // (found), a file of the check's name on PATH is no executable and nothing else names a check
 // (unusableOnPath), or the pointer file cannot be read or names nothing. path is that path, or the
-// pointer file's. Each refuses every write whatever the deployment runs.
+// pointer file's. Each refuses every write the guard runs over, whatever the deployment runs; a
+// push through the pre-push hook that can only write to a local path is cleared before Resolve is
+// asked (Guard.StaysLocal), and an in-process Guard.Push still asks it.
 type brokenCheck struct {
 	path string
 	error
@@ -172,9 +174,10 @@ type brokenCheck struct {
 func (b brokenCheck) Unwrap() error { return b.error }
 
 // BrokenAt is the path err, an answer of Resolve, names where the setup is broken (brokenCheck).
-// The tmux runtime tells a pane that path as CheckVar, so the pane's guard refuses its writes as
-// the daemon's own guard would, though the pane cannot read the place that named it: the path is
-// not there, or it is no executable file (found), and either refuses every write, a push included.
+// The tmux runtime tells a pane that path as CheckVar, so the pane's `legion gh` refuses its
+// writes as the daemon's own guard would, though the pane cannot read the place that named it: the
+// path is not there, or it is no executable file (found), and either refuses every write the
+// pane's guard runs over. A pane's git and jj run no leak guard at all (docs/deployment.md).
 func BrokenAt(err error) (string, bool) {
 	var broken brokenCheck
 	if errors.As(err, &broken) {
@@ -222,15 +225,25 @@ func (r sharedRun) remove() {
 // Options.PrivateCopyBase), and never the directory they were read from: a pod's install is on
 // the issue's scratch, which every role of the pod can write, since they all run as one user, so
 // a file replaced there between the read and the run would otherwise be the check that judges the
-// write. So a role runs every write under the one check its deployment named, whatever
-// PUBLIC_LEAK_CHECK, PATH or the pointer file found, and a launcher script edited beside an
-// unchanged program is another check.
+// write. So a role runs every write the guard runs over under the one check its deployment named,
+// whatever PUBLIC_LEAK_CHECK, PATH or the pointer file found, and a launcher script edited beside
+// an unchanged program is another check. A push through the pre-push hook that can only write to a
+// local path runs no check: the hook clears it first (Guard.StaysLocal); an in-process Guard.Push
+// still runs the check.
+//
+// Where the role is told the pair its pod's install built (BytecodeCheckerVar), the check found
+// must hold that pair too, built from the program the manifest digest just held
+// (readHeldBytecode), or the answer is the setup failure whyOtherCheck. The pair's bytes, as that
+// one read took them, go into the private copy beside the four files, so the check loads its code
+// from them and compiles no source, and a pair another role of the pod wrote or changed after the
+// read is never the one that runs.
 //
 // With no digest told there is nothing to hold the check to, and the write runs the check where
 // Resolve found it, as it did before the deployment's setting existed: a tmux pane's check in its
 // operator's own home, or a pod of a deployment that names none.
 func (g *Guard) sharedCheck(what string) (sharedRun, error) {
-	checker := value(g.base(), CheckerVar)
+	base := g.base()
+	checker := value(base, CheckerVar)
 	check, err := g.Resolve()
 	if err != nil {
 		if NoneNamed(err) && checker == "" {
@@ -250,6 +263,14 @@ func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 		return sharedRun{}, &SetupFailure{What: what, Why: whyOtherCheck,
 			Err: fmt.Errorf("%s=%s, and the check at %s has the manifest digest %s", CheckerVar, checker, shownText(check), held.digest)}
 	}
+	if bytecode := value(base, BytecodeCheckerVar); bytecode != "" {
+		pair, err := readHeldBytecode(held.dir, bytecode, held.files[checkProgram])
+		if err != nil {
+			return sharedRun{}, &SetupFailure{What: what, Why: whyOtherCheck,
+				Err: fmt.Errorf("%s=%s, and the bytecode pair of the check at %s could not be verified: %w", BytecodeCheckerVar, shownText(bytecode), shownText(check), err)}
+		}
+		held.bytecode = pair
+	}
 	dir, err := held.privateCopy(g.privateBase, g.privateFallback)
 	if err != nil {
 		return sharedRun{}, &SetupFailure{What: what, Why: "the shared public leak check could not be copied where only this role can reach it",
@@ -266,6 +287,16 @@ func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 // spelled here because internal/launcher imports this package, and internal/launcher's layout test
 // holds it to the layout's names.
 const PrivateCopyBase = "/var/run/legion/private"
+
+// RoleStateBase is where a guard keeps a repository's private or internal visibility answer for
+// privateVisibilityBound (keepVisibility): in an issue pod, the role's own memory-backed state
+// directory, which `legion launcher role-init` binds back at this path inside that role's own
+// mount namespace alone (internal/launcher's FixedRoot and RoleStateDir), so no other role of the
+// pod reaches it, though every role runs as one user; the controller's pod mounts its one role's
+// there. It lasts the pod's life and is not cleared per generation. It is spelled here because
+// internal/launcher imports this package, and internal/launcher's layout test holds it to the
+// layout's names.
+const RoleStateBase = "/var/run/legion/state"
 
 // privateCopyFallback is where the copy is made where PrivateCopyBase does not exist: /tmp itself,
 // which role-init also gives each role of an issue pod as a directory of its own. Neither TMPDIR
@@ -294,10 +325,12 @@ func copyBase(base, fallback string) (string, error) {
 }
 
 // privateCopy writes the four files h holds into a new directory under copyBase's answer of base
-// and fallback, and answers that directory. The directory is made 0700 (os.MkdirTemp), and each
-// file is created anew (programfile.Write): the launcher, which the guard runs, 0500, and the
-// three it only reads 0400. A failure removes what it made as sharedRun.remove removes the copy,
-// following no link and waiting on no fifo (rolefile.RemoveTree).
+// and fallback, and answers that directory, with the bytecode pair h holds, where it holds one,
+// under the copy's own bytecodeDir. The directory and bytecodeDir are each set to exactly 0700
+// after creation (os.Chmod). Each file is created anew (programfile.Write): the launcher, which
+// the guard runs, 0500, and every other file, which it only reads, 0400. A failure removes what
+// it made as sharedRun.remove removes the copy, following no link and waiting on no fifo
+// (rolefile.RemoveTree).
 func (h heldCheck) privateCopy(base, fallback string) (string, error) {
 	under, err := copyBase(base, fallback)
 	if err != nil {
@@ -307,17 +340,50 @@ func (h heldCheck) privateCopy(base, fallback string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = rolefile.RemoveTree(dir)
+		return "", err
+	}
+	// The guard runs this copy's launcher, so programfile.Write writes each file, of mode exactly.
+	// os.O_EXCL and syscall.O_NOFOLLOW: nothing already at the path, a link included, is opened or
+	// written through.
+	write := func(rel string, mode os.FileMode, body []byte) error {
+		if err := programfile.Write(filepath.Join(dir, rel), os.O_EXCL|syscall.O_NOFOLLOW, mode, bytes.NewReader(body)); err != nil {
+			_ = rolefile.RemoveTree(dir)
+			return fmt.Errorf("%s: %w", rel, err)
+		}
+		return nil
+	}
 	for _, name := range ManifestFiles {
 		mode := os.FileMode(0o400)
 		if name == checkName {
 			mode = 0o500
 		}
-		// The guard runs this copy's launcher, so programfile.Write writes each file, of mode
-		// exactly. os.O_EXCL and syscall.O_NOFOLLOW: nothing already at the path, a link included,
-		// is opened or written through.
-		if err := programfile.Write(filepath.Join(dir, name), os.O_EXCL|syscall.O_NOFOLLOW, mode, bytes.NewReader(h.files[name])); err != nil {
+		if err := write(name, mode, h.files[name]); err != nil {
+			return "", err
+		}
+	}
+	if h.bytecode != nil {
+		// The pair the guard read beside the four files, where the check's launcher finds it beside
+		// the module (bytecodeDir), each file read-only: the check loads its code from these bytes
+		// and compiles nothing, and writes nothing under the copy.
+		bytecodePath := filepath.Join(dir, bytecodeDir)
+		if err := os.Mkdir(bytecodePath, 0o700); err != nil {
 			_ = rolefile.RemoveTree(dir)
-			return "", fmt.Errorf("%s: %w", name, err)
+			return "", err
+		}
+		if err := os.Chmod(bytecodePath, 0o700); err != nil {
+			_ = rolefile.RemoveTree(dir)
+			return "", err
+		}
+		pycName, sumsName := bytecodeNames(h.bytecode.cacheTag)
+		for _, file := range []struct {
+			name string
+			body []byte
+		}{{pycName, h.bytecode.pyc}, {sumsName, h.bytecode.sums}} {
+			if err := write(bytecodeDir+"/"+file.name, 0o400, file.body); err != nil {
+				return "", err
+			}
 		}
 	}
 	return dir, nil
@@ -329,10 +395,12 @@ func (h heldCheck) privateCopy(base, fallback string) (string, error) {
 // looked up on PATH when it is run, and a push runs it in the repository's directory, so the file
 // the digest held need not be the file that runs. It is refused, as is a stale one, or one that
 // names a directory or a file with no execute bit, each reported as the broken setup it is rather
-// than as a child process that would not start; and every shape refuses it alike, a push included,
-// which runs the check through bash and would otherwise run a file the others cannot. The report
-// names the path as shownText shows it, and once: the error under it is what went wrong alone
-// (withoutPath).
+// than as a child process that would not start; and every shape refuses it alike, a push the
+// guard checks included, which runs the check through bash and would otherwise run a file the
+// others cannot (a push through the pre-push hook that can only write to a local path is cleared
+// before, Guard.StaysLocal; an in-process Guard.Push still gets here).
+// The report names the path as shownText shows it, and once: the error under it is what went wrong
+// alone (withoutPath).
 func found(path, source string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", brokenCheck{path: path, error: fmt.Errorf("%s names %s, which is no absolute path", source, shownText(path))}
@@ -392,7 +460,8 @@ func modeArgv(path, mode string, args ...string) []string {
 // repository's visibility (gh's REST read; where that is refused for a rate limit, gh's GraphQL
 // read and git's ls-remote; where gh failed on its connection, gh's token answer, curl's REST read
 // and git's ls-remote; and where `legion gh` refuses it for an owner the project does not serve,
-// git's ls-remote), or a git command a push's records are read with.
+// git's ls-remote), a read of what a push's destination holds, or a git command a push's records
+// are read with.
 type child struct {
 	// argv is the command and its arguments, argv[0] naming the program.
 	argv []string
@@ -400,25 +469,46 @@ type child struct {
 	dir string
 	// env is what the child's environment carries beyond the guard's own (Guard.env).
 	env []string
+	// environ, where it is not nil, is the child's whole environment, in place of the one
+	// Guard.env builds from the base: the environment of a gh read that Options.GhRead answered,
+	// which was built from Guard.env already (Guard.ghReadChild). env and inherit are then not
+	// read.
+	environ []string
 	// inherit, where it is not nil, makes from the base environment Guard.command reads for this
 	// child which of that base's entries the child keeps, each read as its name and its value,
 	// which Guard.env splits once. It is made from the whole base because what one entry may keep
 	// can depend on another, as ALL_PROXY does on what HTTPS_PROXY names (TokenChildKeeps). The
-	// guard's own names and env go on top either way. Nil keeps the whole base, which is what
-	// every child keeps but the visibility read made with no credential (Guard.lsRemote) and the
-	// read through curl (Guard.CurlGet).
+	// guard's own names and env go on top either way. Nil keeps the whole base. The anonymous
+	// Git reads for visibility and the fork parent (anonymousGit) use lsRemoteInherits. The curl
+	// read (Guard.CurlGet) uses TokenChildKeeps. The destination read (Guard.advertised) uses
+	// heldReadInherits for its transport policy and its GIT_DIR and GIT_CONFIG* exclusions.
+	// The read of the push's configuration (Guard.pushConfiguration) keeps all of the base but
+	// GIT_CONFIG (withoutConfigFile). The read of git's own exec path (Guard.ownExecPath) keeps all
+	// of the base but GIT_EXEC_PATH (withoutExecPath).
 	inherit func(base []string) func(name, value string) bool
 	// stdin is the child's standard input, nil for none.
 	stdin io.Reader
 	// files are the child's descriptors from 3 up, as exec.Cmd.ExtraFiles takes them.
 	files []*os.File
 	// stderr, where it is not nil, takes the child's standard error apart from the standard
-	// output run answers, which the GraphQL visibility read needs to read gh's body alone
-	// (Guard.graphQLVisibility), the read through curl to read curl's answer alone
-	// (Guard.CurlGet), the token read to quote gh's error without its output
-	// (Guard.ghToken), and a git read of a push's records to quote git's error without the push's
-	// content (Guard.git). Nil answers the two together.
+	// output run answers, so that what a read parses is the child's answer alone and a program's
+	// own diagnostics (GH_DEBUG, GIT_TRACE) cannot change it: the REST and GraphQL visibility
+	// reads read gh's answer alone (Guard.ghVisibility, Guard.graphQLVisibility), the read through
+	// curl curl's answer alone (Guard.CurlGet), the token read quotes gh's error without its output
+	// (Guard.ghToken), a git read of a push's records quotes git's error without the push's content
+	// (Guard.git), the read of git's own exec path reads git's answer alone (Guard.ownExecPath),
+	// and the read of what a push's destination holds reads git's list of its refs, and git's
+	// answer of which of them the clone holds, alone (Guard.advertised). Nil answers the two
+	// together.
 	stderr io.Writer
+	// stdout, where it is not nil, takes the child's standard output as the child writes it, and
+	// run answers what is left: the standard error, unless stderr takes that too. A reader that
+	// takes a blob at a time as git writes it holds one blob, not all of them (blobBatch).
+	stdout io.Writer
+	// output, where it is not nil, is the reader of what a gh read that Options.GhRead answered
+	// prints (GhReadChild.Output, Guard.ghReadChild): run hands it the writer of the child's
+	// standard error, and the child writes to the writer it answers in that one's place.
+	output func(stderr io.Writer) (io.Writer, func(status int))
 }
 
 // program is where name is, read from the base environment's PATH rather than from this
@@ -437,9 +527,15 @@ func program(base []string, name string) string {
 }
 
 // run runs c under ctx and answers its exit status and everything it printed, out and err
-// together unless c.stderr takes err. The error is a child that could not be run at all: one that
-// did not start, one the end of ctx stopped, which is a *stoppedError, or one a signal ended,
-// which has no status. A status is an answer, and no status is not.
+// together unless c.stderr takes err or c.stdout takes out. The error is a child that could not
+// be run at all: one that did not start, one the end of ctx stopped, which is a *stoppedError, or
+// one a signal ended, which has no status. A status is an answer, and no status is not.
+//
+// Where c.output is set, the child writes through the writer it answers for the writer of its
+// standard error: both streams, as one writer, where run reads them together, so exec still copies
+// them through one pipe and one goroutine writes printed; its standard error alone where c.stderr
+// or c.stdout takes a stream. The end c.output answers is called once the child has run, whatever
+// it answered, with the status the child ran to (procgroup.ExitStatus), and before printed is read.
 func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 	cmd, killed := g.command(ctx, c)
 	var printed bytes.Buffer
@@ -447,8 +543,21 @@ func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 	if c.stderr != nil {
 		cmd.Stderr = c.stderr
 	}
+	if c.stdout != nil {
+		cmd.Stdout = c.stdout
+	}
+	end := func(int) {}
+	if c.output != nil {
+		var through io.Writer
+		through, end = c.output(cmd.Stderr)
+		if c.stderr == nil && c.stdout == nil {
+			cmd.Stdout = through
+		}
+		cmd.Stderr = through
+	}
 	started := time.Now()
 	err := procgroup.Err(cmd.Run())
+	end(procgroup.ExitStatus(cmd.ProcessState))
 	switch {
 	case killed():
 		return 0, printed.String(), stopped(ctx, c, started)
@@ -467,7 +576,10 @@ func (g *Guard) command(ctx context.Context, c child) (*exec.Cmd, func() bool) {
 	base := g.base()
 	cmd := exec.CommandContext(ctx, program(base, c.argv[0]), c.argv[1:]...)
 	cmd.Dir = c.dir
-	cmd.Env = g.env(base, c.inherit, c.env...)
+	cmd.Env = c.environ
+	if cmd.Env == nil {
+		cmd.Env = g.env(base, c.inherit, c.env...)
+	}
 	cmd.Stdin = c.stdin
 	cmd.ExtraFiles = c.files
 	// procgroup before any other SysProcAttr field, as its doc requires: it replaces the whole
@@ -520,15 +632,25 @@ func (s *stoppedError) Error() string {
 	return s.said(s.program)
 }
 
-// said is the stop as one sentence about name, in whole seconds: what ran, for how long, and the
-// bound or the cancel that stopped it. It is the one place the wording lives, so the error of a
-// child and the setup failure of the shared check say the same thing. A context with no deadline
-// can end only by a cancel, so it is said as one.
+// said is the stop as one sentence about name: what ran, for how long, and the bound or the
+// cancel that stopped it, each time as spoken says it. It is the one place the wording lives, so
+// the error of a child and the setup failure of the shared check say the same thing. A context
+// with no deadline can end only by a cancel, so it is said as one.
 func (s *stoppedError) said(name string) string {
 	if s.cancelled || s.bound == 0 {
-		return fmt.Sprintf("%s ran %d s and was stopped by a cancel", name, wholeSeconds(s.ran))
+		return fmt.Sprintf("%s ran %s and was stopped by a cancel", name, spoken(s.ran))
 	}
-	return fmt.Sprintf("%s ran %d s and was stopped by its bound of %d s", name, wholeSeconds(s.ran), wholeSeconds(s.bound))
+	return fmt.Sprintf("%s ran %s and was stopped by its bound of %s", name, spoken(s.ran), spoken(s.bound))
+}
+
+// spoken rounds d to milliseconds to select the unit: below one second it says whole
+// milliseconds; otherwise it rounds the original d to whole seconds. The transition is 999.5 ms,
+// so 999.6 ms says "1 s". A bound of 364 ms said as "0 s" would look like no bound at all.
+func spoken(d time.Duration) string {
+	if ms := d.Round(time.Millisecond); ms < time.Second {
+		return fmt.Sprintf("%d ms", ms/time.Millisecond)
+	}
+	return fmt.Sprintf("%d s", wholeSeconds(d))
 }
 
 // wholeSeconds is d rounded to the nearest second, as a count of seconds.

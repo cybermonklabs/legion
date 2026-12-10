@@ -46,6 +46,10 @@ func TestTheStateRouteServesAPodItsPluginContractsRoundReport(t *testing.T) {
 			t.Fatalf("no claim view of the fixture's state %s carries %q; this test proves nothing", full, key)
 		}
 	}
+	// A caller below deploymentRolesContract is served no worker of a role of the deployment
+	// (servedWithoutDeploymentRoles), so fewer claim views than the fixture holds. Every row served
+	// the round report is served this daemon's own body, and every other row is below that contract.
+	_, olderViews := roundReportServed(t, withoutDeploymentRoleKeys(t, full))
 
 	for _, tc := range []struct {
 		name   string
@@ -66,8 +70,8 @@ func TestTheStateRouteServesAPodItsPluginContractsRoundReport(t *testing.T) {
 			handler := stateServer(t, populatedState(t), tc.claims)
 			body := stateStating(t, handler, tc.remote, tc.stated)
 			carried, views := roundReportServed(t, body)
-			if views != wantViews {
-				t.Fatalf("the state %s carries %d claim views, want the fixture's %d", body, views, wantViews)
+			if want := map[bool]int{true: wantViews, false: olderViews}[tc.served]; views != want {
+				t.Fatalf("the state %s carries %d claim views, want %d", body, views, want)
 			}
 			if _, reports := lowestServed(t, body); reports != tc.served {
 				t.Errorf("the state %s reports a lowest plugin contract = %v, want %v", body, reports, tc.served)

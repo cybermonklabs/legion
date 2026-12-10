@@ -13,10 +13,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type assigneeIssue struct {
@@ -357,8 +359,7 @@ func TestAssigningAnIssueNobodyHeldNamesTheProjectDefault(t *testing.T) {
 	}
 }
 
-// A summary carries the issue's assignee: the person who filed it, and null for an issue nobody
-// holds, which only a PATCH clearing its assignee leaves (a create always lands on a person).
+// A summary carries the assignee, including null for an issue nobody holds.
 func TestListIssuesSummariesCarryAssignee(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -409,8 +410,8 @@ func TestListUsersReturnsSignedInPeopleToThePersonScope(t *testing.T) {
 		t.Fatalf("users = %#v, want alice then bob", users)
 	}
 	denied := agentRequest(t, handler, http.MethodGet, "/api/v1/users", nil, "agent-token")
-	if denied.Code != http.StatusForbidden || !strings.Contains(denied.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token lists users: status=%d body=%s, want 403 %s", denied.Code, denied.Body.String(), codeScopeRequired)
+	if denied.Code != http.StatusForbidden || !strings.Contains(denied.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token lists users: status=%d body=%s, want 403 %s", denied.Code, denied.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 	own := agentRequest(t, handler, http.MethodGet, "/api/v1/users", nil,
 		personalTokenHolding(t, database, model.ScopePerson))
@@ -423,7 +424,7 @@ func TestListUsersReturnsSignedInPeopleToThePersonScope(t *testing.T) {
 func TestListUsersAnswersAnEmptyListWhenNobodyHasSignedIn(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), Deps{
+	testcleanup.Add(t, Register(mux, t.Context(), Deps{
 		Store:    storetest.Open(t),
 		Identity: identity.HeaderIdentity{People: unrecordedPeople{}},
 	}).Wait)

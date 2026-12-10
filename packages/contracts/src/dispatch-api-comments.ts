@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { askFields } from "./dispatch-api-asks";
 import {
+  ASK_TURNS,
+  DELIVERY_ATTEMPT_STATES,
+  DELIVERY_CAPABILITIES,
+  SETTLED_DELIVERY_STATES,
+} from "./dispatch-api-constants";
+import {
   ActorSchema,
   AnchorSchema,
   anchorFields,
@@ -8,12 +14,6 @@ import {
   InboundActorSchema,
   InboundBySchema,
 } from "./dispatch-api-core";
-import {
-  ASK_TURNS,
-  DELIVERY_ATTEMPT_STATES,
-  DELIVERY_CAPABILITIES,
-  SETTLED_DELIVERY_STATES,
-} from "./dispatch-api-limits";
 import {
   carriedBodyFields,
   ReplyBlockSchema,
@@ -35,7 +35,6 @@ export const commentMentionFields = {
 
 export const WrittenCommentMentionSchema = z.strictObject(commentMentionFields).readonly();
 
-/** A mention as a bus frame carries it: the same three fields, with anything else dropped. */
 export const CommentMentionSchema = z.object(commentMentionFields);
 
 export const commentDeliveryFields = {
@@ -294,8 +293,6 @@ export const WrittenThreadFollowerEventPayloadSchema = z
 
 export type ThreadFollowerEventPayload = z.output<typeof WrittenThreadFollowerEventPayloadSchema>;
 
-/** What a reader of the bus makes of a `thread.follower_added` or `thread.follower_removed`
- *  payload: every field optional, and the writer read as a frame may carry it. */
 export const ThreadFollowerEventPayloadSchema = z.object({
   comment_id: threadFollowerEventPayloadFields.comment_id.optional(),
   session_id: threadFollowerEventPayloadFields.session_id.optional(),

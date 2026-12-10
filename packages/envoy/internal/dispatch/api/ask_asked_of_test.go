@@ -17,10 +17,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The field an ask waits on a person by, and who may write it: PUT /api/v1/asks/{id}/asked-of.
@@ -140,9 +143,9 @@ func TestAskAskedOf(t *testing.T) {
 		target := "/api/v1/asks/" + askID + "/asked-of"
 
 		bearer := sessionRequest(t, handler, http.MethodPut, target, map[string]any{"asked_of": "bob"})
-		if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), `"code":"`+codeScopeRequired+`"`) {
+		if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
 			t.Fatalf("the deployment's shared bearer: status=%d body=%s, want 403 %s",
-				bearer.Code, bearer.Body.String(), codeScopeRequired)
+				bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
 		}
 		if anonymous := handAskTo(t, handler, askID, "bob", ""); anonymous.Code != http.StatusUnauthorized {
 			t.Fatalf("an anonymous caller: status=%d body=%s, want 401", anonymous.Code, anonymous.Body.String())
@@ -240,12 +243,10 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// Nothing but a person's own hand-on writes the field: the create routes declare no
-	// `asked_of`, so they ignore one a caller sends, as every route of this build ignores a
-	// member it does not declare (decodeJSON), and an ask opens empty whatever its author sent.
-	t.Run("the create route ignores an asked_of it does not declare and an ask opens with it empty", func(t *testing.T) {
+	// Creating an ask can select its first recipient without claiming a person handed it on.
+	t.Run("a create names its recipient without hand-on attribution", func(t *testing.T) {
 		handler, database := newTestHandlerWithStore(t)
-		issue := createInteractionIssue(t, handler, "CREATE", "An ask opens on nobody", "A spec")
+		issue := createInteractionIssue(t, handler, "CREATE", "An ask names a recipient", "A spec")
 		document := createProjectDocument(t, handler, "CREATE", "Design notes", "# Design notes\n")
 
 		for _, target := range []string{
@@ -256,11 +257,10 @@ func TestAskAskedOf(t *testing.T) {
 				"question": "Who decides?", "asked_of": "bob", "actor": sessionActor(),
 			})
 			if created.Code != http.StatusCreated {
-				t.Fatalf("create an ask on %s naming asked_of: status=%d body=%s, want 201 with the member ignored",
+				t.Fatalf("create an ask on %s naming asked_of: status=%d body=%s, want 201",
 					target, created.Code, created.Body.String())
 			}
-			// The ask the route wrote, read from its own columns rather than from the answer's
-			// text: an ask that took the member would hold it here.
+			// Read the stored recipient and verify that no hand-on attribution was invented.
 			id := decodeBody[struct {
 				ID string `json:"id"`
 			}](t, created).ID
@@ -268,8 +268,8 @@ func TestAskAskedOf(t *testing.T) {
 				t.Fatalf("create an ask on %s naming asked_of: the answer names no id: %s", target, created.Body.String())
 			}
 			askedOf, askedOfBy, askedOfAt := askedOfColumns(t, database, id)
-			if askedOf != nil || askedOfBy != nil || askedOfAt != nil {
-				t.Fatalf("the ask created on %s holds asked_of=%v asked_of_by=%v asked_of_at=%v, want all three empty",
+			if askedOf == nil || *askedOf != "bob" || askedOfBy != nil || askedOfAt != nil {
+				t.Fatalf("the ask created on %s holds asked_of=%v asked_of_by=%v asked_of_at=%v, want bob without hand-on attribution",
 					target, askedOf, askedOfBy, askedOfAt)
 			}
 		}
@@ -496,7 +496,7 @@ func TestAskAskedOf(t *testing.T) {
 		var documentService *docs.Service
 		handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 			documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-			t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 			return documentService
 		})
 		issue := createInteractionIssue(t, handler, "EVENTS", "Every ask event", "The quick brown fox")

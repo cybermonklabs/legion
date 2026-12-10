@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    Legion's skills and agent prompts follow the target repository's rules.
+    `CONTRIBUTING.md` and `.github/ci-notes/ci.md` hold Legion's own CI rules.
+    `README.md` and `packages/dispatch/README.md` hold its test instructions.
+    `docs/kubernetes.md` holds its worker image instructions.
+    The worker skill follows the target repository's own forward-merge procedure and names no move tool; Legion's structural-move procedure is in `tools/moves/README.md`.
+time: 2026-12-03T12:47:38.53285612Z
+custom:
+    Issue: pr6928

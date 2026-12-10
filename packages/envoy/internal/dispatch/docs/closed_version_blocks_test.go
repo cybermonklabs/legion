@@ -100,21 +100,23 @@ func heldParagraphs(markdown string, blocks []model.ArtifactBlock) (ids, texts [
 
 // paragraphNode is a paragraph of a document tree, with block id id and text body.
 func paragraphNode(id, body string) *pmdoc.Node {
-	return &pmdoc.Node{Type: "paragraph", Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: id}, Children: []*pmdoc.Node{{Type: "text", Text: body}}}
+	return &pmdoc.Node{Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id)}, Children: []*pmdoc.Node{{Type: "text", Text: body}}}
 }
 
 // closedSpec is a spec whose paragraph cites CORE-2, beside an ask block no settlement has indexed.
 const closedSpec = "Ship it after dispatch://CORE-2.\n\n:::ask{#region urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 
-// An issue's close, its final sweep and the repair write ask blocks' states into the issue's
-// documents and write no version, so such a document is live ahead of its latest version until
-// the settlement that saves those states writes the next one. Meanwhile its windows are written
-// from that version's own rendering (windowDocument), and a version behind only in ask states is
-// matched whole: every block of it takes the id the live document gives it, an untyped block
-// included, and the ask block holds the version's text of it, not the state the sweep wrote.
+// While another build serves (serveTwoBuilds), an issue's close, its final sweep and the repair
+// write ask blocks' states into the issue's documents and write no version, so such a document is
+// live ahead of its latest version until the settlement that saves those states writes the next
+// one. Meanwhile its windows are written from that version's own rendering (windowDocument), and a
+// version behind only in ask states is matched whole: every block of it takes the id the live
+// document gives it, an untyped block included, and the ask block holds the version's text of it,
+// not the state the sweep wrote.
 func TestHeldVersionBlocksMatchesEveryBlockOfAVersionBehindOnlyInAskStates(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	serveTwoBuilds(t, database)
 	ctx := context.Background()
 	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", closedSpec, "")
 	if _, err := database.Pool.Exec(ctx, `update issues set closed_at = now() where key = 'CORE-1'`); err != nil {
@@ -228,7 +230,7 @@ func TestHeldVersionBlocksGivesIdenticalParagraphsTheirOwnRows(t *testing.T) {
 	const inserted = "5a3e0c1d-7b2f-4e6a-9c8d-1f2e3d4c5b6a"
 	editLiveTree(t, service, spec, func(tree *pmdoc.Node) *pmdoc.Node {
 		for index, child := range tree.Children {
-			if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id == held[2] {
+			if child.ID() == held[2] {
 				tree.Children = slices.Insert(tree.Children, index+1, paragraphNode(inserted, "Same."))
 				return tree
 			}
@@ -359,7 +361,7 @@ func TestHeldVersionBlocksMatchesAVersionAcrossCrossedEdits(t *testing.T) {
 				var movedNode *pmdoc.Node
 				children := make([]*pmdoc.Node, 0, len(tree.Children)+1)
 				for _, child := range tree.Children {
-					id, _ := child.Attrs[pmdoc.BlockIDAttr].(string)
+					id := child.ID()
 					switch id {
 					case moved:
 						movedNode = child

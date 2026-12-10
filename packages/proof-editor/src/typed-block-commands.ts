@@ -1,12 +1,25 @@
-import { blockPointersProblem, parentProblem } from '@legion/contracts';
-import type { Node as ProseMirrorNode, NodeType } from '@milkdown/kit/prose/model';
-import type { EditorState, Transaction } from '@milkdown/kit/prose/state';
+// The subpath and not the package root, for the reason `block-pointers.ts` gives.
+import { blockPointersProblem, parentProblem } from "@legion/contracts/dispatch-block-ref";
+import type { NodeType, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import type { EditorState, Transaction } from "@milkdown/kit/prose/state";
 
-import { blockPointerRefusal, findBlock } from './block-pointers.js';
-import { creatable, creatableValue, type BlockAttributeSchema, type BlockSchema, type BlockTypeSchema } from './block-schema.js';
-import { BLOCK_ID_ATTR, blockIdOf } from './editor/schema/block-ids.js';
+import {
+  assertScalarReference,
+  blockPointerRefusal,
+  findBlock,
+  otherIssueRefusal,
+} from "./block-pointers.js";
+import {
+  type BlockAttributeSchema,
+  type BlockSchema,
+  type BlockTypeSchema,
+  creatable,
+  creatableValue,
+} from "./block-schema.js";
+import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids.js";
+import { validateMinutesAttribute } from "./minutes-attribute.js";
 
-export type TypedBlockAttributeValue = string | boolean | readonly string[];
+export type TypedBlockAttributeValue = string | boolean | number | readonly string[];
 export type TypedBlockAttributes = Readonly<Record<string, TypedBlockAttributeValue>>;
 
 export interface TypedBlockCommandContext {
@@ -39,65 +52,106 @@ interface LocatedBlock {
   pos: number;
 }
 
-
 function findType(schema: BlockSchema, typeName: string): BlockTypeSchema {
   const type = schema.types.find((candidate) => candidate.name === typeName);
   if (!type) throw new Error(`typed block schema does not declare ${JSON.stringify(typeName)}`);
   return type;
 }
 
-/** The typed block `typeName`, which this editor makes a new block of: one it may create. */
 function findCreatableType(schema: BlockSchema, typeName: string): BlockTypeSchema {
   const type = findType(schema, typeName);
-  if (!creatable(schema.version, type)) throw new Error(`this editor cannot create typed block ${JSON.stringify(typeName)} yet`);
+  if (!creatable(schema.version, type))
+    throw new Error(`this editor cannot create typed block ${JSON.stringify(typeName)} yet`);
   return type;
 }
 
 function nodeType(state: EditorState, type: BlockTypeSchema): NodeType {
   const result = state.schema.nodes[type.name];
-  if (!result) throw new Error(`editor schema does not declare typed block ${JSON.stringify(type.name)}`);
+  if (!result)
+    throw new Error(`editor schema does not declare typed block ${JSON.stringify(type.name)}`);
   return result;
 }
 
-function validateValue(typeName: string, name: string, attribute: BlockAttributeSchema, value: TypedBlockAttributeValue): void {
+function validateValue(
+  typeName: string,
+  name: string,
+  attribute: BlockAttributeSchema,
+  value: TypedBlockAttributeValue
+): void {
   switch (attribute.kind) {
-    case 'string':
-    case 'actor':
-    case 'timestamp':
-      if (typeof value !== 'string') throw new Error(`typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a string`);
+    case "string":
+    case "actor":
+    case "timestamp":
+      if (typeof value !== "string")
+        throw new Error(
+          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a string`
+        );
       return;
-    case 'bool':
-      if (typeof value !== 'boolean') throw new Error(`typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a boolean`);
+    case "ask":
+    case "issue":
+      assertScalarReference(typeName, name, attribute.kind, value);
       return;
-    case 'enum':
-      if (typeof value !== 'string' || !attribute.choices?.includes(value)) {
-        throw new Error(`typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be one of ${attribute.choices?.join(', ')}`);
+    case "bool":
+      if (typeof value !== "boolean")
+        throw new Error(
+          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a boolean`
+        );
+      return;
+    case "minutes":
+      validateMinutesAttribute(typeName, name, value);
+      return;
+    case "enum":
+      if (typeof value !== "string" || !attribute.choices?.includes(value)) {
+        throw new Error(
+          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be one of ${attribute.choices?.join(", ")}`
+        );
       }
       return;
-    case 'string[]':
-      if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
-        throw new Error(`typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a string array`);
+    case "string[]":
+      if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+        throw new Error(
+          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a string array`
+        );
       }
       return;
-    case 'block[]': {
-      if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
-        throw new Error(`typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be an array of block references`);
+    case "block[]": {
+      if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+        throw new Error(
+          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be an array of block references`
+        );
       }
-      const problem = blockPointersProblem(value as readonly string[]) ?? parentProblem(name, value as readonly string[]);
-      if (problem !== undefined) throw new Error(`typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`);
+      const problem =
+        blockPointersProblem(value as readonly string[]) ??
+        parentProblem(name, value as readonly string[]);
+      if (problem !== undefined)
+        throw new Error(
+          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`
+        );
     }
   }
 }
 
-function clientAttributes(schema: BlockSchema, type: BlockTypeSchema, attrs: TypedBlockAttributes | undefined): Record<string, TypedBlockAttributeValue> {
+function clientAttributes(
+  schema: BlockSchema,
+  type: BlockTypeSchema,
+  attrs: TypedBlockAttributes | undefined
+): Record<string, TypedBlockAttributeValue> {
   const result: Record<string, TypedBlockAttributeValue> = {};
   for (const [name, value] of Object.entries(attrs ?? {})) {
     const attribute = type.attributes[name];
-    if (!attribute) throw new Error(`typed block ${JSON.stringify(type.name)} does not declare attribute ${JSON.stringify(name)}`);
-    if (attribute.server) throw new Error(`typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} is server-owned`);
+    if (!attribute)
+      throw new Error(
+        `typed block ${JSON.stringify(type.name)} does not declare attribute ${JSON.stringify(name)}`
+      );
+    if (attribute.server)
+      throw new Error(
+        `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} is server-owned`
+      );
     validateValue(type.name, name, attribute, value);
     if (!creatableValue(schema.version, attribute, value)) {
-      throw new Error(`this editor cannot write ${JSON.stringify(value)} into typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} yet`);
+      throw new Error(
+        `this editor cannot write ${JSON.stringify(value)} into typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} yet`
+      );
     }
     result[name] = value;
   }
@@ -107,7 +161,7 @@ function clientAttributes(schema: BlockSchema, type: BlockTypeSchema, attrs: Typ
 function selectedParagraph(state: EditorState): LocatedBlock | null {
   for (let depth = state.selection.$head.depth; depth > 0; depth -= 1) {
     const node = state.selection.$head.node(depth);
-    if (node.type.name !== 'paragraph') continue;
+    if (node.type.name !== "paragraph") continue;
     const id = blockIdOf(node);
     if (id === null) return null;
     return { node, pos: state.selection.$head.before(depth) };
@@ -115,63 +169,116 @@ function selectedParagraph(state: EditorState): LocatedBlock | null {
   return null;
 }
 
-/** Dispatches `tr`, or throws `blockPointerRefusal`'s refusal of the block it leaves, unchanged. */
+/** Dispatches `tr`, or throws the refusal of the block it leaves, unchanged: a `block[]` pointer
+ *  at a block of the document whose type the attribute does not allow (`blockPointerRefusal`), or
+ *  something of another issue than the document's (`otherIssueRefusal`). */
 function dispatchUnlessRefused(
   context: TypedBlockCommandContext,
   tr: Transaction,
   type: BlockTypeSchema,
   prior: ProseMirrorNode | null,
-  attrs: Readonly<Record<string, unknown>>,
+  attrs: Readonly<Record<string, unknown>>
 ): void {
-  const refusal = blockPointerRefusal(tr.doc, type, prior, attrs, context.documentRef);
+  const refusal =
+    blockPointerRefusal(tr.doc, type, prior, attrs, context.documentRef) ??
+    otherIssueRefusal(type, attrs, context.documentRef);
   if (refusal !== undefined) throw new Error(refusal);
   context.dispatch(tr);
 }
 
-function insert(context: TypedBlockCommandContext, schema: BlockSchema, typeName: string, attrs?: TypedBlockAttributes): boolean {
+function insert(
+  context: TypedBlockCommandContext,
+  schema: BlockSchema,
+  typeName: string,
+  attrs?: TypedBlockAttributes
+): boolean {
   const state = context.getState();
   const type = findCreatableType(schema, typeName);
   const typedNode = nodeType(state, type);
   const paragraph = state.schema.nodes.paragraph.createAndFill();
-  if (paragraph === null) throw new Error('editor schema cannot create an empty paragraph');
+  if (paragraph === null) throw new Error("editor schema cannot create an empty paragraph");
   const block = typedNode.createAndFill(clientAttributes(schema, type, attrs), paragraph);
-  if (block === null) throw new Error(`typed block ${JSON.stringify(typeName)} cannot contain a paragraph body`);
+  if (block === null)
+    throw new Error(`typed block ${JSON.stringify(typeName)} cannot contain a paragraph body`);
   dispatchUnlessRefused(context, state.tr.replaceSelectionWith(block), type, null, block.attrs);
   return true;
 }
 
-function retype(context: TypedBlockCommandContext, schema: BlockSchema, blockId: string, typeName: string, attrs?: TypedBlockAttributes): boolean {
+/** The body `source` gives a `typedNode` block it is retyped into: its own node without its id,
+ *  or null where the typed node's content does not take it, so no block is retyped into a block
+ *  it cannot be. */
+function retypedBody(typedNode: NodeType, source: LocatedBlock): ProseMirrorNode | null {
+  const body = source.node.type.create(
+    { ...source.node.attrs, [BLOCK_ID_ATTR]: null },
+    source.node.content,
+    source.node.marks
+  );
+  return typedNode.contentMatch.matchType(body.type)?.validEnd ? body : null;
+}
+
+function retype(
+  context: TypedBlockCommandContext,
+  schema: BlockSchema,
+  blockId: string,
+  typeName: string,
+  attrs?: TypedBlockAttributes
+): boolean {
   const state = context.getState();
   const source = findBlock(state.doc, blockId);
   if (source === null) return false;
   const type = findCreatableType(schema, typeName);
   const typedNode = nodeType(state, type);
-  const body = source.node.type.create({ ...source.node.attrs, [BLOCK_ID_ATTR]: null }, source.node.content, source.node.marks);
-  if (!typedNode.contentMatch.matchType(body.type)?.validEnd) return false;
-  const replacement = typedNode.createChecked({
-    ...clientAttributes(schema, type, attrs),
-    [BLOCK_ID_ATTR]: blockId,
-  }, body);
-  dispatchUnlessRefused(context, state.tr.replaceWith(source.pos, source.pos + source.node.nodeSize, replacement), type, source.node, replacement.attrs);
+  const body = retypedBody(typedNode, source);
+  if (body === null) return false;
+  const replacement = typedNode.createChecked(
+    {
+      ...clientAttributes(schema, type, attrs),
+      [BLOCK_ID_ATTR]: blockId,
+    },
+    body
+  );
+  dispatchUnlessRefused(
+    context,
+    state.tr.replaceWith(source.pos, source.pos + source.node.nodeSize, replacement),
+    type,
+    source.node,
+    replacement.attrs
+  );
   return true;
 }
 
-function setAttributes(context: TypedBlockCommandContext, schema: BlockSchema, blockId: string, attrs: TypedBlockAttributes): boolean {
+function setAttributes(
+  context: TypedBlockCommandContext,
+  schema: BlockSchema,
+  blockId: string,
+  attrs: TypedBlockAttributes
+): boolean {
   const state = context.getState();
   const located = findBlock(state.doc, blockId);
   if (located === null) return false;
   const type = findType(schema, located.node.type.name);
   const changes = clientAttributes(schema, type, attrs);
   if (Object.keys(changes).length === 0) return true;
-  dispatchUnlessRefused(context, state.tr.setNodeMarkup(located.pos, undefined, { ...located.node.attrs, ...changes }, located.node.marks), type, located.node, changes);
+  dispatchUnlessRefused(
+    context,
+    state.tr.setNodeMarkup(
+      located.pos,
+      undefined,
+      { ...located.node.attrs, ...changes },
+      located.node.marks
+    ),
+    type,
+    located.node,
+    changes
+  );
   return true;
 }
 
-function canRetype(state: EditorState, schema: BlockSchema, source: LocatedBlock, type: BlockTypeSchema): boolean {
+function canRetype(state: EditorState, source: LocatedBlock, type: BlockTypeSchema): boolean {
   try {
     const typedNode = nodeType(state, type);
-    const body = source.node.type.create({ ...source.node.attrs, [BLOCK_ID_ATTR]: null }, source.node.content, source.node.marks);
-    if (!typedNode.contentMatch.matchType(body.type)?.validEnd) return false;
+    const body = retypedBody(typedNode, source);
+    if (body === null) return false;
     typedNode.createChecked({ [BLOCK_ID_ATTR]: blockIdOf(source.node) }, body);
     return true;
   } catch {
@@ -207,7 +314,11 @@ export function createTypedBlockCommands(context: TypedBlockCommandContext): Typ
     },
     blockMenuItems() {
       const state = context.getState();
-      const types = schema.types.filter((type) => creatable(schema.version, type));
+      // A type naming parents stands only at the end of one of them, never where the selection
+      // is, so the menu offers it nowhere.
+      const types = schema.types.filter(
+        (type) => creatable(schema.version, type) && (type.parents?.length ?? 0) === 0
+      );
       const items: TypedBlockMenuItem[] = types.map((type) => ({
         label: `Insert ${type.name.slice(0, 1).toUpperCase()}${type.name.slice(1)}`,
         run: () => insert(context, schema, type.name),
@@ -215,7 +326,7 @@ export function createTypedBlockCommands(context: TypedBlockCommandContext): Typ
       const paragraph = selectedParagraph(state);
       if (paragraph === null) return items;
       for (const type of types) {
-        if (!canRetype(state, schema, paragraph, type)) continue;
+        if (!canRetype(state, paragraph, type)) continue;
         const blockId = blockIdOf(paragraph.node);
         if (blockId === null) continue;
         items.push({

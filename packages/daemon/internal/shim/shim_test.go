@@ -141,6 +141,10 @@ func fakeOMP() int {
 		return 3
 	}
 
+	// The test binary's main under Bazel (rules_go's RegisterTimeoutHandler, which every process of
+	// it runs once TEST_TIMEOUT is set, a copy started here included) catches SIGTERM and does
+	// nothing with it; the fake, like Oh My Pi, ends on it unless FAKE_OMP_IGNORE_SIGTERM says.
+	signal.Reset(syscall.SIGTERM)
 	signals := make(chan os.Signal, 4)
 	signal.Notify(signals, syscall.SIGUSR1)
 	if os.Getenv("FAKE_OMP_IGNORE_SIGTERM") == "1" {
@@ -278,10 +282,10 @@ func readScript(path string) (fakeScript, error) {
 type fakeHolds struct {
 	mu      sync.Mutex
 	changed *sync.Cond
-	left    int      // get_states still to hold
-	held    []string // the ids held and not answered, oldest first
-	taken   int      // how many get_states have been held
-	goes    int      // how many fake_go lines have been read
+	left    int
+	held    []string
+	taken   int
+	goes    int
 }
 
 // hold keeps the get_state id unanswered where the script holds one more, and reports whether it
@@ -1095,7 +1099,7 @@ func installedCheck(t *testing.T, tag string) string {
 	}
 	dir := filepath.Join(t.TempDir(), "leak-check")
 	ctx := testwait.Context(t)
-	if err := leakguard.InstallServed(ctx, leakguard.ServedInstall{Dir: dir, Tag: tag, Body: body, Start: procgroup.NoReaper}); err != nil {
+	if _, err := leakguard.InstallServed(ctx, leakguard.ServedInstall{Dir: dir, BuildDir: t.TempDir(), Tag: tag, Body: body, Start: procgroup.NoReaper}); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -1108,7 +1112,7 @@ func installedCheck(t *testing.T, tag string) string {
 func TestAnInstallOfThePinStartsTheAgent(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		already string // what the shim's own environment names, "" for none
+		already string
 		want    func(dir string) string
 	}{
 		{"the environment names none, so the installed check is what the child is told", "",
@@ -2273,7 +2277,7 @@ func TestAToolCallSummaryCutsTheArgumentsAfterTheURLRule(t *testing.T) {
 	const url = "https://legion-reader@github.com/o/r.git?token=planted-query-token-4463"
 	for _, tc := range []struct {
 		name string
-		cut  string // what the 80-rune cut of the arguments as written leaves of url
+		cut  string
 	}{
 		{"the cut inside the userinfo", "https://legion"},
 		{"the cut inside the query", "https://legion-reader@github.com/o/r.git?token=planted"},

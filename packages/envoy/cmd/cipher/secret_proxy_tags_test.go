@@ -21,9 +21,10 @@ import (
 // leave the rest, the last of them the guard too, and a removal beside another change is refused
 // before anything is written, since it is a retag of its own.
 func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
+	// Not parallel: t.Setenv through onEachStore (startSecretBrokerWith, awstest.Use, gcptest.UseIdentity); swaps secretStdin (useStdin); its creates change the process's signal handling and set onSignalDeath and onSecondSignal (runCreate, (*pendingCreate).watch, watchCreateSignals, signal.Notify)
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		useStdin(t, "probe-value")
-		if _, stderr, code := runSecret("create", "PROXIED_KEY", "--owner", "me", "--tier", "agent", "--proxy", "github"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "create", "PROXIED_KEY", "--owner", "ada@example.com", "--tier", "agent", "--proxy", "github"); code != 0 {
 			t.Fatalf("create --proxy github: exit %d, stderr %q", code, stderr)
 		}
 		want := map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent, policy.TagProxy: "github", policy.TagRequesters: policy.KindsRollbackGuard}
@@ -32,7 +33,7 @@ func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 		}
 
 		useStdin(t, "probe-value")
-		if _, stderr, code := runSecret("create", "NARROWED_KEY", "--owner", "me", "--tier", "human", "--proxy", "anthropic", "--proxy-narrowed", "true"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "create", "NARROWED_KEY", "--owner", "ada@example.com", "--tier", "human", "--proxy", "anthropic", "--proxy-narrowed", "true"); code != 0 {
 			t.Fatalf("create --proxy anthropic --proxy-narrowed true: exit %d, stderr %q", code, stderr)
 		}
 		want = map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman, policy.TagProxy: "anthropic", policy.TagProxyNarrowed: policy.ProxyNarrowedTrue, policy.TagRequesters: policy.KindsRollbackGuard}
@@ -71,7 +72,7 @@ func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 			{[]string{"--proxy", "github"}, with(map[string]string{policy.TagProxy: "github", policy.TagProxyNarrowed: policy.ProxyNarrowedTrue})},
 		} {
 			args := append([]string{"retag", "API_KEY"}, step.args...)
-			if _, stderr, code := runSecret(args...); code != 0 {
+			if _, stderr, code := runSecretOn(t, store.stores(), args...); code != 0 {
 				t.Fatalf("%q: exit %d, stderr %q", args, code, stderr)
 			}
 			if got := store.tags(t, "API_KEY"); !maps.Equal(got, step.want) {
@@ -86,7 +87,7 @@ func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 			{"retag", "API_KEY", "--proxy", "none", "--proxy-narrowed", "true"},
 			{"retag", "API_KEY", "--proxy-narrowed", "none", "--proxy", "anthropic"},
 		} {
-			_, stderr, code := runSecret(args...)
+			_, stderr, code := runSecretOn(t, store.stores(), args...)
 			if code != exitUsageError || !strings.Contains(stderr, "a retag of its own") {
 				t.Fatalf("%q: exit %d stderr %q; want a usage error saying a removal is a retag of its own", args, code, stderr)
 			}
@@ -96,7 +97,7 @@ func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 		}
 
 		for _, args := range [][]string{{"retag", "API_KEY", "--proxy-narrowed", "none"}, {"retag", "API_KEY", "--proxy", "none"}} {
-			if _, stderr, code := runSecret(args...); code != 0 {
+			if _, stderr, code := runSecretOn(t, store.stores(), args...); code != 0 {
 				t.Fatalf("%q: exit %d, stderr %q", args, code, stderr)
 			}
 		}
@@ -115,11 +116,12 @@ func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 // and none of them prints the value it refused. The usage line of a retag that names no flag names
 // both flags.
 func TestTheProxyFlagsRefuseEveryOtherForm(t *testing.T) {
+	// Not parallel: t.Setenv through onEachStore (startSecretBrokerWith, awstest.Use, gcptest.UseIdentity); swaps secretStdin (useStdin)
 	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 		store.put(t, "API_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent}, "v1")
 		before := store.calls()
 		create := func(flags ...string) []string {
-			return append([]string{"create", "NEW_KEY", "--owner", "me", "--tier", "agent"}, flags...)
+			return append([]string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent"}, flags...)
 		}
 		const (
 			proxyForm      = "--proxy is the name of a kind of the broker's profiles file"
@@ -155,7 +157,7 @@ func TestTheProxyFlagsRefuseEveryOtherForm(t *testing.T) {
 			{[]string{"retag", "API_KEY"}, "--proxy, --proxy-narrowed or a combination is required", ""},
 		} {
 			useStdin(t, "probe-value")
-			_, stderr, code := runSecret(c.args...)
+			_, stderr, code := runSecretOn(t, store.stores(), c.args...)
 			if code != exitUsageError || !strings.Contains(stderr, c.want) {
 				t.Errorf("%q: exit %d stderr %q; want %d and %q", c.args, code, stderr, exitUsageError, c.want)
 			}
@@ -184,6 +186,7 @@ func TestTheProxyFlagsRefuseEveryOtherForm(t *testing.T) {
 // a secret without them, so a reader of either sees which secrets the broker serves behind its
 // proxy.
 func TestSecretShowAndJSONPrintTheProxyTags(t *testing.T) {
+	// Not parallel: t.Setenv through onEachStore (startSecretBrokerWith, awstest.Use, gcptest.UseIdentity)
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		store.put(t, "PROXIED_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman, policy.TagProxy: "anthropic", policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}, "v1")
 		store.put(t, "PLAIN_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent}, "v1")
@@ -193,11 +196,11 @@ func TestSecretShowAndJSONPrintTheProxyTags(t *testing.T) {
 			"PROXIED_KEY": "\nproxy: anthropic\nproxy_narrowed: true\n",
 			"PLAIN_KEY":   "\nproxy: -\nproxy_narrowed: -\n",
 		} {
-			stdout, stderr, code := runSecret("show", name)
+			stdout, stderr, code := runSecretOn(t, store.stores(), "show", name)
 			if code != 0 || !strings.Contains(stdout, printed) {
 				t.Fatalf("show %s = exit %d stdout %q stderr %q; want it to print %q", name, code, stdout, stderr, printed)
 			}
-			jsonOut, stderr, code := runSecret("show", name, "--json")
+			jsonOut, stderr, code := runSecretOn(t, store.stores(), "show", name, "--json")
 			if code != 0 {
 				t.Fatalf("show %s --json: exit %d, stderr %q", name, code, stderr)
 			}
@@ -208,7 +211,7 @@ func TestSecretShowAndJSONPrintTheProxyTags(t *testing.T) {
 			checkProxyFields(t, "show "+name+" --json", view, wantFields[name])
 		}
 
-		stdout, stderr, code := runSecret("list", "--json")
+		stdout, stderr, code := runSecretOn(t, store.stores(), "list", "--json")
 		if code != 0 {
 			t.Fatalf("list --json: exit %d, stderr %q", code, stderr)
 		}
@@ -249,6 +252,7 @@ func checkProxyFields(t *testing.T, what string, view map[string]any, want [2]st
 // --proxy-narrowed true, and that of retag names each with none, which removes its tag there, so
 // `agent-secrets --help` and each form's -h show how to put a secret behind the broker's proxy.
 func TestTheCreateAndRetagSynopsesNameTheProxyFlags(t *testing.T) {
+	t.Parallel()
 	for name, wants := range map[string][]string{
 		"secret create": {"[--proxy KIND]", "[--proxy-narrowed true]"},
 		"secret retag":  {"[--proxy KIND|none]", "[--proxy-narrowed true|none]"},

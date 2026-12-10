@@ -1,7 +1,14 @@
 import { expect, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
 
-import { ApiError, createApiClient, type FetchImplementation, isNoRoute } from "./client";
+import { runningPage } from "../__tests__/running-page";
+import {
+  ApiError,
+  createApiClient,
+  type FetchImplementation,
+  isNoRoute,
+  type UploadImplementation,
+} from "./client";
 
 // While a release rolls out, an older Dispatch process answers a route only the newer build serves
 // with this 404. No handler ran, so the page sends the request again, and the next attempt may
@@ -59,6 +66,38 @@ test("a no-route answer is sent again, and the next answer resolves the request"
   expect(wait.waits).toHaveLength(1);
   expect(wait.waits[0]).toBeGreaterThanOrEqual(750);
   expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
+});
+
+// An older process answers an `/api/v2` path it has no route for `404 NO_ROUTE` rather than
+// `404 NOT_FOUND` (`writeNoRoute`): the same no-route answer, sent again the same way. The
+// comment editor's body read is such a route, which a release before it does not serve.
+test("an /api/v2 route answered 404 NO_ROUTE is sent again, and the next answer resolves the request", async () => {
+  const stub = scriptedFetch([
+    () =>
+      Response.json(
+        {
+          code: "NO_ROUTE",
+          error: "no route for GET /api/v2/comments/c-1/body",
+          hint: "GET /api/v2 lists every route",
+        },
+        { status: 404 }
+      ),
+    () =>
+      Response.json(
+        { blocks: [], body: "Alpha", id: "c-1", indexed: false },
+        { headers: { ETag: '"3"' } }
+      ),
+  ]);
+  const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
+
+  expect(await api.getCommentBody("c-1")).toEqual({
+    answer: { blocks: [], body: "Alpha", id: "c-1", indexed: false },
+    etag: '"3"',
+  });
+  expect(stub.requests.map((request) => request.path)).toEqual([
+    "/api/v2/comments/c-1/body",
+    "/api/v2/comments/c-1/body",
+  ]);
 });
 
 test("four no-route answers throw the message that a release is in progress", async () => {
@@ -135,6 +174,26 @@ test("a 404 NOT_FOUND for a resource the server does not know is not sent again"
   expect(wait.waits).toEqual([]);
 });
 
+// This server and the release before it answer a page of the issue list, a request that names
+// `limit`, with the page object. A bare list there is a wrong answer, so the read rejects it, as a
+// thread page's read does, rather than reading it as a page that holds every issue.
+test("a page of the issue list answered with a bare list rejects, and is not read as every issue", async () => {
+  const page = { issues: [], limit: 200, offset: 0, total: 0 };
+  const stub = scriptedFetch([() => Response.json([]), () => Response.json(page)]);
+  const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
+  const query = { advances: ["ship-it"], limit: 200, offset: 0 };
+
+  const error = await api.listIssuePage(query).catch((thrown: unknown) => thrown);
+  expect(error).toBeInstanceOf(ApiError);
+  expect(error).toMatchObject({
+    code: "NOT_FOUND",
+    message: NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+    status: 404,
+  });
+  expect(await api.listIssuePage(query)).toEqual(page);
+  expect(stub.requests).toHaveLength(2);
+});
+
 test("a request aborted during a no-route wait rejects at once with the abort and is not sent again", async () => {
   const stub = scriptedFetch([
     () => noRoute("GET", "/api/github/rest/user"),
@@ -154,4 +213,56 @@ test("a request aborted during a no-route wait rejects at once with the abort an
 
   await expect(api.githubRest("user", { signal: controller.signal })).rejects.toBe(reason);
   expect(stub.requests).toHaveLength(1);
+});
+
+// Every request the page makes names its build, so Dispatch's request log tells the requests of
+// a tab of one build from another's: a read, a write, a write answered with no route and sent
+// again, and an upload, which goes through the upload transport rather than fetch.
+test("every request names the page's entry chunk in Dispatch-Web-Build", async () => {
+  const script = runningPage("/assets/index-current.js");
+  const stub = scriptedFetch([
+    () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
+    () => noRoute("POST", "/api/v1/issues"),
+    () => Response.json({ key: "CORE-1" }, { status: 201 }),
+  ]);
+  const uploads: RequestInit[] = [];
+  const upload: UploadImplementation = async (_path, init) => {
+    uploads.push(init);
+    return Response.json(
+      { artifact: { id: "artifact-1", issue_key: "CORE-1", name: "notes.md", slug: "notes-md" } },
+      { status: 201 }
+    );
+  };
+  const api = createApiClient(stub.fetch, upload, recordedSleep().sleep);
+  try {
+    await api.whoAmI();
+    await api.createIssue({ project: "CORE", title: "Ship the widgets" }, { key: "write-1" });
+    await api.uploadArtifact(
+      { issue: "CORE-1" },
+      { file: new File(["# Notes\n"], "notes.md", { type: "text/markdown" }), name: "notes.md" },
+      { key: "upload-1" }
+    );
+    expect(
+      [...stub.requests.map((request) => request.init), ...uploads].map((init) =>
+        new Headers(init?.headers).get("Dispatch-Web-Build")
+      )
+    ).toEqual([
+      "/assets/index-current.js",
+      "/assets/index-current.js",
+      "/assets/index-current.js",
+      "/assets/index-current.js",
+    ]);
+  } finally {
+    script.remove();
+  }
+});
+
+// A page that names no entry chunk and has no build id - bun's test runner defines none - names no
+// build, rather than an empty one.
+test("a page with no build names none", async () => {
+  const stub = scriptedFetch([
+    () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
+  ]);
+  await createApiClient(stub.fetch).whoAmI();
+  expect(new Headers(stub.requests[0]?.init?.headers).get("Dispatch-Web-Build")).toBeNull();
 });

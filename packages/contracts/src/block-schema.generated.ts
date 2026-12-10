@@ -43,12 +43,24 @@ export interface BlockTypeSchema {
    */
   readonly render: "host";
   /**
+   * WaitsOnPerson marks a block of this type that waits on a person's answer: it is an ask, which the
+   * server opens, settles and carries as one.
+   */
+  readonly waits_on_person?: boolean;
+  /**
    * Attributes is the block's attributes, in the order this file declares them: the order the server
    * writes them in a typed block's markdown, and the order every client reads them back in. A JSON
    * object holds no order of its own, so the decoder keeps the keys in the order the source text
    * carries them and the encoder writes them back in that order.
    */
   readonly attributes: Readonly<Record<string, BlockAttributeSchema>>;
+  /**
+   * Parents is the typed blocks a block of this type stands in, and nowhere else: each of them admits
+   * any number of this type's blocks after its own content, so its content rule reads as its own with
+   * `<name>*` appended, and a type that names parents is in no node group, so no other content admits
+   * it. Absent or empty, the type is in the block group and stands wherever a block does.
+   */
+  readonly parents?: readonly string[];
   /**
    * Since is the schema version from which a build reads the typed block; 1 when the manifest names
    * none.
@@ -74,12 +86,18 @@ export interface BlockAttributeSchema {
    * Default is the value a block of this type carries when its markdown writes none. An attribute
    * without one is left out of a block that does not hold it.
    */
-  readonly default?: string | boolean | readonly string[];
+  readonly default?: string | boolean | number | readonly string[];
   /**
    * Server marks an attribute the server owns: a client never writes it, and an agent's markdown
    * never carries it.
    */
   readonly server?: boolean;
+  /**
+   * Markdown is whether a typed block's markdown carries the attribute, true when the manifest names
+   * none. An attribute it is false for is never written into markdown, and markdown that names it is
+   * read as if it did not: the value lives on the block's node, where the server writes it.
+   */
+  readonly markdown?: boolean;
   /**
    * Targets limits a `block[]` attribute to blocks of the named types (a typed block the schema
    * declares, or a built-in block the link graph holds); absent or empty, it points at any block. No
@@ -162,7 +180,15 @@ export type BlockContentRule = "paragraph+" | "block+" | "paragraph+ bullet_list
 /**
  * BlockAttributeKind is the kind of value a typed block attribute holds. A `block[]` attribute
  * points at blocks: canonical block references (parseBlockPointerValue in @legion/contracts'
- * dispatch-block-ref.ts), each making an edge of the attribute's name.
+ * dispatch-block-ref.ts), each making an edge of the attribute's name. An `ask` attribute names one
+ * ask of the block's own issue, as `dispatch://<ISSUE>/ask/<id>`, never a part of one. A `minutes`
+ * attribute holds a non-negative whole number of minutes, at most 9007199254740991. Its written
+ * form is ASCII digits followed by `h`, `m`, or both in that order (45m, 2h, 1h30m), with no
+ * spaces, signs, fractions or days; writers normalize it to total minutes followed by `m`. Leading
+ * zeros and minute components above 59 are accepted. JSON and Yjs store numeric minute counts, not
+ * unit-bearing strings. An `issue` attribute names exactly one issue as canonical
+ * `dispatch://<KEY>`, without a path, pin, query or fragment. It may name another issue; writing it
+ * creates no execution assignment.
  */
 export type BlockAttributeKind =
   | "string"
@@ -171,4 +197,7 @@ export type BlockAttributeKind =
   | "string[]"
   | "block[]"
   | "actor"
-  | "timestamp";
+  | "timestamp"
+  | "ask"
+  | "minutes"
+  | "issue";

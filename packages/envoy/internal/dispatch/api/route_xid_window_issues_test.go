@@ -5,6 +5,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,6 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+const roleHolderWriteWindow = "the clear of both role-holder tables and the mark of the project, " +
+	"the insert of the new set and its fold, the batch appending issue.role_holders_changed and the COMMIT ending them"
 
 // issueRouteXidWindows is the rows of the route window table (route_xid_window_test.go) for the
 // routes that write an issue or a project: the reopen, the design gates, the role holders, the
@@ -42,18 +46,24 @@ var issueRouteXidWindows = []routeXidWindowCase{
 		ready: readyDesignGates, window: storetest.XidWindowOf(3,
 			"the delete of the gates the publish no longer names, the upsert of the ones it names and the COMMIT ending them"),
 	},
-	// The issue holds the tester ses-a and the publication moves it to ses-b (readyRoleHolders),
-	// so the window opens at the delete of the pair the publication no longer names. The read of
-	// the stored set the route answers with runs after the insert, in the same transaction, so it
-	// is inside the window too, and so is the append of issue.role_holders_changed, which the
-	// change of the set writes. The read of the set before the write runs before the delete, so
-	// it is outside the window.
+	// The issue holds the tester ses-a and the publication moves it to ses-b (readyRoleHolders), a
+	// change, so the write reaches both tables and appends issue.role_holders_changed. The route does
+	// every read — the issue, the by-session set it replaces and the v1 fold the event names — before
+	// its first write, so the window opens at the clear of the two tables and holds no read
+	// (roleHolderWriteWindow).
 	{
 		name: "the role holders route", route: "PUT /api/v1/issues/{key}/role-holders (putIssueRoleHolders)",
-		ready: readyRoleHolders, window: storetest.XidWindowOf(5,
-			"the delete of the pairs the publication no longer names, the insert of the ones not stored yet, "+
-				"the read of the stored set it answers with, the batch appending issue.role_holders_changed "+
-				"and the COMMIT ending them"),
+		ready: readyRoleHolders, window: storetest.XidWindowOf(4, roleHolderWriteWindow),
+	},
+	// The role-holder-set and role-holder-session-set routes write as the /api/v1 route does, through
+	// putIssueRoleHoldersFrom, so each holds its writes and the COMMIT to the window and no read.
+	{
+		name: "the role-holder-set route", route: "PUT /api/v2/issues/{key}/role-holder-set (putIssueRoleHoldersV2)",
+		ready: readyRoleHolderSet, window: storetest.XidWindowOf(4, roleHolderWriteWindow),
+	},
+	{
+		name: "the role-holder-session-set route", route: "PUT /api/v2/issues/{key}/role-holder-session-set (putIssueRoleHolderSessionSet)",
+		ready: readyRoleHolderSessionSet, window: storetest.XidWindowOf(4, roleHolderWriteWindow),
 	},
 	{
 		name: "the project default assignee route", route: "PUT /api/v1/projects/{key}/default-assignee (putProjectDefaultAssignee)",
@@ -130,7 +140,7 @@ var issueRouteXidWindows = []routeXidWindowCase{
 			"the issue row's own update, the reads of the issue and of the priority it advances, the relation's tuple, "+
 				"the two reads that load the issue it answers with, the batch appending issue.updated and its COMMIT"),
 	},
-	// A create naming a blocker in another project (INFRA-3036) takes the dependency locks of both
+	// A create naming a blocker in another project takes the dependency locks of both
 	// projects and the deployment's own before its project's owner lock, by plain reads and
 	// advisory locks (lockIssueDependencyWrite), so its read phase - the spec's seed, task count,
 	// reference index and the write advice - still holds no transaction id; writeBlockedBy reads
@@ -154,6 +164,34 @@ var issueRouteXidWindows = []routeXidWindowCase{
 				"the two reads that load the issue it answers with, the read resolving the blocker its event names, "+
 				"the batch appending issue.updated and its COMMIT"),
 	},
+	// A patch naming external links reads their owners before its first write, in one statement
+	// (refuseTakenExternalLinks), and rewrites them in one batch (writeExternalLinks): the delete
+	// of the links it held and the insert of every link it names. The patch names twenty, so a
+	// write phase that read or wrote a link at a time - a select and an insert for each - holds
+	// forty more statements in its window.
+	{
+		name: "the issue patch setting twenty external links", route: "PATCH /api/v1/issues/{key} naming external_links (patchIssue, refuseTakenExternalLinks, writeExternalLinks)",
+		ready: readyIssuePatchSettingExternalLinks, window: storetest.XidWindowOf(5,
+			"the batch deleting the issue's links and inserting the twenty it names, "+
+				"the two reads that load the issue it answers with, the batch appending issue.updated and its COMMIT"),
+	},
+}
+
+// readyRoleHolderSet drives PUT /api/v2/issues/{key}/role-holder-set, the v1-shaped set.
+func readyRoleHolderSet(t *testing.T, base routeFixture) lockedItemWrite {
+	t.Helper()
+	return roleHolderRouteWrite(t, base, "/api/v2/issues/{key}/role-holder-set", func(session string) any {
+		return issueRoleHolder{Role: "tester", Session: session}
+	})
+}
+
+// readyRoleHolderSessionSet drives PUT /api/v2/issues/{key}/role-holder-session-set, the by-session
+// route, which carries each holder's claim and works_step.
+func readyRoleHolderSessionSet(t *testing.T, base routeFixture) lockedItemWrite {
+	t.Helper()
+	return roleHolderRouteWrite(t, base, "/api/v2/issues/{key}/role-holder-session-set", func(session string) any {
+		return issueRoleHolderSetEntry{Role: "tester", Session: session}
+	})
 }
 
 // readyIssueReopen drives PATCH /api/v1/issues/{key} reopening a closed issue whose close
@@ -280,6 +318,30 @@ func readyIssueCreateUnrecordedNearCopy(t *testing.T, base routeFixture) lockedI
 				select count(*) from near_copy_checks
 				 where issue_key = $1 and outcome = 'not_made' and reason = 'unrecorded'`, created.Key); rows != 1 {
 				t.Fatalf("near_copy_checks holds %d unrecorded rows naming %s, want the one its transaction wrote", rows, created.Key)
+			}
+		})
+}
+
+// readyIssuePatchSettingExternalLinks drives PATCH /api/v1/issues/{key} naming twenty external
+// links, none of which another issue holds.
+func readyIssuePatchSettingExternalLinks(t *testing.T, base routeFixture) lockedItemWrite {
+	t.Helper()
+	fixture := base.issue(t, "Patch setting external links")
+	links := make([]map[string]string, 20)
+	for index := range links {
+		links[index] = map[string]string{"url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", index+1)}
+	}
+	return fixture.routeWrite(t, "the issue's twenty external links",
+		func(handler http.Handler) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+fixture.issueKey,
+				map[string]any{"external_links": links}, "alice")
+		},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusOK {
+				t.Fatalf("set the external links: status=%d body=%s", answer.Code, answer.Body.String())
+			}
+			if patched := decodeBody[model.Issue](t, answer); len(patched.ExternalLinks) != len(links) {
+				t.Fatalf("the patched issue holds %d external links, want %d", len(patched.ExternalLinks), len(links))
 			}
 		})
 }

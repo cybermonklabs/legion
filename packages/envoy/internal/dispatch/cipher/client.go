@@ -38,11 +38,16 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// defaultTimeout is the window every broker call gets, matching envoy.Client's default.
-const defaultTimeout = 5 * time.Second
+// CallTimeout is the window every broker call of Dispatch gets, the dial and the answer's body
+// included, matching envoy.Client's default; WithTimeout replaces it. The broker bounds two routes
+// Dispatch relays, GET /v1/pending and POST /v1/grants/{id}/revoke-by-approver, below it
+// (wire.RelayedDeadline), so a store that stalls on either ends the call as the broker's 500, with
+// its failure line, before Dispatch gives up.
+const CallTimeout = 5 * time.Second
 
 // Client relays Dispatch's UI calls to the broker, authenticating each one with the projected
 // ServiceAccount token Account reads. A nil *Client (the broker URL is unconfigured) means the
@@ -81,7 +86,7 @@ func New(baseURL, tokenFile string, options ...Option) *Client {
 	client := &Client{
 		URL:     strings.TrimSuffix(baseURL, "/"),
 		Account: ciphertoken.NewAccountToken(TokenFileSetting, tokenFile),
-		HTTP:    &http.Client{Timeout: defaultTimeout},
+		HTTP:    &http.Client{Timeout: CallTimeout},
 	}
 	for _, option := range options {
 		option(client)
@@ -94,14 +99,22 @@ func New(baseURL, tokenFile string, options ...Option) *Client {
 const TokenFileSetting = "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
 
 // Error carries the broker's status and its {"code","error"} body so handlers can forward
-// both verbatim to the browser. Only a non-2xx broker response produces one; a call that stopped
-// before reaching the broker is an *AccountTokenError when Dispatch could not read its own token,
-// and a plain wrapped error for a transport failure (connection refused, timeout, context
-// canceled), which the routes answer 503 AGENT_SECRETS_UNAVAILABLE.
+// both verbatim to the browser, and the Retry-After the broker sent with them, which /api/v2
+// passes on beside its own body (relayBrokerRefusalV2). Only a non-2xx broker response produces
+// one; a call that stopped before reaching the broker is an *AccountTokenError when Dispatch could
+// not read its own token, and a plain wrapped error for a transport failure (connection refused,
+// timeout, context canceled), which the routes answer 503 AGENT_SECRETS_UNAVAILABLE.
 type Error struct {
 	Status int
 	Code   string
 	Body   json.RawMessage
+	// RetryAfter is the answer's Retry-After header as the broker wrote it, "" where it wrote
+	// none: its 429 RATE_LIMITED carries one, and so does its 503 ISSUER_UNAVAILABLE, the answer
+	// when it could not check Dispatch's own account token because the key set of that token's
+	// issuer could not be read. It is kept as it came: a route relays a 503's to the page it serves
+	// (relayBrokerResponse, relayBrokerRefusalV2), which must be asked to wait no shorter than the
+	// broker asked, and the page's own client bounds the relayed wait by its own rule.
+	RetryAfter string
 }
 
 func (e *Error) Error() string {
@@ -119,6 +132,11 @@ type AccountTokenError = ciphertoken.AccountTokenError
 // body verbatim, or *Error for a non-2xx response, an *AccountTokenError for a token it could not
 // read, which stops the call before it is built, or a plain wrapped error for a transport failure.
 func (c *Client) do(ctx context.Context, method, path string, body json.RawMessage) (json.RawMessage, error) {
+	return c.send(ctx, method, path, body, false)
+}
+
+// send sets the browser header only for a lookup or decision made by Dispatch's human caller.
+func (c *Client) send(ctx context.Context, method, path string, body json.RawMessage, browser bool) (json.RawMessage, error) {
 	token, err := c.Account.Read()
 	if err != nil {
 		return nil, err
@@ -135,6 +153,9 @@ func (c *Client) do(ctx context.Context, method, path string, body json.RawMessa
 		request.Header.Set("Content-Type", "application/json")
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
+	if browser {
+		request.Header.Set(wire.HeaderApproverBrowser, "true")
+	}
 	response, err := c.HTTP.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("agent-secrets: %s %s: %w", method, path, err)
@@ -145,7 +166,7 @@ func (c *Client) do(ctx context.Context, method, path string, body json.RawMessa
 		return nil, fmt.Errorf("agent-secrets: read %s %s response: %w", method, path, err)
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		brokerErr := &Error{Status: response.StatusCode, Body: responseBody}
+		brokerErr := &Error{Status: response.StatusCode, Body: responseBody, RetryAfter: response.Header.Get("Retry-After")}
 		var decoded struct {
 			Code string `json:"code"`
 		}
@@ -171,7 +192,7 @@ func (c *Client) Pending(ctx context.Context, approver string) (json.RawMessage,
 // Decision is every approve, deny, dismiss and revoke body Dispatch sends: Approver is the
 // deciding human's canonical login as Dispatch's session resolved it, and Code, for a machine
 // login, is the typed confirmation code the human entered.
-// Scopes is the approval set for a Dispatch sign-in.
+// Scopes is the approval set for a Dispatch sign-in or a box-approve request.
 type Decision struct {
 	Approver string    `json:"approver"`
 	Code     *string   `json:"code,omitempty"`
@@ -189,31 +210,32 @@ func (d Decision) body() (json.RawMessage, error) {
 // Approve relays a person's approval of a machine login, which carries its typed code. The broker
 // refuses one of a secret request, writing nothing, with 403 DECIDE_ON_BROKER_PAGE naming the page
 // where a person signed in to the broker decides it.
-func (c *Client) Approve(ctx context.Context, recordID string, d Decision) (json.RawMessage, error) {
+func (c *Client) Approve(ctx context.Context, recordID string, d Decision, browser bool) (json.RawMessage, error) {
 	body, err := d.body()
 	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodPost, "/v1/credential-requests/"+url.PathEscape(recordID)+"/approve", body)
+	return c.send(ctx, http.MethodPost, "/v1/credential-requests/"+url.PathEscape(recordID)+"/approve", body, browser)
 }
 
 // Deny relays a person's refusal of a machine login, which carries its typed code. The broker
 // refuses one of a secret request as it refuses Approve.
-func (c *Client) Deny(ctx context.Context, recordID string, d Decision) (json.RawMessage, error) {
+func (c *Client) Deny(ctx context.Context, recordID string, d Decision, browser bool) (json.RawMessage, error) {
 	body, err := d.body()
 	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodPost, "/v1/credential-requests/"+url.PathEscape(recordID)+"/deny", body)
+	return c.send(ctx, http.MethodPost, "/v1/credential-requests/"+url.PathEscape(recordID)+"/deny", body, browser)
 }
 
-// MachineLookup resolves a pending machine login by the code its request body names.
-func (c *Client) MachineLookup(ctx context.Context, body json.RawMessage) (json.RawMessage, error) {
-	return c.do(ctx, http.MethodPost, "/v1/machine-logins/lookup", body)
+// MachineLookup resolves a machine login or sign-in request by the code its body names.
+func (c *Client) MachineLookup(ctx context.Context, body json.RawMessage, browser bool) (json.RawMessage, error) {
+	return c.send(ctx, http.MethodPost, "/v1/machine-logins/lookup", body, browser)
 }
 
-// Grants lists the live grants of the named person's sessions, automatic or approved, and the
-// grants the person approved on anyone's session.
+// Grants lists the named person's live grants: each one, on any session, whose recorded approver
+// is the person or a group that lists them, and each one of a session that acts for them now,
+// automatic or approved.
 func (c *Client) Grants(ctx context.Context, approver string) (json.RawMessage, error) {
 	query := url.Values{"approver": {approver}}
 	return c.do(ctx, http.MethodGet, "/v1/grants?"+query.Encode(), nil)
@@ -357,7 +379,7 @@ type brokerMetadata struct {
 // before is answered with what it said then.
 //
 // The read runs on ctx with its cancellation dropped, bounded by the call's own window
-// (defaultTimeout): the answer is every caller's, so one browser going away must not cancel the
+// (CallTimeout): the answer is every caller's, so one browser going away must not cancel the
 // read the others are waiting on and leave them each to start another.
 func (c *Client) Capabilities(ctx context.Context) Capabilities {
 	if served, fresh := c.metadata.fresh(); fresh {

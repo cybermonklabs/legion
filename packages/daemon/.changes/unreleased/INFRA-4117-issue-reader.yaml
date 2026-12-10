@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    Keep a plan task's canonical issue reference as qualified source information in parser output and comparisons. This reader release refuses execution of a workflow binding rather than dropping it or running the local default task. The composed-workflows proof adds real-process reader coverage and captures the pinned producer's ordinary-child and held-parent forms through public operations, with real Git and no seeded progress rows.
+time: 2026-12-08T12:31:15Z
+custom:
+    Issue: INFRA-4117

@@ -50,6 +50,7 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { runFields } from "./run-names";
 import {
   SEPARATE_POD_KINDS,
   SeparatePodFixture,
@@ -98,16 +99,14 @@ export function parseSeparatePodKind(name: string): SeparatePodKind {
   return kind;
 }
 
-/** A separate-pod run's directory name: `separate-pod-<kind>-<label>-<n>`. A label may hold a
- * hyphen. */
-const RUN = new RegExp(`^separate-pod-(${SEPARATE_POD_KINDS.join("|")})-(.+)-(\\d+)$`);
-/** The kind, the label and the number a separate-pod run's directory names, or undefined. */
+/** The kind, the label and the number a separate-pod run's directory names,
+ * `separate-pod-<kind>-<label>-<n>` (run-names.ts runFields), or undefined. */
 export function separatePodRun(
   name: string
 ): { kind: SeparatePodKind; label: string; n: number } | undefined {
-  const match = RUN.exec(name);
-  if (match === null) return undefined;
-  return { kind: parseSeparatePodKind(match[1] ?? ""), label: match[2] ?? "", n: Number(match[3]) };
+  const fields = runFields(name);
+  if (fields?.scenario !== "separate-pod" || fields.case === undefined) return undefined;
+  return { kind: parseSeparatePodKind(fields.case), label: fields.label, n: fields.n };
 }
 
 /** The text of the task `index`, task.md less its last line break. */

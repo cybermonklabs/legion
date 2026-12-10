@@ -34,9 +34,7 @@ import {
  * and a sweep that fails is logged and tried again rather than ending the ones after it.
  */
 export interface CodexDeliveryOptions {
-  /** The session the `codex` process runs now, as its record names it. */
   readonly sessionId: () => string
-  /** The inbox directory of a session (`codexInboxDirectory`). */
   readonly inboxDirectory: (sessionId: string) => string
   /** `codex queue` for the session the process runs now. */
   readonly queue: (text: string) => Promise<void>
@@ -44,33 +42,21 @@ export interface CodexDeliveryOptions {
    *  transcript records a hook's text as an instruction, not as a message of the conversation. */
   readonly taken?: (item: CodexInboxItem) => void
   readonly warn: (text: string) => void
-  /** How often a waiting line is looked at to see whether the hook took it. */
   readonly pollMs?: number
 }
 
 export interface CodexDelivery {
-  /** Puts `item` into the session; see above. */
   deliver(item: CodexInboxItem): Promise<void>
-  /** The transcript says a turn started. */
   turnStarted(): void
-  /** The transcript says the turn ended: anything still waiting goes to `codex queue`. */
   turnEnded(): Promise<void>
   /** The session ended (`SessionEnd`, which Codex runs when it unloads the thread,
    *  `thread_unload_delay` after it is idle with no subscriber, 60 s by default, or at exit): every
    *  write from now is refused, so its Envoy frame stays unanswered and is sent again, until
    *  `rebind` names a session that has not ended or `sessionResumed` says this one runs again. */
   sessionEnded(): void
-  /** The session that had ended runs again (`/resume`): writes are taken again. */
   sessionResumed(): Promise<void>
-  /** The process moved to another session (`/new`): no turn of it runs yet, and what waited for
-   *  the old one goes to the new one, unless the new one has already ended (`ended`). */
   rebind(ended?: boolean): Promise<void>
-  /** Whether a turn runs, as the transcript last said. */
   turnRunning(): boolean
-  /** Stops watching waiting lines; a write still waiting rejects. Resolves once every waiting line
-   *  is withdrawn or found taken: a line still being written is withdrawn once it is in place, and
-   *  a sweep already running first settles the writes of the lines it takes. No sweep starts after
-   *  this. */
   stop(): Promise<void>
 }
 
@@ -91,7 +77,6 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   let running = false
   let stopped = false
   let ended = false
-  /** Every line in an inbox whose write has not resolved, by file name. */
   const waiting = new Map<string, Waiter>()
   /** One sweep at a time, so a line is never queued twice by two sweeps. */
   let sweeping: Promise<void> = Promise.resolve()
@@ -125,7 +110,6 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     return sweeping
   }
 
-  /** Resolves the writes whose lines the hook took. */
   const check = async (): Promise<void> => {
     for (const [name, waiter] of [...waiting]) {
       if ((await takenBy(waiter.directory, name)) !== "hook") continue

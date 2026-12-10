@@ -1,3 +1,5 @@
+/** @stack real names resolve from the live registry; an edit after load arrives live; the prefilled
+ *  mention is sent and checked */
 import {
   type FakeSession,
   getSentMessages,
@@ -30,8 +32,9 @@ import {
   resolveAsk,
   resolveComment,
 } from "./api";
-import { conversationFilter } from "./editor";
+import { conversationFilter, holdFirstRequest } from "./editor";
 import { openIssueDetails } from "./issue-details";
+import { expectNoneOf } from "./none-of";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -566,7 +569,8 @@ test("Conversation answers an ask in place, draws no event row, and keeps its ca
     await expect(
       card.getByRole("list", { name: "Options" }).locator('li[data-selected="true"]')
     ).toContainText("Ship");
-    await expect(card).toContainText(/Asked .* · Answered by alice/);
+    // The record's dot is held to the words beside it by no-break spaces (`RECORD_DOT`).
+    await expect(card).toContainText(/Asked .*\s·\sAnswered by alice/);
     await expect(card.locator("time")).toHaveCount(2);
     await expect(page.locator(`[data-turn="ask:${ask.id}"]`)).toHaveCount(1);
 
@@ -1141,22 +1145,24 @@ test("the editor keeps a cited passage's id through move, reword, split, delete 
         [start, end] as const
       );
 
-    /** Opens the editor on the comment once the blocks route has answered (the ids it carries),
-     *  makes `change`, checks the field holds `edited`, saves, and answers the `blocks` Save sent. */
+    /** Opens the editor on the comment once its body read has answered (the body, its block ids
+     *  and the ETag the save is held to), makes `change`, checks the field holds `edited`, saves,
+     *  and answers the `blocks` Save sent. A read the browser's cache answers is a `304`. */
     const saveEdit = async (change: () => Promise<void>, edited: string) => {
-      const blocksRead = page.waitForResponse(
+      const bodyRead = page.waitForResponse(
         (response) =>
           response.request().method() === "GET" &&
-          response.url().endsWith(`/api/v1/comments/${comment.id}/blocks`)
+          response.url().endsWith(`/api/v2/comments/${comment.id}/body`)
       );
       await card.getByRole("button", { exact: true, name: "Edit" }).click();
-      expect((await blocksRead).ok()).toBe(true);
+      const read = await bodyRead;
+      expect(read.ok() || read.status() === 304).toBe(true);
       await change();
       await expect(field).toHaveValue(edited);
       const saved = page.waitForResponse(
         (response) =>
-          response.request().method() === "PATCH" &&
-          response.url().endsWith(`/api/v1/comments/${comment.id}`)
+          response.request().method() === "PUT" &&
+          response.url().endsWith(`/api/v2/comments/${comment.id}/body`)
       );
       await card.getByRole("button", { name: "Save" }).click();
       const response = await saved;
@@ -1307,13 +1313,14 @@ test("the editor keeps a cited passage's id when its whole text is typed over", 
     await page.goto(`/issues/${issue.key}/conversation`);
     const card = await expandedCommentCard(page, comment.id);
     const quote = threadReply(page, card, "Citing the second paragraph.");
-    const blocksRead = page.waitForResponse(
+    const bodyRead = page.waitForResponse(
       (response) =>
         response.request().method() === "GET" &&
-        response.url().endsWith(`/api/v1/comments/${comment.id}/blocks`)
+        response.url().endsWith(`/api/v2/comments/${comment.id}/body`)
     );
     await card.getByRole("button", { exact: true, name: "Edit" }).click();
-    expect((await blocksRead).ok()).toBe(true);
+    const opened = await bodyRead;
+    expect(opened.ok() || opened.status() === 304).toBe(true);
     const field = card.getByLabel("Edit comment");
     const start = body.indexOf("Beta second.");
     await field.evaluate(
@@ -1328,8 +1335,8 @@ test("the editor keeps a cited passage's id when its whole text is typed over", 
     await expect(field).toHaveValue(retyped);
     const saved = page.waitForResponse(
       (response) =>
-        response.request().method() === "PATCH" &&
-        response.url().endsWith(`/api/v1/comments/${comment.id}`)
+        response.request().method() === "PUT" &&
+        response.url().endsWith(`/api/v2/comments/${comment.id}/body`)
     );
     await card.getByRole("button", { name: "Save" }).click();
     expect((await saved).ok()).toBe(true);
@@ -1348,6 +1355,76 @@ test("the editor keeps a cited passage's id when its whole text is typed over", 
     // The parent was just edited, so the quote marks it (dispatch://INFRA-1523, R2).
     await expect(quote).toContainText(
       "Replying to alice's passage · edited — Other words entirely."
+    );
+  } finally {
+    await alice.close();
+  }
+});
+
+// The read mark clears about a second after the Conversation opens. A `New` mark with a block of
+// its own would drop every card under it by that block's height as it went, under a finger
+// already reaching for one. A comment's thread card and an ask's card draw no line to carry the
+// mark, so it hangs over the card's corner; a message's mark, which shares the card's own byline,
+// is here as the control.
+test("clearing a conversation's New mark moves no card @phone", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "New mark layout" });
+  await createMessage(issue.key, { body: "A message card" }, agent);
+  await createComment(issue.key, { body: "A comment card" }, agent);
+  await createAsk(issue.key, { question: "An ask card" }, agent);
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    // Alice has read nothing, so every card carries the mark. A dwell on the newest card writes
+    // the issue's read mark a second in, and the marks clear once that write lands: holding it
+    // is what makes the two measurements below a before and an after rather than a race.
+    const { held } = await holdFirstRequest(page, /\/api\/v1\/me\/issues\/[^/]+\/state$/);
+    await page.goto(`/issues/${issue.key}/conversation`);
+
+    const turns = page.getByRole("list", { name: "Conversation turns" });
+    const marks = turns.getByText("New", { exact: true });
+    await expect(marks).toHaveCount(3);
+    // Each card's box inside the list, which no scroll of the page moves.
+    const boxes = () =>
+      turns.evaluate((list) => {
+        const origin = list.getBoundingClientRect().top;
+        return [...list.querySelectorAll(":scope > li")].map((card) => {
+          const box = card.getBoundingClientRect();
+          return {
+            height: Math.round(box.height),
+            top: Math.round(box.top - origin),
+            turn: card.getAttribute("data-turn") ?? "",
+          };
+        });
+      });
+    const before = await boxes();
+    // The three cards the row is about, one of each placement named above: a comment's thread
+    // card, an ask's card, and a message's byline mark.
+    expect(before.map((card) => card.turn.split(":")[0]).sort()).toEqual([
+      "ask",
+      "comment",
+      "message",
+    ]);
+
+    await (await held).continue();
+    await expect(marks).toHaveCount(0);
+    // Every card stands where it stood, over the three the page drew: a page that drew none of
+    // them, or that lost one as the mark went, would leave this clause nothing of the row's
+    // subject to compare.
+    const after = await boxes();
+    expectNoneOf(
+      after.map((card, at) => ({ now: card, was: before[at] })),
+      {
+        amongAtLeast: 3,
+        are: ({ now, was }) =>
+          was === undefined ||
+          now.top !== was.top ||
+          now.height !== was.height ||
+          now.turn !== was.turn,
+        matched: "cards the mark clearing moved, resized or replaced",
+        measured: "cards of the conversation, each against where it stood before the mark went",
+      }
     );
   } finally {
     await alice.close();

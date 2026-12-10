@@ -1,0 +1,60 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agreed_verification": {
+      "items": {
+        "$ref": "#/components/schemas/CanonicalAgreedCheck"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "composition_issue": {
+      "type": "string"
+    },
+    "composition_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "composition_work_id": {
+      "type": "string"
+    },
+    "dispositions": {
+      "items": {
+        "$ref": "#/components/schemas/WorkDispositionRecord"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "operation_id": {
+      "type": "string"
+    },
+    "selected_versions": {
+      "items": {
+        "$ref": "#/components/schemas/CanonicalSourceVersion"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "updated_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "composition_issue",
+    "composition_work_id",
+    "composition_revision",
+    "selected_versions",
+    "agreed_verification",
+    "dispositions",
+    "operation_id",
+    "updated_at"
+  ],
+  "type": "object"
+}

@@ -1,12 +1,12 @@
+import type { MessageDeliveryMode } from "@legion/contracts";
 import {
   DELIVERY_ATTEMPT_STATES,
   DELIVERY_CAPABILITIES,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   DELIVERY_DUPLICATE_WINDOW_MS,
   type DeliveryAttemptState,
-  type MessageDeliveryMode,
   POSSIBLY_DELIVERED_CAUSES,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
 
 import type { AgentPart } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
@@ -273,7 +273,7 @@ export const endedByDeleteText = "Ended by the post's delete";
 export const queuedWait = `is stopped; it gets the message if it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`;
 
 /** What a queued attempt reads as on the Agents page's card (`TargetedMessageCard`), the
- *  Conversation tab's delivery line (`ConversationTab`) and the search bar's send
+ *  Conversation tab's delivery line (`ConversationCards`) and the search bar's send
  *  (`SendToAgentOffer`): the listener took the message for a session it knows and that is not
  *  running, and stores it until that session runs again. `session` is the recipient as the
  *  surface draws it, so a card names it through `AgentName` and a plain line names it as text. */

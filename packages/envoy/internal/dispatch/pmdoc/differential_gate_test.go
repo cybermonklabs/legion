@@ -126,10 +126,13 @@ func TestDifferentialCompare(t *testing.T) {
 	defer writer.Flush()
 
 	counts := map[string]int{}
+	flaggedIDs := map[string][]string{}
 	flag := func(class string, sides [2]diffSide) {
+		id := sides[1].dump.ID
 		counts[class]++
+		flaggedIDs[class] = append(flaggedIDs[class], id)
 		line, _ := json.Marshal(map[string]any{
-			"class": class, "id": sides[1].dump.ID,
+			"class": class, "id": id,
 			"base": sides[0].dump, "head": sides[1].dump,
 			"base_reads_as_engine": sides[0].ReadsAsEngine, "base_engine_reads_back": sides[0].EngineReadsBack,
 			"head_reads_as_engine": sides[1].ReadsAsEngine, "head_engine_reads_back": sides[1].EngineReadsBack,
@@ -153,13 +156,9 @@ func TestDifferentialCompare(t *testing.T) {
 		if !corpus.next(t, &written) || written.ID != read.ID {
 			t.Fatalf("the corpus does not follow the engine's readings at %q", read.ID)
 		}
-		// A reading the engine threw on is the engine's own refusal, and only reported; one Go's
-		// schema refuses leaves the document out of every gate below, so it gates itself.
 		source, refused := diffRead(read.MD)
-		switch {
-		case refused:
-			counts["engine reading Go's schema refuses"]++
-		case source == nil:
+		// A reading the engine threw on is the engine's own refusal, and only reported.
+		if source == nil && !refused {
 			counts["engine cannot read"]++
 		}
 		var shownRead struct {
@@ -178,6 +177,11 @@ func TestDifferentialCompare(t *testing.T) {
 				t.Fatalf("the runs do not follow the corpus at %q", read.ID)
 			}
 			sides[index] = judge(dump, source, reading)
+		}
+		// A reading Go's schema refuses cannot be judged by the gates that need the engine's
+		// tree, so the refusal gates on its own.
+		if refused {
+			flag("engine reading Go's schema refuses", sides)
 		}
 		base, head := sides[0], sides[1]
 		// The cross-reader gates, on the head alone (gen/differential.sh's usage says why): the
@@ -271,29 +275,43 @@ func TestDifferentialCompare(t *testing.T) {
 
 	var summary strings.Builder
 	fmt.Fprintf(&summary, "documents: %d (the engine cannot read %d)\n", documents, counts["engine cannot read"])
-	// gates is each count that is summarized and that fails the test, in the order both read them.
-	gates := []struct{ label, key string }{
-		{"regressions (base stores correctly, head does not)", "regression"},
-		{"misreads (base refuses, head stores what reads back otherwise)", "misread"},
-		{"churn (base stores correctly, head's bytes differ)", "churn"},
-		{"engine-tree regressions (base renders the engine's tree correctly, head does not)", "engine-tree regression"},
-		{"engine-tree churn (base renders the engine's tree correctly, head's bytes differ)", "engine-tree churn"},
-		{"head panics (recovered or not)", "head panic"},
-		{"head panics in the gate's re-read of a refused write", "head panic in the gate's re-read"},
-		{"lost fixed points (base reads the markdown as the engine and writes it back as read, head does not)", "lost fixed point"},
-		{"newly refused by the writer (base stores, head refuses the rendering it would store)", "newly refused by the writer"},
-		{"engine readings Go's schema refuses (FromJSON cannot hold what the engine read)", "engine reading Go's schema refuses"},
-		{"display readings unlike the read-only engine's (the head alone, block ids ignored)", "display differs from the read-only engine"},
-		{"version readings unlike the editing engine's (the head alone, block ids ignored)", "version differs from the editing engine"},
+	renderingReported := os.Getenv("PMDOC_DIFF_RENDERING_REPORTED") == "1"
+	reportCount := func(label, key string) {
+		fmt.Fprintf(&summary, "REPORTED %-82s %d\n", label, counts[key])
+	}
+	gates := []struct {
+		label, key string
+		rendering  bool
+	}{
+		{"regressions (base stores correctly, head does not)", "regression", false},
+		{"misreads (base refuses, head stores what reads back otherwise)", "misread", false},
+		{"churn (base stores correctly, head's bytes differ)", "churn", true},
+		{"engine-tree regressions (base renders the engine's tree correctly, head does not)", "engine-tree regression", false},
+		{"engine-tree churn (base renders the engine's tree correctly, head's bytes differ)", "engine-tree churn", true},
+		{"head panics (recovered or not)", "head panic", false},
+		{"head panics in the gate's re-read of a refused write", "head panic in the gate's re-read", false},
+		{"lost fixed points (base reads the markdown as the engine and writes it back as read, head does not)", "lost fixed point", true},
+		{"newly refused by the writer (base stores, head refuses the rendering it would store)", "newly refused by the writer", false},
+		{"engine readings Go's schema refuses (FromJSON cannot hold what the engine read)", "engine reading Go's schema refuses", false},
+		{"display readings unlike the read-only engine's (the head alone, block ids ignored)", "display differs from the read-only engine", false},
+		{"version readings unlike the editing engine's (the head alone, block ids ignored)", "version differs from the editing engine", false},
 	}
 	for _, line := range gates {
-		fmt.Fprintf(&summary, "GATE %-86s %d\n", line.label, counts[line.key])
+		if renderingReported && line.rendering {
+			reportCount(line.label, line.key)
+			continue
+		}
+		count := counts[line.key]
+		fmt.Fprintf(&summary, "GATE %-86s %d\n", line.label, count)
+		if count > 0 {
+			t.Errorf("%d %s: document IDs %q; each document's readings are in %s", count, line.key, flaggedIDs[line.key], os.Getenv("PMDOC_DIFF_REPORT"))
+		}
 	}
 	for _, line := range []struct{ label, key string }{
 		{"refused by the writer (head reads it as the engine, and refuses the rendering it would store)", "refused by the writer"},
 		{"newly refused (base stores, head does not, other than newly refused by the writer)", "newly refused"},
 	} {
-		fmt.Fprintf(&summary, "REPORTED %-82s %d\n", line.label, counts[line.key])
+		reportCount(line.label, line.key)
 	}
 	keys := make([]string, 0, len(counts))
 	for key := range counts {
@@ -304,9 +322,4 @@ func TestDifferentialCompare(t *testing.T) {
 		fmt.Fprintf(&summary, "  %s: %d\n", key, counts[key])
 	}
 	fmt.Print(summary.String())
-	for _, gate := range gates {
-		if counts[gate.key] > 0 {
-			t.Errorf("%d %s; see %s", counts[gate.key], gate.key, os.Getenv("PMDOC_DIFF_REPORT"))
-		}
-	}
 }

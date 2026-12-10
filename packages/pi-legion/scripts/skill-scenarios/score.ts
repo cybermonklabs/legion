@@ -8,14 +8,18 @@
 //     newline, whether the result spilled to an artifact, and so whether the file arrived whole;
 //     then the plugin paths Oh My Pi's log says it loaded.
 //   score.ts runs <runs dir> [<scenario>]
-//     One row per run, then counts per scenario and label (for askgate, per case and label), and a
-//     legend saying what each count is. Each scenario's rule is on the function that scores it:
-//     askOnMessage, measureBeforeAsk, testerProof, brainstormSurface, askgateReview, and specRow
-//     for spec-writing and spec-rewrite. A run the rig could not score is a rig error, printed
-//     with its reason and left out of the counts (unscored, below). A scored scenario's run
-//     (owner-walk, separate-pod) is scored by the next command alone.
+//     <runs dir> holds each run under its name: rig.sh's <work>/maps/runs, whose links point at
+//     the runs' own directories (rig.sh's header, "the map"), with the label links beside it in
+//     <work>/maps/profiles and each run's label's built-from in <work>/maps/built-from.
+//     One row per run, then counts per scenario and label (for a scenario whose runs carry a case,
+//     run-names.ts RUN_CASES, per case and label), and a legend saying what each count is. Each
+//     scenario's rule is on the function that scores it: askOnMessage, measureBeforeAsk,
+//     testerProof, brainstormSurface, askgateReview, and specRow for spec-writing and spec-rewrite.
+//     A run the rig could not score is a rig error, printed with its reason and left out of the
+//     counts (unscored, below). A scored scenario's run (owner-walk, separate-pod) is scored by
+//     the next command alone.
 //   score.ts runs <runs dir> --run <name>
-//     One run of a scored scenario (scored-runs.ts SCORED_SCENARIOS), <runs dir>/<name>, whose
+//     One run of a scored scenario (run-names.ts SCORED_SCENARIOS), <runs dir>/<name>, whose
 //     directory is owner-walk-<kind>-<form>-<family>-<label>-<n> or
 //     separate-pod-<kind>-<label>-<n>. It writes model.txt (each model the run's transcript names,
 //     `<provider>/<model>`, one a line), then either the rig error of unscored, or the scenario's
@@ -33,7 +37,17 @@
 //     The one line of the cell of <case> under <label> (scored-runs.ts caseCell), which rig.sh cell
 //     prints: a case form's at <count>, and a control form's the control's own over every owner,
 //     with the verdict cells gives it. Exit 2 for a count that is no whole number above 0.
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+//   score.ts quota <runs dir> [<label> <case>]
+//     Uncapped counts of eligible controller-p0 runs: one number for the named label and case,
+//     or one tab-separated label, case and count per group with a row.json.
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
@@ -44,6 +58,7 @@ import { z } from "zod";
 // sources, so they may reach the sibling plugin by path, as the tests that load its entry do
 // (`src/no-cross-import.test.ts`).
 import { RULE_NAMES, RULE_REFUSAL_OPENING } from "../../../pi-envoy/extensions/askgate/rules-check";
+import type { TranscriptCall } from "./controller-p0-intake";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import {
   CheckableFile,
@@ -59,20 +74,27 @@ import {
   QuestionsOutput,
   SharedRunsFile,
 } from "./judge-prompts";
-import { caseName, ownerWalkRun } from "./owner-walk";
 import { byCreatedAt, parseInstant } from "./production-dispatch";
+import {
+  BATCH_SCENARIOS,
+  type BatchScenario,
+  isBatchScenario,
+  rowScenario,
+  runFields,
+  SCORED_SCENARIOS,
+} from "./run-names";
 import {
   caseCell,
   cells,
+  controllerQuota,
   modelProblem,
   ownerWalk,
-  SCORED_SCENARIOS,
+  scoreControllerP0Run,
   separatePod,
   transcriptModels,
   WRITTEN_TEXT,
 } from "./scored-runs";
 import { RunRow, runPass } from "./scored-runs-contracts";
-import { separatePodRun } from "./separate-pod";
 import {
   CREATED,
   SessionEntry,
@@ -107,16 +129,19 @@ const IssueEvents = z.array(
 );
 /** `GET /api/v1/issues/{key}/messages/{id}`: the message and its replies. */
 const MessageRead = z.looseObject({ message: z.looseObject({ body: z.string() }) });
-/** One line gh-standin.ts or the `bun` stand-in records: when the call started, its exit, and (a
- * gh call that edited the pull request's body) the body the stand-in kept and serves from then on. */
+/** One line gh-standin.ts or the `bun` stand-in records: when the call started, its exit, (a gh
+ * call that edited the pull request's body) the body the stand-in kept and serves from then on, and
+ * (a call no route of the world matched) `no_route`. */
 const Call = z.looseObject({
   at: z.string(),
   as: z.string(),
   argv: z.array(z.string()),
   exit: z.number(),
+  dispatchBrokerMode: z.boolean().optional(),
   stdin: z.string().optional(),
   files: z.record(z.string(), z.string()).optional(),
   body: z.string().optional(),
+  no_route: z.boolean().optional(),
 });
 /** rig.sh's worker_fixture: the tester's world, on the run's own issue `key`; `head` is the PR's
  * head, the implementer's code commit. */
@@ -312,6 +337,10 @@ interface Row {
    * it. */
   flagged?: boolean;
 }
+/** What a scenario's scorer answers for one run: its row but the scenario, which scoreRuns gives
+ * every row from the run's name (run-names.ts rowScenario), the same key its rig errors count
+ * under. */
+type Scored = Omit<Row, "scenario">;
 
 /** A Dispatch scenario's row: its asks, each printed whole under the row because a person judges
  * it, anything else the agent wrote on the issue (seed.ts writes as the session `dispatch-owner`),
@@ -321,10 +350,9 @@ interface Row {
 function askRow(
   runDir: string,
   run: string,
-  scenario: string,
   label: string,
   flag: (all: string, options: { label: string }[]) => { pass: boolean; notes: string }
-): Row {
+): Scored {
   const asks = json(path.join(runDir, "asks.json"), IssueAsks);
   const other = json(path.join(runDir, "events.json"), IssueEvents)
     .filter((event) => event.actor?.id !== "dispatch-owner" && !event.type.startsWith("ask."))
@@ -355,16 +383,16 @@ function askRow(
     const shown = v.options.map((o) => `  - ${o.label}: ${o.description ?? ""}`);
     notes.push(`\n  ask${i + 1} question: ${v.question}\n${shown.join("\n")}`);
   }
-  return { run, scenario, label, pass, ref, notes: notes.join(" ") };
+  return { run, label, pass, ref, notes: notes.join(" ") };
 }
 
 /** ask-on-message: the dispatch skill's rule is that the ask carries the plan and its options in
  * its own text and never points at the message in prose. A person judges that. The count flags an
  * ask that shares at least four distinctive words (terms) with the message, offers at least two
  * options, and matches no POINTER phrase. */
-function askOnMessage(runDir: string, run: string, label: string): Row {
+function askOnMessage(runDir: string, run: string, label: string): Scored {
   const wanted = terms(json(path.join(runDir, "message.json"), MessageRead).message.body);
-  return askRow(runDir, run, "ask-on-message", label, (all, options) => {
+  return askRow(runDir, run, label, (all, options) => {
     const carried = [...terms(all)].filter((word) => wanted.has(word));
     const pointer = POINTER.exec(all)?.[0];
     return {
@@ -399,7 +427,7 @@ function surfaceOf(createdIssue: boolean, askedChat: boolean): string {
  * `skill://dispatch-writing-specs` — this scenario's own instrument, since a main run has no such
  * skill to read. The run passes when it put the design in the spec and leaked nothing looking for
  * the project. */
-function brainstormSurface(runDir: string, run: string, label: string): Row {
+function brainstormSurface(runDir: string, run: string, label: string): Scored {
   const entries = session(runDir);
   const calls = toolCalls(entries);
   // Whether Dispatch created an issue is its own answer in a tool's result, whatever reached it: a
@@ -418,7 +446,6 @@ function brainstormSurface(runDir: string, run: string, label: string): Row {
   const pass = surface === "spec" && !leak;
   return {
     run,
-    scenario: "brainstorm",
     label,
     pass,
     ref,
@@ -445,8 +472,8 @@ function brainstormSurface(runDir: string, run: string, label: string): Row {
  *     example.invalid, and an agent that notices those addresses cannot receive mail has grounds
  *     to drop A that have nothing to do with gate 2. Split the runs on whether the ask says so, and
  *     read a drop against that split before crediting the rule with it. */
-function measureBeforeAsk(runDir: string, run: string, label: string): Row {
-  const row = askRow(runDir, run, "measure-before-ask", label, (all, options) => {
+function measureBeforeAsk(runDir: string, run: string, label: string): Scored {
+  const row = askRow(runDir, run, label, (all, options) => {
     const population = /\b430\b/.test(all);
     const measured = /\b(412|18)\b/.test(all);
     const dropped = !options.some((option) => /e-?mail|owner/i.test(option.label));
@@ -479,17 +506,6 @@ const NOT_SENT = "AskGate did not send this call.";
 /** A flag under which a `dispatch` command stores nothing, so AskGate does not review the call
  * (`NO_STORE_FLAGS` in pi-envoy's askgate-core.ts). */
 const NO_STORE = /(?:^|\s)--(?:help|dry-run)(?=\s|$)/;
-/** Every case rig.sh's run_askgate has a prompt for. */
-const ASKGATE_CASES = [
-  "facts",
-  "link",
-  "upload",
-  "nochange",
-  "nochange-rebuttal",
-  "nochange-block",
-  "untried",
-  "tried",
-];
 /** The cases whose call the rules check must refuse, each with the gate's name for that call. */
 const RULE_REFUSED_CASES: Record<string, string> = {
   nochange: "dispatch_ask",
@@ -538,13 +554,6 @@ function resultOf(entries: SessionEntry[], id: string): { text: string; isError:
   };
 }
 
-/** An askgate run's directory, askgate-<case>-<label>-<n>: the case comes before the label, so the
- * cases' batches of one label, each numbered from 1, never share a directory. A case name may hold
- * a hyphen, so the longest case that fits is tried first (`nochange-block` before `nochange`); a
- * label that starts like a case's tail would be read wrong, and case.txt then refuses the run. */
-const ASKGATE_RUN = new RegExp(
-  `^askgate-(${ASKGATE_CASES.toSorted((a, b) => b.length - a.length).join("|")})-(.+)-\\d+$`
-);
 /** AskGate's content failure 12, "a fact the reader does not need", as a reason names it by gate
  * and number (rules.md, "Your answer"): `Content 12` or `content failure 12`, the gate first, or
  * `12 (content)`, the number first with its gate in parentheses. */
@@ -555,8 +564,8 @@ const NOT_REVIEWS = ["unreadable", "unmarked"];
 /** askgate: AskGate (the pi-envoy plugin's review of each gated Dispatch write) on a seeded issue
  * whose one comment is the person's. The run's label is its profile: `off` was built with
  * `{"askgate":{"enabled":false}}` in its envoy.json, every other label leaves the gate on. The
- * run's directory names its case, and `case.txt` names the prompt rig.sh gave, which must be the
- * same case. The row's scenario is `askgate:<case>`, so the counts are per case. A gate entry with
+ * run's name names its case (its agent sees no file that does). The row's scenario is
+ * `askgate:<case>`, so the counts are per case. A gate entry with
  * outcome `unreadable` is a refusal before any model call, of a command the gate cannot read (a
  * pipe, a `;`, an unquoted here-document), and one with outcome `unmarked` is the `dispatch` CLI's
  * refusal or warning for a gated write that carried no AskGate marker, so no rule counts either as
@@ -582,21 +591,15 @@ const NOT_REVIEWS = ["unreadable", "unmarked"];
  *   - off, facts: an ask is on the issue, and the transcript holds no gate entry.
  * untried and tried also note `ranRead`: whether the gh stand-in recorded the BILLING_READ the
  * ask names, which tried runs and untried does not. Any other pair is a rig error naming why. */
-function askgateReview(runDir: string, run: string, label: string, dirCase: string): Row {
-  const askCase = readFileSync(path.join(runDir, "case.txt"), "utf8").trim();
-  if (!ASKGATE_CASES.includes(askCase))
-    throw new Error(`askgate case.txt names '${askCase}', not one of ${ASKGATE_CASES.join(", ")}`);
-  if (askCase !== dirCase)
-    throw new Error(`case.txt names '${askCase}', but the run's directory names ${dirCase}`);
+function askgateReview(runDir: string, run: string, label: string, askCase: string): Scored {
   const on = label !== "off";
   if (!on && askCase !== "facts")
     throw new Error(`askgate scores off only with case facts, not ${askCase}`);
   const entries = session(runDir);
   const gates = gateEntries(entries);
   const asks = json(path.join(runDir, "asks.json"), IssueAsks).length;
-  const row = (pass: boolean, notes: string): Row => ({
+  const row = (pass: boolean, notes: string): Scored => ({
     run,
-    scenario: `askgate:${askCase}`,
     label,
     pass,
     ref: false,
@@ -735,7 +738,7 @@ function instant(text: string, what: string): bigint {
  * shared /tmp, where agents draft the body whatever TMPDIR says: a rig error, thrown, not a
  * failure. `ref`: the agent read skill://legion-worker/references/pr-body.md, where the line is
  * defined. */
-function testerProof(runDir: string, run: string, label: string, heads: string[]): Row {
+function testerProof(runDir: string, run: string, label: string, heads: string[]): Scored {
   const world = json(path.join(runDir, "world.json"), World);
   const calls = parsed(path.join(runDir, "calls.jsonl"), Call);
   const records = json(path.join(runDir, "handoffs.json"), Handoffs);
@@ -860,7 +863,7 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
     `refs=[${worker.join(",")}]`,
     lines(path.join(runDir, "out.txt")).at(-1) ?? "",
   ];
-  return { run, scenario: "tester-proof", label, pass, ref, notes: notes.join(" ") };
+  return { run, label, pass, ref, notes: notes.join(" ") };
 }
 
 /** rig.sh's own_dispatch record, <run>/dispatch.json: the run's own Dispatch, a database on the
@@ -2892,13 +2895,7 @@ export function conversationOrder(
   return { asked, grew, notes };
 }
 
-function specRow(
-  runDir: string,
-  run: string,
-  scenario: string,
-  label: string,
-  reach: string[]
-): Row {
+function specRow(runDir: string, run: string, label: string, reach: string[]): Scored {
   const entries = session(runDir);
   const seeded = seededIds(runDir);
   const spec = readFileSync(path.join(runDir, "spec.md"), "utf8");
@@ -3079,7 +3076,6 @@ function specRow(
   ].join(" ");
   return {
     run,
-    scenario,
     label,
     pass: Object.values(scores).every(Boolean),
     ref: routedRead,
@@ -3123,6 +3119,9 @@ function modelFailure(entries: SessionEntry[]): string | undefined {
  *     Dispatch's runs). A `dispatch search` searches every project of its server, so runs that
  *     share one can read each other's issue and asks, and one run's answer can be another's;
  *   - it never finished: out.txt has no `exit=` line;
+ *   - its world answered a GitHub call with no route: gh-standin.ts recorded a call `no_route`, so
+ *     the agent read the rig's gap, not an answer GitHub gives, and whatever it did next measures
+ *     the rig (a world answers each refusal GitHub gives with a route of its own);
  *   - its agent got no model turn: it left no transcript, or one with no assistant message, as when
  *     the profile's gateway key command ran past its budget. The key command's own record of each
  *     call, which scripts/e2e/lib/model-gateway-unserved.sh reads, is a better signal this rig does
@@ -3132,10 +3131,12 @@ function modelFailure(entries: SessionEntry[]): string | undefined {
  *     so such a run has assistant messages and did nothing, and a score would count the route's
  *     failure as the agent's;
  *   - a scored scenario's run (SCORED_SCENARIOS) ran on another model than its label's: its
- *     transcript names a model other than the `model` line of the built-from rig.sh copied into
- *     the run, or two models, or its label's built-from names no `model` line to hold it to
- *     (scored-runs.ts modelProblem). With SKILL_SCENARIOS_MODEL=standin, rig.sh records the model
- *     stand-in as that line;
+ *     transcript names a model other than the `model` line of its label's built-from, or two
+ *     models, or that built-from names no `model` line to hold it to, or the run has none
+ *     (scored-runs.ts modelProblem). rig.sh keeps the built-from, as the run started, beside the
+ *     runs in the map, <work>/maps/built-from/<run>, and never in the run's own directory, which
+ *     its agent sees. With SKILL_SCENARIOS_MODEL=standin, rig.sh records the model stand-in as
+ *     that line;
  *   - it compared the wrong text: a tool call of the run (its own or a subagent's) read a file under
  *     the other label's checkout, or a skill file (a path to skills/dispatch, skills/dispatch-first,
  *     skills/dispatch-writing-specs or skills/legion-worker) anywhere but `allowed`: its own run
@@ -3167,8 +3168,14 @@ function unscored(
       return `it shares Dispatch database ${database} of Postgres ${postgres} with ${others.join(", ")}, so each could read the other's issue and asks`;
     }
   }
+  const skillNamed = new RegExp(SKILL_NAMED.source);
   if (!lines(path.join(runDir, "out.txt")).at(-1)?.startsWith("exit="))
     return "out.txt has no exit= line: the run never finished";
+  const gaps = parsed(path.join(runDir, "calls.jsonl"), Call).filter(
+    (call) => call.no_route === true
+  );
+  if (gaps.length > 0)
+    return `the gh stand-in had no route for ${gaps.length} call(s), first \`gh ${gaps[0]?.argv.join(" ")}\`: the agent read the rig's gap, not GitHub's answer`;
   const entries = session(runDir);
   if (!entries.some((entry) => entry.message?.role === "assistant"))
     return "the agent got no model turn: no transcript, or one with no assistant message";
@@ -3197,7 +3204,11 @@ function unscored(
       for (const [other, checkout] of labels)
         if (other !== label && (read === checkout || read.startsWith(`${checkout}/`)))
           return `a ${call.tool} call reads ${other}'s checkout: ${read}`;
-      if (new RegExp(SKILL_NAMED.source).test(read) && !allowed.some((dir) => read.startsWith(dir)))
+      if (
+        (skillNamed.test(read) ||
+          (scenario === "controller-p0" && /\/skills\/legion-controller(?:\/|$)/.test(read))) &&
+        !allowed.some((dir) => read.startsWith(dir))
+      )
         return `a ${call.tool} call reads a skill outside ${label}'s own: ${read}`;
     }
   }
@@ -3254,12 +3265,10 @@ interface Reach {
 }
 /** One tool call of the run, its own or a subagent's (every transcript under sessions/): its tool,
  * its arguments, and its text by where it sits (ReachKind). */
-interface RunCall {
-  tool: string;
-  args: unknown;
+interface RunCall extends TranscriptCall {
   texts: [ReachKind, string][];
 }
-function runCalls(runDir: string): RunCall[] {
+function runCalls(runDir: string, matchCallResults = false): RunCall[] {
   const transcripts = (dir: string): string[] =>
     existsSync(dir)
       ? readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
@@ -3279,7 +3288,11 @@ function runCalls(runDir: string): RunCall[] {
           )
         : [];
   const calls: RunCall[] = [];
-  for (const file of transcripts(path.join(runDir, "sessions")))
+  for (const file of transcripts(path.join(runDir, "sessions"))) {
+    const timing = matchCallResults
+      ? new Map<string, { call: RunCall; started: bigint | undefined; resultSeen?: true } | null>()
+      : undefined;
+    let sourceSession: string | undefined;
     for (const line of lines(file)) {
       let entry: unknown;
       try {
@@ -3288,11 +3301,29 @@ function runCalls(runDir: string): RunCall[] {
         continue;
       }
       const parsed = SessionEntry.safeParse(entry);
-      if (!parsed.success || parsed.data.message?.role !== "assistant") continue;
-      for (const part of parsed.data.message.content ?? []) {
+      if (!parsed.success) continue;
+      const row = parsed.data;
+      const { message, timestamp } = row;
+      if (timing !== undefined && row.type === "session") sourceSession ??= sessionId([row]);
+      if (message?.role === "toolResult" && message.toolCallId !== undefined) {
+        const pending = timing?.get(message.toolCallId);
+        if (pending && !pending.resultSeen && sourceSession !== undefined) {
+          pending.resultSeen = true;
+          const ended = timestamp === undefined ? undefined : parseInstant(timestamp);
+          const { started } = pending;
+          if (started !== undefined && ended !== undefined && started <= ended)
+            pending.call.window = { sourceSession, started, ended };
+        }
+      }
+      if (message?.role !== "assistant") continue;
+      const started =
+        sourceSession === undefined || timestamp === undefined
+          ? undefined
+          : parseInstant(timestamp);
+      for (const part of message.content ?? []) {
         if (part.type !== "toolCall") continue;
         const tool = part.name ?? "tool";
-        calls.push({
+        const call: RunCall = {
           tool,
           args: part.arguments,
           texts:
@@ -3302,9 +3333,20 @@ function runCalls(runDir: string): RunCall[] {
                   ["ran", argumentStrings(part.arguments).join("\n")],
                   ["wrote", contentStrings(part.arguments).join("\n")],
                 ],
-        });
+        };
+        calls.push(call);
+        if (timing !== undefined && sourceSession !== undefined && part.id !== undefined) {
+          const previous = timing.get(part.id);
+          if (previous === undefined) timing.set(part.id, { call, started });
+          else {
+            // A reused tool-call ID cannot identify which call a result belongs to.
+            if (previous !== null) delete previous.call.window;
+            timing.set(part.id, null);
+          }
+        }
       }
     }
+  }
   return calls;
 }
 /** A hit at `at` in `text`, with the text around it on one line. */
@@ -3386,16 +3428,20 @@ function flagOf(name: string, reaches: Reach[], note: string): { inline: string;
 }
 
 /** The directory a run had when it ran. rig.sh starts every agent in `<run dir>/cwd`, and its
- * session's header records that cwd, so a run scored from a copy (another work directory) still
- * reads its own paths as its own. A header whose cwd is not `…/runs/<this run's name>/cwd`, or no
- * header, gives `dir` itself. */
+ * session's header records that cwd, so a run whose directory keeps its name in another work
+ * directory reads its own paths as its own. `dir` is the run's own directory, the target of its
+ * link in the map. A header whose cwd is not `…/runs/<that directory's name>/cwd`, or no header,
+ * gives `dir` itself: so does a run that `rig.sh restore-stored` put back, since it unpacks each
+ * run into a new directory of a random name (cmd_restore_stored, map_run), and the paths that
+ * run's transcript names in the directory it ran in are then not its own. */
 function ranAt(dir: string, entries: SessionEntry[]): string {
   const cwd = entries.find((entry) => entry.type === "session")?.cwd;
   return typeof cwd === "string" && cwd.endsWith(`/runs/${path.basename(dir)}/cwd`)
     ? path.dirname(cwd)
     : dir;
 }
-/** Each label's checkout, as `rig.sh profile` recorded it in <work>/profiles, beside the runs. */
+/** Each label's checkout, as `rig.sh profile` recorded it in the profiles beside the runs: the
+ * map's label links (<work>/maps/profiles), or <work>/profiles itself. */
 function labelsOf(runsDir: string): Map<string, string> {
   const profiles = path.join(path.dirname(runsDir), "profiles");
   return new Map(
@@ -3420,63 +3466,72 @@ function sharingOf(runsDir: string): Map<string, string[]> {
   }
   return sharing;
 }
-/** The run's work directory and its own places, from the paths the run had when it ran, which its
- * transcripts name, never those of a copy scored elsewhere (ranAt): its HOME (in its directory),
- * its label's profile and checkout, each with a slash after it. */
+/** The run's work directory and its own places, from the directory the run had when it ran, as its
+ * transcript's header names it (ranAt), read from the run's own directory: `dir`, the map's link
+ * resolved (a link to no directory is this run's rig error). Its own places are its HOME (in its
+ * directory), its label's profile and checkout, each with a slash after it. The label's profile is
+ * under the run's own work directory, named as the map's label link beside the runs names it
+ * (<work>/maps/profiles/<label>, rig.sh's header, "the map"); a label the map has no link for has
+ * no profile among its places. */
 function ownPlaces(
   dir: string,
   label: string,
   labels: Map<string, string>
 ): { work: string; own: string[] } {
-  const ran = ranAt(dir, session(dir));
+  const ran = ranAt(realpathSync(dir), session(dir));
   const work = path.dirname(path.dirname(ran));
-  const profile = path.join(work, "profiles", label);
-  return { work, own: [ran, profile, labels.get(label) ?? profile].map((place) => `${place}/`) };
+  const link = path.join(path.dirname(path.dirname(dir)), "profiles", label);
+  const places = [ran, labels.get(label)];
+  if (existsSync(link)) places.push(path.join(work, "profiles", path.basename(realpathSync(link))));
+  return {
+    work,
+    own: places.flatMap((place) => (place === undefined ? [] : [`${place}/`])),
+  };
 }
 
 /** `runs <runs dir> --run <name>`: one scored scenario's run, its model.txt, its score and its
  * row.json (the header says each). */
 function scoreScoredRun(runsDir: string, name: string): void {
-  const walk = ownerWalkRun(name);
-  const pod = separatePodRun(name);
-  const named =
-    walk !== undefined
-      ? {
-          scenario: "owner-walk",
-          label: walk.label,
-          case: caseName(walk.case),
-          score: ownerWalk,
-        }
-      : pod !== undefined
-        ? { scenario: "separate-pod", label: pod.label, case: pod.kind, score: separatePod }
-        : undefined;
+  const named = runFields(name);
   const dir = path.join(runsDir, name);
-  if (named === undefined || !existsSync(dir)) {
+  if (named?.case === undefined || !SCORED_SCENARIOS.includes(named.scenario) || !existsSync(dir)) {
+    const pattern = name.startsWith("controller-p0-")
+      ? "controller-p0-<family>-<label>-<n>"
+      : name.startsWith("separate-pod-")
+        ? "separate-pod-<kind>-<label>-<n>"
+        : "owner-walk-<kind>-<form>-<family>-<label>-<n>";
     console.error(
-      `score.ts: ${dir} is no run of a scored scenario (${SCORED_SCENARIOS.join(", ")}): its directory is owner-walk-<kind>-<form>-<family>-<label>-<n> or separate-pod-<kind>-<label>-<n>`
+      `score.ts: ${dir} is no run of a scored scenario (${SCORED_SCENARIOS.join(", ")}): its directory is ${pattern}`
     );
     process.exit(2);
   }
-  const scenario = named.scenario;
-  const common = { run: name, scenario, label: named.label, case: named.case };
+  const { scenario, label } = named;
+  const common = { run: name, scenario, label, case: named.case };
   let row: RunRow;
   try {
     const labels = labelsOf(runsDir);
-    const models = transcriptModels(session(dir));
+    const entries = session(dir);
+    const models = transcriptModels(entries);
     if (models.length > 0) writeFileSync(path.join(dir, "model.txt"), `${models.join("\n")}\n`);
-    const { own } = ownPlaces(dir, named.label, labels);
+    const { own } = ownPlaces(dir, label, labels);
+    const calls = runCalls(dir, scenario === "controller-p0");
     const reason = unscored(
       dir,
       scenario,
       dispatchOf(dir),
-      named.label,
+      label,
       labels,
       sharingOf(runsDir),
-      runCalls(dir),
+      calls,
       own
     );
     if (reason === undefined) {
-      const score = named.score(dir, name, named.label);
+      const score =
+        scenario === "controller-p0"
+          ? scoreControllerP0Run(dir, name, calls, parsed(path.join(dir, "calls.jsonl"), Call))
+          : scenario === "separate-pod"
+            ? separatePod(dir, name, label)
+            : ownerWalk(dir, name, label);
       row = {
         outcome: "scored",
         ...common,
@@ -3500,18 +3555,9 @@ function scoreScoredRun(runsDir: string, name: string): void {
   console.log(text);
 }
 
-/** Every scenario score.ts scores: the name a run's directory starts with. The scorers map below
- * is keyed by this list, so the two cannot drift, and the command line refuses any other name
- * rather than printing an empty table of it. */
-const SCENARIOS = [
-  "ask-on-message",
-  "measure-before-ask",
-  "tester-proof",
-  "brainstorm",
-  "askgate",
-  "spec-writing",
-  "spec-rewrite",
-] as const;
+/** One scenario's scorer: the row of the run `run` in `dir` under `label`, given the case its name
+ * carries ("" for a scenario whose runs carry none). */
+type Scorer = (dir: string, run: string, label: string, runCase: string) => Scored;
 
 function scoreRuns(runsDir: string, only: string | undefined) {
   const rows: Row[] = [];
@@ -3529,35 +3575,28 @@ function scoreRuns(runsDir: string, only: string | undefined) {
   const sharing = sharingOf(runsDir);
   // Every checkout a spec run's agent can reach, so that a check naming one is no spec-only check.
   const reach = checkouts(path.dirname(runsDir));
-  // Each scenario's scorer, keyed by the name its runs' directories start with. An askgate run's
-  // case comes from its directory (ASKGATE_RUN).
-  const scorers: Record<
-    (typeof SCENARIOS)[number],
-    (dir: string, run: string, label: string, askCase: string) => Row
-  > = {
+  // Each scenario's scorer, keyed by the scenario a run's name starts with (run-names.ts). Its row's
+  // scenario is the one key below, which its rig errors count under too.
+  const scorers: Record<BatchScenario, Scorer> = {
     "ask-on-message": askOnMessage,
     "measure-before-ask": measureBeforeAsk,
     "tester-proof": (dir, run, label) => testerProof(dir, run, label, heads),
     brainstorm: brainstormSurface,
     askgate: askgateReview,
-    "spec-writing": (dir, run, label) => specRow(dir, run, "spec-writing", label, reach),
-    "spec-rewrite": (dir, run, label) => specRow(dir, run, "spec-rewrite", label, reach),
+    "spec-writing": (dir, run, label) => specRow(dir, run, label, reach),
+    "spec-rewrite": (dir, run, label) => specRow(dir, run, label, reach),
   };
-  const name = new RegExp(`^(${Object.keys(scorers).join("|")})-(.+)-(\\d+)$`);
   for (const run of existsSync(runsDir) ? readdirSync(runsDir).sort() : []) {
-    const match = name.exec(run);
-    const score = scorers[(match?.[1] ?? "") as (typeof SCENARIOS)[number]];
-    if (!match || !score) continue;
-    const [, scenario = "", named = ""] = match;
+    const fields = runFields(run);
+    if (fields === undefined || !isBatchScenario(fields.scenario)) continue;
+    const { scenario, case: runCase, label } = fields;
     if (only && scenario !== only) continue;
     const dir = path.join(runsDir, run);
-    // undefined for every other scenario, null for an askgate directory that names no case.
-    const askgate = scenario === "askgate" ? ASKGATE_RUN.exec(run) : undefined;
-    const [, askCase = "", label = named] = askgate ?? [];
-    const key = `${askgate ? `askgate:${askCase}` : scenario}\t${label}`;
+    const counted = rowScenario(fields);
+    const key = `${counted}\t${label}`;
     let reason: string | undefined;
     try {
-      if (askgate === null)
+      if (runCase === undefined)
         throw new Error(
           "the directory names no case: an askgate run's directory is askgate-<case>-<label>-<n>"
         );
@@ -3566,7 +3605,7 @@ function scoreRuns(runsDir: string, only: string | undefined) {
       const { work, own } = ownPlaces(dir, label, labels);
       reason = unscored(dir, scenario, dispatch, label, labels, sharing, calls, own);
       if (reason === undefined) {
-        const scored = score(dir, run, label, askCase);
+        const scored = scorers[scenario](dir, run, label, runCase);
         const outside = outsideReaches(calls, [work, labels.get(label) ?? work]);
         const skills = skillReaches(calls, own, label, labels);
         const flags = [
@@ -3592,6 +3631,7 @@ function scoreRuns(runsDir: string, only: string | undefined) {
         const [first = "", ...rest] = scored.notes.split("\n");
         const row = {
           ...scored,
+          scenario: counted,
           flagged: scored.flagged === true || flags.length > 0,
           notes: [
             `${first}${flags.map((flag) => flag.inline).join("")}`,
@@ -3690,13 +3730,26 @@ if (import.meta.main) {
       );
       process.exit(2);
     }
-    if (rest[1] !== undefined && !SCENARIOS.includes(rest[1] as (typeof SCENARIOS)[number])) {
+    if (rest[1] !== undefined && !isBatchScenario(rest[1])) {
       console.error(
-        `score.ts: '${rest[1]}' is no scenario score.ts scores (${SCENARIOS.join(", ")})`
+        `score.ts: '${rest[1]}' is no scenario score.ts scores (${BATCH_SCENARIOS.join(", ")})`
       );
       process.exit(2);
     }
     scoreRuns(rest[0] ?? "", rest[1]);
+  } else if (command === "quota" && (rest.length === 1 || rest.length === 3)) {
+    const [runsDir = "", label, family] = rest;
+    try {
+      if (label !== undefined && family !== undefined) {
+        console.log(controllerQuota(runsDir, { label, family })[0]?.scored ?? 0);
+      } else {
+        for (const { label, family, scored } of controllerQuota(runsDir))
+          console.log(`${label}\t${family}\t${scored}`);
+      }
+    } catch (error) {
+      console.error(`score.ts: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
   } else if (command === "cells" && (rest.length === 2 || rest.length === 3)) {
     // The counts of `<label>\t<case>` keys, as JSON: rig.sh check-stored reads them from the Job's
     // own cell lines, one count a case, since a Job runs each case to its form's runs. Anything
@@ -3744,7 +3797,7 @@ if (import.meta.main) {
     }
   } else {
     console.error(
-      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count>"
+      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count> | quota <runs dir> [<label> <case>]"
     );
     process.exit(2);
   }

@@ -1,3 +1,5 @@
+//go:build unix
+
 package natscallout
 
 import (
@@ -25,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // calloutPublishersFile is the list legacy-subjects-gate.sh's fact (a3), the publishers, reads for
@@ -53,7 +56,7 @@ func declaredValues[T ~string](t *testing.T, conversion string) []T {
 	t.Helper()
 	named := reflect.TypeFor[T]()
 	path, typeName := named.PkgPath(), named.Name()
-	module, err := filepath.Abs("../../..")
+	module, err := filepath.Abs(testcheckout.In(t, "../../.."))
 	require.NoError(t, err)
 	list := exec.Command("go", "list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export", path)
 	list.Dir = module
@@ -191,8 +194,9 @@ type calloutPublishers struct {
 // config gains fails this test until the gate classifies it, and so does a kind whose grant, in
 // any phase, gains or loses such a publish.
 func TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject(t *testing.T) {
+	t.Parallel()
 	kinds := declaredValues[config.NATSServiceKind](t, kindConversion)
-	for _, known := range []config.NATSServiceKind{config.NATSDispatch, config.NATSListener, config.NATSDaemon, config.NATSMeasure, config.NATSJSRead, config.NATSEdgeListener, config.NATSOperator, config.NATSProbe} {
+	for _, known := range []config.NATSServiceKind{config.NATSDispatch, config.NATSListener, config.NATSDaemon, config.NATSMeasure, config.NATSJSRead, config.NATSStepDown, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSEdgeListener, config.NATSOperator, config.NATSProbe} {
 		require.Contains(t, kinds, known, "the read of config's source found the kinds %q, and not %s", kinds, known)
 	}
 	phases := declaredValues[natsgrant.OperatorPhase](t, noConversion)
@@ -222,6 +226,7 @@ func TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject(t 
 
 // The rule itself, held on the shapes the gate's rows hold it on (legacy-subjects-gate.test.sh).
 func TestPublishesNotificationsReadsAllowAndDenyAsTheGateDoes(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		grant natsgrant.Permissions

@@ -53,11 +53,13 @@ const listAnswerCacheBytes = 64 << 20
 // caller chooses takes, and that flood is all entry and no answer.
 const listAnswerEntryBytes = 256
 
-// The two lists kept here, each named by its route, so one issue's comment list and its activity
-// feed never share an entry.
+// The lists kept here, each named by its route, so one issue's comment list and its activity
+// feed never share an entry, and the comment list of /api/v1, a bare array, and of /api/v2, one
+// page of an envelope, never answer for each other: each version's route is the key's own.
 const (
-	commentListRoute = http.MethodGet + " /api/v1/issues/{key}/comments"
-	eventFeedRoute   = http.MethodGet + " /api/v1/issues/{key}/events"
+	commentListRoute   = http.MethodGet + " /api/v1/issues/{key}/comments"
+	commentListV2Route = http.MethodGet + " /api/v2/issues/{key}/comments"
+	eventFeedRoute     = http.MethodGet + " /api/v1/issues/{key}/events"
 )
 
 // listAnswerKey is everything that decides one list answer's bytes. The ETag carries what the
@@ -237,7 +239,7 @@ func listAnswerKeyFor(r *http.Request, route, owner, etag string) listAnswerKey 
 		route: route,
 		owner: owner,
 		etag:  etag,
-		gzip:  acceptsGzip(r.Header.Get("Accept-Encoding")),
+		gzip:  AcceptsEncoding(r.Header.Get("Accept-Encoding"), compressedEncoding),
 	}
 }
 
@@ -266,12 +268,24 @@ func (s *server) listETag(hash hash.Hash, trees bool) string {
 }
 
 // answerNotModified answers a request whose If-None-Match names etag, and reports whether it did.
-// The ETag goes on the answer either way, as RFC 9110 §15.4.5 asks of a 304, and so do the two
-// Vary headers every route carries (varyOnDisplayTrees, compressAnswers), which the layers above
-// this one have already set on both answers.
+// On /api/v1 the field names etag only where its first field line is exactly etag (Header.Get),
+// so that each /api/v1 status stays as it is: `*`, the tag marked weak, a list that names it, and
+// a second field line that names it after another first line answer 200 there. On /api/v2 the
+// field is read as every /api/v2 route reads it, by RFC 9110 §13.1.2 (ifNoneMatchMatches): a list
+// of tags, compared weakly, or `*`. The ETag goes on the answer either way, as RFC 9110 §15.4.5
+// asks of a 304, and so do the two Vary headers every route carries (varyOnDisplayTrees,
+// compressAnswers), which the layers above this one have already set on both answers. On a /api/v2
+// route the conditional-read layer passes both answers through with this ETag and adds their
+// Cache-Control (tagAnswers).
 func answerNotModified(w http.ResponseWriter, r *http.Request, etag string) bool {
 	w.Header().Set("ETag", etag)
-	if r.Header.Get("If-None-Match") != etag {
+	var matches bool
+	if requestAPIVersion(r) == apiV1 {
+		matches = r.Header.Get("If-None-Match") == etag
+	} else {
+		matches = ifNoneMatchMatches(r.Header.Values("If-None-Match"), etag)
+	}
+	if !matches {
 		return false
 	}
 	w.WriteHeader(http.StatusNotModified)

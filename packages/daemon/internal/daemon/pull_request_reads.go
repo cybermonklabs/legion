@@ -4,20 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // followHead is the per-issue read's check of pr's head against pull, GitHub's own read of it.
@@ -69,7 +71,7 @@ func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Clie
 		return current, nil
 	}
 	pr = current
-	pushes, err := w.headPushes(ctx, github, pr, head)
+	pushes, err := w.headPushes(ctx, github, pr, head, pull.baseRepository())
 	if err != nil {
 		return pr, err
 	}
@@ -88,20 +90,21 @@ func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Clie
 	return w.openRecord(ctx, pr)
 }
 
-// openRecord is pr's issue's pull request record as it stands now, which must still be pr's and
-// open. It is the row alone (record.Store.PullRequestRow): the per-issue read builds facts from it
-// and writes nothing of it.
+// openRecord is pr's record as it stands now, read by its repository and number
+// (record.Store.PullRequestRowByNumber, dispatch://INFRA-5910 decision 20), which must still be
+// pr's issue's and open: the row of pr itself, whichever task's it is and whatever other open pull
+// request shares its branch. The per-issue read builds facts from it and writes nothing of it.
 func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest) (record.PullRequest, error) {
 	var current *record.PullRequest
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		current, err = w.records.PullRequestRow(ctx, tx, pr.Issue)
+		current, err = w.records.PullRequestRowByNumber(ctx, tx, pr.Repo, pr.Number)
 		return err
 	}); err != nil {
-		return pr, fmt.Errorf("read the pull request record of %s: %w", pr.Issue, err)
+		return pr, fmt.Errorf("read the pull request record of %s#%d: %w", pr.Repo, pr.Number, err)
 	}
-	if current == nil || current.State != record.PullRequestOpen || current.Number != pr.Number {
-		return pr, fmt.Errorf("%s records pull request #%d open no longer", pr.Issue, pr.Number)
+	if current == nil || current.State != record.PullRequestOpen || current.Issue != pr.Issue {
+		return pr, fmt.Errorf("%s records pull request %s#%d open no longer", pr.Issue, pr.Repo, pr.Number)
 	}
 	return *current, nil
 }
@@ -116,8 +119,9 @@ func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest)
 // applies an intake.PullRequestMergeability fact: GitHub's lazily computed mergeability, its own
 // merge state for the head, the base it names - this read is the one that records the base, both
 // for a pull request whose record has none and as the answer to a push onto its base, which
-// GitHub recomputed the mergeability for and sent no event about - and the moment the answer was
-// in hand (intake.PullRequestMergeability.ReadAt).
+// GitHub recomputed the mergeability for and sent no event about - the base commit it names, which
+// the workflow logs with the read and records nowhere (intake.PullRequestMergeability.BaseSHA),
+// and the moment the answer was in hand (intake.PullRequestMergeability.ReadAt).
 //
 // A read GitHub answered `mergeable: false` (record.MergeabilityConflicting) also reads the base's
 // rules for its required status checks (readBaseRules), with github, the implement App's client
@@ -161,8 +165,10 @@ func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest)
 // base), the count of open review requests and the head's rollup - from one GraphQL answer, the
 // query readWholeAnswer asks before the fact is applied, as a base's batch does in its own query:
 // a push to the base or a review requested between two responses cannot then be missed by one
-// and seen by the other. Any other REST answer counts the requests from its own lists, reads no
-// rollup, and its fact carries record.HeadChecksUnread.
+// and seen by the other. A conflicting REST answer at the head of a confirmed conflict, or of a
+// first conflicting read that stands, takes it too wherever the decision on that conflict reads
+// the head's checks (conflictReadsHeadChecks): a required check with no pass waits there while a
+// check of the head runs.
 //
 // The fact names the head GitHub answered for (`head.sha` of the same answer), which the engine
 // records the verdict against only while the record still stands at it: every read that applies
@@ -176,11 +182,22 @@ func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest)
 // what it does next. The per-issue read and the merge-state reads go on, and their next read of
 // the pull request applies it again; an outbox row fails its attempt and is retried.
 func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error) {
-	if pull.batch == nil && pull.mergeState() == record.MergeStateBlocked && pull.mergeability() == record.MergeabilityMergeable {
-		pull, readAt = w.readWholeAnswer(ctx, pr, pull, readAt)
+	if pull.batch == nil {
+		whole := pull.mergeState() == record.MergeStateBlocked && pull.mergeability() == record.MergeabilityMergeable
+		if pull.mergeability() == record.MergeabilityConflicting && pull.Head.SHA == pr.HeadSHA &&
+			(pr.ConflictingHead == pr.HeadSHA || pr.ConflictRead != nil) {
+			var err error
+			whole, err = w.conflictReadsHeadChecks(ctx, pr)
+			if err != nil {
+				w.log.Warn("read where the issue stands before checking the conflicting head's rollup", "issue", pr.Issue, "error", err)
+			}
+		}
+		if whole {
+			pull, readAt = w.readWholeAnswer(ctx, pr, pull, readAt)
+		}
 	}
 	base, mergeable, state := pull.Base.Ref, pull.mergeability(), pull.mergeState()
-	fact := intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, Base: base, HeadSHA: pull.Head.SHA,
+	fact := intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, Base: base, BaseSHA: pull.Base.SHA, HeadSHA: pull.Head.SHA,
 		Mergeable: mergeable, MergeState: state, ReviewsRequested: pull.reviewsRequested(), ReadAt: readAt}
 	if pull.batch != nil {
 		fact.HeadChecks = pull.batch.checks
@@ -196,10 +213,43 @@ func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubre
 	return fact, err
 }
 
+// conflictReadsHeadChecks says whether a read that finds pr's head conflicting with its base reads
+// that head's checks too, in the whole GraphQL answer (readWholeAnswer), by the rule the decision
+// on the conflict reads them by (classify.ConflictReadsHeadChecks): wherever the base's rules
+// decide, and held from each, and in reviewing after a technical handoff at the head; not in
+// testing, reviewing otherwise, retro, merging or an acceptance no step of the task follows, where
+// an active round or the merger's merge needs no extra GitHub call. It reads, in one read-only
+// transaction, the issue as it stands for pr's task and that task's line
+// (workflow.StandingOfPullRequest), the scope the workflow decides the conflict on (workflow's
+// mergeability), and in reviewing the reviewer's row now (record.PhaseRowOf), since a
+// confirmation can find a reviewer already done; an issue with no reviewer's row reads the zero
+// row, which reviewed no head. A pull request whose issue the record does not hold reads nothing.
+func (w *workflowRuntime) conflictReadsHeadChecks(ctx context.Context, pr record.PullRequest) (bool, error) {
+	var reads bool
+	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, line, ok, err := workflow.StandingOfPullRequest(ctx, w.records, tx, pr)
+		if err != nil || !ok {
+			return err
+		}
+		var reviewer *record.PhaseRow
+		if issue.Phase == phase.Reviewing {
+			rows, err := w.records.Phases(ctx, tx, pr.Issue)
+			if err != nil {
+				return err
+			}
+			row := record.PhaseRowOf(rows, claim.RoleReviewer)
+			reviewer = &row
+		}
+		reads = classify.ConflictReadsHeadChecks(issue, line, reviewer, pr)
+		return nil
+	})
+	return reads, err
+}
+
 // readWholeAnswer is pr's pull request as GitHub's GraphQL API answers the query a base's batch
 // asks (queryChunk, through the same gate of the installation), in place of rest, the REST answer
-// read at readAt that found its head `blocked` and MERGEABLE, with the moment that answer arrived:
-// the verdict, the count of review requests and the head's rollup all come from it. The REST answer
+// read at readAt, with the moment the new answer arrived. The verdict, open review request
+// count and head rollup come from that one answer. The REST answer
 // of a pull request carries no rollup, and the combined status and the check suites are two more
 // reads that still leave the suites' runs to page. A query that fails, a pull request it does not
 // answer, and an answer at another head are logged, and rest is answered at readAt with no count -
@@ -210,14 +260,14 @@ func (w *workflowRuntime) readWholeAnswer(ctx context.Context, pr record.PullReq
 	unread.RequestedReviewers, unread.RequestedTeams = nil, nil
 	recorded, err := ghrepo.Parse("the pull request's repository", pr.Repo)
 	if err != nil {
-		w.log.Warn("github: read a blocked head's whole answer; it is read again", "repo", pr.Repo, "pullRequest", pr.Number, "error", err)
+		w.log.Warn("github: could not read the head's whole answer", "repo", pr.Repo, "pullRequest", pr.Number, "error", err)
 		return unread, readAt
 	}
 	got, err := w.queryChunk(ctx, w.repositories.serving(recorded), []int{pr.Number})
 	node, answered := got.answers[pr.Number]
 	switch {
 	case err != nil:
-		w.log.Warn("github: read a blocked head's whole answer; it is read again", "repo", pr.Repo, "pullRequest", pr.Number, "head", rest.Head.SHA, "error", err)
+		w.log.Warn("github: could not read the head's whole answer", "repo", pr.Repo, "pullRequest", pr.Number, "head", rest.Head.SHA, "error", err)
 		return unread, readAt
 	case !answered || node.HeadRefOid != rest.Head.SHA:
 		w.log.Warn("github: GitHub's GraphQL answer names no answer of the head the REST read found; it is read again",
@@ -234,22 +284,17 @@ func answerIncomplete(fact intake.PullRequestMergeability) bool {
 		ReviewsRequested: fact.ReviewsRequested, HeadChecks: fact.HeadChecks})
 }
 
-// readFailed applies intake.PullRequestMergeStateUnread for pr, the record as a read that failed
-// found it, when that record holds a run of null `mergeable` reads its last read wrote
-// (classify.NullMergeableStanding): a read that fails answers nothing, so without the fact a
-// persistent null whose every read fails would never reach the architect, and the round is told
-// once classify.NullMergeableTellAfter has passed since the first null read, whatever the count
-// (workflow's mergeStateUnread). Any other record has nothing a failed read would change, and no
-// fact is applied. A fact that fails is logged: the next failed read applies one again.
+// readFailed rechecks the deadline of an approved review whose last mergeability read was null.
+// It does not supply an answer about a confirmed conflict.
 func (w *workflowRuntime) readFailed(ctx context.Context, pr record.PullRequest) {
-	if !classify.NullMergeableStanding(pr) || ctx.Err() != nil {
+	if ctx.Err() != nil || !classify.NullMergeableStanding(pr) {
 		return
 	}
 	at := time.Now().UTC()
 	eventID := fmt.Sprintf("merge-state-unread:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, pr.Repo, pr.Number, at.UnixNano())
 	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID,
 		intake.PullRequestMergeStateUnread{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA}, w.handlers...); err != nil && ctx.Err() == nil {
-		w.log.Warn("github: ask the review round again after a failed read of a head GitHub answers mergeable null for; the next failed read asks again",
+		w.log.Warn("github: ask the review round again after a failed merge-state read; the next failed read asks again",
 			"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", pr.HeadSHA, "error", err)
 	}
 }
@@ -273,14 +318,14 @@ type readPush struct {
 // from its recorded head to head. When a recorded push already ends at head
 // (classify.HeadPushKnown) there are none: the record knows the move. When none does, its webhook
 // lost or waiting behind the GitHub consumer's backlog, they are the pushes GitHub's activity of
-// the branch shows took it there (lostPushes); when that activity cannot be followed, which it
-// logs, there are none either, and the pushes are left to their webhooks. A rate-limit answer, or
-// ctx ending, is an error.
-func (w *workflowRuntime) headPushes(ctx context.Context, github githubrest.Client, pr record.PullRequest, head string) ([]readPush, error) {
+// the branch shows took it there (lostPushes), with answered the repository GitHub answered the
+// pull request in; when that activity cannot be followed, which it logs, there are none either,
+// and the pushes are left to their webhooks. A rate-limit answer, or ctx ending, is an error.
+func (w *workflowRuntime) headPushes(ctx context.Context, github githubrest.Client, pr record.PullRequest, head, answered string) ([]readPush, error) {
 	if classify.HeadPushKnown(pr, head) {
 		return nil, nil
 	}
-	pushes, unfollowed, err := w.lostPushes(ctx, github, pr, head)
+	pushes, unfollowed, err := w.lostPushes(ctx, github, pr, head, answered)
 	if err != nil || unfollowed == "" {
 		return pushes, err
 	}
@@ -296,7 +341,13 @@ func (w *workflowRuntime) headPushes(ctx context.Context, github githubrest.Clie
 // push, force push or branch creation, with Before and After its two commits and Pusher its
 // actor's login - an App's <slug>[bot], the form of the push webhook's pusher.name, by which the
 // workflow tells the review App's pushes. Repo and Branch are the record's, the names the webhook's
-// push carries. The workflow judges a move by the chain of its pushes, so one push from the
+// push carries. BaseRepo is answered, the repository GitHub answered the pull request in
+// (githubPullRequest.baseRepository), where that is another repository than the record's
+// (repositories.same): the record keeps a linked pull request under the name its link carries,
+// which for a repository GitHub renamed with no configured rename is the name it had, and the
+// other pull requests on its head branch are recorded under the name GitHub holds now, which the
+// workflow runs the push's base push under (intake.Push.BaseRepo, as decodePush sets it for the
+// webhook's push). The workflow judges a move by the chain of its pushes, so one push from the
 // recorded head to head would judge it wrong. Each push's event id names the project, the pull
 // request and the push's two commits (pushReadEventID), so a later read skips it before any
 // transaction, and the push webhook arriving later is the same push recorded again, which the
@@ -309,7 +360,7 @@ func (w *workflowRuntime) headPushes(ctx context.Context, github githubrest.Clie
 //
 // The activity's commits are compared with the record's as the store would keep them
 // (storetext.Strings), as followHead compares the head.
-func (w *workflowRuntime) lostPushes(ctx context.Context, github githubrest.Client, pr record.PullRequest, head string) ([]readPush, string, error) {
+func (w *workflowRuntime) lostPushes(ctx context.Context, github githubrest.Client, pr record.PullRequest, head, answered string) ([]readPush, string, error) {
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	activity, err := github.BranchActivity(read, pr.Branch)
 	cancel()
@@ -330,6 +381,10 @@ func (w *workflowRuntime) lostPushes(ctx context.Context, github githubrest.Clie
 	for _, m := range pr.Moves {
 		recorded[[2]string{m.Before, m.SHA}] = true
 	}
+	baseRepo := ""
+	if answered != "" && !w.repositories.same(answered, pr.Repo) {
+		baseRepo = answered
+	}
 	var pushes []readPush
 	for _, entry := range chain {
 		if recorded[[2]string{entry.Before, entry.After}] {
@@ -337,7 +392,7 @@ func (w *workflowRuntime) lostPushes(ctx context.Context, github githubrest.Clie
 		}
 		pushes = append(pushes, readPush{
 			eventID: w.pushReadEventID(pr, entry.Before, entry.After),
-			fact:    intake.Push{Repo: pr.Repo, Branch: pr.Branch, Before: entry.Before, After: entry.After, Pusher: entry.Actor.Login},
+			fact:    intake.Push{Repo: pr.Repo, Branch: pr.Branch, BaseRepo: baseRepo, Before: entry.Before, After: entry.After, Pusher: entry.Actor.Login},
 		})
 	}
 	return pushes, "", nil
@@ -406,37 +461,24 @@ func (w *workflowRuntime) heardSpelling(repo string) string {
 	return repo
 }
 
-// openPullRequestOn is the open pull request of repo on branch (GET
-// /pulls?head=<owner>:<branch>&state=open), and whether there is one. The list's filter is not
-// taken on trust: a listed pull request counts only when its head.ref is branch, the same identity
-// the webhook path reads (intake's decodePullRequest takes head_ref alone), whichever repository
-// the head lives in. The workflow keeps one pull request per branch and assumes one is open at a
-// time, so of two it takes the first GitHub lists.
+// openPullRequestsOn is each open pull request of repo on branch, in GitHub's order, newest first,
+// as githubrest.Client.OpenPullRequestsOn reads them (dispatch://INFRA-5910 decision 20): a listed
+// pull request counts only when its head is the issue's branch in the pull request's own base
+// repository.
 //
 // The repository GitHub serves the recorded one under is what this reads, addresses and filters
 // on (repositories.serving): after a transfer the record keeps the old name, and the head filter
 // names an owner, so a listing made under the recorded name would ask the wrong installation for
 // heads of an owner that holds none and find no pull request at all — which the caller reports as
 // a pull request that has gone missing.
-func (w *workflowRuntime) openPullRequestOn(ctx context.Context, repo, branch string) (githubPullRequest, bool, error) {
+func (w *workflowRuntime) openPullRequestsOn(ctx context.Context, repo, branch string) ([]githubrest.PullRequest, error) {
 	recorded, err := ghrepo.Parse("the issue's repository", repo)
 	if err != nil {
-		return githubPullRequest{}, false, err
+		return nil, err
 	}
-	repository := w.repositories.serving(recorded)
-	github, err := implementClient(ctx, w.tokens, w.githubAPI, repository)
+	github, repository, err := w.servedClient(ctx, recorded)
 	if err != nil {
-		return githubPullRequest{}, false, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
+		return nil, err
 	}
-	var pulls []githubPullRequest
-	query := url.Values{"head": {repository.Owner() + ":" + branch}, "state": {"open"}}
-	if err := github.Get(ctx, "/pulls?"+query.Encode(), &pulls); err != nil {
-		return githubPullRequest{}, false, err
-	}
-	for _, pull := range pulls {
-		if pull.Head.Ref == branch {
-			return pull, true, nil
-		}
-	}
-	return githubPullRequest{}, false, nil
+	return github.OpenPullRequestsOn(ctx, repository.Owner(), branch)
 }

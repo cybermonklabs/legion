@@ -37,17 +37,8 @@ type restartPath func(t *testing.T, consumers *SessionConsumers, session string,
 func restartAfterAWholeLossLeftItUnreconciled(t *testing.T, session string, path restartPath) {
 	t.Helper()
 	srv, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect the stream's owner: %v", err)
-	}
-	t.Cleanup(func() { closeClient(t, owner) })
 	logs := &capturedLogs{}
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, slog.New(slog.NewJSONHandler(logs, nil)))
-	if err != nil {
-		t.Fatalf("connect session consumers: %v", err)
-	}
-	t.Cleanup(consumers.Close)
+	owner, consumers := cutClients(t, uri, slog.New(slog.NewJSONHandler(logs, nil)))
 	ctx := context.Background()
 	// before is how many messages the stream holds when the consumer is created (N).
 	const before = 20
@@ -98,7 +89,7 @@ func restartAfterAWholeLossLeftItUnreconciled(t *testing.T, session string, path
 	// The reconcile the restarted server made of the consumer kicked its state file's write.
 	waitForStoredState(t, owner, session)
 	restarted := path(t, consumers, session, filters)
-	if want := (SessionConsumerStart{Created: true, StartSeq: 1, StreamID: id, AckFloor: 0}); restarted != want {
+	if want := (SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: 1, StreamID: id, AckFloor: 0}); restarted != want {
 		t.Errorf("the restart of a consumer whose ack floor %d is above the stream's last sequence %d = %+v; want %+v, the consumer created again at the stream's first sequence", info.AckFloor.Stream, held[1], restarted, want)
 	}
 	requireConsumerStart(t, consumers, session, 1, "the stream's first sequence, where the restart created it again")

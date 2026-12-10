@@ -7,6 +7,7 @@ import {
   withoutOwnerRule,
   zodSchemaApi,
 } from "@legion/contracts";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import { isHttpUrl } from "@legion/contracts/log-text";
 import { canonicalRepo } from "@legion/contracts/repo";
 import { z } from "zod";
@@ -31,6 +32,8 @@ import {
 } from "./context";
 import { dispatchRefFromUrl } from "./links";
 import {
+  answerAskIdProblem,
+  askIdOf,
   askIdProblem,
   commentIdProblem,
   innerRefProblem,
@@ -53,6 +56,7 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_issue: true,
   dispatch_edit_ask: true,
   dispatch_resolve_ask: true,
+  dispatch_answer: true,
   dispatch_resolve_comment: true,
   dispatch_edit_comment: true,
   dispatch_delete_comment: true,
@@ -62,6 +66,7 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_unfollow: true,
   dispatch_search: true,
   dispatch_related: true,
+  dispatch_delivery_rank: true,
   dispatch_issues: true,
   dispatch_plans: true,
   dispatch_project: true,
@@ -79,10 +84,12 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   // A session's own conversation belongs to no issue, so the call names the session instead.
   dispatch_send_to_agent: true,
   dispatch_architecture_sync: true,
+  // A node's lenses are read at the node's own address, which names its issue, if any, itself.
+  dispatch_lenses: true,
 };
 
 function canonicalExternalIssueRef(value: string): string {
-  const match = value.trim().match(externalIssueRefPattern);
+  const match = goTrimSpace(value).match(externalIssueRefPattern);
   return match ? `${canonicalRepo(match[1] ?? "", match[2] ?? "")}#${match[3]}` : value;
 }
 /** The question text sent to Dispatch: the ref appended unless the question already cites it.
@@ -163,11 +170,18 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
   switch (tool) {
     case "dispatch_edit_ask":
     case "dispatch_resolve_ask":
+    case "dispatch_answer":
     case "dispatch_follow":
     case "dispatch_unfollow": {
       const ask = optionalString(args, "ask");
       if (ask?.startsWith("dispatch://") && parseDispatchRef(ask)?.kind !== "ask") {
         problems.push(itemRefProblem(ask) ?? askIdProblem);
+      } else if (
+        tool === "dispatch_answer" &&
+        ask !== undefined &&
+        normalizeUUID(askIdOf(ask)) === undefined
+      ) {
+        problems.push(answerAskIdProblem);
       }
       // dispatch_follow and dispatch_unfollow name a comment thread by any comment of it instead
       // of an ask.

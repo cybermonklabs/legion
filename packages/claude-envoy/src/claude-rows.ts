@@ -34,12 +34,8 @@ const COMMAND_BOOKKEEPING_TAGS = [
   "<local-command-stderr>",
 ] as const
 
-/** The two tags an output row wraps what the command printed in, in the order a row carrying
- *  both would be read: what went to the terminal's stdout, else what went to its stderr. */
 const COMMAND_OUTPUT_TAGS = ["local-command-stdout", "local-command-stderr"] as const
 
-/** The text a row's content holds, blocks flattened: a tool result is shown as text alone. A
- *  block with no text of its own is named rather than dropped, as the publisher names one. */
 export function claudeRowText(value: unknown): string {
   if (typeof value === "string") return value
   if (!Array.isArray(value)) return ""

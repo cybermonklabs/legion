@@ -1,4 +1,5 @@
-import { PROJECT_NAME_MAX } from "@legion/contracts";
+import { PROJECT_NAME_MAX } from "@legion/contracts/dispatch-api-constants";
+import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import type { Mutation, QueryKey, QueryStatus } from "@tanstack/react-query";
 import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
@@ -30,37 +31,33 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { dangerHoverText, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
-  dangerHoverText,
   dangerText,
   inputClasses,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
-  textPrimaryOnSurface,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { Timestamp } from "../refs/Timestamp";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { type KeyedPress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import {
   NOT_OWNER_NAME,
-  ownerRepoPattern,
   settingsFieldLabel,
   settingsListText,
   settingsListTrigger,
   settingsMonoInput,
   settingsSubmitButton,
-  wholeValue,
 } from "./classes";
 
 /** Lists native projects, lets a human create one, and carries two settings of each project:
  *
- *  - The default assignee: the person an issue created with nobody named lands on, and the
- *    person a question on an issue nobody holds reaches. Every project names one and no write
+ *  - The default assignee: the fallback for an issue create, and for a question without an
+ *    explicit recipient on an unassigned issue. Every project names one and no write
  *    clears it, so each row of the table and the create form below it name a person. The
  *    defaults read (`projectDefaultAssigneesQuery`) holds it.
  *  - The default repository: the `owner/name` an issue of the project resolves to when neither
@@ -200,11 +197,12 @@ export function ProjectsSection(): ReactNode {
             </TableBody>
           </TableShell>
           <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
-            Every project names a default assignee, and it cannot be cleared: an issue created with
-            nobody named, and with no person, token owner or assigned parent to take it, goes to
-            that person, and so does a question on an issue nobody holds. A project's default
-            repository is optional. An issue of the project takes it when the issue and its parent
-            issues name no repository.
+            Every project names a default assignee, and it cannot be cleared. An issue created
+            without an assignee or an explicit unassigned choice falls back to that person when no
+            creator or parent takes it. A question without an explicit recipient also reaches that
+            person when its issue is unassigned or it is on a project document. A project's default
+            repository is optional. An issue takes it when it and its parent issues name no
+            repository.
           </p>
           {defaults.isError ? (
             <div className="mt-4">
@@ -650,18 +648,13 @@ function PersonSelect({
   );
 }
 
-/** The check the default-repository cell makes before it sends. The server holds the name to
- *  GitHub's own grammar, which is stricter than `ownerRepoPattern`, and its refusal shows under
- *  the cell. */
-const ownerRepo = wholeValue(ownerRepoPattern);
-
 /** One project's default-repository cell. The text box holds the project's default repository,
  *  labelled `Default repository of <KEY>`, and an empty box reads **None**. Save sends what was
- *  typed: an `owner/name`, or `null` for an emptied box. A value that is not `owner/name` is
- *  refused at the box, with what was typed still in it, and nothing is sent. Clear, shown while
- *  the project has a default, sends `null`. Under the box is the error of this project's newest
- *  save when the server refused it. `stored` is the default the project list holds, `null` for
- *  none. */
+ *  typed: an `owner/name`, or `null` for an emptied box. A value the server would refuse is
+ *  refused at the box, by the server's own rule (`parseGitHubRepository`), with what was typed
+ *  still in it, and nothing is sent. Clear, shown while the project has a default, sends `null`.
+ *  Under the box is the error of this project's newest save when the server refused it. `stored`
+ *  is the default the project list holds, `null` for none. */
 function DefaultRepositoryCell({
   project,
   stored,
@@ -674,7 +667,7 @@ function DefaultRepositoryCell({
   /** What the reader typed since the box last showed the project's default; null while it shows
    *  it. */
   const [draft, setDraft] = useState<string | null>(null);
-  /** Whether the draft was refused here, for not being `owner/name`. */
+  /** Whether the draft was refused here, for not being an `owner/name` GitHub could hold. */
   const [refused, setRefused] = useState(false);
   const submit = (value: string | null) => {
     setDraft(null);
@@ -689,7 +682,7 @@ function DefaultRepositoryCell({
       return;
     }
     const typed = draft.trim();
-    if (typed !== "" && !ownerRepo.test(typed)) {
+    if (typed !== "" && parseGitHubRepository(typed) === undefined) {
       setRefused(true);
       return;
     }

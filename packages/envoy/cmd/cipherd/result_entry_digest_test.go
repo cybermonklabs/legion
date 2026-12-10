@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // entryRefusal is the words of the refusal a broker gives a result grant of another entry, and
@@ -103,7 +104,7 @@ func tokensBoundTo(t *testing.T, databaseURL, thumbprint string) int {
 	}
 	defer conn.Close(context.Background())
 	var bound int
-	if err := conn.QueryRow(t.Context(), `select count(*) from oauth_access_tokens where strpos(request::text, $1) > 0`, thumbprint).Scan(&bound); err != nil {
+	if err := conn.QueryRow(testwait.Context(t), `select count(*) from oauth_access_tokens where strpos(request::text, $1) > 0`, thumbprint).Scan(&bound); err != nil {
 		t.Fatal(err)
 	}
 	return bound
@@ -123,6 +124,7 @@ func tokensBoundTo(t *testing.T, databaseURL, thumbprint string) int {
 //   - Control: D, of A's profile and destination, stores A's write at Dispatch's stand-in (201),
 //     and the token it minted is found by the same count of D's key.
 func TestABrokerOfAnotherResultsEntryServesNoGrant(t *testing.T) {
+	t.Parallel()
 	e := newResultsEnvironment(t)
 	standIn := func(addr, host string) *proxyrulestest.Service {
 		t.Helper()
@@ -212,6 +214,7 @@ func TestABrokerOfAnotherResultsEntryServesNoGrant(t *testing.T) {
 // broker with no destination, with destinations of other hosts alone, or with no results profile
 // has none.
 func TestTheEntryDigestHoldsTheDestinationsSchemeHostAndPort(t *testing.T) {
+	t.Parallel()
 	profiles, err := policy.ParseProfiles([]byte(`{"profiles": [{"name": "DISPATCH_RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.ci-results.test"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/projects/"}]}}]}`))
 	if err != nil {
 		t.Fatal(err)

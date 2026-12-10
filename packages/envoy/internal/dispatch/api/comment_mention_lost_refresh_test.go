@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -45,14 +46,14 @@ func TestARefreshWhoseAnswerIsLostAfterItCommitsLeavesTheClaimUnknownUntilRead(t
 			if err != nil {
 				t.Fatalf("open a pool through lossy connections: %v", err)
 			}
-			t.Cleanup(pool.Close)
+			testcleanup.Add(t, pool.Close)
 			listener, _ := newMentionListener(t)
 			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 				store: &store.Store{Pool: store.NewPool(pool)}, envoyURL: listener.URL,
 				envoyTimeout: 30 * time.Second, outboxPublishes: true,
 			})
 			served.mentions.wait()
-			sender := newMentionSender(served.lifetime, time.Hour, served.sendCommentMention,
+			sender := newMentionSender(served.lifetime, nil, time.Hour, served.sendCommentMention,
 				served.refreshMentionClaims, served.rereadMentionClaims, served.releaseMentionClaims)
 			timers := make(chan func(), 4)
 			sender.mu.Lock()
@@ -139,7 +140,7 @@ func TestALostRefreshNeverRevivesALapsedClaim(t *testing.T) {
 			if err != nil {
 				t.Fatalf("open a pool through lossy connections: %v", err)
 			}
-			t.Cleanup(pool.Close)
+			testcleanup.Add(t, pool.Close)
 			listener, state := newMentionListener(t)
 			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 				store: &store.Store{Pool: store.NewPool(pool)}, envoyURL: listener.URL,
@@ -147,7 +148,7 @@ func TestALostRefreshNeverRevivesALapsedClaim(t *testing.T) {
 			})
 			served.mentions.wait()
 			var down atomic.Bool
-			sender := newMentionSender(served.lifetime, time.Hour, served.sendCommentMention,
+			sender := newMentionSender(served.lifetime, nil, time.Hour, served.sendCommentMention,
 				func(ctx context.Context, queued []mentionClaim) ([]mentionClaim, error) {
 					if down.Load() {
 						return nil, errDatabaseUnreachable

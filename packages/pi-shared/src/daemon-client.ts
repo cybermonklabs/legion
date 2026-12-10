@@ -8,6 +8,10 @@ import {
   LegionControllerGrantRequest,
   LegionControllerRegisterResponse,
   type LegionControllerRegistration,
+  LegionDefectReportRequest,
+  LegionDefectReportResponse,
+  LegionDefectWithdrawRequest,
+  LegionDefectWithdrawResponse,
   LegionEmptyResponse,
   LegionErrorResponse,
   LegionFreshSessionResponse,
@@ -33,6 +37,8 @@ import {
   LegionPhaseRetryRequest,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
+  LegionPodReleaseConfirmationRequest,
+  LegionPodReleaseRecordsResponse,
   LegionPodUpdateRequest,
   LegionPodUpdateResponse,
   LegionProjectP0BoundClearRequest,
@@ -273,12 +279,22 @@ export interface LegionDaemonClient {
    * that waits more than the daemon's bound (30 s) for a sweep's walk over the project's issues
    * opens nothing (`POD_UPDATE_BUSY`, 503), and its sentence names when to ask again; this client
    * reads no response header. While the project is paused it is refused (`PROJECT_PAUSED`, with
-   * the pause that stands), and so is a pod a pause holds (`POD_HELD_BY_PAUSE`): the hold of a
-   * pause that began after the daemon read the project as running, or a hold the resume left on a
-   * pod none of whose roles is live yet. */
+   * the pause that stands); `LegionPodUpdateRequest` says which pod a pause's hold refuses
+   * (`POD_HELD_BY_PAUSE` or `NO_POD`), and which it does not. */
   readonly issuePodUpdate: (
     input: z.input<typeof LegionPodUpdateRequest>
   ) => Promise<z.output<typeof LegionPodUpdateResponse>>;
+  /** The controller's `confirm_pod_release` (the workspace-release-confirmation entry): the daemon
+   * records that the person `confirmedBy` confirmed, by the answer `source` names, that the
+   * workspace of `issue`'s pod `podUid` may go, for `reason`. The daemon keeps such a pod because no
+   * path can read its workspace, and refuses a pod that is not the issue's pod now, or that it does
+   * not keep for that cause. The answer is the issue's records: each observation of a pod that no
+   * path could read with its two notices, and each confirmation, the one this request recorded or
+   * the one on file for the same pod and fence among them. A daemon before the entry answers 404
+   * with no code. */
+  readonly podReleaseConfirmation: (
+    input: z.input<typeof LegionPodReleaseConfirmationRequest>
+  ) => Promise<z.output<typeof LegionPodReleaseRecordsResponse>>;
   /** The controller's `pause`: the daemon pauses its own project for `reason`, the effect
    * `legion project pause` runs for an operator. Every role but the controller stops, one in a
    * turn when that turn ends, and every start waits for the resume. The answer is the pause it
@@ -331,6 +347,20 @@ export interface LegionDaemonClient {
   readonly signOff: (
     input: z.input<typeof LegionSignOffRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
+  /** `report_defect` (the defect-calls entry): a defect of the change of an issue, found once its
+   * task's last step passed, at the head it was seen at. The implementer reports in retro, the
+   * merger in merging and in verifying until its completion lands, and the owning architect from
+   * retro on. It moves no phase. The answer is the defect's id, whether the daemon recorded it,
+   * found it the same as one it holds or joined it to one, and the generation of the change that
+   * will carry it. */
+  readonly reportDefect: (
+    input: z.input<typeof LegionDefectReportRequest>
+  ) => Promise<z.output<typeof LegionDefectReportResponse>>;
+  /** The owning architect's `withdraw_defect` (the defect-calls entry): it takes back a defect by
+   * its id, saying why. The answer is the defect's id and its state, `withdrawn`. */
+  readonly withdrawDefect: (
+    input: z.input<typeof LegionDefectWithdrawRequest>
+  ) => Promise<z.output<typeof LegionDefectWithdrawResponse>>;
   readonly rootClose: (
     input: z.input<typeof LegionRootCloseRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -954,6 +984,13 @@ export function createLegionDaemonClient(
       post("/legion/v1/agents/resume", LegionClaimRequest, LegionAgentActionResponse, input),
     issuePodUpdate: (input) =>
       post("/legion/v1/issues/pod-update", LegionPodUpdateRequest, LegionPodUpdateResponse, input),
+    podReleaseConfirmation: (input) =>
+      post(
+        "/legion/v1/issues/pod-release-confirmation",
+        LegionPodReleaseConfirmationRequest,
+        LegionPodReleaseRecordsResponse,
+        input
+      ),
     projectPause: (input) =>
       post(
         "/legion/v1/project/pause",
@@ -1006,6 +1043,20 @@ export function createLegionDaemonClient(
       post("/legion/v1/phase/retry", LegionPhaseRetryRequest, LegionEmptyResponse, input),
     signOff: (input) =>
       post("/legion/v1/signoff", LegionSignOffRequest, LegionEmptyResponse, input),
+    reportDefect: (input) =>
+      post(
+        "/legion/v1/defects/report",
+        LegionDefectReportRequest,
+        LegionDefectReportResponse,
+        input
+      ),
+    withdrawDefect: (input) =>
+      post(
+        "/legion/v1/defects/withdraw",
+        LegionDefectWithdrawRequest,
+        LegionDefectWithdrawResponse,
+        input
+      ),
     rootClose: (input) =>
       post("/legion/v1/roots/close", LegionRootCloseRequest, LegionEmptyResponse, input),
     childRerun: (input) =>

@@ -2,12 +2,13 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { LEGION_PHASE_BACKWARD_TARGETS, type LegionPhase } from "@legion/contracts/legion-api";
+import { fakeLatestHandoff } from "@legion/envoy-client/test/fake-dispatch";
 import { namesMissing, namesWhole } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
 import { PlanRatingCases } from "../../contracts/src/plan-rating-cases";
 import { stateAtPhase } from "../test/daemon-state";
 import { createLegionDaemonClient } from "./daemon-client";
-import type { HandoffReport } from "./handoff-record";
+import { findHandoffReport, type HandoffReport, type JjRunner } from "./handoff-record";
 import {
   type ClaimCapability,
   executePhaseOp,
@@ -141,7 +142,10 @@ function runtime(
 
 const CHECK_OPENED = "2026-10-19T06:00:00.123456Z";
 
-test("a look's report names its check and is posted as it is, with no record read", async () => {
+/** A look id as the daemon makes one (`rand.Text()`): 26 base32 characters. */
+const LOOK_ID = "AW4FVNJMOMMYLHJQ7XVPHX5RIA";
+
+test("a look's report names its check and its look and is posted as it is, with no record read", async () => {
   for (const phase of ["implementing", "done"] as const) {
     const state = stateAtPhase(phase);
     const { ops, routes, posted, lookups } = runtime({ ...implementer, role: "tester" }, state);
@@ -152,6 +156,7 @@ test("a look's report names its check and is posted as it is, with no record rea
         verdict: "pending",
         wake_at: NEXT_LOOK,
         check_opened_at: CHECK_OPENED,
+        look_id: LOOK_ID,
       })
     ).resolves.toEqual({});
     expect(routes).toEqual(["/legion/v1/grants", "/legion/v1/handoff/complete"]);
@@ -162,29 +167,37 @@ test("a look's report names its check and is posted as it is, with no record rea
       verdict: "pending",
       wakeAt: NEXT_LOOK,
       checkOpenedAt: CHECK_OPENED,
+      lookId: LOOK_ID,
     });
   }
 });
 
-test("a call without check_opened_at is a step's completion on every phase", async () => {
-  const state = stateAtPhase("done", checkRecord());
-  const { ops, lookups, posted } = runtime({ ...implementer, role: "tester" }, state);
-  await executePhaseOp(ops, { op: "handoff_complete", summary: "tests pass", verdict: "pass" });
-  expect(lookups).toEqual(["done tester"]);
-  expect(posted.at(-1)).toEqual({
-    grantId: "grant-for-one-command",
-    summary: "tests pass",
-    verdict: "pass",
-    ...REPORT,
-  });
-  for (const input of [{ verdict: "pending" }, { verdict: "pass", wake_at: NEXT_LOOK }]) {
-    const fresh = runtime({ ...implementer, role: "tester" }, state);
-    await expect(
-      executePhaseOp(fresh.ops, { op: "handoff_complete", summary: "waiting", ...input })
-    ).rejects.toThrow("check_opened_at");
-    expect(fresh.routes).toEqual([]);
+test.each(["done", "verifying"] as const)(
+  "the tool prepares a phase completion without check_opened_at in %s",
+  async (phase) => {
+    const state = stateAtPhase(phase, checkRecord());
+    const { ops, lookups, posted } = runtime({ ...implementer, role: "tester" }, state);
+    await executePhaseOp(ops, { op: "handoff_complete", summary: "tests pass", verdict: "pass" });
+    expect(lookups).toEqual([`${phase} tester`]);
+    expect(posted.at(-1)).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "tests pass",
+      verdict: "pass",
+      ...REPORT,
+    });
+    for (const input of [
+      { verdict: "pending" },
+      { verdict: "pass", wake_at: NEXT_LOOK },
+      { verdict: "pass", look_id: LOOK_ID },
+    ]) {
+      const fresh = runtime({ ...implementer, role: "tester" }, state);
+      await expect(
+        executePhaseOp(fresh.ops, { op: "handoff_complete", summary: "waiting", ...input })
+      ).rejects.toThrow("check_opened_at");
+      expect(fresh.routes).toEqual([]);
+    }
   }
-});
+);
 
 test("a look's report refuses here only what no state decides", async () => {
   for (const fields of [
@@ -215,9 +228,14 @@ test("a look's report refuses here only what no state decides", async () => {
       verdict: "pending",
       wake_at: NEXT_LOOK,
       check_opened_at: CHECK_OPENED,
+      look_id: LOOK_ID,
     })
   ).rejects.toThrow("CHECK_WAKE_UNEXPECTED");
-  expect(posted.at(-1)).toMatchObject({ checkOpenedAt: CHECK_OPENED, wakeAt: NEXT_LOOK });
+  expect(posted.at(-1)).toMatchObject({
+    checkOpenedAt: CHECK_OPENED,
+    lookId: LOOK_ID,
+    wakeAt: NEXT_LOOK,
+  });
 });
 
 test("a tester's step completion beside an open check of its role sends its report and return_to", async () => {
@@ -249,12 +267,17 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       summary: { type: "string" },
       verdict: { enum: ["pass", "pending", "fail"] },
       wake_at: { type: "string" },
+      look_id: { type: "string" },
       plan_rating: { type: "integer", minimum: 1, maximum: 5 },
       plan_reason: { type: "string" },
       return_to: { type: "integer", minimum: 1 },
       to: { enum: [...LEGION_PHASE_BACKWARD_TARGETS] },
       reason: { type: "string" },
+      task: { type: "string" },
       round: { type: "string" },
+      defect: { type: "string" },
+      head: { type: "string" },
+      check: { type: "string" },
     },
     required: ["op"],
   });
@@ -302,9 +325,17 @@ test("the description sets the host's texts before and after handoff_complete's 
   expect(placed.slice(tool + publish.length)).toMatch(/^\W*$/);
 });
 
+// Each backticked phase appears only in its own unnamed-look refusal sentence.
+// The description names check_opened_at and CHECK_LOOK_NOT_SERVED elsewhere,
+// so checking those names here would not detect a missing refusal sentence.
+test("the description names `done` and `verifying` in the unnamed-look refusals", () => {
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  expect(namesMissing(description, ["`done`", "`verifying`"])).toEqual([]);
+});
+
 // The daemon refuses a completion behind its phase entry HANDOFF_STALE_ENTRY and ends that refusal
-// with an instruction of its own (`staleEntryInstruction` in
-// packages/daemon/internal/api/handoff.go), and the tool composes the same instruction into its
+// with an instruction of its own (`StaleEntryInstruction` in
+// packages/daemon/internal/intake/facts.go), and the tool composes the same instruction into its
 // description, so a worker reads one instruction in its tool and in the refusal. The daemon's
 // golden test (`packages/daemon/internal/api`, TestStaleEntryInstructionGolden) writes its code and
 // its constant to `stale-entry.json`: this case holds the tool's constant to the daemon's, and the
@@ -341,6 +372,21 @@ test("each op refuses its arguments whole before any daemon request, naming ever
       { op: "handoff_complete", summary: "x", verdict: "pending", wake_at: " " },
       "handoff_complete requires wake_at",
     ],
+    // A look id is the daemon's to compare, so only a blank one, or one that is not a string, is
+    // refused here, as missing.
+    ...[" ", 7].map(
+      (lookId) =>
+        [
+          {
+            op: "handoff_complete",
+            summary: "x",
+            verdict: "pass",
+            check_opened_at: CHECK_OPENED,
+            look_id: lookId,
+          },
+          "handoff_complete requires look_id",
+        ] as const
+    ),
     [
       { op: "handoff_complete", summary: "x", verdict: "pending", wake_at: "tomorrow" },
       "handoff_complete's wake_at is an RFC 3339 time, as 2026-11-02T09:00:00Z is",
@@ -474,6 +520,45 @@ test("handoff_complete reads the issue's phase, finds the record and commit for 
   });
 });
 
+// GitHub deletes a merged pull request's branch, so an implementer standing on the merged head is
+// on no branch at origin. The pane lets that completion through only on the pull request the
+// daemon's record of the issue holds, read with the issue's phase (handoff-record's implementing
+// rule), so the completion reaches the daemon at that head.
+test("handoff_complete posts the merged head an implementer stands on once GitHub deleted its branch, from the pull request the issue's record holds", async () => {
+  const head = "d".repeat(40);
+  const { ops, posted } = runtime(
+    implementer,
+    stateAtPhase("implementing", {
+      pullRequest: { repo: "acme/widgets", number: 1247, head, state: "merged" },
+    })
+  );
+  // The pane's jj: the workspace stands on the merged head, and `legion/LEGION-208` is not on
+  // origin, so neither the read of whether it carries `@-` nor the read of the branch finds it.
+  const jj: JjRunner = async (args) => (args[2] === "@-" ? head : "");
+  const { latestHandoff } = fakeLatestHandoff(async () => ({
+    id: REPORT.handoffId,
+    version: REPORT.handoffVersion,
+    body: JSON.stringify({ schemaVersion: 1, issue: "LEGION-208", head }),
+  }));
+  const env = { LEGION_WORKSPACE: "/workspaces/LEGION-208", LEGION_ISSUE: "LEGION-208" };
+  await executePhaseOp(
+    {
+      ...ops,
+      handoffReport: (phase, role, pullRequest) =>
+        findHandoffReport({ phase, role, pullRequest, env, jj, latestHandoff }),
+    },
+    { op: "handoff_complete", summary: "Done." }
+  );
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Done.",
+    verdict: "",
+    commit: head,
+    handoffId: REPORT.handoffId,
+    handoffVersion: REPORT.handoffVersion,
+  });
+});
+
 // The agent that does the retro rates the plan the issue ran in the completion that ends the
 // retro. Which completion that is, is the daemon's to say (PLAN_RATING_UNEXPECTED,
 // PLAN_RATING_REQUIRED), so the tool sends the two fields as given, under the daemon's names.
@@ -523,34 +608,34 @@ test("the retro's completion sends plan_rating and plan_reason as planRating and
   }
 });
 
-// Which completion ends the retro is the daemon's to say from phase.Of, never from the issue's
-// phase: the implementer's late completion of retro, once the issue has moved on to merging, is
-// still of retro, so the daemon reads its rating (and its workflow then refuses it
-// HANDOFF_NOT_CURRENT_PHASE, since the retro's completion already stands, and writes no rating of
-// it), and a completion of implementing that carries one is the daemon's to refuse
-// (PLAN_RATING_UNEXPECTED). So the tool sends a rating on a completion at any phase, since a filter
-// on the record's phase would drop a rating the agent believes it gave.
-test("a rating is sent on a completion at any phase: the late retro's at merging, and one at implementing that the daemon refuses PLAN_RATING_UNEXPECTED", async () => {
-  // A retro writes no handoff record, so the pane reports the commit alone for it.
-  const lateHead = "b".repeat(40);
-  const late = runtime(implementer, stateAtPhase("merging"), undefined, { commit: lateHead });
-  const lateReason = "The reviewer's two rounds were the test step the plan had left out.";
+// Which completion ends the retro is the daemon's to say from the claim's own assignment and
+// phase.Of, never from the issue's phase alone: the implementer's completion with a rating and no
+// verdict while the issue stands in merging is the report of the retro beside the merge, which
+// the implementer does there as a task of no phase, so it is posted with no commit and no handoff
+// lookup, as the report of the retro after a close is on a done issue; and a completion of
+// implementing that carries one is the daemon's to refuse (PLAN_RATING_UNEXPECTED). So the tool
+// sends a rating on a completion at any phase, since a filter on the record's phase would drop a
+// rating the agent believes it gave.
+test("a rating is sent on a completion at any phase: the retro beside the merge's at merging, with no commit, and one at implementing that the daemon refuses PLAN_RATING_UNEXPECTED", async () => {
+  // The pane would report the commit the workspace stands on for the implementer in merging; the
+  // retro beside the merge's report sends none, so the tool asks the pane nothing.
+  const besideMerge = runtime(implementer, stateAtPhase("merging"), undefined, RETRO_REPORT);
+  const besideReason = "The reviewer's two rounds were the test step the plan had left out.";
   await expect(
-    executePhaseOp(late.ops, {
+    executePhaseOp(besideMerge.ops, {
       op: "handoff_complete",
       summary: "Retro done.",
       plan_rating: 2,
-      plan_reason: lateReason,
+      plan_reason: besideReason,
     })
   ).resolves.toEqual(daemonFixture("handoff-complete.json"));
-  expect(late.lookups).toEqual(["merging implementer"]);
-  expect(late.posted.at(-1)).toEqual({
+  expect(besideMerge.lookups).toEqual([]);
+  expect(besideMerge.posted.at(-1)).toEqual({
     grantId: "grant-for-one-command",
     summary: "Retro done.",
     verdict: "",
-    commit: lateHead,
     planRating: 2,
-    planReason: lateReason,
+    planReason: besideReason,
   });
 
   const early = runtime(implementer, stateAtPhase("implementing"), {
@@ -685,6 +770,65 @@ test("a tester's fail sends return_to as returnTo", async () => {
   });
   await executePhaseOp(ops, { op: "handoff_complete", summary: "Red.", verdict: "fail" });
   expect(posted.at(-1)).not.toHaveProperty("returnTo");
+});
+
+// The owner-acts-task contract entry: a move back may name the task of the issue's plan it is of,
+// `task`, which goes on the wire as the daemon's own `task`: an architect's names the task it
+// returns from accepting where two or more tasks stand there, and a phase worker's may name the
+// task of its own step. A move that names none sends none, and a blank one is refused before any
+// request.
+test("request_backward_move sends the task it names as task", async () => {
+  const architect = runtime({ ...implementer, role: "architect" });
+  await expect(
+    executePhaseOp(architect.ops, {
+      op: "request_backward_move",
+      issue: "LEGION-208",
+      to: "implementing",
+      reason: "Task b's change misses its spec.",
+      task: "b",
+    })
+  ).resolves.toEqual({});
+  expect(architect.routes).toEqual(["/legion/v1/grants", "/legion/v1/phase/backward"]);
+  expect(architect.posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    to: "implementing",
+    reason: "Task b's change misses its spec.",
+    issue: "LEGION-208",
+    task: "b",
+  });
+  const worker = runtime();
+  await executePhaseOp(worker.ops, {
+    op: "request_backward_move",
+    to: "implementing",
+    reason: "Red.",
+    task: " a ",
+  });
+  expect(worker.posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    to: "implementing",
+    reason: "Red.",
+    task: "a",
+  });
+  await executePhaseOp(worker.ops, {
+    op: "request_backward_move",
+    to: "implementing",
+    reason: "Red.",
+  });
+  expect(worker.posted.at(-1)).not.toHaveProperty("task");
+  const sent = worker.routes.length;
+  for (const task of [" ", 7]) {
+    await expect(
+      executePhaseOp(worker.ops, {
+        op: "request_backward_move",
+        to: "implementing",
+        reason: "r",
+        task,
+      })
+    ).rejects.toThrow(
+      "request_backward_move's task must be the non-blank id of a task of the issue's plan"
+    );
+  }
+  expect(worker.routes).toHaveLength(sent);
 });
 
 // The description is where the tester reads what its fail may carry and what the daemon refuses:
@@ -831,7 +975,7 @@ test("a root architect's handoff_complete is refused as unavailable before its o
   }
   await expect(executePhaseOp(root.ops, { op: "handoff_complete", phase: "plan" })).rejects.toThrow(
     new Error(
-      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, plan_rating, plan_reason, return_to; ${refusal}`
+      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to; ${refusal}`
     )
   );
   expect(root.routes).toEqual([]);
@@ -854,7 +998,7 @@ test("a field an op does not take is refused naming the fields the op takes", as
     ],
     [
       { op: "handoff_complete", summary: "x", phase: "plan", other: 1 },
-      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, plan_rating, plan_reason, return_to',
+      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to',
     ],
   ] as const;
   for (const [input, message] of refusals) {
@@ -934,9 +1078,9 @@ function closedRuntime(
 
 test("a report on the production check the claim's own role works carries a verdict and no commit, and a pending its next look", async () => {
   const { ops, posted } = closedRuntime(implementer, checkRecord());
-  // Each of the three verdicts is posted with a fresh grant, the summary and no commit: no
-  // handoff was written and nothing pushed, so the lookup is never asked. The pending names the
-  // next look, which travels as the daemon's own `wakeAt`.
+  // Each of the three verdicts is posted with a fresh grant, the summary, the look id and no
+  // commit: no handoff was written and nothing pushed, so the lookup is never asked. The pending
+  // names the next look, which travels as the daemon's own `wakeAt`.
   for (const verdict of ["pending", "pass", "fail"]) {
     const wake = verdict === "pending" ? { wake_at: NEXT_LOOK } : {};
     await expect(
@@ -945,6 +1089,7 @@ test("a report on the production check the claim's own role works carries a verd
         summary: `Look 2: ${verdict}.`,
         verdict,
         check_opened_at: CHECK_OPENED,
+        look_id: LOOK_ID,
         ...wake,
       })
     ).resolves.toEqual({});
@@ -953,6 +1098,7 @@ test("a report on the production check the claim's own role works carries a verd
       summary: `Look 2: ${verdict}.`,
       verdict,
       checkOpenedAt: CHECK_OPENED,
+      lookId: LOOK_ID,
       ...(verdict === "pending" ? { wakeAt: NEXT_LOOK } : {}),
     });
   }
@@ -972,6 +1118,7 @@ test("a tester's pending report on its closed issue's check reaches the daemon, 
       verdict: "pending",
       wake_at: NEXT_LOOK,
       check_opened_at: CHECK_OPENED,
+      look_id: LOOK_ID,
     })
   ).resolves.toEqual({});
   expect(posted).toEqual([
@@ -982,6 +1129,7 @@ test("a tester's pending report on its closed issue's check reaches the daemon, 
       verdict: "pending",
       wakeAt: NEXT_LOOK,
       checkOpenedAt: CHECK_OPENED,
+      lookId: LOOK_ID,
     },
   ]);
 });
@@ -1028,6 +1176,7 @@ test("a rating on a production check's report is sent, and the daemon's PLAN_RAT
       summary: "Look 2: pass.",
       verdict: "pass",
       check_opened_at: CHECK_OPENED,
+      look_id: LOOK_ID,
       plan_rating: 4,
       plan_reason: "The plan fit the work.",
     })
@@ -1037,6 +1186,7 @@ test("a rating on a production check's report is sent, and the daemon's PLAN_RAT
     summary: "Look 2: pass.",
     verdict: "pass",
     checkOpenedAt: CHECK_OPENED,
+    lookId: LOOK_ID,
     planRating: 4,
     planReason: "The plan fit the work.",
   });
@@ -1095,9 +1245,14 @@ test("the daemon, not the record's last-look flag, decides whether a pending nee
       summary: "Looked.",
       verdict: "pending",
       check_opened_at: CHECK_OPENED,
+      look_id: LOOK_ID,
     })
   ).rejects.toThrow("400 CHECK_WAKE_REQUIRED");
-  expect(posted.at(-1)).toMatchObject({ verdict: "pending", checkOpenedAt: CHECK_OPENED });
+  expect(posted.at(-1)).toMatchObject({
+    verdict: "pending",
+    checkOpenedAt: CHECK_OPENED,
+    lookId: LOOK_ID,
+  });
 });
 
 // The retro Legion runs after a close reports on a done issue too, and its report is the
@@ -1131,6 +1286,128 @@ test("a retro report on a done issue with an open check posts the rating and no 
   }
 });
 
+// The retro beside the merge is a task of no phase the implementer does while its issue stands in
+// merging, beside the merger, and goes on once the merge closes the issue. Its report is the
+// implementer's completion with the rating of the plan and its reason and no verdict, as the
+// report of the retro after a close is: the retro writes no handoff and pushes nothing, so the
+// tool looks nothing up and posts no commit, in merging and on the done issue alike, and the
+// daemon says from the claim's own assignment whether it serves that retro. The pane would report
+// the commit the workspace stands on for the implementer in merging (RETRO_REPORT), so a commit in
+// the post would be the pane's. The merger works merging, so its completion there with a rating
+// is no retro's report: it follows the step completion path.
+test("the report of a retro beside the merge posts the rating with no commit and no handoff lookup, in merging and on a done issue", async () => {
+  const reason = "The plan named the tests the change needed.";
+  for (const at of ["merging", "done"]) {
+    const { ops, lookups, posted } = runtime(
+      implementer,
+      stateAtPhase(at),
+      undefined,
+      RETRO_REPORT
+    );
+    await expect(
+      executePhaseOp(ops, {
+        op: "handoff_complete",
+        summary: "Retro beside the merge done.",
+        plan_rating: 4,
+        plan_reason: reason,
+      })
+    ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+    expect(posted.at(-1), at).not.toHaveProperty("commit");
+    expect(posted.at(-1), at).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Retro beside the merge done.",
+      verdict: "",
+      planRating: 4,
+      planReason: reason,
+    });
+    expect(lookups, at).toEqual([]);
+  }
+
+  const merger = runtime({ ...implementer, role: "merger" }, stateAtPhase("merging"), undefined, {
+    commit: "d".repeat(40),
+  });
+  await executePhaseOp(merger.ops, {
+    op: "handoff_complete",
+    summary: "Merged.",
+    plan_rating: 4,
+    plan_reason: reason,
+  });
+  expect(merger.lookups).toEqual(["merging merger"]);
+  expect(merger.posted.at(-1)).toMatchObject({ commit: "d".repeat(40), planRating: 4 });
+});
+
+// The retro beside the merge goes on while its issue is held from merging, here by an escalation:
+// the daemon still gives and fences its task there (record.RetroTaskHolds), and the record route
+// answers such an issue at `phase: held` with `heldFrom: merging`. Its report is the same report as
+// in merging, so the tool looks nothing up and posts no commit and no handoff record. On the step
+// path the tool would read `held` as implementing (handoff-record's completedPhase), find the
+// implementer's own implement record (REPORT) and attach it, with its head, to the report of a
+// retro, which writes no handoff and pushes nothing.
+test("the report of a retro beside the merge posts no handoff and no commit while its issue is held from merging", async () => {
+  const reason = "The plan named the tests the change needed.";
+  const { ops, lookups, posted } = runtime(
+    implementer,
+    stateAtPhase("held", { heldFrom: "merging", holdReason: "escalated" }),
+    undefined,
+    REPORT
+  );
+  await expect(
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Retro beside the merge done.",
+      plan_rating: 4,
+      plan_reason: reason,
+    })
+  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+  expect(lookups).toEqual([]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Retro beside the merge done.",
+    verdict: "",
+    planRating: 4,
+    planReason: reason,
+  });
+});
+
+// A parent held for its children waits before its merge and its retro, whatever its hold is from:
+// merging on the line of the retro beside the merge, retro where the run's row of run_retros holds
+// retro_beside_merge false. A rated completion from its implementer is no report of that retro on
+// either line: it takes a step's path, looks up the handoff of the phase it is held from, and is
+// posted with that record and its commit, for the daemon's phase path to judge.
+test("the report of a retro beside the merge is no route for a parent held for its children, which takes a step's path from either hold", async () => {
+  const reason = "The plan named the tests the change needed.";
+  const sent = [];
+  for (const heldFrom of ["merging", "retro"] as const) {
+    const { ops, lookups, posted } = runtime(
+      implementer,
+      stateAtPhase("held", { heldFrom, holdReason: "children" }),
+      undefined,
+      REPORT
+    );
+    await executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Retro beside the merge done.",
+      plan_rating: 4,
+      plan_reason: reason,
+    });
+    sent.push({ heldFrom, lookups, posted: posted.at(-1) });
+  }
+  const [fromMerging, fromRetro] = sent;
+  expect(fromRetro.lookups).toEqual(["held implementer"]);
+  expect(fromRetro.posted).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Retro beside the merge done.",
+    verdict: "",
+    ...REPORT,
+    planRating: 4,
+    planReason: reason,
+  });
+  expect({ lookups: fromMerging.lookups, posted: fromMerging.posted }).toEqual({
+    lookups: fromRetro.lookups,
+    posted: fromRetro.posted,
+  });
+});
+
 // Without check_opened_at, a completion on a done issue with neither a verdict nor a rating is no
 // retro report and no check report: it follows the step completion path, looking up its handoff
 // report and posting to the daemon, which refuses it PLAN_RATING_REQUIRED from the agent of an open
@@ -1162,6 +1439,7 @@ test("the check's last look asks for no wake: a pending there is posted without 
       summary: "Look 2: production never carried the merge.",
       verdict: "pending",
       check_opened_at: CHECK_OPENED,
+      look_id: LOOK_ID,
     })
   ).resolves.toEqual({});
   expect(posted.at(-1)).toEqual({
@@ -1169,6 +1447,7 @@ test("the check's last look asks for no wake: a pending there is posted without 
     summary: "Look 2: production never carried the merge.",
     verdict: "pending",
     checkOpenedAt: CHECK_OPENED,
+    lookId: LOOK_ID,
   });
 });
 
@@ -1178,7 +1457,7 @@ test("pending without check_opened_at is refused before a record is read", async
     executePhaseOp(ops, { op: "handoff_complete", summary: "Waiting.", verdict: "pending" })
   ).rejects.toThrow(
     new Error(
-      "handoff_complete's pending verdict reports a production check. Send check_opened_at with the time from the look task or check.openedAt from read_record. To complete a step, send pass or fail."
+      "handoff_complete's pending verdict reports a production check. Send check_opened_at and look_id from the task of the look. To complete a step, send pass or fail."
     )
   );
   expect(routes).toEqual([]);
@@ -1196,11 +1475,45 @@ test("wake_at is a check report's: a phase completion carrying one is refused, s
     })
   ).rejects.toThrow(
     new Error(
-      "handoff_complete's wake_at reports a production check. Send check_opened_at with the time from the look task or check.openedAt from read_record. A step's completion carries no wake."
+      "handoff_complete's wake_at reports a production check. Send check_opened_at and look_id from the task of the look. A step's completion carries no wake."
     )
   );
   expect(routes).toEqual([]);
   expect(lookups).toEqual([]);
+});
+
+// The daemon refuses a phase completion that gives a look id (CHECK_LOOK_ID_UNEXPECTED), so the
+// tool refuses it first, as it refuses a wake there: the agent that meant a report is told so,
+// and no record is read and no grant minted for a call the daemon would refuse. The daemon answers
+// the look id before it refuses a pending verdict (TESTER_VERDICT_REQUIRED), a return_to without
+// the verdict fail (RETURN_TO_NEEDS_FAIL) or a wake (CHECK_WAKE_UNEXPECTED) (answerCompletion in
+// the daemon's internal/api/handoff.go), and so does the tool: a call that gives a look id beside
+// any of them is refused for its look id.
+test("look_id is a check report's: a completion giving one without check_opened_at is refused before any request", async () => {
+  for (const verdict of [
+    { verdict: "pass" },
+    { verdict: "fail" },
+    {},
+    { verdict: "pending" },
+    { wake_at: NEXT_LOOK },
+    { verdict: "pending", return_to: 1 },
+  ]) {
+    const { ops, routes, lookups } = runtime({ ...implementer, role: "tester" });
+    await expect(
+      executePhaseOp(ops, {
+        op: "handoff_complete",
+        summary: "Green.",
+        ...verdict,
+        look_id: LOOK_ID,
+      })
+    ).rejects.toThrow(
+      new Error(
+        "handoff_complete's look_id reports a production check. Send check_opened_at and look_id from the task of the look. A step's completion gives no look id."
+      )
+    );
+    expect(routes).toEqual([]);
+    expect(lookups).toEqual([]);
+  }
 });
 
 test("request_backward_move names the issue an architect returns from accepting, and only a phase worker's own issue", async () => {
@@ -1291,6 +1604,149 @@ test("request_backward_move names the issue an architect returns from accepting,
     new Error("a phase worker moves only its own issue LEGION-208, not LEGION-209")
   );
   expect(posted).toHaveLength(before + 4);
+});
+
+/** A report_defect call whose every field holds, at the head `HEAD_SEEN`. */
+const HEAD_SEEN = "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b";
+const DEFECT_REPORT = {
+  op: "report_defect",
+  issue: "LEGION-208",
+  defect: "The merged widget drops its last row: `bun test widget` fails on row 12.",
+  head: HEAD_SEEN,
+} as const;
+
+/** `DEFECT_REPORT` without `field`, as a call that leaves it out sends it. */
+const reportWithout = (field: keyof typeof DEFECT_REPORT): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(DEFECT_REPORT).filter(([name]) => name !== field));
+
+/** The refusal of a head that is not the 40 lower-case hex characters of a full commit. */
+const HEAD_REFUSAL =
+  "report_defect's head is the 40-character lower-case commit the pull request's head stood at when you saw the defect";
+
+// The daemon takes a defect only with its issue, its text and the head it was seen at
+// (DEFECT_TEXT_REQUIRED, DEFECT_HEAD_REQUIRED), so the tool refuses a call that leaves one out, or
+// sends a head that is no full lower-case commit, by the field's name and before any request.
+test("report_defect refuses each field it requires by name, and a head that is no full lower-case commit, before any daemon request", async () => {
+  const { ops, routes } = runtime();
+  for (const [input, message] of [
+    [reportWithout("issue"), "report_defect requires issue"],
+    [{ ...DEFECT_REPORT, issue: "  " }, "report_defect requires issue"],
+    [reportWithout("defect"), "report_defect requires defect"],
+    [{ ...DEFECT_REPORT, defect: " \n\t" }, "report_defect requires defect"],
+    [reportWithout("head"), "report_defect requires head"],
+    [{ ...DEFECT_REPORT, head: " " }, "report_defect requires head"],
+    [{ ...DEFECT_REPORT, head: HEAD_SEEN.toUpperCase() }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: HEAD_SEEN.slice(0, 39) }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: `${HEAD_SEEN}0` }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: "3f2a9c4" }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: "g".repeat(40) }, HEAD_REFUSAL],
+    [
+      { ...DEFECT_REPORT, check: " " },
+      "report_defect's check is the block id of one of the issue's checks",
+    ],
+    [
+      { op: "report_defect" },
+      "report_defect requires issue; report_defect requires defect; report_defect requires head",
+    ],
+    [{ ...DEFECT_REPORT, reason: "r" }, 'report_defect does not accept field "reason"'],
+  ] as const) {
+    await expect(executePhaseOp(ops, input)).rejects.toThrow(message);
+  }
+  expect(routes).toEqual([]);
+});
+
+// A defect report is the daemon's to record: the tool mints a grant, posts the defect with the
+// head it was seen at and the check it names, and answers the daemon's answer as it came. A
+// refusal reaches the caller with its code and sentence, as every op's does.
+test("report_defect mints a grant, posts the defect, its head and its check, and answers the daemon's answer", async () => {
+  const posted: { readonly route: string; readonly body: unknown }[] = [];
+  const recorded = { defect: "41", state: "recorded", nextChange: 4 };
+  const stub = (async (input, init) => {
+    const route = new URL(input.toString()).pathname;
+    posted.push({
+      route,
+      body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+    });
+    if (route === "/legion/v1/grants") return Response.json(daemonFixture("grant.json"));
+    return Response.json(recorded);
+  }) as typeof fetch;
+  const runtimeFor = (claim: ClaimCapability): PhaseOpRuntime => ({
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: stub,
+    }),
+    claim,
+    build: BUILD,
+    handoffReport: async () => {
+      throw new Error("no handoff report expected");
+    },
+    branchHead: async () => {
+      throw new Error("no branch-head lookup expected");
+    },
+  });
+  const grant = {
+    route: "/legion/v1/grants",
+    body: {
+      sessionId: "ses_implementer",
+      secret: "U2VjcmV0",
+      tree: "LEGION-208",
+      issue: "LEGION-208",
+    },
+  };
+
+  // The implementer in retro, the merger in merging and the owning architect report alike.
+  for (const role of ["implementer", "merger", "architect"] as const) {
+    posted.length = 0;
+    await expect(
+      executePhaseOp(runtimeFor({ ...implementer, role }), DEFECT_REPORT)
+    ).resolves.toEqual(recorded);
+    expect(posted).toEqual([
+      grant,
+      {
+        route: "/legion/v1/defects/report",
+        body: {
+          grantId: "grant-for-one-command",
+          issue: "LEGION-208",
+          defect: DEFECT_REPORT.defect,
+          head: HEAD_SEEN,
+        },
+      },
+    ]);
+  }
+  posted.length = 0;
+  await expect(
+    executePhaseOp(runtimeFor(implementer), { ...DEFECT_REPORT, check: "c-after" })
+  ).resolves.toEqual(recorded);
+  expect(posted.at(-1)).toEqual({
+    route: "/legion/v1/defects/report",
+    body: {
+      grantId: "grant-for-one-command",
+      issue: "LEGION-208",
+      defect: DEFECT_REPORT.defect,
+      head: HEAD_SEEN,
+      check: "c-after",
+    },
+  });
+
+  const refusing: PhaseOpRuntime = {
+    ...runtimeFor(implementer),
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: (async (input) =>
+        new URL(input.toString()).pathname === "/legion/v1/grants"
+          ? Response.json(daemonFixture("grant.json"))
+          : Response.json(
+              {
+                code: "DEFECT_BEFORE_LAST_STEP",
+                error: "LEGION-208 has not merged yet; send the defect to its step instead",
+              },
+              { status: 409 }
+            )) as typeof fetch,
+    }),
+  };
+  await expect(executePhaseOp(refusing, DEFECT_REPORT)).rejects.toThrow(
+    "POST /legion/v1/defects/report failed with 409 DEFECT_BEFORE_LAST_STEP: LEGION-208 has not merged yet; send the defect to its step instead"
+  );
 });
 
 test("read_record answers the record of any issue the caller names, or the claim's own when it names none, and names an issue the daemon has none for; request_backward_move posts with a fresh grant", async () => {

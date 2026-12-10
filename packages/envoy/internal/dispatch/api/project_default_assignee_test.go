@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -147,13 +148,13 @@ func TestProjectDefaultAssigneeRoutesNeedThePersonScope(t *testing.T) {
 	createDefaultAssigneeProject(t, handler, "CORE", "Core")
 
 	listed := agentRequest(t, handler, http.MethodGet, "/api/v1/settings/project-default-assignees", nil, "agent-token")
-	if listed.Code != http.StatusForbidden || !strings.Contains(listed.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token lists defaults: status=%d body=%s, want 403 %s", listed.Code, listed.Body.String(), codeScopeRequired)
+	if listed.Code != http.StatusForbidden || !strings.Contains(listed.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token lists defaults: status=%d body=%s, want 403 %s", listed.Code, listed.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 	put := agentRequest(t, handler, http.MethodPut, "/api/v1/projects/CORE/default-assignee",
 		map[string]any{"assignee": "bob", "actor": sessionActor()}, "agent-token")
-	if put.Code != http.StatusForbidden || !strings.Contains(put.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token sets a default: status=%d body=%s, want 403 %s", put.Code, put.Body.String(), codeScopeRequired)
+	if put.Code != http.StatusForbidden || !strings.Contains(put.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token sets a default: status=%d body=%s, want 403 %s", put.Code, put.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 
 	token := personalTokenHolding(t, database, model.ScopePerson)
@@ -193,8 +194,8 @@ func TestPutProjectDefaultAssigneeAppendsAQuietEvent(t *testing.T) {
 
 // The event names both people the move carried rows between: the default the project named
 // before the write and the one it names after it, sorted and each named once, as a hand-on
-// names its pair (api/ask_asked_of.go). Every question on an issue nobody holds reaches the
-// project's default, so this write moves every one of them from one Inbox to the other, and a
+// names its pair (api/ask_asked_of.go). A question without an explicit recipient on an unassigned
+// issue follows the project's default, so this write moves it between Inboxes, and a
 // reader who refreshes only the new default's list leaves the old one holding rows the server
 // no longer gives them. A PUT naming the person the project already defaults to moves nobody
 // and says so, as the one login it names once.

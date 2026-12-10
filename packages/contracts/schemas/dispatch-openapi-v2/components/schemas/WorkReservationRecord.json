@@ -1,0 +1,59 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "allocation": {
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "holder_claim": {
+      "type": "string"
+    },
+    "holder_claim_issue": {
+      "type": "string"
+    },
+    "holder_session": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "reservation_id": {
+      "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "state": {
+      "type": "string"
+    },
+    "step_ref": {
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "work_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "reservation_id",
+    "work_id",
+    "kind",
+    "holder_session",
+    "holder_claim",
+    "holder_claim_issue",
+    "allocation",
+    "revision",
+    "step_ref",
+    "state",
+    "created_at",
+    "updated_at"
+  ],
+  "type": "object"
+}

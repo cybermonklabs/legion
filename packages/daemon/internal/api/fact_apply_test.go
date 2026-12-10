@@ -28,6 +28,7 @@ var (
 	implementingPlace = record.StepPlace{Task: "default", Kind: "step", Place: 2}
 	testingPlace      = record.StepPlace{Task: "default", Kind: "step", Place: 3}
 	acceptingPlace    = record.StepPlace{Task: "default", Kind: "step", Place: 5}
+	retroPlace        = record.StepPlace{Task: "default", Kind: "retro", Place: 0}
 )
 
 // streamWait is one wait for an agent's stream (Options.AwaitStream): the claim, and how many
@@ -55,7 +56,7 @@ func newAwaitRig(t *testing.T) *awaitRig {
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
-		Handlers: []intake.Handler{r.facts}, Dispatch: r.statuses, PluginRelaunchable: true, RoleFor: phase.RoleFor,
+		Handlers: []intake.Handler{r.facts}, Dispatch: r.statuses, PluginRelaunchable: true,
 		Releaser: h.runtime, Trees: h.store, Tokens: handoffTokens{}, GitHubAPI: newHandoffGitHub(t).url,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		AwaitStream: func(_ context.Context, token claim.Token) {
@@ -186,6 +187,26 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 				return r.h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil)
 			}}}
 		}},
+		"POST /legion/v1/defects/report": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
+			// The implementer reports a defect in the retro it runs. The report ends no step, and
+			// it waits for the implementer's stream all the same, as every fact of an agent whose
+			// run the record holds open on the fact's issue does (apply).
+			seedIssueAt(t, r.h, "LEGION-208", phase.Retro)
+			implementer := newLiveClaim(t, r.h, "LEGION-208", claim.RoleImplementer)
+			r.runs(t, "LEGION-208", retroPlace, implementer.token)
+			return []agentRequest{{implementer.token, func() *httptest.ResponseRecorder {
+				return reportDefectAs(r.h, implementer.grant(t), "LEGION-208", defectText, defectHead, "")
+			}}}
+		}},
+		"POST /legion/v1/defects/withdraw": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
+			// The owning architect withdraws a defect while it runs the root's accepting.
+			seedIssueAt(t, r.h, "LEGION-208", phase.Accepting)
+			architect := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
+			r.runs(t, "LEGION-208", acceptingPlace, architect.token)
+			return []agentRequest{{architect.token, func() *httptest.ResponseRecorder {
+				return withdrawDefectAs(r.h, architect.grant(t), "LEGION-208", "1", "same as an earlier defect")
+			}}}
+		}},
 		"POST /legion/v1/children/park": {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/phase/retry": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
 			// A failure of the architect's claim holds an issue in accepting, whose role is the
@@ -256,6 +277,13 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/operator/project/resume":                {none: noRequester},
 		"POST /legion/v1/operator/project/p0-bound":              {none: noRequester},
 		"POST /legion/v1/operator/project/p0-bound/clear":        {none: noRequester},
+
+		// The confirmation of the release of an issue pod that no path can read writes the store's
+		// own table, and the reads of an issue's records read it.
+		"POST /legion/v1/issues/pod-release-confirmation":          {none: "it applies no fact: it records a person's confirmation in the store's own table, and " + controller},
+		"GET /legion/v1/issues/pod-release-records":                {none: "a read of an issue's pod release records; " + noFact},
+		"POST /legion/v1/operator/issues/pod-release-confirmation": {none: noRequester},
+		"GET /legion/v1/operator/issues/pod-release-records":       {none: noRequester},
 		"/": {none: "the catch-all answers no route; " + noFact},
 	}
 

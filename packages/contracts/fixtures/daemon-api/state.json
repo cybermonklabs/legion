@@ -10,7 +10,7 @@
     "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
   },
   "admission": {
-    "cap": 6,
+    "cap": 7,
     "p0Holders": 1,
     "p0Bound": {
       "bound": 3,
@@ -31,7 +31,9 @@
       "LEGION-212",
       "LEGION-218",
       "LEGION-219",
-      "LEGION-220"
+      "LEGION-220",
+      "LEGION-240",
+      "LEGION-241"
     ],
     "waiting": [
       "LEGION-212",
@@ -46,7 +48,9 @@
       "LEGION-215",
       "LEGION-216",
       "LEGION-218",
-      "LEGION-219"
+      "LEGION-219",
+      "LEGION-240",
+      "LEGION-241"
     ],
     "blocked": [
       {
@@ -83,7 +87,50 @@
           "LEGION-208"
         ]
       }
-    ]
+    ],
+    "rank": {
+      "setting": "priority_first",
+      "order": [
+        "LEGION-212",
+        "LEGION-211",
+        "LEGION-216"
+      ],
+      "readAt": "2126-09-22T09:17:30Z",
+      "unread": null
+    },
+    "slots": {
+      "inUse": 8,
+      "cap": 7,
+      "p0": 1,
+      "working": {
+        "count": 2
+      },
+      "stopped": {
+        "count": 4,
+        "oldest": "2126-09-19T10:20:00Z"
+      },
+      "person": {
+        "count": 0
+      },
+      "issue": {
+        "count": 0
+      },
+      "idle": {
+        "count": 2,
+        "oldest": "2126-09-22T07:58:03Z"
+      },
+      "waitOnlyForSlot": {
+        "count": 0
+      },
+      "startedWithoutSlot": {
+        "count": 0
+      },
+      "belowFirstWaiting": {
+        "count": 6,
+        "first": "LEGION-211"
+      },
+      "line": "slots: 8 of 7 in use (1 P0): 2 working, 4 stopped (oldest 2126-09-19T10:20Z), 0 person, 0 issue, 2 idle (oldest 2126-09-22T07:58Z). Started work without a slot: 0 wait only for a slot, 0 in all. 6 holders rank below LEGION-211, which waits for a slot."
+    }
   },
   "issues": {
     "LEGION-207": {
@@ -135,6 +182,16 @@
         "state": "merged",
         "reviewDecision": "approved"
       },
+      "pullRequests": [
+        {
+          "repo": "acme/widgets",
+          "number": 1239,
+          "head": "7d1e4f2a9c3b5e8d0a6f2c4b8e1d3a5f7c9b2e40",
+          "state": "merged",
+          "reviewDecision": "approved",
+          "linked": false
+        }
+      ],
       "designGate": {
         "artifactId": "0c7e5a31-9d84-4b26-a0f3-5e81c2d47b90",
         "currentVersion": 4,
@@ -171,7 +228,25 @@
         },
         "nextWakeAt": "2126-10-06T08:40:12Z",
         "last": false
-      }
+      },
+      "productionChecks": [
+        {
+          "repo": "acme/widgets",
+          "pullRequest": 1239,
+          "mergeCommit": "3e9c0a7b5d2f4e8a1c6b9d0f2a4e7c5b8d1f3a60",
+          "openedAt": "2126-09-22T08:40:12Z",
+          "role": "implementer",
+          "looks": 2,
+          "lookOpen": true,
+          "lastWake": {
+            "kind": "issue.deployed",
+            "detail": "run 38230245571 completed 2126-09-22T09:10:44Z",
+            "at": "2126-09-22T09:10:51Z"
+          },
+          "nextWakeAt": "2126-10-06T08:40:12Z",
+          "last": false
+        }
+      ]
     },
     "LEGION-208": {
       "key": "LEGION-208",
@@ -324,6 +399,18 @@
         "mergeState": "blocked",
         "reviewDecision": "changes_requested"
       },
+      "pullRequests": [
+        {
+          "repo": "acme/widgets",
+          "number": 1247,
+          "head": "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29",
+          "state": "open",
+          "mergeState": "blocked",
+          "reviewDecision": "changes_requested",
+          "task": "default",
+          "linked": false
+        }
+      ],
       "designGate": {
         "artifactId": "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
         "currentVersion": 7,
@@ -340,7 +427,8 @@
       ],
       "slot": {
         "index": 0,
-        "admittedAt": "2126-09-21T18:42:11Z"
+        "admittedAt": "2126-09-21T18:42:11Z",
+        "state": "working"
       },
       "memoryGroup": "memory",
       "memoryDrawMode": "random",
@@ -446,12 +534,6 @@
           "rounds": 1
         }
       },
-      "pullRequest": {
-        "repo": "acme/widgets",
-        "number": 1243,
-        "head": "c4a7f0b36d2e18a95f7b0c43e62d1a8f94b7e305",
-        "state": "open"
-      },
       "designGate": {
         "artifactId": "4e8b2a61-7d93-4c05-b1f6-8a3e5c9d2074",
         "currentVersion": 2,
@@ -468,11 +550,12 @@
       ],
       "slot": {
         "index": 1,
-        "admittedAt": "2126-09-21T19:05:26Z"
+        "admittedAt": "2126-09-21T19:05:26Z",
+        "state": "stopped"
       },
       "why": {
         "state": "claim_stopped",
-        "reason": "Its phase is held and the implementer's claim is stranded at failed, so nothing will wake it."
+        "reason": "Its phase is held and its implementer is stranded at failed, so nothing will wake it."
       },
       "architectStalls": [
         "claim-unreachable"
@@ -493,6 +576,8 @@
       "phase": "implementing",
       "status": "todo",
       "tree": "LEGION-211",
+      "rank": "00011",
+      "rootRank": "00011",
       "treeRuns": false,
       "repo": "acme/widgets",
       "defaultBranch": "main",
@@ -538,15 +623,14 @@
         "partPlace": 1,
         "partLength": 1,
         "holdsSlot": false,
-        "rootRank": "00011",
         "ownRank": "00011",
         "rootKey": "LEGION-211",
         "priority": 1,
-        "reason": "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, by its own Dispatch rank."
+        "reason": "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank."
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, by its own Dispatch rank."
+        "reason": "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank."
       },
       "phaseEntry": 2,
       "givenEntry": 1,
@@ -594,7 +678,9 @@
       ],
       "slot": {
         "index": 2,
-        "admittedAt": "2126-09-22T08:01:30Z"
+        "admittedAt": "2126-09-22T08:01:30Z",
+        "state": "idle",
+        "since": "2126-09-22T08:01:30Z"
       },
       "waitingLine": {
         "place": 1,
@@ -665,6 +751,8 @@
       "phase": "admitted",
       "status": "todo",
       "tree": "LEGION-215",
+      "rank": "00015",
+      "rootRank": "00015",
       "treeRuns": false,
       "repo": "sjawhar/legion",
       "defaultBranch": "main",
@@ -694,6 +782,8 @@
       "phase": "admitted",
       "status": "todo",
       "tree": "LEGION-216",
+      "rank": "00016",
+      "rootRank": "00016",
       "treeRuns": false,
       "repo": "acme/gadgets",
       "defaultBranch": "main",
@@ -714,15 +804,14 @@
         "partPlace": 1,
         "partLength": 1,
         "holdsSlot": false,
-        "rootRank": "00016",
         "ownRank": "00016",
         "rootKey": "LEGION-216",
         "priority": null,
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank."
+        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, in Dispatch's delivery rank."
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank. It waits on LEGION-210, which is not done."
+        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, in Dispatch's delivery rank. It waits on LEGION-210, which is not done."
       },
       "treeMovedAt": "2126-09-22T08:30:00Z",
       "quietHours": 0.8
@@ -797,6 +886,16 @@
         "state": "open",
         "reviewDecision": "approved"
       },
+      "pullRequests": [
+        {
+          "repo": "acme/widgets",
+          "number": 1251,
+          "head": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
+          "state": "open",
+          "reviewDecision": "approved",
+          "linked": false
+        }
+      ],
       "designGate": {
         "artifactId": "f3b8d205-7c41-4e69-9a02-5d7e1c6b4f38",
         "currentVersion": 5,
@@ -813,7 +912,9 @@
       ],
       "slot": {
         "index": 3,
-        "admittedAt": "2126-09-22T08:14:52Z"
+        "admittedAt": "2126-09-22T08:14:52Z",
+        "state": "stopped",
+        "since": "2126-09-22T08:40:00Z"
       },
       "why": {
         "state": "claim_stopped",
@@ -903,6 +1004,17 @@
         "mergeState": "behind",
         "reviewDecision": "approved"
       },
+      "pullRequests": [
+        {
+          "repo": "zeta/tools",
+          "number": 642,
+          "head": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
+          "state": "open",
+          "mergeState": "behind",
+          "reviewDecision": "approved",
+          "linked": false
+        }
+      ],
       "designGate": {
         "artifactId": "a9142c7e-0b63-4d85-8f17-3e6a0d9b2c54",
         "currentVersion": 2,
@@ -919,7 +1031,9 @@
       ],
       "slot": {
         "index": 4,
-        "admittedAt": "2126-09-19T10:27:44Z"
+        "admittedAt": "2126-09-19T10:27:44Z",
+        "state": "stopped",
+        "since": "2126-09-19T10:20:00Z"
       },
       "why": {
         "state": "claim_stopped",
@@ -1000,7 +1114,8 @@
       },
       "slot": {
         "index": 5,
-        "admittedAt": "2126-09-22T07:52:18Z"
+        "admittedAt": "2126-09-22T07:52:18Z",
+        "state": "working"
       },
       "memoryGroup": "memory",
       "memoryDrawMode": "random",
@@ -1028,7 +1143,111 @@
           "mode": "random",
           "drawnAt": "2126-09-21T18:42:11Z"
         }
+      ],
+      "startWaitsForPod": [
+        {
+          "role": "checker",
+          "token": "legion-legion-legion-220-checker"
+        }
       ]
+    },
+    "LEGION-240": {
+      "key": "LEGION-240",
+      "generation": 1,
+      "phase": "step",
+      "stepRole": "checker",
+      "status": "in_progress",
+      "tree": "LEGION-240",
+      "treeRuns": true,
+      "repo": "acme/widgets",
+      "defaultBranch": "main",
+      "priority": null,
+      "workers": {},
+      "designGate": {
+        "artifactId": "2c6e8a40-5f17-4b93-8d2e-7a1c9f3b5e60",
+        "currentVersion": 1,
+        "approvedVersion": 1
+      },
+      "gatedSteps": [
+        {
+          "step": "spec",
+          "artifactId": "2c6e8a40-5f17-4b93-8d2e-7a1c9f3b5e60",
+          "currentVersion": 1,
+          "approvedVersion": 1,
+          "status": "approved"
+        }
+      ],
+      "slot": {
+        "index": 6,
+        "admittedAt": "2126-09-22T07:58:03Z",
+        "state": "idle",
+        "since": "2126-09-22T07:58:03Z"
+      },
+      "phaseEntry": 1,
+      "treeMovedAt": "2126-09-22T08:36:09Z",
+      "quietHours": 0.6975
+    },
+    "LEGION-241": {
+      "key": "LEGION-241",
+      "generation": 1,
+      "phase": "held",
+      "stepRole": "checker",
+      "status": "in_progress",
+      "tree": "LEGION-241",
+      "treeRuns": true,
+      "repo": "acme/widgets",
+      "defaultBranch": "main",
+      "holdReason": "escalated",
+      "heldFrom": "step",
+      "priority": null,
+      "workers": {
+        "checker": {
+          "claim": {
+            "session": "ses_checker_241",
+            "state": "failed",
+            "pluginContract": 0,
+            "updateState": "none",
+            "failure": {
+              "cause": "died",
+              "detail": "launch failures ran out",
+              "at": "2126-09-22T08:12:40Z",
+              "attempts": {
+                "launchFailures": 4,
+                "deaths": 1,
+                "promptFailures": 0,
+                "promptRetires": 0
+              }
+            }
+          },
+          "pass": 0,
+          "rounds": 0
+        }
+      },
+      "designGate": {
+        "artifactId": "8d0f2b64-1a39-4c75-9e4b-3c7a5d9f1b82",
+        "currentVersion": 1,
+        "approvedVersion": 1
+      },
+      "gatedSteps": [
+        {
+          "step": "spec",
+          "artifactId": "8d0f2b64-1a39-4c75-9e4b-3c7a5d9f1b82",
+          "currentVersion": 1,
+          "approvedVersion": 1,
+          "status": "approved"
+        }
+      ],
+      "slot": {
+        "index": 7,
+        "admittedAt": "2126-09-22T07:41:20Z",
+        "state": "stopped"
+      },
+      "why": {
+        "state": "claim_stopped",
+        "reason": "Its phase is held and its checker is stranded at failed, so nothing will wake it."
+      },
+      "treeMovedAt": "2126-09-22T08:12:47Z",
+      "quietHours": 1.0869444444444445
     }
   },
   "pendingStatusWrites": [],
@@ -1056,6 +1275,11 @@
       "issue": "LEGION-219",
       "role": "architect",
       "state": "retired"
+    },
+    {
+      "issue": "LEGION-241",
+      "role": "checker",
+      "state": "failed"
     }
   ],
   "wakesWaiting": [
@@ -1352,7 +1576,8 @@
           "-c",
           "echo fixture-setup"
         ],
-        "test_postgres": false,
+        "test_postgres": true,
+        "test_postgres_disk": "8Gi",
         "repository_cache": {
           "volume": "40Gi",
           "refresh_minutes": 15,
@@ -1399,7 +1624,7 @@
         }
       }
     },
-    "admission_cap": 6,
+    "admission_cap": 7,
     "admission_p0_bound": 4,
     "daemon_url": "http://legion-daemon.internal.example:13370",
     "worker_stream_port": 13371,
@@ -1409,6 +1634,7 @@
       "GEMINI_API_KEY"
     ],
     "instructions": "/etc/legion/deployment-instructions.md",
+    "plan_guidance": "/etc/legion/plan-guidance.md",
     "private_name_rules_file": "/etc/legion/private-names.toml",
     "worker_boot_timeout_seconds": 180,
     "worker_rpc_timeout_seconds": 8,
@@ -1528,6 +1754,15 @@
           "implementer"
         ],
         "prompt_file": "/etc/legion/hooks/back-to-implementing.md"
+      }
+    ],
+    "roles": [
+      {
+        "name": "checker",
+        "type": "testing",
+        "model": "checker-model",
+        "github_app": "review",
+        "prompt_file": "/etc/legion/roles/checker.md"
       }
     ]
   },

@@ -1,12 +1,11 @@
-import { isIdPrefix } from "@legion/contracts";
+import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
+import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
+import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
+import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
-import {
-  buildDispatchReference,
-  DECISIONS_DOCUMENT_SLUG,
-  parseNodeReference,
-} from "../features/refs/routes";
+import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import {
   agentMessagesQuery,
@@ -34,16 +33,22 @@ import type {
   EventType,
   GraphReferences,
   InboxRow,
+  IssueDetails,
+  IssueReferenceSummary,
   IssueSummary,
+  MessageRead,
   MyRepliesResponse,
   MyReplyRow,
+  ReferenceQuestions,
 } from "./types";
+import { isViewer } from "./write-events";
 
 /**
- * Which cached reads one event of the feed can change, and nothing else: `eventRefreshTargets` is
- * the whole of it, and `api/query-refresh.ts` decides when each read is fetched. Query keys are the
- * literal arrays their readers use (the reference reads' builders live in
- * `features/refs/reference-target.ts`; `__tests__/event-feed.test.ts` holds the two in step).
+ * Which cached reads one event of the feed can change, and nothing else: `eventRefreshTargets`
+ * for an event this build reads, `unknownEventTargets` for one it cannot, and
+ * `api/query-refresh.ts` decides when each read is fetched. Query keys are the literal arrays
+ * their readers use (the reference reads' builders live in `features/refs/reference-target.ts`;
+ * `__tests__/event-feed.test.ts` holds the two in step).
  *
  * The server says what a write moved where a rule needs it: `changed` and `ancestors` on
  * `issue.created|updated|closed`, `thread_logins` on the writes that can move someone's Replies
@@ -55,10 +60,166 @@ const inboxKey = inboxQuery().queryKey;
 const projectsKey = projectsQuery().queryKey;
 const pinnedKey = ["issues", "pinned"] as const;
 
+/** An id as Dispatch stores it and every read of it writes it, a post's or a document's: a uuid,
+ *  canonical and in lower case. */
+const STORED_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** A field of JSON this build reads without its type; undefined on anything but an object. */
+function field(value: unknown, key: string): unknown {
+  return typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
+}
+
+/**
+ * The reads an event this build cannot read changes, as far as the ids its JSON carries say:
+ * every read whose key names its issue or document, the backlink panels whose node is in either,
+ * and the reads keyed by their own id whose answer belongs to the issue (a question map's, where a
+ * read the page holds lists its document as the issue's) or, when the event names a document, sits
+ * in that document. An event naming only a project reaches the reads keyed by the project alone
+ * and the project's own. An event naming none reaches nothing.
+ */
+export function unknownEventTargets(raw: unknown): RefreshTarget[] {
+  const payload = field(raw, "payload");
+  const issue = [field(raw, "issue_key"), field(payload, "issue_key"), field(payload, "key")].find(
+    (value): value is string => typeof value === "string" && ISSUE_KEY_PATTERN.test(value)
+  );
+  const document = [
+    field(raw, "artifact_id"),
+    field(payload, "artifact_id"),
+    field(field(payload, "artifact"), "id"),
+    field(field(payload, "block_artifact"), "id"),
+    field(field(payload, "anchor"), "artifact_id"),
+  ].find((value): value is string => typeof value === "string" && STORED_ID.test(value));
+  const content =
+    document !== undefined
+      ? documentContentTargets(document)
+      : issue !== undefined
+        ? issueContentTargets(issue)
+        : undefined;
+  if (content === undefined) {
+    const project = [field(raw, "project"), field(payload, "project")].find(
+      (value): value is string => typeof value === "string" && PROJECT_KEY_PATTERN.test(value)
+    );
+    // A key that names something in the project after it - a document's slug, a search's text, a
+    // board's missing parents - reads issues or documents the project id does not name.
+    return project === undefined
+      ? []
+      : [
+          {
+            queryKey: [],
+            when: (_data, { queryKey }) =>
+              queryKey[1] === project && (queryKey.length === 2 || queryKey[0] === "project"),
+          },
+        ];
+  }
+  return [
+    {
+      queryKey: [],
+      when: (_data, query) =>
+        query.queryKey.slice(1).some((part) => keyPartNames(part, issue, document)),
+    },
+    referencePanels(
+      ({ node }) =>
+        (issue !== undefined && node.issue_key === issue) ||
+        (document !== undefined &&
+          ((node.kind === "artifact" && node.id === document) ||
+            (node.parent?.kind === "artifact" && node.parent.id === document)))
+    ),
+    ...content,
+  ];
+}
+
+/**
+ * Whether a part of a query key, after its family, names `issue` or `document`: the id itself, an
+ * address `parseNodeReference` reads as the issue or as something of it, or a list or an object
+ * holding such a part (`["reference-targets", <addresses>]`, `[...myRepliesKey, { issue }]`). A
+ * project document's address names it by its slug, which the event does not carry, so a document
+ * is named here by its id alone.
+ */
+function keyPartNames(
+  part: unknown,
+  issue: string | undefined,
+  document: string | undefined
+): boolean {
+  if (typeof part === "string") {
+    if (part === issue || part === document) return true;
+    const route = issue === undefined ? undefined : parseNodeReference(part);
+    return route !== undefined && "key" in route && route.key === issue;
+  }
+  return (
+    typeof part === "object" &&
+    part !== null &&
+    Object.values(part).some((each) => keyPartNames(each, issue, document))
+  );
+}
+
+/**
+ * The reads keyed by their own id whose answer belongs to `issue`: its asks, ask threads and
+ * comments, its documents, and the question maps of the documents the cache lists for it
+ * (`cachedIssueDocumentIds`), since a map answers its document's id and not the issue's key.
+ */
+function issueContentTargets(issue: string): RefreshTarget[] {
+  const ownedBy = (data: unknown) => field(data, "issue_key") === issue;
+  return contentTargets(ownedBy, ownedBy, (data, _query, client) => {
+    const id = field(data, "document");
+    return typeof id === "string" && cachedIssueDocumentIds(issue, client).includes(id);
+  });
+}
+
+/**
+ * The same families' reads that sit in `document`. An issue's ask or comment names no owning
+ * document (`asks_one_owner`, `comments_one_owner` in the server's
+ * store/migrations/0009_project_artifacts.up.sql): its anchor, its block's document or the
+ * documents it asks approval of tie it to one.
+ */
+function documentContentTargets(document: string): RefreshTarget[] {
+  const inDocument = (row: unknown) => {
+    const approval = field(row, "approval");
+    return [
+      field(row, "artifact_id"),
+      field(field(row, "anchor"), "artifact_id"),
+      field(field(row, "block_artifact"), "id"),
+      field(approval, "artifact_id"),
+      ...rowsOf(field(approval, "documents")).map((each) => field(each, "artifact_id")),
+    ].includes(document);
+  };
+  return contentTargets(
+    inDocument,
+    (data) => field(data, "id") === document,
+    (data) => field(data, "document") === document
+  );
+}
+
+/** The reads keyed by their own id, each reached when its answer passes the test for its kind: a
+ *  row's (`ask`, `ask-thread`, `comment`), a document's, and a question map's. */
+function contentTargets(
+  row: (row: unknown) => boolean,
+  document: RefreshCheck,
+  map: RefreshCheck
+): RefreshTarget[] {
+  return [
+    { queryKey: ["ask"], when: (data) => row(field(data, "ask")) },
+    { queryKey: ["ask-thread"], when: (data) => row(field(data, "ask")) },
+    { queryKey: ["comment"], when: (data) => row(field(data, "comment")) },
+    { queryKey: ["artifact"], when: document },
+    { queryKey: ["artifact-ref"], when: document },
+    { queryKey: ["doc-summary"], when: document },
+    { queryKey: QUESTION_MAPS, when: map },
+  ];
+}
+
+/** The ids of `issue`'s documents the cache holds, from each read that lists them: its summary,
+ *  its details and its documents list. A document none of these lists is not known here. */
+function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined): string[] {
+  return [
+    ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
+    ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
+    ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
+  ].map((document) => document.id);
+}
+
 /** One untyped-payload read for the fields the rules take off an event. */
 function payloadValue(event: DispatchEvent, key: string): unknown {
-  const payload = event.payload;
-  return typeof payload === "object" && payload !== null ? Reflect.get(payload, key) : undefined;
+  return field(event.payload, key);
 }
 
 function payloadString(event: DispatchEvent, key: string): string | undefined {
@@ -72,15 +233,6 @@ function payloadStrings(event: DispatchEvent, key: string): readonly string[] | 
   return Array.isArray(value)
     ? value.filter((item): item is string => typeof item === "string")
     : undefined;
-}
-
-/** Whether `login` is the signed-in viewer's, compared as the server compares logins. */
-export function isViewer(login: string | undefined, viewer: string | undefined): boolean {
-  return (
-    login !== undefined &&
-    viewer !== undefined &&
-    login.trim().toLowerCase() === viewer.trim().toLowerCase()
-  );
 }
 
 /** A list read's rows, as the reader that holds the query wrote them; none for a query with no
@@ -119,10 +271,11 @@ function issueSummaryOf(key: string, event: DispatchEvent): RefreshTarget {
 }
 
 /** Every Inbox read (the Inbox and a project's) that holds a row of issue `key`'s open asks. */
-function inboxRowsOf(key: string): RefreshTarget {
+function inboxRowsOf(key: string, matches?: (row: InboxRow) => boolean): RefreshTarget {
   return {
     queryKey: inboxKey,
-    when: (data) => rowsOf<InboxRow>(data).some((row) => row.issue_key === key),
+    when: (data) =>
+      rowsOf<InboxRow>(data).some((row) => row.issue_key === key && (matches?.(row) ?? true)),
   };
 }
 
@@ -134,20 +287,20 @@ function inboxRowOfAsk(id: string): RefreshTarget {
   };
 }
 
-/** Whether an ask is an open question nobody handed on: the person it waits on is then its
+/** Whether an ask is an open question without an explicit recipient: the person it waits on is its
  *  issue's assignee, or its project's default while nobody holds the issue or the ask is on a
  *  project document (`coalesce(a.asked_of, i.assignee, p.default_assignee)`), so an assignee move
- *  or a default move changes it. An answered or closed ask's card draws no Asked-of badge
- *  (`AskHandOn`, drawn for an open ask alone in `AskCard`), so neither move changes what a read of
- *  it shows. Every target below that tests a read for a question one of those moves carries
- *  tests it with this. */
-function openAndNotHandedOn(ask: Pick<Ask, "asked_of" | "state">): boolean {
+ *  or a default move changes it. An answered or closed ask's card names nobody it waits on
+ *  (`AskBody`'s turn line, which `askTurnHolder` draws for an open ask alone), so neither move
+ *  changes what a read of it shows. Every target below that tests a read for a question one of
+ *  those moves carries tests it with this. */
+function openWithoutExplicitRecipient(ask: Pick<Ask, "asked_of" | "state">): boolean {
   return ask.state === "open" && ask.asked_of === null;
 }
 
 /** Every Inbox read that holds an open ask of `project` whose person that project's default
  *  decides: the last step of `coalesce(a.asked_of, i.assignee, p.default_assignee)`, so an ask
- *  nobody handed on, on an issue nobody holds or on a project document. The Inbox read names no
+ *  without an explicit recipient, on an issue nobody holds or on a project document. The Inbox read names no
  *  assignee (`inboxQuery`), so a reader's list holds every open ask she can see with the person
  *  the server resolved for it (`waiting_on_person`), whoever that is, and the assignee filter and
  *  the Asked-of badge read that field: moving the default moves it in every list holding such a
@@ -159,15 +312,15 @@ function inboxRowsDecidedByDefault(project: string): RefreshTarget {
     when: (data) =>
       rowsOf<InboxRow>(data).some(
         (row) =>
-          openAndNotHandedOn(row) &&
+          openWithoutExplicitRecipient(row) &&
           askProject(row) === project &&
           (row.issue_key === null || (row.issue?.assignee ?? null) === null)
       ),
   };
 }
 
-/** Every ask list of an issue of `project` that holds an open question nobody handed on
- *  (`openAndNotHandedOn`): the issue's (`["asks", key]`, which the margin and a document's ask
+/** Every ask list of an issue of `project` that holds an open question without an explicit recipient
+ *  (`openWithoutExplicitRecipient`): the issue's (`["asks", key]`, which the margin and a document's ask
  *  blocks read) and the Conversation tab's (`["asks", key, "thread"]`, beneath it). Each row
  *  carries the person the server resolved for it (`waiting_on_person`), which the Asked-of badge
  *  on the issue's page reads, so a default move changes it for every such question on an issue
@@ -182,16 +335,16 @@ function issueAskListsDecidedByDefault(project: string): RefreshTarget {
       return (
         typeof key === "string" &&
         issueProject(key) === project &&
-        rowsOf<Ask>(data).some(openAndNotHandedOn)
+        rowsOf<Ask>(data).some(openWithoutExplicitRecipient)
       );
     },
   };
 }
 
 /** Every project document's ask list (`["artifact", id, "asks"]`, which the document's page reads
- *  its ask blocks and its margin's cards from) that holds an open question nobody handed on
- *  (`openAndNotHandedOn`): an ask on a project document waits on that project's default until
- *  somebody hands it on. A document of an issue reads its issue's list instead (`ProofDocument`).
+ *  its ask blocks and its margin's cards from) that holds an open question without an explicit
+ *  recipient (`openWithoutExplicitRecipient`): that question waits on the project's default.
+ *  A document of an issue reads its issue's list instead (`ProofDocument`).
  *  Of any project, since the cache cannot tell which: the key names the document by id alone, a
  *  row names its project only for an anchored ask (`anchor_artifact`), and the document's own
  *  read, which carries it, is another query, which a test of this one cannot see. A list of
@@ -201,7 +354,37 @@ const DOCUMENT_ASK_LISTS_DECIDED_BY_DEFAULT: RefreshTarget = {
   when: (data, query) =>
     query.queryKey.length === 3 &&
     query.queryKey[2] === "asks" &&
-    rowsOf<Ask>(data).some(openAndNotHandedOn),
+    rowsOf<Ask>(data).some(openWithoutExplicitRecipient),
+};
+
+/** Every document's live text (`["artifact", id, "text"]`) that holds a copy of an ask on another
+ *  document: an entry of its `asks` naming the source (`copied_from`), or, from a Dispatch of the
+ *  release before, which sends no `asks`, a `copied_from` on an ask block's opening line. A
+ *  project document's page reads a copy's source from that text (`liveAskOf`), since no route
+ *  lists a project's asks, and an answer, a resolution or a reopening of the source changes no
+ *  byte of the copy's document, so no event of that document refreshes it. Of any document, since
+ *  the key names the document by id alone; a text that holds no copy is not read again. */
+const LIVE_TEXTS_RENDERING_COPIES: RefreshTarget = {
+  queryKey: ["artifact"],
+  when: (data, query) => {
+    if (query.queryKey.length !== 3 || query.queryKey[2] !== "text") return false;
+    if (typeof data !== "object" || data === null) return false;
+    if ("asks" in data && Array.isArray(data.asks)) {
+      return data.asks.some(
+        (entry: unknown) =>
+          typeof entry === "object" &&
+          entry !== null &&
+          "copied_from" in entry &&
+          typeof entry.copied_from === "string"
+      );
+    }
+    // kept for one release: release-before-text
+    return (
+      "markdown" in data &&
+      typeof data.markdown === "string" &&
+      data.markdown.includes("copied_from=")
+    );
+  },
 };
 
 /** The project the ask of a cached thread names, or undefined when it names none: its issue's
@@ -214,7 +397,7 @@ function threadAskProject(ask: AskRead["ask"]): string | undefined {
 
 /** Every cached ask thread (`["ask-thread", id]`, from which the Inbox's Reply-thread card draws
  *  its question's Asked-of badge, and which never goes stale on its own) whose question of
- *  `project` is open with nobody handed on (`openAndNotHandedOn`). The thread does not say who
+ *  `project` is open without an explicit recipient (`openWithoutExplicitRecipient`). The thread does not say who
  *  holds its issue, so the thread of an issue a person holds reads again too, which answers the
  *  same badge. A thread whose ask names no project (`threadAskProject`) reads again whichever
  *  project's it is: its project is in the document's own read, another query, which a test of
@@ -224,7 +407,7 @@ function askThreadsDecidedByDefault(project: string): RefreshTarget {
     queryKey: ["ask-thread"],
     when: (data) => {
       const ask = (data as AskRead | undefined)?.ask;
-      if (ask === undefined || !openAndNotHandedOn(ask)) return false;
+      if (ask === undefined || !openWithoutExplicitRecipient(ask)) return false;
       const named = threadAskProject(ask);
       return named === undefined || named === project;
     },
@@ -232,26 +415,29 @@ function askThreadsDecidedByDefault(project: string): RefreshTarget {
 }
 
 /** Every cached ask thread (`["ask-thread", id]`, the Reply-thread card's) whose question is on
- *  issue `key` and is open with nobody handed on (`openAndNotHandedOn`): the issue's assignee is
+ *  issue `key` and is open without an explicit recipient (`openWithoutExplicitRecipient`): the issue's assignee is
  *  the person it waits on, so moving the assignee changes its Asked-of badge. */
 function askThreadsDecidedByAssignee(key: string): RefreshTarget {
   return {
     queryKey: ["ask-thread"],
     when: (data) => {
       const ask = (data as AskRead | undefined)?.ask;
-      return ask !== undefined && ask.issue_key === key && openAndNotHandedOn(ask);
+      return ask !== undefined && ask.issue_key === key && openWithoutExplicitRecipient(ask);
     },
   };
 }
 
-/** The thread rows one of the Inbox's two reads holds: its own unpaged list, or the pages of
- *  what the reader has dismissed (`dismissedThreadsQuery`, an infinite read, whose data is its
- *  pages). */
-function threadRowsOf(data: unknown): readonly MyReplyRow[] {
-  const read = data as { pages?: readonly MyRepliesResponse[]; rows?: unknown } | undefined;
-  const pages = read?.pages;
-  if (Array.isArray(pages)) return pages.flatMap((page) => rowsOf<MyReplyRow>(page.rows));
-  return rowsOf<MyReplyRow>(read?.rows);
+/** Match the Inbox's unpaged thread read and the Dismissed view's cached pages independently. */
+function inboxThreadRowsWhere(matches: (row: MyReplyRow) => boolean): RefreshTarget {
+  return {
+    queryKey: inboxThreadsKey,
+    when: (data) => {
+      const read = data as { pages?: readonly MyRepliesResponse[]; rows?: unknown } | undefined;
+      return Array.isArray(read?.pages)
+        ? read.pages.some((page) => rowsOf<MyReplyRow>(page.rows).some(matches))
+        : rowsOf<MyReplyRow>(read?.rows).some(matches);
+    },
+  };
 }
 
 /** The Inbox's own thread reads (`inboxThreadsQuery` and `dismissedThreadsQuery`, so both the
@@ -259,14 +445,38 @@ function threadRowsOf(data: unknown): readonly MyReplyRow[] {
  *  shows its issue's title and priority, and whether it is listed at all turns on who waits on
  *  the ask (`myRepliesOwner` in the server's replies.go leaves out an open ask on an open issue
  *  that waits on the reader, which the Inbox lists under Waiting on you instead), which an
- *  assignee move changes for every ask nobody has handed on. Built like
+ *  assignee move changes for every ask without an explicit recipient. Built like
  *  `inboxRowsOf`: it needs no field of the event's, so an older server's event reaches it too. */
-function inboxThreadRowsOf(key: string): RefreshTarget {
-  return {
-    queryKey: inboxThreadsKey,
-    when: (data) =>
-      threadRowsOf(data).some((row) => row.kind !== "agent" && row.issue?.key === key),
-  };
+function inboxThreadRowsOf(key: string, matches?: (row: MyReplyRow) => boolean): RefreshTarget {
+  return inboxThreadRowsWhere(
+    (row) => row.kind !== "agent" && row.issue?.key === key && (matches?.(row) ?? true)
+  );
+}
+
+/** Whether a request or review can move the approval gate of its owning issue. */
+function movesApprovalGate(event: DispatchEvent): boolean {
+  switch (event.type) {
+    case "artifact.approved":
+    case "artifact.changes_requested":
+      return true;
+    case "ask.opened":
+    case "ask.edited":
+    case "ask.resolved":
+      return payloadString(event, "kind") === "approval";
+    default:
+      return false;
+  }
+}
+
+/** A version can move only a gate that names its document, or that has a line with no document.
+ *  A row read before its gate's document existed holds such a line, and a later version of that
+ *  document can change the approval the row shows: a new version makes an approval stale. That
+ *  version's id matches no line, so the row is refreshed. The document's first version comes as
+ *  `artifact.created`, which refreshes no Inbox read. A row with no gate shows no approval. */
+function gateMayUse(artifactId: string) {
+  return ({ approval_gate }: Pick<InboxRow, "approval_gate">): boolean =>
+    approval_gate?.some((line) => line.artifact_id == null || line.artifact_id === artifactId) ===
+    true;
 }
 
 /** The Architecture page's tree of `project`, when it lists issue `key`: in a component's work
@@ -387,8 +597,7 @@ function itemBlockReads(kind: "comment" | "message", id: string): RefreshTarget 
  *  which lists the reply under the block. */
 function appendRepliedBlock(targets: RefreshTarget[], event: DispatchEvent): void {
   const replied = payloadValue(event, "reply_block");
-  const node =
-    typeof replied === "object" && replied !== null ? Reflect.get(replied, "node") : undefined;
+  const node = field(replied, "node");
   if (typeof node === "string") {
     targets.push(referencePanels((read) => read.node.kind === "block" && read.node.id === node));
   }
@@ -449,7 +658,9 @@ function appendDocumentPanel(targets: RefreshTarget[], event: DispatchEvent): vo
 }
 
 // The ask lifecycle events, listed rather than matched on the `ask.` prefix so a new one falls
-// to the default branch instead of silently routing here.
+// to the default branch instead of silently routing here. A person's Rewrite starting or failing
+// (`ask.rewriting`, `ask.rewrite_failed`) moves the `rewrite` every read of the ask carries, so an
+// open card follows it; a Rewrite that is applied is the ask's `ask.edited`.
 function isAskEvent(event: DispatchEvent): boolean {
   return (
     event.type === "ask.opened" ||
@@ -460,7 +671,9 @@ function isAskEvent(event: DispatchEvent): boolean {
     event.type === "ask.answered" ||
     event.type === "ask.resolved" ||
     event.type === "ask.follower_added" ||
-    event.type === "ask.follower_removed"
+    event.type === "ask.follower_removed" ||
+    event.type === "ask.rewriting" ||
+    event.type === "ask.rewrite_failed"
   );
 }
 
@@ -529,11 +742,52 @@ function appendAgentConversation(targets: RefreshTarget[], target: string | unde
   }
 }
 
+function appendWithdrawalConversations(
+  targets: RefreshTarget[],
+  sessionId: string,
+  messageId: string
+): void {
+  targets.push(
+    { exact: true, queryKey: agentMessagesQuery(sessionId).queryKey },
+    {
+      queryKey: ["agents"],
+      // A reply may be shown under a root aimed at another session. The receipt names
+      // the message, not the root, so look for it in the other cached conversations.
+      when: (data, { queryKey }) => {
+        const session = queryKey[1];
+        if (
+          queryKey.length !== 3 ||
+          queryKey[2] !== "messages" ||
+          typeof session !== "string" ||
+          session === sessionId ||
+          !Array.isArray(data)
+        ) {
+          return false;
+        }
+        const reads = data as readonly MessageRead[];
+        for (let index = 0; index < reads.length; index += 1) {
+          const read = reads[index];
+          if (read === undefined) continue;
+          if (read.message.id === messageId) return true;
+          const { replies } = read;
+          if (replies == null) continue;
+          for (let replyIndex = 0; replyIndex < replies.length; replyIndex += 1) {
+            const reply = replies[replyIndex];
+            if (reply !== undefined && reply.id === messageId) return true;
+          }
+        }
+        return false;
+      },
+    }
+  );
+}
+
 function isMessageEvent(event: DispatchEvent): boolean {
   return (
     event.type === "message.created" ||
     event.type === "message.delivery" ||
     event.type === "message.accepted" ||
+    event.type === "message.withdrawn" ||
     event.type === "message.answered" ||
     event.type === "message.edited" ||
     event.type === "message.deleted"
@@ -564,11 +818,11 @@ function isMessageEvent(event: DispatchEvent): boolean {
 // one-off message to a session, and that session's reply to one.
 //
 // A project's default assignee (`settings.project_default_assignee.updated`) is here for the
-// third step of the same expression: an open ask on an issue nobody holds reaches that person
-// (`coalesce(a.asked_of, i.assignee, p.default_assignee)`), and the Replies list leaves out an
-// ask the Inbox already shows the reader, so moving the default moves those threads from one
-// person's Reply rows into the other's. Its `thread_logins` names the previous default and the
-// new one.
+// third step of the same expression: an open ask without an explicit recipient on an unassigned
+// issue reaches that person (`coalesce(a.asked_of, i.assignee, p.default_assignee)`), and the
+// Replies list leaves out an ask the Inbox already shows the reader, so moving the default moves
+// those threads from one person's Reply rows into the other's. Its `thread_logins` names the
+// previous default and the new one.
 const INBOX_THREAD_WRITES: Partial<Record<EventType, true>> = {
   "comment.created": true,
   "comment.answered": true,
@@ -684,6 +938,23 @@ function changesReferenceGraph(event: DispatchEvent): boolean {
   }
 }
 
+/** Every map the app holds (`issueMapQuery`, `api/issue-map.ts`), which an event refreshes where
+ *  it says nothing of the trees whose maps draw it: a reparent, whose event names the chain the
+ *  issue ended under and not the one it left, and an event of a server that writes no `changed`
+ *  or no `ancestors`. */
+const EVERY_ISSUE_MAP: RefreshTarget = { queryKey: ["issue-map"] };
+
+/**
+ * The maps one event of issue `key` can move: the map of each issue above it, which draws the
+ * issue, or the issue above it that is its child or grandchild, as a card that counts and dates
+ * its whole subtree, and the issue's own, whose cards are its children and grandchildren.
+ * `ancestors` is the event's, parent first; an event that names none takes `EVERY_ISSUE_MAP`
+ * instead.
+ */
+function issueMapTargets(ancestors: readonly string[], key: string): RefreshTarget[] {
+  return [...ancestors, key].map((owner) => ({ exact: true, queryKey: ["issue-map", owner] }));
+}
+
 /**
  * What an `issue.created`, `issue.updated` or `issue.closed` of `key` refreshes beyond what every
  * event of the issue does.
@@ -705,20 +976,26 @@ function issueWriteTargets(
   const ancestors = payloadStrings(event, "ancestors");
   const targets: RefreshTarget[] = [];
 
-  // Issue details. Components, the repository and the parent chain are resolved on read and
-  // inherited downward, so moving one changes every descendant's detail, which gets no event of
-  // its own: every loaded detail refreshes. Otherwise every write moves the issue's `updated_at`,
-  // the newest of which each ancestor's Children tab shows as its child's activity (`active_at`
-  // of the whole subtree), and a status rolls up into every ancestor's progress and child counts:
-  // every ancestor's detail refreshes. A new issue has no descendants.
+  // Issue details, and the maps the write shows in (`issueMapTargets`). Components, the
+  // repository and the parent chain are resolved on read and inherited downward, so moving one
+  // changes every descendant's detail, which gets no event of its own: every loaded detail
+  // refreshes. A reparent takes every map with it, since the event names the chain the issue
+  // ended under and not the one it left; a components or repository move takes the maps above the
+  // issue and its own, and no other tree's, since no card draws either field. Otherwise every
+  // write moves the issue's `updated_at`, the newest of which each ancestor's Children tab shows
+  // as its child's activity (`active_at` of the whole subtree), and a status rolls up into every
+  // ancestor's progress and child counts: every ancestor's detail and map refreshes, and the
+  // issue's own map with them. A new issue has no descendants.
   if (changes === undefined || ancestors === undefined) {
-    targets.push({ queryKey: ["issue"] });
+    targets.push({ queryKey: ["issue"] }, EVERY_ISSUE_MAP);
   } else if (!created && (moved("parent") || moved("components") || moved("repo"))) {
     targets.push({ queryKey: ["issue"] });
+    targets.push(...(moved("parent") ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key)));
   } else {
     for (const ancestor of ancestors) {
       targets.push({ exact: true, queryKey: ["issue", ancestor] });
     }
+    targets.push(...issueMapTargets(ancestors, key));
   }
 
   const titleOrStatus = moved("title") || moved("status");
@@ -733,29 +1010,34 @@ function issueWriteTargets(
   if (!created && titleOrStatus) {
     targets.push(pinnedRow(key));
   }
-  // An Inbox thread row shows its thread's issue title and its priority, and an assignee move
-  // decides whether the thread of an open ask nobody has handed on is listed here at all. The
-  // assignee rule is the conditional half of the belt `movesInboxThreads` describes: it needs no
-  // field the server only recently writes, so it catches a reassignment an older server's event
-  // says nothing of, in the one direction a listed row can be tested for.
-  if (!created && (moved("title") || priorityMoved || moved("assignee"))) {
+  // Thread rows show their issue's title, priority and approval gate. A parent move can
+  // put the issue into or out of its project's gate. The assignee move can change membership
+  // for an ask without an explicit recipient; this also catches a listed row when an older event
+  // omits the viewer from thread_logins.
+  if (!created && (moved("title") || priorityMoved || moved("assignee") || moved("parent"))) {
     targets.push(inboxThreadRowsOf(key));
   }
 
-  // An Inbox row shows its issue's title, status, priority and assignee, and lists an open ask
-  // only while its issue is open. A close drops the issue's rows, which a test against them finds.
-  // A reopen (`closed_at` moved, the issue left open) puts its open asks back, and the Inbox holds
-  // no row of a closed issue to test, so that refreshes it whole.
+  // Ask rows show the same gate as well as the issue's title, status, priority and assignee.
+  // A close drops the issue's rows. A reopen puts its open asks back, so the Inbox must
+  // refresh even if it has no row of the issue to test.
   if (!created) {
     if (moved("closed_at") && !closed) {
       targets.push({ queryKey: inboxKey });
-    } else if (closed || moved("title") || moved("status") || priorityMoved || moved("assignee")) {
+    } else if (
+      closed ||
+      moved("title") ||
+      moved("status") ||
+      priorityMoved ||
+      moved("assignee") ||
+      moved("parent")
+    ) {
       targets.push(inboxRowsOf(key));
     }
   }
 
   // The Reply-thread card draws a question's Asked-of badge from its thread (`["ask-thread", id]`,
-  // never stale on its own), and an open question of the issue nobody handed on waits on its
+  // never stale on its own), and an open question of the issue without an explicit recipient waits on its
   // assignee.
   if (!created && moved("assignee")) {
     targets.push(askThreadsDecidedByAssignee(key));
@@ -834,11 +1116,13 @@ function issueWriteTargets(
  * - every read that holds an issue advancing it, by its own relation or one it inherits
  *   (`advances` lists both): an issue read (`["issue", key]`; an issue's references or its
  *   collaborators under that prefix carry no `advances`), and a list of issue rows (every
- *   `["issues", ...]` listing and the Agents page's issue picker). That is the parked fault list
- *   (`advances=any`), whose rows under this priority alone leave it and whose other rows drop
- *   it, every other issue listing that draws the row, and above all each open issue read, whose
- *   header would otherwise keep naming the priority and send it back in the next whole-set write
- *   of its `advances`, which the server refuses (`400 ADVANCES_INPUT`, a priority that is gone).
+ *   `["issues", ...]` listing, its whole read and the first page read beside it, and the Agents
+ *   page's issue picker). That is the parked fault list (`advances=any`), whose rows under this
+ *   priority alone leave it and whose other rows drop it, every other issue listing that draws
+ *   the row, another priority's work on its page among them, and above all each open issue read,
+ *   whose header would otherwise keep naming the priority and send it back in the next whole-set
+ *   write of its `advances`, which the server refuses (`400 ADVANCES_INPUT`, a priority that is
+ *   gone).
  *   A row of `advances=any` that does not name it stays, since it still advances another.
  */
 function priorityWriteTargets(
@@ -853,8 +1137,14 @@ function priorityWriteTargets(
     typeof row === "object" &&
     row !== null &&
     ((row as Pick<IssueSummary, "advances">).advances ?? []).some((entry) => entry.id === id);
-  const when: RefreshCheck = (data) =>
-    Array.isArray(data) ? data.some(advancesIt) : advancesIt(data);
+  // The first page of a listing read in pages (`listingFirstPageQuery`, an infinite read of one
+  // page) holds that page under `pages`, its rows under `issues`, as `threadRowsOf` reads the
+  // Inbox's dismissed threads.
+  const when: RefreshCheck = (data) => {
+    const pages = (data as { pages?: readonly { issues?: unknown }[] } | undefined)?.pages;
+    if (Array.isArray(pages)) return pages.some((page) => rowsOf(page?.issues).some(advancesIt));
+    return Array.isArray(data) ? data.some(advancesIt) : advancesIt(data);
+  };
   targets.push(
     { queryKey: ["issues", "advances", id] },
     { queryKey: ["issues", "advances", "none"] },
@@ -865,23 +1155,156 @@ function priorityWriteTargets(
   return targets;
 }
 
-/** Every question map a reader holds (`["references", "questions", <kind>, <id>]`, the read
- *  behind a `#id` in any text). The read is keyed by the source whose text was read, and
- *  neither a version nor an ask names those sources, so the prefix is refreshed rather than one
- *  key. */
-const EVERY_QUESTION_MAP: RefreshTarget = { queryKey: ["references", "questions"] };
+/**
+ * Which question maps each event type can change, each rule one that `questionMapTargets`
+ * applies. A record over every type the feed carries (`EventType`), so a type added to the union
+ * fails the typecheck until it is given its rule here.
+ * - `version`: a new version of a document decides which `:::ask{#id}` blocks its latest version
+ *   declares, and so can change that document's map.
+ * - `ask`: an ask settling into a block, leaving one or moving - every ask event but a
+ *   follower's arrival or departure, a hand-on to another person (`ask.asked_of`) and a
+ *   Rewrite starting or failing (`ask.rewriting`, `ask.rewrite_failed`), which move no block -
+ *   can change the map of its document and of each document whose copied block carries it.
+ * - `access`: a change of who may see a project can change every map the reader holds, and which
+ *   document a source's text belongs to for that reader.
+ * - `none`: every other event moves no question block.
+ */
+export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | "access"> = {
+  "architecture.sync_failed": "none",
+  "architecture.synced": "none",
+  "artifact.approved": "none",
+  "artifact.changes_requested": "none",
+  "artifact.created": "none",
+  "artifact.human_edited": "none",
+  "artifact.removed": "none",
+  "artifact.renamed": "none",
+  "artifact.version": "version",
+  "ask.anchor_refreshed": "ask",
+  "ask.answered": "ask",
+  "ask.asked_of": "none",
+  "ask.edited": "ask",
+  "ask.follower_added": "none",
+  "ask.follower_removed": "none",
+  "ask.rewriting": "none",
+  "ask.rewrite_failed": "none",
+  "ask.handed_back": "ask",
+  "ask.opened": "ask",
+  "ask.resolved": "ask",
+  "block.invalid": "none",
+  "block.repaired": "none",
+  "child.added": "none",
+  "child.removed": "none",
+  "child.status": "none",
+  "comment.anchor_refreshed": "none",
+  "comment.answered": "none",
+  "comment.created": "none",
+  "comment.deleted": "none",
+  "comment.delivery": "none",
+  "comment.edited": "none",
+  "comment.reopened": "none",
+  "comment.resolved": "none",
+  "decision.kept": "none",
+  "deploy.recorded": "none",
+  "document.retired": "none",
+  "handoff.recorded": "none",
+  "issue.claimed": "none",
+  "issue.closed": "none",
+  "issue.created": "none",
+  "issue.deployed": "none",
+  "issue.pull_request_attribution_changed": "none",
+  "issue.pull_request_closed": "none",
+  "issue.released": "none",
+  "issue.role_holders_changed": "none",
+  "issue.updated": "none",
+  "message.accepted": "none",
+  "message.answered": "none",
+  "message.created": "none",
+  "message.deleted": "none",
+  "message.delivery": "none",
+  "message.edited": "none",
+  "message.withdrawn": "none",
+  "priority.updated": "none",
+  "project.access_changed": "access",
+  "project.controller_changed": "none",
+  "project.created": "none",
+  "project.updated": "none",
+  "result.recorded": "none",
+  "result.retracted": "none",
+  "role.undelivered": "none",
+  "settings.architecture_source.updated": "none",
+  "settings.project_default_assignee.updated": "none",
+  "settings.repo_project.updated": "none",
+  "settings.spec_source.updated": "none",
+  "subscription.remove_requested": "none",
+  "subscription.removed": "none",
+  "suggestion.accepted": "none",
+  "suggestion.rejected": "none",
+  "thread.follower_added": "none",
+  "thread.follower_removed": "none",
+  "user_agent_state.updated": "none",
+  "user_state.updated": "none",
+  "user_thread_state.updated": "none",
+};
 
-/** Whether the event can change what a `#id` names: a new version of a document, which decides
- *  which `:::ask{#id}` blocks the latest version declares, or an ask settling into a block,
- *  leaving one or moving - every ask event but a follower's arrival or departure, which moves
- *  no block. */
-function changesQuestionMaps(event: DispatchEvent): boolean {
-  return (
-    event.type === "artifact.version" ||
-    (isAskEvent(event) &&
-      event.type !== "ask.follower_added" &&
-      event.type !== "ask.follower_removed")
-  );
+/** Every question-map read, a document's own and each source's (`questionsQuery`, keyed
+ *  `["references", "questions", <kind>, <id>]`), each answering the id of the document its
+ *  source's text belongs to. */
+const QUESTION_MAPS = ["references", "questions"] as const;
+
+/** The read of every document's question map (`questionsQuery` of the document as a source,
+ *  keyed `["references", "questions", "artifact", <id>]`), the one read each text bound to that
+ *  document draws its `#id`s from (`useQuestionMap`). */
+const DOCUMENT_MAPS = [...QUESTION_MAPS, "artifact"] as const;
+
+/**
+ * The question-map reads the event can change, by its type's rule (`QUESTION_MAP_RULES`). A
+ * version reads its document's map; with no document named, every document's. An ask event of a
+ * block ask reads the map of its document (`eventDocument`: its block's, or, from a server that
+ * writes no `block_artifact`, its anchor's); one that names a block and no document can change any
+ * map, as far as the page can tell, and reads every document's. An ask on no block is in no map,
+ * so its events read no document's map. Every ask event reads each document map that holds the
+ * ask: a copied block carries its source's ask, so the map of each document that copied it is
+ * among them. A change of access reads every question-map read, the read of each source among
+ * them. The read of a source (`questionsQuery`) says only which document its text belongs to, so
+ * nothing else reads it again but an event this build cannot read (`unknownEventTargets`) that
+ * names that document, or names its issue where a read the page holds lists that document, and
+ * the whole-cache refresh after a gap (`refreshQueries` with no targets).
+ */
+export function questionMapTargets(event: DispatchEvent): RefreshTarget[] {
+  switch (QUESTION_MAP_RULES[event.type]) {
+    case "version": {
+      const document = payloadString(event, "artifact_id") ?? event.artifact_id ?? undefined;
+      return document === undefined
+        ? [{ queryKey: DOCUMENT_MAPS }]
+        : [{ exact: true, queryKey: [...DOCUMENT_MAPS, document] }];
+    }
+    case "ask": {
+      const targets: RefreshTarget[] = [];
+      const block = payloadString(event, "block_id");
+      const document = block === undefined ? undefined : eventDocument(event);
+      if (document !== undefined) {
+        targets.push({ exact: true, queryKey: [...DOCUMENT_MAPS, document] });
+      }
+      const ask = payloadString(event, "id");
+      if (ask !== undefined) {
+        targets.push({
+          queryKey: DOCUMENT_MAPS,
+          when: (data) =>
+            ((data as ReferenceQuestions | undefined)?.questions ?? []).some(
+              (question) => question.ask === ask
+            ),
+        });
+      }
+      if (block !== undefined && document === undefined) {
+        targets.push({ queryKey: DOCUMENT_MAPS });
+      }
+      return targets;
+    }
+    case "access":
+      return [{ queryKey: QUESTION_MAPS }];
+    case "none":
+      return [];
+  }
 }
 
 /**
@@ -890,6 +1313,10 @@ function changesQuestionMaps(event: DispatchEvent): boolean {
  * packages/envoy/internal/dispatch/api/issue_collaborators.go): a claim, a
  * comment, a message, an ask, a document version, and an answer to any of them. An issue
  * document's events carry the issue's key, so the version here is that issue's.
+ *
+ * The server's view also reads its Legion agents from the issue's role-holder events
+ * (`issueCollaboratorsOf`, in the same file), so a change of the role holders changes the list
+ * too.
  *
  * The assignee is a collaborator with no write of their own, so an `issue.updated` that moved
  * `assignee` - or that does not say what it moved - changes the list too.
@@ -902,6 +1329,7 @@ function changesCollaborators(event: DispatchEvent): boolean {
     case "comment.answered":
     case "comment.created":
     case "issue.claimed":
+    case "issue.role_holders_changed":
     case "message.answered":
     case "message.created":
       return true;
@@ -958,16 +1386,14 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
       when: (data) => data === undefined || (data as Artifact).id === id,
     },
   ];
-  if (changesQuestionMaps(event)) {
-    targets.push(EVERY_QUESTION_MAP);
-  }
   // A reference to the document shows its name, kind and latest version. A correction moves the
   // name it shows. A new document can be the one a reference that found nothing named (no data
   // to test), so it refreshes those too.
   if (
     event.type === "artifact.version" ||
     event.type === "artifact.created" ||
-    event.type === "artifact.renamed"
+    event.type === "artifact.renamed" ||
+    event.type === "document.retired"
   ) {
     const created = event.type === "artifact.created";
     targets.push({
@@ -979,6 +1405,15 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   }
   if (isAskEvent(event)) {
     appendAskReads(targets, event);
+    // A copy of the ask on another of the project's documents reads its source's state from that
+    // document's live text.
+    if (
+      event.type === "ask.answered" ||
+      event.type === "ask.resolved" ||
+      event.type === "ask.opened"
+    ) {
+      targets.push(LIVE_TEXTS_RENDERING_COPIES);
+    }
   }
   if (isCommentLikeEvent(event)) {
     appendCommentReads(targets, event);
@@ -1025,6 +1460,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
             // changes only when a person or a daemon changes one of its settings, which is rare.
             { queryKey: ["issues"] },
             { queryKey: ["issue"] },
+            // The issue detail also carries the gate. The row reads need a separate target.
+            {
+              queryKey: inboxKey,
+              when: (data: unknown) =>
+                rowsOf<InboxRow>(data).some((row) => askProject(row) === event.project),
+            },
+            inboxThreadRowsWhere((row) => row.kind !== "agent" && row.project === event.project),
           ]),
     ];
   }
@@ -1034,9 +1476,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "settings.repo_project.updated") {
     return [];
   }
+  // A project's spec sources: no page reads them yet, so the write moves nothing a page reads.
+  if (event.type === "settings.spec_source.updated") {
+    return [];
+  }
   // The Settings table always, and the Inbox, issue, document and Reply-thread reads of a question
   // the move carries: a project's default is the last step of the chain that decides who a
-  // question reaches, so every open ask of the project nobody handed on, on an issue nobody holds
+  // question reaches, so every open ask of the project without an explicit recipient, on an issue nobody holds
   // or on a project document, now waits on the new default. Every reader's Inbox holds those rows
   // with the person they wait on, which its assignee filter and Asked-of badge read, so a reader
   // whose list holds one reads it again whoever she is (`inboxRowsDecidedByDefault`). The issue
@@ -1115,7 +1561,12 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (event.type === "project.access_changed") {
     // An owner given, or another change of who may see the project: no read of the dashboard
-    // carries a project's owner, visibility or access list yet, so nothing is refreshed.
+    // carries a project's owner, visibility or access list yet, so nothing is refreshed here.
+    // What the reader may see of each question map is read again by `questionMapTargets`.
+    return [];
+  }
+  if (event.type === "project.controller_changed") {
+    // No dashboard read includes the controller binding.
     return [];
   }
   if (event.type === "subscription.remove_requested") {
@@ -1132,9 +1583,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return [];
   }
   if (event.issue_key === null && isMessageEvent(event)) {
-    const queryKey = agentConversationKey(payloadString(event, "target"));
-    if (queryKey === undefined) {
-      throw new Error("issue-less message event is missing its session target");
+    const targets: RefreshTarget[] = [];
+    if (event.type === "message.withdrawn") {
+      appendWithdrawalConversations(targets, event.payload.session_id, event.payload.message_id);
+    } else {
+      const queryKey = agentConversationKey(payloadString(event, "target"));
+      if (queryKey === undefined) {
+        throw new Error("issue-less message event is missing its session target");
+      }
+      targets.push({ queryKey });
     }
     // Every recipient of a broadcast holds an issue-less targeted message, so every event
     // that moves a broadcast's recipient table arrives here. The open broadcast views are
@@ -1146,7 +1603,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     //
     // The Inbox's Agent rows are the same two writes: the message that opens one and the reply
     // that makes it unread. `thread_logins` names the thread root's author, whose row it is.
-    const targets: RefreshTarget[] = [{ queryKey }, { queryKey: ["broadcast"] }];
+    targets.push({ queryKey: ["broadcast"] });
     if (event.type === "message.answered") {
       targets.push({ queryKey: userAgentStateQuery().queryKey });
     }
@@ -1169,14 +1626,16 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // Every event an issue owns moves its `last_seq`, which a project list's unread dot reads.
     { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
   ];
+  const approvalGateMoved = movesApprovalGate(event);
   if (movesInboxThreads(event, viewer)) {
     targets.push({ queryKey: myRepliesKey });
+  } else if (event.type === "artifact.version") {
+    targets.push(inboxThreadRowsOf(key, gateMayUse(event.payload.artifact_id)));
+  } else if (approvalGateMoved) {
+    targets.push(inboxThreadRowsOf(key));
   }
   if (changesReferenceGraph(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "references"] });
-  }
-  if (changesQuestionMaps(event)) {
-    targets.push(EVERY_QUESTION_MAP);
   }
   if (changesCollaborators(event)) {
     // The Collaborators tab's read and the composer's "Not running" options, named here because
@@ -1212,12 +1671,27 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // A claim changes who holds the issue, and its holder is a collaborator from then on: the
     // detail, the log, the project lists that render the claim, and the collaborators and the
     // steps the branches above named. No rollup, ask count or component attachment moves with it.
-    // A deploy, and a change of the sessions the Legion daemon gave the issue's roles, add only a
-    // line to the issue's log. They still refresh the issue's project list, as every issue event
-    // does, because they move the issue's `last_seq` and `updated_at` (events.Broker.QueueAppend,
-    // envoy's internal/dispatch/events/broker.go). So a role change lights the issue's unread dot
-    // (`issueIsUnread`, UnreadDot.tsx), and counts as activity of the priorities the issue
-    // advances, as the quiet `comment.delivery`, `comment.anchor_refreshed` and `ask.edited` do.
+    // A card of the map names who holds its claim, and a claim moves the issue's `updated_at`,
+    // which is the activity each card above it shows, so a claim and a release refresh the maps
+    // above the issue and its own, from the `ancestors` they carry as `issue.created`,
+    // `issue.updated` and `issue.closed` do; one from a server that writes none refreshes every map.
+    // A deploy adds only a line to the issue's log, and a change of the sessions the Legion daemon
+    // gave the issue's roles a line and the collaborators above. They still refresh the issue's
+    // project list, as every issue event does, because they move the issue's `last_seq` and
+    // `updated_at` (events.Broker.QueueAppend, envoy's internal/dispatch/events/broker.go). So a
+    // role change lights the issue's unread dot (`issueIsUnread`, UnreadDot.tsx), and counts as
+    // activity of the priorities the issue advances, as the quiet `comment.delivery`,
+    // `comment.anchor_refreshed` and `ask.edited` do.
+    if (event.type === "issue.claimed" || event.type === "issue.released") {
+      const ancestors = payloadStrings(event, "ancestors");
+      targets.push(
+        ...(ancestors === undefined ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key))
+      );
+    }
+    return targets;
+  }
+  if (event.type === "issue.pull_request_closed") {
+    // The close event adds a log entry; only the pull_request webhook changes the stored head.
     return targets;
   }
   if (event.type === "artifact.human_edited") {
@@ -1243,24 +1717,17 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { exact: true, queryKey: ["issue", key, "results"] }
     );
     if (event.type === "artifact.version") {
-      targets.push({ queryKey: ["artifact", event.payload.artifact_id] });
-      // The Decisions view reads two of the issue's documents - its decisions.md for the
-      // decisions and its spec for each link's target - and the event names its document by
-      // name alone, which does not say which the spec is, so every version of the issue
-      // refreshes it. The query exists only while that tab is open.
+      const artifactId = event.payload.artifact_id;
+      targets.push(inboxRowsOf(key, gateMayUse(artifactId)), {
+        queryKey: ["artifact", artifactId],
+      });
+      // The Decisions view reads every document of the issue - each one's decision blocks and
+      // the spec nodes they shaped - and the event names its document by name alone, so every
+      // version of the issue refreshes it. The query exists only while that tab is open.
       targets.push({ exact: true, queryKey: ["decisions", key] });
     } else {
       // An uploaded document is an `attached_to` edge into its issue.
       targets.push(referencePanel(issueReference));
-      // An issue's decisions.md sends this event alone on its first upload, no version, and the
-      // outline and the margin beside the spec read the decisions under events alone
-      // (`EVENT_FRESH`), so without this they draw none of them until a reload. The server names
-      // that document by its role, which it writes as it creates the row; a server built before
-      // roles sends none, and names it by its slug alone.
-      const { role, slug } = event.payload.artifact;
-      if (role === "decisions" || (role === undefined && slug === DECISIONS_DOCUMENT_SLUG)) {
-        targets.push({ exact: true, queryKey: ["decisions", key] });
-      }
     }
     return targets;
   }
@@ -1268,10 +1735,29 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // A correction moves the title the issue's document list, the document's own read and every
     // reference to it show; a removal takes the row out of them. Both name the document itself,
     // and both move the `attached_to` edge the issue's backlink panel lists. Neither touches a
-    // version, so the coverage and the results stand.
+    // version, so the coverage and the results stand. A removal also states the document's own
+    // node gone, which its Referenced by reads: nothing else lists it, since Dispatch removes
+    // only a document nothing links to and that holds no text (`artifactIsUntouched`).
+    const { id } = event.payload.artifact;
     targets.push(
       { queryKey: ["artifacts", key] },
-      { queryKey: ["artifact", event.payload.artifact.id] },
+      { queryKey: ["artifact", id] },
+      issueSummaryOf(key, event),
+      referencePanel(issueReference)
+    );
+    if (event.type === "artifact.removed") {
+      targets.push(referencePanels(({ node }) => node.kind === "artifact" && node.id === id));
+    }
+    return targets;
+  }
+  if (event.type === "document.retired") {
+    // A retirement takes the document out of the issue's document list, summary and Decisions
+    // view, states its artifact node gone (moving the backlink panel), and supersedes any
+    // standing approval on its own read.
+    targets.push(
+      { queryKey: ["artifacts", key] },
+      { queryKey: ["artifact", event.payload.artifact_id] },
+      { exact: true, queryKey: ["decisions", key] },
       issueSummaryOf(key, event),
       referencePanel(issueReference)
     );
@@ -1282,7 +1768,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { queryKey: ["artifacts", key] },
       { queryKey: ["artifact", event.payload.artifact_id] },
       { queryKey: ["asks", key] },
-      { queryKey: inboxKey }
+      inboxRowsOf(key)
     );
     if (event.payload.ask_id !== null) {
       targets.push(
@@ -1315,7 +1801,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (isAskEvent(event)) {
-    targets.push({ queryKey: inboxKey });
+    // Opening a request can bring an ask into a read that has no row for its issue yet. A
+    // resolution of an approval request only changes reads that already hold that issue.
+    targets.push(
+      event.type === "ask.resolved" && approvalGateMoved ? inboxRowsOf(key) : { queryKey: inboxKey }
+    );
     appendAskReads(targets, event);
     if (event.type === "ask.follower_added" || event.type === "ask.follower_removed") {
       return targets;
@@ -1364,14 +1854,18 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (isMessageEvent(event)) {
-    const target = payloadString(event, "target");
-    appendAgentConversation(targets, target);
-    // The Agents page groups a conversation under its thread root, so a reply belongs to that
-    // root's conversation and not to a target of its own: a session answering a message aimed
-    // at itself names no target at all, and the event carries the root's as `thread_target`.
-    const threadTarget = payloadString(event, "thread_target");
-    if (threadTarget !== target) {
-      appendAgentConversation(targets, threadTarget);
+    if (event.type === "message.withdrawn") {
+      appendWithdrawalConversations(targets, event.payload.session_id, event.payload.message_id);
+    } else {
+      const target = payloadString(event, "target");
+      appendAgentConversation(targets, target);
+      // The Agents page groups a conversation under its thread root, so a reply belongs to that
+      // root's conversation and not to a target of its own: a session answering a message aimed
+      // at itself names no target at all, and the event carries the root's as `thread_target`.
+      const threadTarget = payloadString(event, "thread_target");
+      if (threadTarget !== target) {
+        appendAgentConversation(targets, threadTarget);
+      }
     }
     // Every message read of the issue (a reference to a message, which shows the thread under
     // its root): a reply changes its root's read, and a payload need not name the root.
@@ -1425,10 +1919,11 @@ function changedReferences(event: DispatchEvent): readonly ChangedReference[] {
   return Array.isArray(changed) ? (changed as ChangedReference[]) : [];
 }
 
-/** Every read that holds a count or a panel: what an event that says it was cut without saying
- *  which kinds refreshes, as a server written before `references_changed_truncated_kinds` says. */
+/** Every read that holds a count or a panel: what an event that cut a kind this build does not
+ *  know refreshes, since any of them may count it. */
 const EVERY_REFERENCE_READ: readonly RefreshTarget[] = [
   { queryKey: ["issue"] },
+  { queryKey: ["ask"] },
   { queryKey: ["asks"] },
   { queryKey: ["ask-thread"] },
   { queryKey: ["artifact"] },
@@ -1440,8 +1935,10 @@ const EVERY_REFERENCE_READ: readonly RefreshTarget[] = [
  *  kind from `references_changed` refreshes in place of the targets it no longer names: every
  *  issue's detail and references tab and every issue panel; every ask's read and thread, every
  *  ask list (an issue's, and a document's, the `["artifact", id, "asks"]` read whose rows are
- *  asks), the Inbox and every ask panel; every document panel; every block's graph read and every
- *  document panel, which lists the edges at its blocks. */
+ *  asks), the Inbox and every ask panel; every document panel; every graph read of a block of a
+ *  document and every document panel, which lists the edges at its blocks. A block of a comment,
+ *  a message or an ask is counted as its item (`refs.CountedChanges`), so no cut of blocks moves
+ *  its read. */
 const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarget[]>>> = {
   artifact: [referencePanels(({ node }) => node.kind === "artifact")],
   ask: [
@@ -1455,9 +1952,19 @@ const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarg
     { queryKey: inboxKey },
     referencePanels(({ node }) => node.kind === "ask"),
   ],
-  block: [referencePanels(({ node }) => node.kind === "block" || node.kind === "artifact")],
+  block: [
+    referencePanels(
+      ({ node }) =>
+        node.kind === "artifact" || (node.kind === "block" && node.parent?.kind === "artifact")
+    ),
+  ],
   issue: [{ queryKey: ["issue"] }, referencePanels(({ node }) => node.kind === "issue")],
 };
+
+/** The kinds a server written before `references_changed_truncated_kinds` counted, and so the
+ *  kinds an event it cut without that list may have cut: the list came with the document and
+ *  block kinds, and before it the server counted issues and asks alone. */
+const UNLISTED_TRUNCATED_KINDS: readonly string[] = ["issue", "ask"];
 
 /**
  * The reads that carry a changed target's backlinks, which `refs.CountedChanges` names in the
@@ -1468,19 +1975,18 @@ const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarg
  * panel, which lists the edges at its blocks. Past the server's cap of one kind the event names
  * none of that kind's targets and lists the kind in `references_changed_truncated_kinds`, so every
  * read of that kind refreshes beside the targets of the other kinds; an event that is truncated
- * without the list (an older server), or lists a kind this build does not know, refreshes every
- * read that holds a count or a panel.
+ * without the list (an older server) cut issues or asks, and one that lists a kind this build
+ * does not know refreshes every read that holds a count or a panel.
  */
 function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
-  const truncatedKinds = payloadStrings(event, "references_changed_truncated_kinds");
-  if (
-    (truncatedKinds === undefined &&
-      payloadValue(event, "references_changed_truncated") === true) ||
-    truncatedKinds?.some((kind) => TRUNCATED_KIND_READS[kind] === undefined) === true
-  ) {
+  const listedKinds = payloadStrings(event, "references_changed_truncated_kinds");
+  if (listedKinds?.some((kind) => TRUNCATED_KIND_READS[kind] === undefined) === true) {
     return [...EVERY_REFERENCE_READ];
   }
-  const targets: RefreshTarget[] = (truncatedKinds ?? []).flatMap(
+  const truncatedKinds =
+    listedKinds ??
+    (payloadValue(event, "references_changed_truncated") === true ? UNLISTED_TRUNCATED_KINDS : []);
+  const targets: RefreshTarget[] = truncatedKinds.flatMap(
     (kind) => TRUNCATED_KIND_READS[kind] ?? []
   );
   for (const target of changedReferences(event)) {
@@ -1586,8 +2092,8 @@ function askThreadsOn(issue: string): RefreshTarget {
  *  sent, never under the posts it holds, for its `staleTime` (`useTieredSearch.ts`, `["search",
  *  words, request]`), and an answer holds a post's text or a block of it with the post's marks.
  *  So an edit or a delete of a post reads every kept answer again: the post may be in any of
- *  them, and its words may be gone. A search whose last answer was `503 SEARCH_TIMEOUT` is the
- *  exception, which no refresh sends again (`heldAfterSearchTimeout` in `query-client.ts`). A
+ *  them, and its words may be gone. An idle search held after a timeout is the exception
+ *  (`heldAfterSearchTimeout` in `query-client.ts`). A
  *  create needs none: a kept answer that misses a post written since shows no text of it. The
  *  names reads (`referenceTargetsQuery`) hold a post's words and marks too, but under the
  *  addresses they name, so a correction reads again only those whose key names an address of the
@@ -1616,23 +2122,28 @@ function addressUnder(address: string, owner: string, next: string): boolean {
 }
 
 /** The slug of the project document `event` is on, where its payload carries it: a created,
- *  renamed or removed document's own, an edited or a deleted comment's document's
+ *  renamed or removed document's own, a retired document's (its `ref_key` after the owner's
+ *  `/`), an edited or a deleted comment's document's
  *  (`artifact_slug`, which the read of a deleted comment's event keeps beside its delete marks),
  *  and an edited ask's document's, the one its anchor quotes (`anchor_artifact`), for an edit
- *  through the ask's own route the one that holds its typed block (`block_artifact`), or for an
- *  approval request's rewording the one it asks approval of (`approval_artifact`, which the
- *  server's read of the event log attaches to every ask event carrying `approval`), each the
- *  document the ask is on. Four events carry none, and name the document by its id alone, which
- *  no address is written with: a new version, a comment's edit written before `artifact_slug`
- *  existed, the edit of a question asked of the document as a whole, with no anchor, no block
- *  and no approval, and a document version's rewording of a block ask, whose event the
- *  document's settlement writes without `block_artifact`. */
+ *  through the ask's own route or a document version's rewording of a block ask, whose event the
+ *  document's settlement writes with it (`documentAskEvent` in the server's `docs/ask_blocks.go`),
+ *  the one that holds its typed block (`block_artifact`), or for an approval request's rewording
+ *  the one it asks approval of (`approval_artifact`, which the server's read of the event log
+ *  attaches to every ask event carrying `approval`), each the document the ask is on. Three events
+ *  carry none, and name the document by its id alone, which no address is written with: a new
+ *  version, a comment's edit written before `artifact_slug` existed, and the edit of a question
+ *  asked of the document as a whole, with no anchor, no block and no approval. */
 function projectDocumentSlug(event: DispatchEvent): string | undefined {
   switch (event.type) {
     case "artifact.created":
     case "artifact.removed":
     case "artifact.renamed":
       return event.payload.artifact.slug;
+    case "document.retired": {
+      const slash = event.payload.ref_key.indexOf("/");
+      return slash === -1 ? undefined : event.payload.ref_key.slice(slash + 1);
+    }
     case "ask.edited":
       return (
         event.payload.anchor_artifact?.slug ??
@@ -1652,12 +2163,13 @@ function projectDocumentSlug(event: DispatchEvent): string | undefined {
  * neither an issue nor a project document. An issue's event is on the issue or on something it
  * owns - a comment, an ask, a message, a document and its blocks - each written under
  * `dispatch://<KEY>`, with `/` or `#` next. The issue's own address, `dispatch://<KEY>`, is
- * named by the issue's title and by nothing else, since the names read names an issue by its
- * title alone and every other target by its own words, a document by its name and a block by its
- * text (the server's `refs.TargetNames`). So a write that changes the title (`issue.updated`) is
- * on that one address, and every other event is on the addresses under it and never on that one,
- * since none of them changes the title: a child's page cites its parent by its bare address, and
- * a new version of the parent's spec leaves the name of that address as it was. A project
+ * named by the issue's title and its status and by nothing else, since the names read names an
+ * issue by its title and its status alone and every other target by its own words, a document by
+ * its name and a block by its text (the server's `refs.TargetNames`). So a write of the issue
+ * itself (`issue.updated`, `issue.closed`) is on that one address, and every other event is on
+ * the addresses under it and never on that one, since none of them changes the title or the
+ * status: a child's page cites its parent by its bare address, and a new version of the parent's
+ * spec leaves the name of that address as it was. A project
  * document's event is on the document or on an ask, a comment or a block of it, each written
  * under `dispatch://<PROJECT>/artifact/<slug>`, with `@`, `/` or `#` next. An event whose payload
  * carries that slug (`projectDocumentSlug`) is on those addresses, and one that names the
@@ -1667,7 +2179,7 @@ function projectDocumentSlug(event: DispatchEvent): string | undefined {
 function eventAddresses(event: DispatchEvent): ((address: string) => boolean) | undefined {
   if (event.issue_key !== null) {
     const issue = buildDispatchReference({ key: event.issue_key, kind: "issue" });
-    if (event.type === "issue.updated") {
+    if (event.type === "issue.updated" || event.type === "issue.closed") {
       return (address) => address === issue;
     }
     return (address) => address !== issue && addressUnder(address, issue, "/#");
@@ -1685,15 +2197,11 @@ function eventAddresses(event: DispatchEvent): ((address: string) => boolean) | 
   return (address) => addressUnder(address, document, "@/#");
 }
 
-/** A post's id as Dispatch stores it and every read of it writes it: a uuid, canonical and in
- *  lower case. */
-const POST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
 /**
  * Whether an address names the post a correction (`POST_CORRECTIONS`) is of, the post itself or a
  * block of it, as GET /api/v1/reference-targets reads the address; undefined for every other
  * event, and for a correction whose payload names no post by an id Dispatch stores (`id`,
- * `POST_ID`), which no address can name. The read names a comment and a message by the id the
+ * `STORED_ID`), which no address can name. The read names a comment and a message by the id the
  * address writes, whatever owner it is written under: in the issue's form
  * (`dispatch://<KEY>/comment/<id>`, `dispatch://<KEY>/message/<id>`), in a project document's
  * (`dispatch://<PROJECT>/artifact/<slug>/comment/<id>`, with or without a version after the
@@ -1712,7 +2220,7 @@ export function correctedPostAddresses(
 ): ((address: string) => boolean) | undefined {
   const kind = POST_CORRECTIONS[event.type];
   const id = payloadString(event, "id");
-  if (kind === undefined || id === undefined || !POST_ID.test(id)) {
+  if (kind === undefined || id === undefined || !STORED_ID.test(id)) {
     return undefined;
   }
   const owned = eventAddresses(event);
@@ -1763,9 +2271,11 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget {
  * never by their age, and a names read's key is the set of addresses it names, so a page that
  * comes to hold another set reads again under a key of its own: only a change of words under the
  * same address needs a rule.
- * An issue's write that changes its title (`issue.updated` naming `title` among its changes, or
- * naming none, as an older server sends it) renames the issue's own address, since a names read
- * names an issue by its title, so it refreshes the reads naming that address, and only those
+ * An issue's write that changes its title or its status (`issue.updated` naming `title`,
+ * `status` or `closed_at` among its changes - a reopen among them - or naming none, as an older
+ * server sends it, and every `issue.closed`) renames the issue's own address, since a names read
+ * names an issue by its title and answers its status beside it (a status change costs the reads a
+ * title change costs), so it refreshes the reads naming that address, and only those
  * (`eventAddresses`).
  * A document's creation (`artifact.created`) gives words to an address a page cited before the
  * document existed, its rename (`artifact.renamed`) moves the name the read answers for an
@@ -1832,15 +2342,22 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
     case "artifact.removed":
     case "artifact.renamed":
     case "artifact.version":
+    case "document.retired":
     case "ask.edited":
     case "comment.edited":
     case "comment.deleted":
     case "message.edited":
     case "message.deleted":
+    case "issue.closed":
       return [namesReadsNaming(event)];
     case "issue.updated": {
       const changes = issueChanges(event);
-      return changes === undefined || changes.has("title") ? [namesReadsNaming(event)] : [];
+      return changes === undefined ||
+        changes.has("title") ||
+        changes.has("status") ||
+        changes.has("closed_at")
+        ? [namesReadsNaming(event)]
+        : [];
     }
     default:
       return [];
@@ -1854,7 +2371,7 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
  */
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
-  targets.push(...referenceNameTargets(event));
+  targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {
     targets.push(askThreadsOn(threadsIssue));

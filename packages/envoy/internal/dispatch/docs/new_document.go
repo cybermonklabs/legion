@@ -22,18 +22,23 @@ import (
 // batch in the write phase.
 
 // ArtifactColumns is the canonical artifact column list ScanArtifact reads. role is read through
-// coalesce because model.Artifact carries it as "" when the document plays no role.
-const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at`
+// coalesce because model.Artifact carries it as "" when the document plays no role, and
+// model.Artifact.Retired as whether artifact_retirements holds a row for the document.
+const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at, exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
 
-// ScanArtifact reads ArtifactColumns. A session-owned artifact's project is "".
-func ScanArtifact(row pgx.Row) (model.Artifact, error) {
+// ScanArtifact reads ArtifactColumns; extra receives the columns a row carries after them. A
+// session-owned artifact's project is "".
+func ScanArtifact(row pgx.Row, extra ...any) (model.Artifact, error) {
 	var artifact model.Artifact
 	var project *string
 	var createdBy []byte
-	if err := row.Scan(
+	targets := make([]any, 0, 13+len(extra))
+	targets = append(targets,
 		&artifact.ID, &artifact.IssueKey, &project, &artifact.SessionID, &artifact.RefKey, &artifact.Slug,
-		&artifact.Name, &artifact.Kind, &artifact.Primary, &artifact.Role, &createdBy, &artifact.CreatedAt,
-	); err != nil {
+		&artifact.Name, &artifact.Kind, &artifact.Primary, &artifact.Role, &createdBy, &artifact.CreatedAt, &artifact.Retired,
+	)
+	targets = append(targets, extra...)
+	if err := row.Scan(targets...); err != nil {
 		return model.Artifact{}, err
 	}
 	if project != nil {
@@ -100,11 +105,14 @@ func LockProjectArtifacts(ctx context.Context, tx pgx.Tx, project string) error 
 // store leaves such an address out, and the node returned is then the zero Uncaused. No row
 // stands at the address, since the slug is free under the owner lock the caller holds, so a node
 // there that is not gone stands behind no row: a document a build before this one removed,
-// stating nothing, live or at a state a later release marked it with (graphstore.Node's
-// Restates). The write states it gone and then live, both under the caller's event, so the new
-// document's node carries no statement of the removed one's as its own; it states the two
-// itself, so the node write states no state of its own beside them. A caller whose owner records
-// no event (an agent's conversation) leaves the node at the sentinel (graphstore.NoEvent).
+// stating nothing, live or at a state a later release marked it with. The write states it gone and
+// then live, both under the caller's event, so the new document's node carries no statement of the
+// removed one's as its own; it states the two itself, so the node write states no state of its
+// own beside them. Such a node is not restated (graphstore.Node's Restates), which would keep the
+// state a later release marked the removed document's node with: its row moves to live with the
+// statements, as the backfill writes a node another row left standing (graphcensus's
+// writeObjectBatch). A caller whose owner records no event (an agent's conversation) leaves the
+// node at the sentinel (graphstore.NoEvent).
 func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (model.Artifact, graphstore.Uncaused, error) {
 	if ledger == nil || ledger.tx == nil {
 		return model.Artifact{}, graphstore.Uncaused{}, errUnjoined
@@ -128,13 +136,15 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 	}
 	var documentNode graphstore.Uncaused
 	if graphstore.AddressFits(artifact.RefKey) {
-		node := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, stringOf(row.Session), row.CreatedBy, artifact.CreatedAt)
-		held, found, err := graphstore.ReadNode(ctx, ledger.tx, graphstore.KindArtifact, artifact.RefKey)
+		// The document is the node this create makes (graphstore.Created).
+		node := graphstore.Created(graphstore.ArtifactNode(artifact.RefKey, artifact.Project, stringOf(row.Session), row.CreatedBy, artifact.CreatedAt))
+		held, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, ledger.tx, graphstore.KindArtifact, artifact.RefKey)
 		if err != nil {
 			return model.Artifact{}, graphstore.Uncaused{}, err
 		}
 		var stated []graphstore.Tuple
 		if found && held.State != graphstore.StateGone {
+			node.Restates = false
 			for _, state := range []string{graphstore.StateGone, graphstore.StateLive} {
 				stated = append(stated, graphstore.Tuple{
 					FromKind: graphstore.KindArtifact, FromID: artifact.RefKey,
@@ -172,7 +182,6 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 	})
 }
 
-// stringOf is the string a nullable column holds, or "".
 func stringOf(value *string) string {
 	if value == nil {
 		return ""
@@ -296,8 +305,6 @@ func CreateDocument(ctx context.Context, documents API, row NewArtifact, markdow
 	return artifact, written, nil
 }
 
-// versionedSeedContextKey marks a seed whose first version its caller writes at the seed's head
-// (withVersionedSeed).
 type versionedSeedContextKey struct{}
 
 // withVersionedSeed marks the seed made with ctx (SeedText) as CreateDocument's: its first version
@@ -310,7 +317,6 @@ func withVersionedSeed(ctx context.Context) context.Context {
 	return context.WithValue(ctx, versionedSeedContextKey{}, true)
 }
 
-// isVersionedSeed is whether ctx marks its seed as CreateDocument's (withVersionedSeed).
 func isVersionedSeed(ctx context.Context) bool {
 	versioned, _ := ctx.Value(versionedSeedContextKey{}).(bool)
 	return versioned
@@ -324,10 +330,12 @@ func isVersionedSeed(ctx context.Context) bool {
 // none should); any ask block, with an id or without, which the reconciliation indexes, repairs
 // or flags (reconcileAskBlocks); and any check block carrying `ci_check`, which it holds to the
 // four rules (reconcileCICheckBlocks), though the seed's own refusal has held it to them already
-// (refuseCICheckBlocks). The rest of a settlement writes nothing for such a seed: the version is
-// the caller's, at the seed's head, so no content follows it (contentChangedSinceVersion); the
-// parse took out every anchor mark (asUploaded), so the sweep finds none (sweepUnrecordedMarks);
-// and a new document has no ask row, pending author or check result to reconcile.
+// (refuseCICheckBlocks). A check block carrying `ci_repo` carries `ci_check` too, or the seed
+// refuses it (refuseCICheckText), so this counts each check block a settlement holds to the rules
+// of `ci_repo`. The rest of a settlement writes nothing for such a seed: the version is the
+// caller's, at the seed's head, so no content follows it (contentChangedSinceVersion); the parse
+// took out every anchor mark (asUploaded), so the sweep finds none (sweepUnrecordedMarks); and a
+// new document has no ask row, pending author or check result to reconcile.
 func seedOwesSettlement(tree *pmdoc.Node) bool {
 	return pmdoc.BlockIDRepairCount(tree) > 0 || pmdoc.HoldsAskBlock(tree) ||
 		slices.ContainsFunc(checkBlockNodes(tree), func(node *pmdoc.Node) bool {

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The work table (work_test.go) counts the work of a judgment with Go's coverage counters, as
@@ -24,9 +25,11 @@ import (
 // input alone, and once to build it and judge it. The work of the judgment is the statements of
 // each block times the times it ran, summed over the coverage profile the second run writes, less
 // the same sum over the first's, so the start of the binary and the building of the input are
-// never the judgment's work. A run that judged answers what it found (findingsAnswer), and the row
-// fails unless that is what this build's own judgment of the same text found: a counter that
-// changed what a package reads would count another path.
+// never the judgment's work. Each run writes its profile, and the counter files the profile is
+// made from, in directories of its own, so the rows, which run at once, and the runs of one row
+// share no file and count nothing of another run. A run that judged answers what it found
+// (findingsAnswer), and the row fails unless that is what this build's own judgment of the same
+// text found: a counter that changed what a package reads would count another path.
 
 // The environment TestCountedWorkOfOneJudgment reads: the row of the work table, the n of its text,
 // and whether to judge the text ("1") or only build it ("0").
@@ -102,6 +105,9 @@ func countedCommand(t *testing.T, what string, env []string, name string, args .
 	ctx := testwait.Context(t)
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), env...)
+	if name == "go" {
+		cmd.Dir = testcheckout.Dir(t)
+	}
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
 		t.Fatalf("testwait: %s: gave up waiting for %s at the shared wait's margin before the test binary's deadline; its output:\n%s",
@@ -131,7 +137,11 @@ func countedWork(t *testing.T, binary, row string, n int, want string) countedJu
 // countedRun runs row's judgment at n in the counted test binary, binary, judging its text when
 // judge is set and only building it otherwise, and reads the statements the run counted and its
 // busiest block from the coverage profile the run writes. It fails t unless the run wrote
-// countedMark with want, what its judgment answered.
+// countedMark with want, what its judgment answered. The run writes its profile, and the raw
+// counter files it makes the profile from (-test.gocoverdir), in directories made for it here
+// (t.TempDir): the binary makes its profile from every counter file of its build in its counter
+// directory, so a run that shared one with another run, of its own row or of a row that runs at
+// the same time, would count that run's statements as its own.
 func countedRun(t *testing.T, binary, row string, n int, judge bool, want string) countedJudgment {
 	t.Helper()
 	profile := filepath.Join(t.TempDir(), "profile.out")
@@ -144,7 +154,7 @@ func countedRun(t *testing.T, binary, row string, n int, judge bool, want string
 	}
 	out := countedCommand(t, what, []string{countedRowEnv + "=" + row, countedSizeEnv + "=" + strconv.Itoa(n),
 		countedJudgeEnv + "=" + judging}, binary, "-test.run=^TestCountedWorkOfOneJudgment$", "-test.count=1",
-		"-test.coverprofile="+profile)
+		"-test.coverprofile="+profile, "-test.gocoverdir="+t.TempDir())
 	if line := countedMark + countedLine(row, n, judging, want); !strings.Contains(out, line) {
 		t.Fatalf("%s did not write %q: it ran nothing, or a counter changed what it reads, so its count is of another path:\n%s",
 			what, line, out)

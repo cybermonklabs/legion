@@ -124,7 +124,6 @@ func compactionCandidates(ctx context.Context, pool *pgxpool.Pool) ([]string, er
 	return rooms, nil
 }
 
-// warnCompactionForget is the message a failed forgetCompactionCandidate logs.
 const warnCompactionForget = "dispatch: take a document with nothing to fold off the compaction sweep's list"
 
 // forgetCompactionCandidate takes room off the sweep's list when it holds no row after its first,

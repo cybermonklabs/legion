@@ -180,7 +180,8 @@ func TestSpawnRefusesARequestItCannotName(t *testing.T) {
 		{"no tree", "tree is required", func(r *SpawnRequest) { r.Tree = "" }},
 		{"an issue that is not a key", `issue "legion-208" is not an issue key`, func(r *SpawnRequest) { r.Issue = "legion-208" }},
 		{"a tree that is not a key", `tree "208" is not an issue key`, func(r *SpawnRequest) { r.Tree = "208" }},
-		{"a role no agent holds", `role "controller" is not a role`, func(r *SpawnRequest) { r.Role = "controller" }},
+		{"a role no agent holds", `role "controller" is not one of architect, planner, implementer, tester, reviewer, merger`, func(r *SpawnRequest) { r.Role = "controller" }},
+		{"a role no setting defines", `role "checker" is not one of architect, planner, implementer, tester, reviewer, merger`, func(r *SpawnRequest) { r.Role = "checker" }},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			body := spawnBody()
@@ -611,7 +612,7 @@ func failedPhaseWorker(t *testing.T, handler intake.Handler, role claim.Role) (*
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
-		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store, Handlers: []intake.Handler{handler}, RoleFor: phase.RoleFor,
+		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store, Handlers: []intake.Handler{handler},
 	}).Handler
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	refused := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
@@ -715,7 +716,7 @@ func (r *childrenWaiter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 // or before that start, or to that start.
 func TestTheOperatorsRetryThatMovesTheIssueToAwaitingChildrenSaysItWaits(t *testing.T) {
 	const pastImplementing = "the daemon takes it back by itself to the first step of its walk after implementing, where that step stands at or before that start (testing on today's line)," +
-		" or to that start where the walk holds none or its pull request merged during the wait,"
+		" or to that start where the walk holds none or its pull request merged during the wait (a merge into another issue's branch is no merge of it),"
 	for _, tc := range []struct {
 		role claim.Role
 		from phase.Phase
@@ -788,7 +789,7 @@ func stoppedImplementer(t *testing.T, handler intake.Handler) (*harness, claim.T
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
-		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store, Handlers: []intake.Handler{handler}, RoleFor: phase.RoleFor,
+		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store, Handlers: []intake.Handler{handler},
 	}).Handler
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	h.ready(token, "ses_implementer", 1)
@@ -901,15 +902,15 @@ func TestTheOperatorsFreshSessionRetryForgetsTheSessionBeforeTheRestartIsApplied
 
 // R2: an operator's retry of an architect builds no phase restart and relaunches the claim
 // through its machine, on the session it recorded. restartWorkedPhase answers a role that is no
-// phase worker before it reads the issue (isPhaseWorker), so the architect never reaches
-// Options.RoleFor, whatever phase its issue stands in — admitted here, which phase.RoleFor
-// answers the architect for.
+// phase worker before it reads the issue (isPhaseWorker), so the architect never reaches the read
+// of the steps its role works (worksPhase), whatever phase its issue stands in — admitted here,
+// which phase.RoleFor answers the architect for.
 func TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine(t *testing.T) {
 	facts := &phaseRestarter{}
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
-		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store, Handlers: []intake.Handler{facts}, RoleFor: phase.RoleFor,
+		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store, Handlers: []intake.Handler{facts},
 	}).Handler
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	// The operator holds this tree, so its sub-architect is spawned through the same route: the
@@ -1250,6 +1251,49 @@ func TestTheOperatorsCloseNamesTheWorkersItCouldNotStop(t *testing.T) {
 		if state := h.stored(worker).State; state != supervise.StateRetired {
 			t.Errorf("%s is %s after the second close, want retired", worker, state)
 		}
+	}
+}
+
+// A worker whose stop's write the store refused, judging the statement, during the operator's
+// close leaves its row unretired, and the tree's cleanup waits on every claim whose row is not
+// retired (pendingTreeClaims). The close asked again stops the tree's other claims again, and
+// those stops are the operator's request (RequestStop.Asked, set by closeTree): the window after
+// the refusal, which paces the daemon's own writes for a probe interval, does not hold them back,
+// so the second close answers 200 and leaves every worker retired in the store rather than
+// telling the operator to wait out an interval this harness's clock never passes.
+func TestTheOperatorsCloseAskedAgainWritesAWorkerStopTheStoreRefused(t *testing.T) {
+	h := newHarness(t)
+	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
+	const worker = claim.Token("legion-legion-legion-209-implementer")
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims",
+		SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."}); recorder.Code != http.StatusCreated {
+		t.Fatalf("spawn the worker = %d; body %s", recorder.Code, recorder.Body)
+	}
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := h.store.Pool().Exec(h.ctx, statement); err != nil {
+			t.Fatalf("exec %q: %v", statement, err)
+		}
+	}
+	exec(`create or replace function acc_refuse_worker_retirement() returns trigger language plpgsql as $$
+		begin raise exception 'acceptance: the store refuses this claim write'; end $$`)
+	exec(`create trigger acc_refuse_worker_retirement before update on claims for each row
+		when (new.token = '` + string(worker) + `' and new.state = 'retired') execute function acc_refuse_worker_retirement()`)
+
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil)
+	if recorder.Code != http.StatusInternalServerError || !strings.Contains(recorder.Body.String(), string(worker)) {
+		t.Fatalf("close with the worker's retirement refused = %d %s, want 500 naming %s", recorder.Code, recorder.Body, worker)
+	}
+	if state := h.stored(worker).State; state == supervise.StateRetired {
+		t.Fatalf("the store holds %s retired though it refused that write", worker)
+	}
+
+	exec(`drop trigger acc_refuse_worker_retirement on claims`)
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil); recorder.Code != http.StatusOK {
+		t.Fatalf("the close asked again = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	if state := h.stored(worker).State; state != supervise.StateRetired {
+		t.Fatalf("after the close asked again the store holds %s %s, want retired: the tree's cleanup waits on it", worker, state)
 	}
 }
 

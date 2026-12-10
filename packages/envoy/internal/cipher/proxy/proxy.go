@@ -8,11 +8,13 @@
 // grant holds that its operator has not withheld. A CONNECT to a host one of those names is
 // bound to is answered with a certificate this proxy's own authority signs, so each request on
 // it is read: the decision and the swap are internal/cipher/proxyrules's Decide and Rewrite, which
-// a Lean model is proved against and a differential fuzz test ties to, and nothing here decides
-// or swaps anything itself, with one check beside them that only refuses: a name whose release
-// is Limited to a private project's Slack channels is carried only on a post to one of those
-// channels (slack.go), checked after Rewrite and outside the model. A CONNECT to any other host
-// is a plain tunnel: the proxy opens no TLS, reads nothing, and copies bytes.
+// a Lean model is proved against and a differential fuzz test ties to. Two checks outside the
+// model only refuse: before rewriting, the proxy holds an App's JSON Web Token to GET and HEAD
+// under /app on the GitHub API host, or only the webhook-delivery list and bodyless redelivery
+// when the profile selects operations webhook-deliveries. After rewriting, it holds a Limited
+// name to posts to its private project's Slack channels (slack.go).
+// A CONNECT to any other host is a plain tunnel: the proxy opens no TLS, reads nothing, and copies
+// bytes.
 //
 // What this package adds to those two functions is everything around them: who the connection
 // is (the grant), where it may dial (address.go), what the request looks like as a
@@ -44,12 +46,14 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -232,6 +236,10 @@ type Options struct {
 	// BROKER_AIRLOCK_TEST_AZURE_AUTHORITY is it in the broker's local stack, whose token
 	// authority is a stand-in.
 	AzureAuthority string
+	// GitHubAPIHost is the lower-case host name, with no port, for conditional GET caching
+	// and the App's JSON Web Token. An empty value uses api.github.com. A local stack can
+	// name its stand-in with BROKER_AIRLOCK_TEST_GITHUB_API_HOST.
+	GitHubAPIHost string
 	// DPoPKey is the pod's own key, which the proxy signs the DPoP proof of each request to a
 	// host whose binding is a dpop block with (mintedTransport): made at the broker's start, held
 	// in this process alone, and the key every token this pod mints for a minted capability's
@@ -252,6 +260,13 @@ type Server struct {
 	clock  clock.Clock
 	// dpopKey is Options.DPoPKey.
 	dpopKey *ecdsa.PrivateKey
+	// grantReadBound is how long the grant reads and the hold check of one proxied request may
+	// take from the moment its handler starts, those of one check of a carried call from the
+	// check's start, and each of the two reads that come after a request's body or an upstream
+	// call from that read's start (grantReads): wire.ReleaseDeadline, which New sets, since what
+	// the proxy reads is the release that route bounds, and which grantReads reads for zero, so a
+	// Server built without New does not end every read at once. A test sets a shorter one.
+	grantReadBound time.Duration
 
 	// answers is Options.Answers, which record counts each answer a handler of the port writes
 	// on.
@@ -277,6 +292,8 @@ type Server struct {
 	noKind     bool
 	// azureAuthority is Options.AzureAuthority, and microsoftAuthority for a proxy given none.
 	azureAuthority string
+	// gitHubAPIHost is Options.GitHubAPIHost, or githubname.APIHost if none was given.
+	gitHubAPIHost string
 
 	// outer serves the bound listener: CONNECT and absolute-URL proxy requests. inner serves
 	// what the outer one decrypted, through innerLn.
@@ -289,6 +306,8 @@ type Server struct {
 	// forwards, a socket of its own for each (New).
 	upstream *http.Transport
 	forward  *http.Transport
+	// githubCache is shared by every connection and stream, after the credential swap.
+	githubCache githubConditionalCache
 	// errorLog is the log.Logger both servers' ErrorLog and both ReverseProxies' (servePlain,
 	// serveBound) are: the lines net/http's servers and httputil write of their own go through
 	// log, so each is the airlock's own line, cut and with its peer bytes hidden (slogWriter), and
@@ -373,25 +392,26 @@ type decryptedKey struct{}
 // New builds the proxy. Nothing is bound and nothing is served until Serve.
 func New(o Options) *Server {
 	s := &Server{
-		grants:        o.Grants,
-		hold:          o.Hold,
-		ca:            o.CA,
-		idle:          o.Idle,
-		watch:         o.Watch,
-		log:           o.Log,
-		answers:       o.Answers,
-		dial:          o.Dial,
-		clock:         o.Clock,
-		dpopKey:       o.DPoPKey,
-		resolve:       o.Resolve,
-		clusterRanges: o.ClusterRanges,
-		dialAllow:     o.DialAllow,
-		keepValues:    o.KeepValues,
-		noKind:        o.NoKind,
-		innerLn:       newChanListener(),
-		open:          map[io.Closer]struct{}{},
-		values:        map[string]*grantValues{},
-		access:        map[accessKey]*accessHeld{},
+		grants:         o.Grants,
+		hold:           o.Hold,
+		ca:             o.CA,
+		idle:           o.Idle,
+		watch:          o.Watch,
+		log:            o.Log,
+		answers:        o.Answers,
+		dial:           o.Dial,
+		clock:          o.Clock,
+		dpopKey:        o.DPoPKey,
+		resolve:        o.Resolve,
+		clusterRanges:  o.ClusterRanges,
+		dialAllow:      o.DialAllow,
+		keepValues:     o.KeepValues,
+		noKind:         o.NoKind,
+		innerLn:        newChanListener(),
+		grantReadBound: wire.ReleaseDeadline,
+		open:           map[io.Closer]struct{}{},
+		values:         map[string]*grantValues{},
+		access:         map[accessKey]*accessHeld{},
 	}
 	if o.HashBudget <= 0 {
 		o.HashBudget = hashedBodyBudget
@@ -416,6 +436,10 @@ func New(o Options) *Server {
 	s.azureAuthority = o.AzureAuthority
 	if s.azureAuthority == "" {
 		s.azureAuthority = microsoftAuthority
+	}
+	s.gitHubAPIHost = o.GitHubAPIHost
+	if s.gitHubAPIHost == "" {
+		s.gitHubAPIHost = githubname.APIHost
 	}
 	s.upstream = &http.Transport{
 		// The whole check-and-dial, so that a request to a bound host reaches the address
@@ -559,15 +583,21 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request) {
 		s.refuseCredential(w, r, call{host: requestHost(r)}, codeProxyCredential, why)
 		return
 	}
-	grant, err := s.grants.AirlockConnection(r.Context(), placeholder)
+	// Every grant read of this request, and its hold check, runs under one bound from here
+	// (grantReads): the connection read and the hold below, and the enrollment read of the CONNECT
+	// or the plain request after them. Nothing else runs under it: the tunnel, the CONNECT's own
+	// lookup and a plain request's forward keep the request's own context.
+	reads, endReads := s.grantReads(r.Context())
+	defer endReads()
+	grant, err := s.grants.AirlockConnection(reads, placeholder)
 	if err != nil {
-		s.refuseRead(w, r, call{host: requestHost(r)}, "connection", err)
+		s.refuseRead(reads, w, r, call{host: requestHost(r)}, "connection", err)
 		return
 	}
 	// The person the grant's session acts for, asked of the hold before anything else of the
 	// request is read: a connection a held person opens is refused, a tunnel no less than a bound
 	// host, and so is each of their plain requests (holdRefusal).
-	if status, code, why := s.holdRefusal(r.Context(), grant.Operator); status != 0 {
+	if status, code, why := s.holdRefusal(reads, grant.Operator); status != 0 {
 		s.refuse(w, r, call{grant: grant, host: requestHost(r)}, status, code, why)
 		return
 	}
@@ -576,10 +606,10 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request) {
 	// plain-HTTP request's transport dials under it too.
 	r = r.WithContext(withCaller(r.Context(), grant))
 	if r.Method == http.MethodConnect {
-		s.serveConnect(w, r, placeholder, grant)
+		s.serveConnect(reads, w, r, placeholder, grant)
 		return
 	}
-	s.servePlain(w, r, grant)
+	s.servePlain(reads, w, r, grant)
 }
 
 // proxyPassword is the placeholder a proxy request authenticates with: the password of its
@@ -616,6 +646,25 @@ func requestHost(r *http.Request) string {
 		host = r.Host
 	}
 	return fold.ASCII(host)
+}
+
+// grantReads is the context the grant reads and the hold check of one proxied request run under,
+// taken once as its handler starts reading, or those of one check of a carried call, taken as the
+// check starts (carryRefusal), or one read that comes after the proxy read the command's body or
+// called an upstream, taken at that read (placeholderGrant, exchangeToken): ctx, so a caller that
+// goes away still ends them, and ended grantReadBound after that. A command's request through
+// this port has no deadline of its own - gh, git and curl give up when their own timeouts say, or
+// never - so without it a store or an upstream minter that stalls would hold the request until
+// the command gave up, which ends the read as context.Canceled, the caller's leaving, and leaves
+// no ERROR line (grantRefusal). It bounds those reads alone: never the call carried to the
+// service, nor a tunnel, which run for as long as the service answers. The caller cancels it
+// when its handler, its check or its read returns.
+func (s *Server) grantReads(ctx context.Context) (context.Context, context.CancelFunc) {
+	bound := s.grantReadBound
+	if bound <= 0 {
+		bound = wire.ReleaseDeadline
+	}
+	return context.WithTimeout(ctx, bound)
 }
 
 // grantUnreadable is what a command is told when a read of its grant did not answer at all. It
@@ -675,8 +724,12 @@ const (
 //     wanted: a failed read is no proof that a grant ended, and a database failover must not
 //     send every agent in the middle of a call to ask for a grant it already holds, which on
 //     the human tier is a person approving each one. Nor may the answer carry the read's own
-//     words, which for a Postgres connect error are the database's user, name and address.
-func (s *Server) grantRefusal(read string, err error) (int, string, string) {
+//     words, which for a Postgres connect error are the database's user, name and address. The
+//     line is grantReadFailed at ERROR, but for a read whose context, ctx, ended with
+//     context.Canceled: that is the caller's leaving and no failure of the broker's, so it writes
+//     grantReadCallerEnded at INFO instead. A read its bound ended (grantReads,
+//     context.DeadlineExceeded) is a store that did not answer in time, and keeps the ERROR line.
+func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int, string, string) {
 	var uncheckable *projectaccess.MemberKindUncheckable
 	switch {
 	case errors.As(err, &uncheckable):
@@ -714,13 +767,42 @@ func (s *Server) grantRefusal(read string, err error) (int, string, string) {
 	case requests.IsRefusal(err):
 		return http.StatusForbidden, codeGrantRefused, err.Error()
 	}
-	s.log.Error("airlock proxy: a grant could not be read", "read", read, "error", err)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		s.log.Info(grantReadCallerEnded, "read", read, "error", err)
+	} else {
+		s.log.Error(grantReadFailed, "read", read, "error", err)
+	}
 	return http.StatusServiceUnavailable, codeGrantUnreadable, grantUnreadable
 }
 
+// grantReadFailed is the message of the line a grant read that did not happen logs at ERROR, with
+// the read and its error, which no answer carries (grantRefusal).
+const grantReadFailed = "airlock proxy: a grant could not be read"
+
+// grantReadCallerEnded is the message of the line that read logs at INFO in grantReadFailed's
+// place when its caller went away first (grantRefusal).
+const grantReadCallerEnded = "airlock proxy: the caller ended before a grant could be read"
+
 // holdUnreadable is the message of the line a check of the hold that decided nothing logs, with
-// the gate's own error, which no answer carries (holdRefusal, carryRefusal).
+// the gate's own error, which no answer carries (logHoldUnread).
 const holdUnreadable = "airlock proxy: whether Dispatch holds a person could not be read"
+
+// holdCallerEnded is the message of the line that check logs at INFO in holdUnreadable's place
+// when its caller went away first (logHoldUnread).
+const holdCallerEnded = "airlock proxy: the caller ended before whether Dispatch holds a person could be read"
+
+// logHoldUnread writes the line of a check of the hold asked on ctx that decided nothing
+// (holdRefusal, carryHold): holdUnreadable at ERROR, but for a check whose context ended with
+// context.Canceled, the caller's leaving, which says nothing of Dispatch or of the broker's store
+// and writes holdCallerEnded at INFO instead. A check its bound ended (grantReads,
+// context.DeadlineExceeded) keeps the ERROR line.
+func (s *Server) logHoldUnread(ctx context.Context, person string, err error) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		s.log.Info(holdCallerEnded, "person", person, "error", err)
+		return
+	}
+	s.log.Error(holdUnreadable, "person", person, "error", err)
+}
 
 // holdRefusal is the status, the code and the words a request is refused with when the person
 // its grant's session acts for (requests.AirlockConnection's Operator) is one the hold refuses,
@@ -741,15 +823,16 @@ func (s *Server) holdRefusal(ctx context.Context, person string) (int, string, s
 	}
 	v := s.hold.Decide(ctx, person)
 	if v.Kind != hold.Served && v.Kind != hold.Held {
-		s.log.Error(holdUnreadable, "person", person, "error", v.Err)
+		s.logHoldUnread(ctx, person, v.Err)
 	}
 	return v.Refusal()
 }
 
 // servePlain answers an absolute-URL proxy request, which is plain HTTP: a command that asked
 // for http:// rather than https://, or that sent an https URL to the proxy as it is rather than
-// as a CONNECT.
-func (s *Server) servePlain(w http.ResponseWriter, r *http.Request, grant requests.AirlockConnection) {
+// as a CONNECT. reads is the context of the request's grant reads (grantReads), which its
+// enrollment read runs under; the forward keeps the request's own.
+func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *http.Request, grant requests.AirlockConnection) {
 	host := netaddr.Host(fold.ASCII(r.URL.Hostname()))
 	// The port as the number it names (portNumber), and the scheme's own for a URL that names
 	// none, which is the port the transport dials for it.
@@ -785,9 +868,9 @@ func (s *Server) servePlain(w http.ResponseWriter, r *http.Request, grant reques
 	// (sessionBinds). It is asked about 443 because that is the only port a kind's hosts speak
 	// about, while the refusal below is about no port at all: a value may not cross in the clear
 	// whatever port it was asked for on.
-	bound, err := s.sessionBinds(r.Context(), s.grants.AirlockRules(), grant, host, 443)
+	bound, err := s.sessionBinds(reads, s.grants.AirlockRules(), grant, host, 443)
 	if err != nil {
-		s.refuseRead(w, r, call{grant: grant, host: host}, "enrollment", err)
+		s.refuseRead(reads, w, r, call{grant: grant, host: host}, "enrollment", err)
 		return
 	}
 	if bound {

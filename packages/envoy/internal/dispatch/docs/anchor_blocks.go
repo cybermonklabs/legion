@@ -49,8 +49,6 @@ func (s *Service) BackfillAnchorBlocks(ctx context.Context) (AnchorBlockBackfill
 	return result, nil
 }
 
-// backfillAnchorBlocks pins the block of every legacy quote anchor of table, a row at a time,
-// and answers how many rows it updated and how many it skipped.
 func (s *Service) backfillAnchorBlocks(ctx context.Context, table string, kind refs.ItemKind) (int, int, error) {
 	candidates, err := s.anchorBlockCandidates(ctx, table)
 	if err != nil {
@@ -141,7 +139,6 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind re
 	case err != nil:
 		return false, false, fmt.Errorf("lock the owner of %s anchor %s: %w", table, id, err)
 	case !found:
-		// The row is gone, before the lock or while this waited for it: it is nobody's to pin.
 		return false, false, nil
 	}
 
@@ -152,7 +149,6 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind re
 		where id = $1 and anchor is not null and nullif(anchor->>'block_id', '') is null
 	`, table), id).Scan(&encoded); {
 	case errors.Is(err, pgx.ErrNoRows):
-		// Pinned, unanchored or deleted since the listing, so this row is no longer a candidate.
 		return false, false, nil
 	case err != nil:
 		return false, false, fmt.Errorf("read %s anchor %s under its owner: %w", table, id, err)

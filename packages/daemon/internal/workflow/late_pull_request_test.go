@@ -198,42 +198,42 @@ func TestACloseOrReopenCarriesItsHead(t *testing.T) {
 	}
 }
 
-// A branch can carry a second pull request: after a merge, or once park and rerun open a new one
-// from the same branch. A late opened or reopened of the earlier pull request, older than the
-// newer one's clock, is a redelivery and changes nothing: the record stays the newer pull request,
-// whose later events still apply. The same holds for an older pull request's late opened while the
-// newer one is open.
-func TestALateEventOfAnEarlierPullRequestLeavesTheNewerOne(t *testing.T) {
+// A reopen the daemon applies from GitHub's REST answer (daemon's issuePullRequest and
+// intake.OpenedRead, which copy the answer's head unchecked) can name no head, which the webhook's
+// reopened never does (intake's decodePullRequest drops one). Such a reopen moves no head
+// (classify.Reopen): the pull request reopens at the head it was closed at, and a head run it
+// carries replays to that head, so the push the run waits for leaves the head there too.
+func TestAReopenThatNamesNoHeadKeepsTheRecordedHead(t *testing.T) {
 	t.Parallel()
-	opened43, synced43 := lateApplied.Add(time.Minute), lateApplied.Add(2*time.Minute)
-	pr43 := intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-208", HeadSHA: "head-e", UpdatedAt: opened43}
-	sync43 := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-208", HeadSHA: "head-f", UpdatedAt: synced43}
-	pr41 := intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 41, Branch: "legion/LEGION-208", HeadSHA: "head-a", UpdatedAt: lateApplied.Add(-time.Hour)}
-	for _, tc := range []struct {
-		name   string
-		seed   record.PullRequestState
-		facts  []intake.Fact
-		number int
-		head   string
-		state  record.PullRequestState
-	}{
-		{"merged #42, #43 opened, then #42's late opened", record.PullRequestMerged, []intake.Fact{pr43, lateOpened("head-c", lateApplied), sync43}, 43, "head-f", record.PullRequestOpen},
-		{"merged #42, #43 opened, then #42's late reopen", record.PullRequestMerged, []intake.Fact{pr43, lateReopened("head-c", lateApplied.Add(30*time.Second)), sync43}, 43, "head-f", record.PullRequestOpen},
-		{"open #42, then an older #41's late opened", record.PullRequestOpen, []intake.Fact{pr41}, 42, "head-c", record.PullRequestOpen},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := appliedEvents(t, tc.seed, tc.facts...)
-			var number int
-			var head string
-			var state record.PullRequestState
-			if err := pool.QueryRow(t.Context(), "select number, head_sha, state from pull_requests where issue = 'LEGION-208'").Scan(&number, &head, &state); err != nil {
-				t.Fatalf("read the pull request: %v", err)
+	synchronized, closed, reopened := lateApplied.Add(time.Minute), lateApplied.Add(2*time.Minute), lateApplied.Add(3*time.Minute)
+	t.Run("a pull request closed at its head", func(t *testing.T) {
+		t.Parallel()
+		want := pullRequestView{head: "head-c", decision: "approved", state: record.PullRequestOpen}
+		if got := afterEvents(t, record.PullRequestClosed, lateReopened("", reopened)); got != want {
+			t.Fatalf("pull request %+v, want %+v", got, want)
+		}
+	})
+	t.Run("a pull request closed while a head run waits for a push", func(t *testing.T) {
+		t.Parallel()
+		pool := appliedEvents(t, record.PullRequestOpen, lateSync("head-d", synchronized), lateClosed("head-d", closed), lateReopened("", reopened))
+		if got, want := pullRequestAt(t, pool), (pullRequestView{head: "head-d", decision: "approved", state: record.PullRequestOpen}); got != want {
+			t.Fatalf("after the reopen the pull request is %+v, want %+v", got, want)
+		}
+		if _, err := intake.ApplyFact(context.Background(), pool, "github", "push-head-d", intake.Push{Repo: "sjawhar/legion",
+			Branch: "legion/LEGION-208", Before: "head-c", After: "head-d"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			t.Fatal(err)
+		}
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			pr, err := record.NewStore().PullRequest(t.Context(), tx, "LEGION-208")
+			if err != nil || pr == nil {
+				return fmt.Errorf("read pull request: %v", err)
 			}
-			if number != tc.number || head != tc.head || state != tc.state {
-				t.Fatalf("the record is #%d at %s, %s; want #%d at %s, %s", number, head, state, tc.number, tc.head, tc.state)
+			if pr.HeadSHA != "head-d" || pr.Run != nil {
+				t.Errorf("after the push the run waited for, the pull request is at %q with a head run open %t, want head-d and none", pr.HeadSHA, pr.Run != nil)
 			}
+			return nil
 		})
-	}
+	})
 }
 
 // A new generation of the issue deletes its pull request when it is not open (record.Store's

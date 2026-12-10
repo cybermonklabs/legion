@@ -70,6 +70,10 @@ func requireKeysChecked(t *testing.T, client *Client, kv KeyValue, letter string
 			_, err := kv.GetFromLeader(leaderRead, key)
 			return err
 		},
+		"GetRevisionFromLeader": func(key string) error {
+			_, err := kv.GetRevisionFromLeader(leaderRead, key, 1)
+			return err
+		},
 		"Put":       func(key string) error { _, err := kv.Put(key, []byte("v")); return err },
 		"PutString": func(key string) error { _, err := kv.PutString(key, "v"); return err },
 		"Create":    func(key string) error { _, err := kv.Create(key, []byte("v")); return err },

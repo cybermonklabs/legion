@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -40,23 +41,34 @@ func varyOnDisplayTrees(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// displayTreeBuilds makes one reading of one text at a time. A request reads the texts the table
-// held no tree of on several processors at once (buildDisplayTrees), and the display cache holds
-// a tree only once it is built, so without this the goroutines of one read - and two readers of
-// one text at once - would each parse it. The key is the text itself: one reading per text,
-// which is what the cache is keyed by (its SHA-256 and the mode, and this builds only
-// DisplayLatest, the one mode a list is read in).
-var displayTreeBuilds singleflight.Group
+// displayTreeBuilds and bodyDisplayTreeBuilds make one reading of one text at a time, in the
+// latest mode and in the body mode. A request reads the texts the table held no tree of on several
+// processors at once (buildDisplayTrees), and the display cache holds a tree only once it is
+// built, so without these the goroutines of one read - and two readers of one text at once -
+// would each parse it. The key is the text itself: one reading per text, which is what the cache
+// is keyed by (its SHA-256 and the mode). The two modes a list is read in are a group each rather
+// than one group keyed by the mode and the text, because that key would be a copy of a text that
+// can be megabytes long, made for every build.
+var (
+	displayTreeBuilds     singleflight.Group
+	bodyDisplayTreeBuilds singleflight.Group
+)
 
-// builtDisplayTree is the tree of a text whose sum its caller already holds, read once however
-// many goroutines want it. A mode other than the latest one is read outside the singleflight:
-// its one reader is a past version's own text, which no list repeats and no second shaper asks
-// for at the same moment.
+// builtDisplayTree is the tree of a text whose sum its caller already holds, read in mode once
+// however many goroutines want it. The version mode is read outside the singleflight: its one
+// reader is a past version's own text, which no list repeats and no second shaper asks for at the
+// same moment.
 func builtDisplayTree(sum [32]byte, markdown string, mode pmdoc.DisplayMode) json.RawMessage {
-	if mode != pmdoc.DisplayLatest {
+	var builds *singleflight.Group
+	switch mode {
+	case pmdoc.DisplayLatest:
+		builds = &displayTreeBuilds
+	case pmdoc.DisplayBody:
+		builds = &bodyDisplayTreeBuilds
+	default:
 		return pmdoc.DisplayJSONOf(sum, markdown, mode)
 	}
-	built, _, _ := displayTreeBuilds.Do(markdown, func() (any, error) {
+	built, _, _ := builds.Do(markdown, func() (any, error) {
 		return pmdoc.DisplayJSONOf(sum, markdown, mode), nil
 	})
 	tree, _ := built.(json.RawMessage)
@@ -146,22 +158,22 @@ func shapeBuilt(trees bool, shape func(reader *displayTreeReader)) {
 // askOptionRead is one answer choice with the trees of its label and description.
 type askOptionRead struct {
 	model.AskOption
-	LabelTree       model.DisplayTree `json:"label_tree,omitempty"`
-	DescriptionTree model.DisplayTree `json:"description_tree,omitempty"`
+	LabelTree       displaymodel.DisplayTree `json:"label_tree,omitempty"`
+	DescriptionTree displaymodel.DisplayTree `json:"description_tree,omitempty"`
 }
 
 // askResolutionRead is why an ask no longer needs an answer, with the tree of that reason.
 type askResolutionRead struct {
 	model.AskResolution
-	ReasonTree model.DisplayTree `json:"reason_tree,omitempty"`
+	ReasonTree displaymodel.DisplayTree `json:"reason_tree,omitempty"`
 }
 
 // askEditPreviousRead is the content an ask had before an edit, with its question's and its
 // options' trees.
 type askEditPreviousRead struct {
 	model.AskEditPrevious
-	QuestionTree model.DisplayTree `json:"question_tree,omitempty"`
-	Options      []askOptionRead   `json:"options"`
+	QuestionTree displaymodel.DisplayTree `json:"question_tree,omitempty"`
+	Options      []askOptionRead          `json:"options"`
 }
 
 // askEditRead is one recorded rewording of an ask, the content it replaced carrying its trees.
@@ -176,10 +188,10 @@ type askEditRead struct {
 // shapedMessage is not called messageRead.
 type shapedAsk struct {
 	model.Ask
-	QuestionTree model.DisplayTree        `json:"question_tree,omitempty"`
-	Options      []askOptionRead          `json:"options"`
-	Answer       *model.AskAnswerWithTree `json:"answer"`
-	Resolution   *askResolutionRead       `json:"resolution,omitempty"`
+	QuestionTree displaymodel.DisplayTree        `json:"question_tree,omitempty"`
+	Options      []askOptionRead                 `json:"options"`
+	Answer       *displaymodel.AskAnswerWithTree `json:"answer"`
+	Resolution   *askResolutionRead              `json:"resolution,omitempty"`
 }
 
 // shape rebuilds the shadowing fields from the ask they stand in front of, and registers each of
@@ -202,7 +214,7 @@ func (a *shapedAsk) shape(reader *displayTreeReader) {
 
 // treeField is the field of this read that carries the tree of text, and nil for a text this
 // read shows nowhere.
-func (a *shapedAsk) treeField(text texttrees.AskText) *model.DisplayTree {
+func (a *shapedAsk) treeField(text texttrees.AskText) *displaymodel.DisplayTree {
 	switch text.Field {
 	case texttrees.AskQuestionText:
 		return &a.QuestionTree
@@ -230,7 +242,7 @@ func (a *shapedAsk) treeField(text texttrees.AskText) *model.DisplayTree {
 func registerAskTexts(
 	reader *displayTreeReader,
 	content texttrees.AskContent,
-	fieldOf func(texttrees.AskText) *model.DisplayTree,
+	fieldOf func(texttrees.AskText) *displaymodel.DisplayTree,
 ) {
 	texttrees.VisitAskTexts(content, func(text texttrees.AskText) {
 		if field := fieldOf(text); field != nil {
@@ -241,7 +253,7 @@ func registerAskTexts(
 
 // askOptionTreeField is the field of reads that carries text's tree, and nil for a text that is
 // no option's or whose option these reads do not hold.
-func askOptionTreeField(reads []askOptionRead, text texttrees.AskText) *model.DisplayTree {
+func askOptionTreeField(reads []askOptionRead, text texttrees.AskText) *displaymodel.DisplayTree {
 	if text.Option < 0 || text.Option >= len(reads) {
 		return nil
 	}
@@ -295,13 +307,13 @@ func shapedAsks(asks []model.Ask, reader *displayTreeReader) []shapedAsk {
 // askAnswerReads is a thread's answers with the trees of their texts and of the labels each
 // chose. An earlier answer can name an option the ask no longer holds, and its label's tree is
 // read as every other's is.
-func askAnswerReads(answers []model.AskAnswer, reader *displayTreeReader) []model.AskAnswerWithTree {
+func askAnswerReads(answers []model.AskAnswer, reader *displayTreeReader) []displaymodel.AskAnswerWithTree {
 	if answers == nil {
 		return nil
 	}
-	reads := make([]model.AskAnswerWithTree, len(answers))
+	reads := make([]displaymodel.AskAnswerWithTree, len(answers))
 	for index := range answers {
-		reads[index] = model.AskAnswerWithTree{AskAnswer: answers[index]}
+		reads[index] = displaymodel.AskAnswerWithTree{AskAnswer: answers[index]}
 		reader.textOf(&reads[index].TextTree, answers[index].Text)
 		registerChosenLabels(reader, &reads[index])
 	}
@@ -327,7 +339,7 @@ func askEditReads(edits []model.AskEdit, reader *displayTreeReader) []askEditRea
 
 // treeField is the field of this previous content that carries the tree of text, and nil for a
 // text an edit never carried away: the answer and the resolution are the ask's own.
-func (p *askEditPreviousRead) treeField(text texttrees.AskText) *model.DisplayTree {
+func (p *askEditPreviousRead) treeField(text texttrees.AskText) *displaymodel.DisplayTree {
 	if text.Field == texttrees.AskQuestionText {
 		return &p.QuestionTree
 	}
@@ -337,17 +349,18 @@ func (p *askEditPreviousRead) treeField(text texttrees.AskText) *model.DisplayTr
 // replyBlockRead is the block a reply answers, with the tree of the excerpt it stored.
 type replyBlockRead struct {
 	model.ReplyBlock
-	TextTree model.DisplayTree `json:"text_tree,omitempty"`
+	TextTree displaymodel.DisplayTree `json:"text_tree,omitempty"`
 }
 
 // newReplyBlockRead is the block a reply answers shaped for the dashboard, nil for a reply that
-// names none.
+// names none. The block is one of a comment, a message or an ask (replyBlockOwner), and its
+// excerpt is read in the mode of that item (texttrees.ModeOfKind).
 func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *replyBlockRead {
 	if block == nil {
 		return nil
 	}
 	read := &replyBlockRead{ReplyBlock: *block}
-	reader.text(&read.TextTree, block.Text)
+	reader.textIn(texttrees.ModeOfKind(string(replyBlockOwner(block.Node))), &read.TextTree, block.Text)
 	return read
 }
 
@@ -356,19 +369,21 @@ func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *repl
 // is, and for the same reason: commentRead is the body GET /api/v1/comments/{id} answers.
 type shapedComment struct {
 	model.Comment
-	BodyTree   model.DisplayTree `json:"body_tree,omitempty"`
-	ReplyBlock *replyBlockRead   `json:"reply_block"`
+	BodyTree   displaymodel.DisplayTree `json:"body_tree,omitempty"`
+	ReplyBlock *replyBlockRead          `json:"reply_block"`
 }
 
 // shape rebuilds the shadowing fields from the comment and registers its texts with the
-// request's reader.
+// request's reader: its body in the body mode (displayTreeReader.body), which draws an HTML
+// comment as nothing, and the excerpt of the block it answers in the mode of the item holding that
+// block (newReplyBlockRead).
 func (c *shapedComment) shape(reader *displayTreeReader) {
 	c.ReplyBlock = newReplyBlockRead(c.Comment.ReplyBlock, reader)
-	reader.text(&c.BodyTree, c.Comment.Body)
+	reader.body(&c.BodyTree, c.Comment.Body)
 }
 
 // newShapedComment is one comment shaped for a response of its own, its texts read where they
-// stand (shapeBuilt).
+// stand (shapeBuilt): the body in the body mode, the tree the write beside it stored.
 func newShapedComment(comment model.Comment, trees bool) shapedComment {
 	read := shapedComment{Comment: comment}
 	shapeBuilt(trees, read.shape)
@@ -390,23 +405,24 @@ func shapedComments(comments []model.Comment, reader *displayTreeReader) []shape
 
 // shapedMessage is a message as the dashboard reads it, shaped exactly as a comment is. It is not
 // called messageRead, which is main's own name for the conversation this package answers at
-// GET /api/v1/messages/{id} (messages.go): both carry a Message field, so code written against
-// one name under the other's meaning type-checks and decodes nothing (INFRA-635).
+// GET /api/v1/messages/{id} (messages.go), and which GET /api/v2/messages/{id} reshapes
+// (messageThreadOf): both carry a Message field, so code written against one name under the
+// other's meaning type-checks and decodes nothing (INFRA-635).
 type shapedMessage struct {
 	model.Message
-	BodyTree   model.DisplayTree `json:"body_tree,omitempty"`
-	ReplyBlock *replyBlockRead   `json:"reply_block"`
+	BodyTree   displaymodel.DisplayTree `json:"body_tree,omitempty"`
+	ReplyBlock *replyBlockRead          `json:"reply_block"`
 }
 
 // shape rebuilds the shadowing fields from the message and registers its texts with the
-// request's reader.
+// request's reader, each in its mode as a comment's are (shapedComment.shape).
 func (m *shapedMessage) shape(reader *displayTreeReader) {
 	m.ReplyBlock = newReplyBlockRead(m.Message.ReplyBlock, reader)
-	reader.text(&m.BodyTree, m.Message.Body)
+	reader.body(&m.BodyTree, m.Message.Body)
 }
 
 // newShapedMessage is one message shaped for a response of its own, its texts read where they
-// stand (shapeBuilt).
+// stand (shapeBuilt): the body in the body mode, the tree the write beside it stored.
 func newShapedMessage(message model.Message, trees bool) shapedMessage {
 	read := shapedMessage{Message: message}
 	shapeBuilt(trees, read.shape)
@@ -429,7 +445,7 @@ func shapedMessages(messages []model.Message, reader *displayTreeReader) []shape
 // artifactReviewRead is one review of a document with the tree of the reason it gave.
 type artifactReviewRead struct {
 	model.ArtifactReview
-	ReasonTree model.DisplayTree `json:"reason_tree,omitempty"`
+	ReasonTree displaymodel.DisplayTree `json:"reason_tree,omitempty"`
 }
 
 // artifactReviewReads is a document's reviews shaped for the dashboard.
@@ -450,7 +466,7 @@ func artifactReviewReads(reviews []model.ArtifactReview, reader *displayTreeRead
 // of the artifact an event payload carries, and no payload gains a tree field.
 type artifactApprovalRead struct {
 	model.ArtifactApproval
-	ReasonTree model.DisplayTree `json:"reason_tree,omitempty"`
+	ReasonTree displaymodel.DisplayTree `json:"reason_tree,omitempty"`
 }
 
 // artifactRead is a document as the dashboard reads it: the document, with its approval carrying
@@ -499,7 +515,7 @@ func artifactReads(artifacts []model.Artifact, reader *displayTreeReader) []arti
 // held.
 type blockPinRead struct {
 	model.BlockPin
-	TextTree model.DisplayTree `json:"text_tree,omitempty"`
+	TextTree displaymodel.DisplayTree `json:"text_tree,omitempty"`
 }
 
 // graphNodeRead is one end of a reference-graph edge as the dashboard reads it: the node, the
@@ -507,19 +523,49 @@ type blockPinRead struct {
 // title is read from one of those trees, as an ask's and a comment's titles are read from theirs.
 type graphNodeRead struct {
 	model.GraphNode
-	TextTree model.DisplayTree `json:"text_tree,omitempty"`
-	Pin      *blockPinRead     `json:"pin,omitempty"`
+	TextTree displaymodel.DisplayTree `json:"text_tree,omitempty"`
+	Pin      *blockPinRead            `json:"pin,omitempty"`
 }
 
 // shape rebuilds the shadowing pin from the node and registers both texts with the request's
-// reader.
-func (n *graphNodeRead) shape(reader *displayTreeReader) {
+// reader, each with the footnotes it calls that its document defines outside it where the node is
+// a document's block (graphFootnotes, registerBlockTree). Such a node's text and its pin's are the
+// block's stored texts, whose lines after the first carry the prefix of the block's containers, a
+// list item's indentation or a quote's `>`: each is registered with its prefix in prefixes taken
+// off (withoutPrefix), which its read learned from the blocks holding the block
+// (readGraphPrefixes), the node's from those the block stands in now and the pin's from those it
+// stood in at the pinned version, so the tree is the one the block's document draws for it, or,
+// where the read does not learn those blocks, from a typed block's closing fence, as the coverage
+// and the results reads learn it (documentBlockPrefix). A block whose bytes stand at two or more
+// starts that container syntax allows in its outermost container's text, where two of those starts
+// write different prefixes, a block whose placement in that text passed what the request had left
+// of placementWorkMax (containerIndex.place), and a pin at a version older than the graph store's
+// parent tuples, which state none of the blocks that held it then, have their prefix from their
+// document's parse instead, where the request reads that document (readGraphFootnotes). The
+// footnotes are read from the texts as stored, which call the same labels. Every other node's
+// prefixes are empty (readGraphPrefixes), and withoutPrefix answers a text with no prefix as it
+// stands, so its texts are registered as they stand. Both texts are read in the node's mode
+// (graphTextMode).
+func (n *graphNodeRead) shape(reader *displayTreeReader, footnotes graphFootnotes, prefixes graphPrefixes) {
+	mode := graphTextMode(n.GraphNode)
 	n.Pin = nil
 	if pin := n.GraphNode.Pin; pin != nil {
 		n.Pin = &blockPinRead{BlockPin: *pin}
-		reader.text(&n.Pin.TextTree, pin.Text)
+		registerBlockTree(reader, mode, &n.Pin.TextTree, withoutPrefix(pin.Text, prefixes.pin), footnotes.pin)
 	}
-	reader.text(&n.TextTree, n.GraphNode.Text)
+	registerBlockTree(reader, mode, &n.TextTree, withoutPrefix(n.GraphNode.Text, prefixes.node), footnotes.node)
+}
+
+// graphTextMode is the display mode the texts of node that a read of the reference graph draws are
+// read in - its own text, its pin's, an edge's excerpt of it and the name an issue's references row
+// gives it: the mode of the node's kind, and for a block the mode of the node holding it, its
+// parent (texttrees.ModeOfKind).
+func graphTextMode(node model.GraphNode) pmdoc.DisplayMode {
+	kind := node.Kind
+	if kind == "block" && node.Parent != nil {
+		kind = node.Parent.Kind
+	}
+	return texttrees.ModeOfKind(kind)
 }
 
 // graphExcerptRead is the excerpt an edge shows, with the tree of its text. Every excerpt that
@@ -531,7 +577,7 @@ func (n *graphNodeRead) shape(reader *displayTreeReader) {
 // always has it, which the dashboard's recordings hold every answer to.
 type graphExcerptRead struct {
 	model.GraphExcerpt
-	TextTree model.DisplayTree `json:"text_tree,omitempty"`
+	TextTree displaymodel.DisplayTree `json:"text_tree,omitempty"`
 }
 
 // graphEdgeRead is one edge of a reference-graph read as the dashboard reads it: the edge, with
@@ -555,8 +601,14 @@ type graphEdgeRead struct {
 // excerpt is a cut - the head of a block's or a node's text (refs.BlockExcerpt, refs.Edges) - or
 // a name, which no writer stores a tree of: registered with the request's reader it would be
 // asked of the table and stored there, one row for every distinct excerpt that no reader of a
-// stored text ever takes.
-func graphEdgeReads(edges []model.GraphEdge, trees bool) []graphEdgeRead {
+// stored text ever takes. An excerpt of a document's block is read with the footnotes it calls
+// that its document defines outside the block, its source in excerpts under the edge's index
+// (graphFootnotes, registerBlockTree). Being a cut, such an excerpt can stop inside a block whose
+// end the cut leaves out, a fenced code block among them, which then holds the stand-in
+// definitions read after it: that excerpt keeps the tree of its text alone (registerBlockTree),
+// so every excerpt with a text carries a tree (graphExcerptRead). Each excerpt is read in the mode
+// of the node it was cut from, the edge's node (graphTextMode).
+func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockTreeSource) []graphEdgeRead {
 	if edges == nil {
 		return nil
 	}
@@ -570,15 +622,16 @@ func graphEdgeReads(edges []model.GraphEdge, trees bool) []graphEdgeRead {
 			}
 			if edge.Excerpt != nil {
 				read.Excerpt = &graphExcerptRead{GraphExcerpt: *edge.Excerpt}
-				reader.text(&read.Excerpt.TextTree, edge.Excerpt.Text)
+				registerBlockTree(reader, graphTextMode(edge.Node), &read.Excerpt.TextTree, edge.Excerpt.Text, excerpts[index])
 			}
 		}
 	})
 	return reads
 }
 
-// graphReferencesRead is what GET /api/v1/references answers: the queried node and every edge
-// shaped to carry their trees.
+// graphReferencesRead is what GET /api/v1/references answers, and the read GET /api/v2/references
+// pages (readReferences, referencesV2): the queried node and every edge shaped to carry their
+// trees.
 type graphReferencesRead struct {
 	Node  graphNodeRead   `json:"node"`
 	Edges []graphEdgeRead `json:"edges"`
@@ -594,11 +647,11 @@ type graphReferencesRead struct {
 // header is the bytes model.ReferenceLink writes, and one with it differs only by the `name_tree`
 // that closes each row.
 type referenceLinkRead struct {
-	Node     model.GraphNode    `json:"node"`
-	Name     string             `json:"name"`
-	Kinds    []string           `json:"kinds"`
-	Via      model.ReferenceVia `json:"via"`
-	NameTree model.DisplayTree  `json:"name_tree,omitempty"`
+	Node     model.GraphNode          `json:"node"`
+	Name     string                   `json:"name"`
+	Kinds    []string                 `json:"kinds"`
+	Via      model.ReferenceVia       `json:"via"`
+	NameTree displaymodel.DisplayTree `json:"name_tree,omitempty"`
 }
 
 // issueReferencesRead is what GET /api/v1/issues/{key}/references answers: model.IssueReferences'
@@ -614,7 +667,7 @@ type issueReferencesRead struct {
 // read into its tree where it stands for a caller that asked for the trees (shapeBuilt). A name
 // is the words the graph read shows for the far node (refs.Closure): a document's name, an
 // issue's title, or the head of an item's text, a cut no writer stores a tree of. So it is read
-// as graphEdgeReads reads an excerpt, and stored nowhere.
+// as graphEdgeReads reads an excerpt, in the mode of its node, and stored nowhere.
 func newIssueReferencesRead(references model.IssueReferences, trees bool) issueReferencesRead {
 	read := issueReferencesRead{Members: references.Members, Truncated: references.Truncated}
 	shapeBuilt(trees, func(reader *displayTreeReader) {
@@ -634,7 +687,7 @@ func referenceLinkReads(rows []model.ReferenceLink, reader *displayTreeReader) [
 	reads := make([]referenceLinkRead, len(rows))
 	for index, row := range rows {
 		reads[index] = referenceLinkRead{Node: row.Node, Name: row.Name, Kinds: row.Kinds, Via: row.Via}
-		reader.text(&reads[index].NameTree, row.Name)
+		reader.textIn(graphTextMode(row.Node), &reads[index].NameTree, row.Name)
 	}
 	return reads
 }
@@ -643,11 +696,12 @@ func referenceLinkReads(rows []model.ReferenceLink, reader *displayTreeReader) [
 // source's files declare it with.
 type architectureComponentRead struct {
 	model.ArchitectureTreeComponent
-	ProseTree model.DisplayTree `json:"prose_tree,omitempty"`
+	ProseTree displaymodel.DisplayTree `json:"prose_tree,omitempty"`
 }
 
-// architectureTreeRead is what GET /api/v1/projects/{key}/architecture answers: the tree, with
-// every component shaped to carry the tree of its prose and every Not architectural row the tree
+// architectureTreeRead is what GET /api/v1/projects/{key}/architecture and GET
+// /api/v2/projects/{key}/architecture answer (getArchitectureTreeV2): the tree, with every
+// component shaped to carry the tree of its prose and every Not architectural row the tree
 // of its reason (architectureTreeNoneRead). The other side lists name issues and carry no text.
 // It embeds model.ArchitectureTree, so the document still declares the model's own component and
 // row beside the shaped ones, which a client of the model imports. The three shadows are
@@ -676,7 +730,7 @@ type handoffRead struct {
 	// an empty string has none. The root's pointer "" is the whole body, sent only when the body
 	// is not a JSON object, which the card then draws whole; the API refuses such a body
 	// (createHandoff), so one is a body written before that rule.
-	FieldTrees map[string]model.DisplayTree `json:"field_trees,omitempty"`
+	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
 }
 
 // handoffProofField is the body field whose list the card splits into one row per entry.
@@ -687,17 +741,25 @@ const handoffProofField = "proof"
 // again.
 var handoffPointerToken = strings.NewReplacer("~", "~0", "/", "~1")
 
-// shape registers each string of the body with reader, each filling its own key of FieldTrees.
-// With no reader the body is not decoded at all: only a caller that asked for the trees pays for
-// reading it.
+// shape registers each string of the body with reader, each filling its own key of FieldTrees
+// (shapeHandoffBody).
 func (h *handoffRead) shape(reader *displayTreeReader) {
-	h.FieldTrees = nil
+	shapeHandoffBody(reader, h.Body, &h.FieldTrees)
+}
+
+// shapeHandoffBody registers each string of body, a handoff's body, with reader, each filling its
+// own key of *trees, which it empties first: the field trees of a handoff read whole (handoffRead)
+// and of each row of GET /api/v2/issues/{key}/handoffs that carries its body (handoffV2). With no
+// reader the body is not decoded at all: only a caller that asked for the trees pays for reading
+// it.
+func shapeHandoffBody(reader *displayTreeReader, body string, trees *map[string]displaymodel.DisplayTree) {
+	*trees = nil
 	if reader == nil {
 		return
 	}
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(h.Body), &fields); err != nil || fields == nil {
-		h.registerText(reader, "", h.Body)
+	if err := json.Unmarshal([]byte(body), &fields); err != nil || fields == nil {
+		registerHandoffText(reader, trees, "", body)
 		return
 	}
 	for name, value := range fields {
@@ -706,43 +768,44 @@ func (h *handoffRead) shape(reader *displayTreeReader) {
 			var entries []json.RawMessage
 			if json.Unmarshal(value, &entries) == nil {
 				for index, entry := range entries {
-					h.registerString(reader, pointer+"/"+strconv.Itoa(index), entry)
+					registerHandoffString(reader, trees, pointer+"/"+strconv.Itoa(index), entry)
 				}
 			}
 			continue
 		}
-		h.registerString(reader, pointer, value)
+		registerHandoffString(reader, trees, pointer, value)
 	}
 }
 
-// registerString registers the text value holds under pointer, when value is a JSON string.
-func (h *handoffRead) registerString(reader *displayTreeReader, pointer string, value json.RawMessage) {
+// registerHandoffString registers the text value holds to fill *trees under pointer, when value is
+// a JSON string.
+func registerHandoffString(reader *displayTreeReader, trees *map[string]displaymodel.DisplayTree, pointer string, value json.RawMessage) {
 	if len(value) == 0 || value[0] != '"' {
 		return
 	}
 	var text string
 	if json.Unmarshal(value, &text) == nil {
-		h.registerText(reader, pointer, text)
+		registerHandoffText(reader, trees, pointer, text)
 	}
 }
 
-// registerText registers text to fill FieldTrees under pointer. A map's values have no address,
-// so the tree is handed over rather than pointed at (displayTreeReader.textInto).
-func (h *handoffRead) registerText(reader *displayTreeReader, pointer, text string) {
+// registerHandoffText registers text to fill *trees under pointer. A map's values have no
+// address, so the tree is handed over rather than pointed at (displayTreeReader.textInto).
+func registerHandoffText(reader *displayTreeReader, trees *map[string]displaymodel.DisplayTree, pointer, text string) {
 	reader.textInto(func(tree json.RawMessage) {
-		if h.FieldTrees == nil {
-			h.FieldTrees = make(map[string]model.DisplayTree)
+		if *trees == nil {
+			*trees = make(map[string]displaymodel.DisplayTree)
 		}
-		h.FieldTrees[pointer] = model.DisplayTree(tree)
+		(*trees)[pointer] = displaymodel.DisplayTree(tree)
 	}, text)
 }
 
 // newAskAnswerWithTree is an answer a read gives with the trees of its text and of the labels it
-// chose, nil where nobody answered. A search hit's ask and a related item's ask both read one. An
-// ask read shapes its own answer through askAnswerWithTree instead and registers that text with
+// chose, nil where nobody answered. A search hit's ask reads one. An ask read shapes its own
+// answer through askAnswerWithTree instead and registers that text with
 // the rest of the ask's (shapedAsk.shape), so the one walk names every text of an ask exactly
 // once.
-func newAskAnswerWithTree(answer *model.AskAnswer, reader *displayTreeReader) *model.AskAnswerWithTree {
+func newAskAnswerWithTree(answer *model.AskAnswer, reader *displayTreeReader) *displaymodel.AskAnswerWithTree {
 	read := askAnswerWithTree(answer)
 	if read != nil {
 		reader.textOf(&read.TextTree, answer.Text)
@@ -753,11 +816,11 @@ func newAskAnswerWithTree(answer *model.AskAnswer, reader *displayTreeReader) *m
 
 // askAnswerWithTree is that same shape with no tree registered, for a caller that registers the
 // answer's texts itself.
-func askAnswerWithTree(answer *model.AskAnswer) *model.AskAnswerWithTree {
+func askAnswerWithTree(answer *model.AskAnswer) *displaymodel.AskAnswerWithTree {
 	if answer == nil {
 		return nil
 	}
-	return &model.AskAnswerWithTree{AskAnswer: *answer}
+	return &displaymodel.AskAnswerWithTree{AskAnswer: *answer}
 }
 
 // registerChosenLabels registers each label answer chose with reader, each filling the entry of
@@ -779,11 +842,11 @@ func askAnswerWithTree(answer *model.AskAnswer) *model.AskAnswerWithTree {
 // is left out, so a caller that asked for no trees reads the bytes it read before; it is made
 // whole before any entry is registered, because each entry must stand where it will stand when
 // the reader resolves.
-func registerChosenLabels(reader *displayTreeReader, answer *model.AskAnswerWithTree) {
+func registerChosenLabels(reader *displayTreeReader, answer *displaymodel.AskAnswerWithTree) {
 	if reader == nil || answer == nil || len(answer.Selected) == 0 {
 		return
 	}
-	answer.SelectedTrees = make([]model.DisplayTree, len(answer.Selected))
+	answer.SelectedTrees = make([]displaymodel.DisplayTree, len(answer.Selected))
 	for index, label := range answer.Selected {
 		reader.text(&answer.SelectedTrees[index], label)
 	}

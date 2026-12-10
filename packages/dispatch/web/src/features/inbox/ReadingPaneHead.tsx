@@ -1,30 +1,89 @@
-import { type ReactNode, useCallback, useState } from "react";
+import { createContext, type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
 
-import type { Artifact, AskBlockArtifact, InboxRow, MyReplyRow } from "../../api/types";
+import type {
+  ApprovalGateLine,
+  Artifact,
+  AskBlockArtifact,
+  InboxRow,
+  MyReplyRow,
+} from "../../api/types";
+import { approvalPillClassName } from "../../components/Pill";
 import { issueProject } from "../../lib/issue-key";
-import {
-  linkHoverText,
-  linkText,
-  secondaryButtonCompact,
-  textMutedOnCanvas,
-} from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { linkHoverText, linkText, secondaryButtonCompact } from "../../theme/shell-classes";
 import { EarlierApproval } from "../ask-body/EarlierApproval";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import { gateStepLabel } from "../issue/gated-steps";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
 import { blockFragment } from "../refs/block-reference";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { buildIssuePath, buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
+import { WorkspaceLink } from "../refs/WorkspaceLink";
+import {
+  ApprovalRequestReview,
+  requestDocumentsApproved,
+  useRequestDocuments,
+} from "./ApprovalRequestReview";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
-import { AssignToMe } from "./AssignToMe";
+import { AssignToMe, useAskAssign } from "./AssignToMe";
 import { askIssueKey } from "./ask-name";
 import { DismissControl } from "./DismissControl";
-import { threadReferenceRoute } from "./list-row";
+import { rowApprovalGate, threadReferenceRoute } from "./list-row";
+import { gateLineState, gateLineWords } from "./RowMarks";
+import { PaneHead, ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isUnassigned } from "./sections";
 import { isSnoozed } from "./snooze";
 import { useControlName } from "./useControlName";
+
+/** One line per step, unless the gate is absent. A review chip replaces its document's pill. */
+function ApprovalLines({
+  gate,
+  review,
+  reviewDocument,
+}: {
+  gate: readonly ApprovalGateLine[] | undefined;
+  review?: ReactNode;
+  reviewDocument?: string | undefined;
+}): ReactNode {
+  if (gate === undefined || gate.length === 0) return null;
+  return (
+    <ul
+      aria-label="Approvals"
+      className="flex w-full min-w-0 flex-col gap-1"
+      data-inbox-approval-lines=""
+    >
+      {gate.map((line) => {
+        const step = gateStepLabel(line.step);
+        const state = line.approval?.state ?? "draft";
+        return (
+          <li
+            className="flex min-w-0 flex-wrap items-center gap-2"
+            data-inbox-approval-line={line.step ?? ""}
+            key={line.step ?? "primary"}
+          >
+            {step === undefined ? null : (
+              <span className={`text-xs font-medium ${textMutedOnCanvas}`}>{step}</span>
+            )}
+            {reviewDocument === line.artifact_id ? (
+              review
+            ) : (
+              <span
+                className={approvalPillClassName(state)}
+                data-inbox-approval-state={gateLineState(state)}
+              >
+                {gateLineWords(line.approval)}
+              </span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 /** What names an issue document in an address: its slug, and whether it is the issue's primary
  *  document, which opens as its spec. Each document field of an ask row carries both. */
@@ -107,26 +166,32 @@ function openPagePath(ask: InboxRow, sectionBlockId: string | undefined): string
   return atBlock(buildReferencePath(route), blockId);
 }
 
+/** What the Inbox around the reading column hears of a review its head's approval chip sends, by
+ *  the approval request it is of: the reader's press (`ApprovalChip`'s `onReviewSent`), and its
+ *  refusal or the reader's stop (`onReviewFailed`). Its landing reaches the Inbox as an answer's
+ *  does, through the head's `onAnswered`. The head goes when the reader moves the selection and
+ *  the review's write goes on, so the Inbox holds what it hears (`Inbox.tsx`'s `reviewedHere`). */
+export interface HeadReviews {
+  readonly failed: (askId: string) => void;
+  readonly sent: (askId: string) => void;
+}
+
+/** The `HeadReviews` of the Inbox that draws the reading column; undefined where no Inbox draws
+ *  the head, and nothing there listens. */
+export const HeadReviewsContext = createContext<HeadReviews | undefined>(undefined);
+
 export interface ReadingPaneHeadProps {
   /** The document the column shows, once it is read; undefined for a question in no document and
-   *  while the read is out. The approval actions are this document's. */
+   *  while the read is out. The approval chip and Request changes are this document's; Approve is
+   *  the request's own (`ApprovalRequestReview`). */
   artifact: Artifact | undefined;
   ask: InboxRow;
   /** The reader's own answer or review landed. */
   onAnswered: (askId: string) => void;
-  /** The reader's own Assign to me from this head started (`live`), or has stopped being in
-   *  flight or refused: the Inbox counts the row leaving its filter while the write is out, and
-   *  on the render after it ends, as the reader's own move, not as a row that left on its own. */
-  onAssignWrite: (askId: string, live: boolean) => void;
   /** Moves the column to the next block marked as changed; undefined when nothing is marked. */
   onNextChange: (() => void) | undefined;
   /** Moves the column to the decision block; undefined when the question is not one. */
   onSkipToAnswer: (() => void) | undefined;
-  /** Registers the question while this head's Snooze write is in flight or failed, exactly as
-   *  a row's own control registers its own: the Inbox keeps a live row listed, so the control
-   *  holding `Snoozing…`, a refusal and its Retry is not unmounted by the fold the optimistic
-   *  snooze causes - the column follows that row, so the fold would take this head with it. */
-  onSnoozeLive: (askId: string, live: boolean) => void;
   /** The heading of the section the column is opened at, once the block has drawn. */
   sectionBlockId: string | undefined;
   viewer: string | undefined;
@@ -139,49 +204,71 @@ export interface ReadingPaneHeadProps {
  * to me" while nobody holds the issue, Snooze and Copy ref. A question in a project document
  * carries the project key and the document name, "Open page", Snooze and Copy ref — a project
  * document has no assignee and no priority, so neither control applies to it. "Open page" opens
- * the page `openPagePath` names.
+ * the page `openPagePath` names. Issue rows show their gate lines. An approval request also lists
+ * its documents with their versions and states and offers Approve for the whole request
+ * (`ApprovalRequestReview`). The lead document's chip and Request changes take the place of its
+ * gate pill when the line names that document.
  *
  * With the column on, `h`, `o` and `y` look inside the column rather than inside the selected
- * row (`hand()` returns the column in `Inbox.tsx`), and the short row beside it draws no Snooze
- * and no copy-ref control at all. So this head draws the same three controls the card row draws
- * — `[data-inbox-snooze]`, `[data-inbox-owner]` and the copy-ref control — and the keys find
- * them here.
+ * row (`hand()` returns the column in `Inbox.tsx`), and the selected short row beside it draws no
+ * Snooze and no copy-ref control at all. So this head draws the same three controls the card row
+ * draws — `[data-inbox-snooze]`, `[data-inbox-owner]` and the copy-ref control — and the keys
+ * find them here. Another short row draws its own Snooze only while a snooze of its ask is out or
+ * refused (`AskShortRow`).
  */
 export function ReadingPaneHead({
   artifact,
   ask,
   onAnswered,
-  onAssignWrite,
   onNextChange,
   onSkipToAnswer,
-  onSnoozeLive,
   sectionBlockId,
   viewer,
 }: ReadingPaneHeadProps): ReactNode {
-  // The Inbox row keeps "Assign to me" mounted while its write is in flight or failed, so
-  // `Assigning…` and a refusal are shown by the instance that wrote rather than lost to the
-  // optimistic update that takes the issue out of `isUnassigned`. The head does the same.
-  const [assignLive, setAssignLive] = useState(false);
-  const onAssignLive = useCallback(
-    (askId: string, live: boolean) => {
-      onAssignWrite(askId, live);
-      setAssignLive(live);
-    },
-    [onAssignWrite]
-  );
+  // The Inbox holds the Assign to me write, by ask, so it outlives this head, which goes when the
+  // reader moves the selection (`AskAssignWritesProvider`). The optimistic assignee takes the
+  // issue out of `isUnassigned` at the press, so the head draws the control while that write is
+  // out or refused as well: `Assigning…`, and a refusal with its Retry.
+  const assign = useAskAssign(ask.id);
   const { name, reads } = useControlName(ask, undefined);
+  // On a phone the two controls that move the reader in the item close More, which lies over it.
+  const slots = useContext(ReadingViewSlotsContext);
   const page = openPagePath(ask, sectionBlockId);
   const reference = itemRoute("ask", ask, ask.document);
   const approval = ask.kind === "approval" ? ask.approval : undefined;
-  // The chip draws Approve only while the document is reviewable and not already approved; where
-  // it draws none, the head says which approval this request follows instead.
-  const approvalState = artifact?.approval?.state;
-  const approveDrawn =
-    approvalState !== undefined && approvalState !== "draft" && approvalState !== "approved";
+  const requestDocuments = useRequestDocuments(approval, artifact !== undefined);
+  const allApproved = requestDocumentsApproved(requestDocuments);
+  // Only Request changes tells the Inbox through this context that the row is leaving.
+  const reviews = useContext(HeadReviewsContext);
+  const lead = approval === undefined ? undefined : artifact;
+  const gate = rowApprovalGate({ ask, kind: "ask" });
+  // The document's chip, with Request changes: Approve is the request's own
+  // (`ApprovalRequestReview`).
+  const leadChip =
+    lead === undefined ? undefined : (
+      <ApprovalChip
+        approve={false}
+        artifact={lead}
+        onReviewFailed={() => reviews?.failed(ask.id)}
+        onReviewSent={() => reviews?.sent(ask.id)}
+        onReviewed={() => onAnswered(ask.id)}
+        variant="header"
+      />
+    );
+  // A draft has no chip. Keep its gate pill, and show the chip on its own if no line names it.
+  const reviewDocument =
+    lead?.approval !== undefined &&
+    lead.approval.state !== "draft" &&
+    gate?.some((line) => line.artifact_id === lead.id)
+      ? lead.id
+      : undefined;
 
   return (
-    <header className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      <InboxOwnerLink ask={ask} rowOwner />
+    <PaneHead>
+      {/* The owner's text is the Inbox's first-screen target in the pane (`FIRST_SCREEN_TARGETS`):
+          below 1280 px the reading view hides the list, whose rows' ages are that target. On a
+          phone this head stands in the hidden More panel, and the strip's title is the target. */}
+      <InboxOwnerLink ask={ask} elementTiming="inbox-content" rowOwner />
       {page === undefined ? null : (
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to={page}>
           Open page
@@ -192,38 +279,56 @@ export function ReadingPaneHead({
       )}
       {ask.issue_key !== null &&
       viewer !== undefined &&
-      (isUnassigned({ ask, kind: "ask" }) || assignLive) ? (
-        <AssignToMe askId={ask.id} issueKey={ask.issue_key} onLive={onAssignLive} viewer={viewer} />
+      (isUnassigned({ ask, kind: "ask" }) || assign.pending || assign.failed) ? (
+        <AssignToMe askId={ask.id} issueKey={ask.issue_key} viewer={viewer} />
       ) : null}
+      {/* The Inbox holds the write this Snooze makes, by ask, so it outlives this head, which
+          goes when the reader moves the selection (`useAskSnoozeWrites`). */}
       {reads}
       <SnoozeControl
         askId={ask.id}
         label={name}
-        onLive={onSnoozeLive}
         snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
       />
       {reference === undefined ? null : <CopyRefButton route={reference} />}
       {onSkipToAnswer === undefined ? null : (
-        <button className={secondaryButtonCompact} onClick={onSkipToAnswer} type="button">
+        <button
+          className={secondaryButtonCompact}
+          onClick={() => {
+            onSkipToAnswer();
+            slots?.closeMenu();
+          }}
+          type="button"
+        >
           Skip to the answer
         </button>
       )}
       {onNextChange === undefined ? null : (
-        <button className={secondaryButtonCompact} onClick={onNextChange} type="button">
+        <button
+          className={secondaryButtonCompact}
+          onClick={() => {
+            onNextChange();
+            slots?.closeMenu();
+          }}
+          type="button"
+        >
           Next change
         </button>
       )}
-      {artifact === undefined || approval === undefined ? null : (
-        <>
-          <ApprovalChip
-            artifact={artifact}
-            onReviewed={() => onAnswered(ask.id)}
-            variant="header"
-          />
-          {approveDrawn ? null : <EarlierApproval approval={approval} />}
-        </>
+      {lead === undefined ? null : (
+        <ApprovalRequestReview
+          artifact={lead}
+          ask={ask}
+          documents={requestDocuments}
+          onAnswered={onAnswered}
+        />
       )}
-    </header>
+      {reviewDocument === undefined ? leadChip : null}
+      <ApprovalLines gate={gate} review={leadChip} reviewDocument={reviewDocument} />
+      {lead !== undefined && approval !== undefined && allApproved ? (
+        <EarlierApproval approval={approval} />
+      ) : null}
+    </PaneHead>
   );
 }
 
@@ -271,16 +376,23 @@ export function ThreadPaneHead({
           sectionBlockId ?? questionDocument.blockId
         );
   return (
-    <header className="flex flex-wrap items-center gap-x-2 gap-y-1">
+    <PaneHead>
+      {/* The Inbox's first-screen target in the pane, as `ReadingPaneHead`'s owner is. */}
       <ThreadOwnerLine
         className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
+        elementTiming="inbox-content"
         thread={thread}
       />
-      <Link className={`text-sm ${linkText} ${linkHoverText}`} data-inbox-owner="" to={page}>
+      <WorkspaceLink
+        className={`text-sm ${linkText} ${linkHoverText}`}
+        data-inbox-owner=""
+        to={page}
+      >
         Open page
-      </Link>
+      </WorkspaceLink>
       {reference === undefined ? null : <CopyRefButton route={reference} />}
       <DismissControl shown thread={thread} />
-    </header>
+      <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
+    </PaneHead>
   );
 }

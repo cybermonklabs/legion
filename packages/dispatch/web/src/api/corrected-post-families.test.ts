@@ -288,6 +288,9 @@ function keyFamilies(
     if (returns.length === 0 || returns.some((one) => one === undefined)) return undefined;
     return returns.flatMap((one) => (Array.isArray(one) ? one : []));
   }
+  // An empty key is the prefix of every key, which a refresh narrows by its `when`: it keys no
+  // query, so it names no family.
+  if (/^\[\s*\]$/u.test(bare)) return [];
   if (bare.startsWith("[")) {
     const head = /^\[\s*"([a-zA-Z_-]+)"(?:\s*,\s*"([a-zA-Z_-]+)")?/u.exec(bare);
     if (head !== null) return [familyName(head[1] ?? "", head[2])];
@@ -1049,6 +1052,8 @@ const ROWS: readonly WriteRow[] = [
             {
               ask_id: "ask-1",
               kind: "reply",
+              project: "CORE",
+              root: "CORE-1",
               reply: { body: OLD_WORDS, body_tree: WORDS_TREE, id: POST },
             },
           ],
@@ -1099,6 +1104,7 @@ const ROWS: readonly WriteRow[] = [
               kind: "comment",
               relations: ["authored_by"],
               title: OLD_WORDS,
+              title_tree: WORDS_TREE,
             },
             {
               created_at: "2026-11-18T00:00:00Z",
@@ -1271,6 +1277,10 @@ for (const row of ROWS) {
     const marked = [...row.copies(answer), ...(row.deletedCopies?.(answer) ?? [])];
     expect(marked.map((copy) => copy.deleted_at)).toEqual(marked.map(() => DELETION.deleted_at));
     expect(JSON.stringify(answer)).not.toContain(OLD_WORDS);
+    if (row.family === "me answers") {
+      expect(at(answer, "pages", 0, "rows", 0, "project")).toBe("CORE");
+      expect(at(answer, "pages", 0, "rows", 0, "root")).toBe("CORE-1");
+    }
   });
 
   test(`an edit writes its time into ${row.family} (${JSON.stringify(row.key)})`, () => {
@@ -1282,6 +1292,10 @@ for (const row of ROWS) {
       row.copies(row.answer).map(() => EDITED_AT)
     );
     expect(JSON.stringify(answer)).toContain(OLD_WORDS);
+    if (row.family === "me answers") {
+      expect(at(answer, "pages", 0, "rows", 0, "project")).toBe("CORE");
+      expect(at(answer, "pages", 0, "rows", 0, "root")).toBe("CORE-1");
+    }
   });
 }
 

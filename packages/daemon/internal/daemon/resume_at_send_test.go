@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -283,6 +285,217 @@ func TestAKeptApprovalALaterApprovalSupersededIsDroppedFromTheHeldTask(t *testin
 			mustName(t, "the held task", task, ref)
 			if strings.Contains(task, sentence) == approved {
 				t.Fatalf("the held task %q names %q = %t, want %t", task, sentence, approved, !approved)
+			}
+		})
+	}
+}
+
+// The kept-approval sentence names as the latest version the higher of the pair's and the one the
+// step's gate records (workflow.KeptDecisionsTask), and the held task is written again at its send
+// where it no longer carries that sentence as the send writes it (the daemon's rootTask). In hash
+// mode the start is written while the step's gate holds the person's approval of 7, which
+// Dispatch reports not current for version 8, so the gate reads closed and the start names the
+// pair (7, 8): "now at version 8". Version 9 is then written before the task is sent, owing its
+// digest, so the gate stays closed on the approval of 7, and the task sent asks approval of
+// version 9. With the gate as the start found it, the task is sent as it was held, byte for byte.
+func TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent(t *testing.T) {
+	t.Parallel()
+	const sentence = "A person approved version 7 of the primary document"
+	asks := func(version int) string {
+		return fmt.Sprintf("is now at version %d. Request approval of version %d,", version, version)
+	}
+	for _, moved := range []bool{true, false} {
+		t.Run(fmt.Sprintf("version 9 written since %t", moved), func(t *testing.T) {
+			r := newMainPathRig(t, true)
+			r.put(r.waitingRoot())
+			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.KeepReadmittedApproval(ctx, tx, r.key,
+					record.KeptApproval{Step: record.DesignStepSpec, Artifact: resumeDocument, Approved: 7, Latest: 8})
+			}); err != nil {
+				t.Fatalf("keep the re-admission's approval: %v", err)
+			}
+			ref := r.decide(mainPathAsk)
+			gate := record.DesignGate{LatestVersion: 8, ApprovedVersion: new(7), ApprovedMark: record.EventMark{Seq: r.nextSeq()},
+				Verdict: &record.GateVerdict{Version: 8, Current: false}}
+			r.putSpecGate(gate)
+			r.admitPass()
+			r.runStarts()
+			pending := r.machine().Claim().Pending
+			if pending == nil || !strings.Contains(pending.Task, sentence) || !strings.Contains(pending.Task, asks(8)) {
+				t.Fatalf("the architect's pending task = %#v, want the start's task asking approval of version 8", pending)
+			}
+			// specGate is the root's spec gate as the record holds it.
+			specGate := func() record.DesignGate {
+				t.Helper()
+				var gates map[record.DesignStep]record.DesignGate
+				if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					gates, err = r.records.GatesOf(ctx, tx, r.key)
+					return err
+				}); err != nil {
+					t.Fatalf("read the gate of %s: %v", r.key, err)
+				}
+				return gates[record.DesignStepSpec]
+			}
+			if written := specGate(); written.Verdict == nil || record.GateOpen(written) || written.LatestVersion != 8 {
+				t.Fatalf("the gate the start was written at = %#v, want it in hash mode at version 8, closed", written)
+			}
+			held := pending.Task
+			if moved {
+				gate.LatestVersion = 9
+				r.putSpecGate(gate)
+				if closed := specGate(); record.GateOpen(closed) || !record.DigestOwed(closed) {
+					t.Fatalf("the gate after version 9 = %#v, want it closed on the approval of 7 while version 9 owes its digest", closed)
+				}
+			}
+			r.bringUp()
+			task := r.prompted()
+			mustName(t, "the held task", task, ref, sentence)
+			if !moved {
+				if task != held {
+					t.Fatalf("the held task was sent as %q, want it as it was held, %q", task, held)
+				}
+				return
+			}
+			mustName(t, "the held task", task, asks(9))
+			mustNotName(t, "the held task", task, asks(8))
+		})
+	}
+}
+
+// keptApprovalRow is the approval a root's re-admission kept as its readmitted_approvals row
+// holds it: the pair, the outbox row that claims it, and the claim and the delivery that hold it,
+// each zero where none does.
+type keptApprovalRow struct {
+	approved, latest            int
+	claimedBy                   int64
+	heldByClaim, heldByDelivery string
+}
+
+// readKeptApproval reads the approval root keeps (keptApprovalRow), and whether it keeps one.
+func readKeptApproval(t *testing.T, pool *store.Pool, root string) (keptApprovalRow, bool) {
+	t.Helper()
+	var row keptApprovalRow
+	err := pool.QueryRow(context.Background(), `select approved_version, latest_version, coalesce(claimed_by, 0),
+		coalesce(held_by_claim, ''), coalesce(held_by_delivery, '') from readmitted_approvals where issue = $1`, root).Scan(
+		&row.approved, &row.latest, &row.claimedBy, &row.heldByClaim, &row.heldByDelivery)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return keptApprovalRow{}, false
+	}
+	if err != nil {
+		t.Fatalf("read the approval kept for %s: %v", root, err)
+	}
+	return row, true
+}
+
+// A held start task that names the kept approval and is sent in a fill window is sent without it,
+// and its row stays kept. The start is written before the new generation registers the step, so
+// it names the pair (7, 8), and its delivery holds the pair's row while the task waits. The step
+// then registers in hash mode on the person's approval of 7, which Dispatch reports current for
+// version 8, and is told open; version 9 is written and owes its digest, which leaves the step
+// told open while its gate reads closed. There the told standing alone withholds the approval
+// (workflow.KeptApprovalWithheld): the task is sent without the sentence, as the person's other
+// decision and the root's own first task, or as that first task alone, and the send releases the
+// delivery's hold on the row (the daemon's rootTask). So after the confirmation, which deletes
+// every row the delivery holds, the row still stands, claimed and held by nothing. The digest of
+// version 9 then reports the approval not current and the step is told closed, and the catch-up
+// the architect's next ready writes names the pair at version 9.
+func TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T) {
+	t.Parallel()
+	const sentence = "A person approved version 7 of the primary document"
+	asks := func(version int) string {
+		return fmt.Sprintf("is now at version %d. Request approval of version %d,", version, version)
+	}
+	pair := record.KeptApproval{Step: record.DesignStepSpec, Artifact: resumeDocument, Approved: 7, Latest: 8}
+	for _, decided := range []bool{true, false} {
+		t.Run(fmt.Sprintf("a decision stays in the task %t", decided), func(t *testing.T) {
+			r := newMainPathRig(t, true)
+			r.put(r.waitingRoot())
+			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.KeepReadmittedApproval(ctx, tx, r.key, pair)
+			}); err != nil {
+				t.Fatalf("keep the re-admission's approval: %v", err)
+			}
+			var ref string
+			if decided {
+				ref = r.decide(mainPathAsk)
+			}
+			r.admitPass()
+			r.runStarts()
+			pending := r.machine().Claim().Pending
+			if pending == nil || !strings.Contains(pending.Task, sentence) || !strings.Contains(pending.Task, asks(8)) {
+				t.Fatalf("the architect's pending task = %#v, want the start's task asking approval of version 8", pending)
+			}
+			if row, kept := readKeptApproval(t, r.pool, r.key); !kept || row.heldByClaim != string(r.token) || row.heldByDelivery != pending.ID {
+				t.Fatalf("the kept approval while the task waits = %+v (kept %t), want its row held by the delivery %s", row, kept, pending.ID)
+			}
+			// specGate is the root's spec gate as the record holds it.
+			specGate := func() record.DesignGate {
+				t.Helper()
+				var gates map[record.DesignStep]record.DesignGate
+				if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					gates, err = r.records.GatesOf(ctx, tx, r.key)
+					return err
+				}); err != nil {
+					t.Fatalf("read the gate of %s: %v", r.key, err)
+				}
+				return gates[record.DesignStepSpec]
+			}
+			// The step registers: Dispatch reports the approval of 7 current for version 8. No digest
+			// is owed, so the write rule tells the step what the gate reads, open.
+			gate := record.DesignGate{LatestVersion: 8, ApprovedVersion: new(7), ApprovedMark: record.EventMark{Seq: r.nextSeq()},
+				Verdict: &record.GateVerdict{Version: 8, Current: true}}
+			gate.ToldOpen = record.ToldOpenAfter(false, gate)
+			r.putSpecGate(gate)
+			if open := specGate(); !record.GateOpen(open) || !record.ToldStanding(open) {
+				t.Fatalf("the gate after the registration = %#v, want it open on the approval of 7, and told open", open)
+			}
+			// Version 9 is written and owes its digest, which leaves the standing told as it was.
+			told := record.ToldStanding(gate)
+			gate.LatestVersion = 9
+			gate.ToldOpen = record.ToldOpenAfter(told, gate)
+			r.putSpecGate(gate)
+			if window := specGate(); record.GateOpen(window) || !record.ToldStanding(window) || !record.DigestOwed(window) {
+				t.Fatalf("the gate after version 9 = %#v, want it closed and told open while version 9 owes its digest", window)
+			}
+			r.bringUp()
+			task := r.prompted()
+			mustNotName(t, "the held task sent in the fill window", task, sentence)
+			if decided {
+				mustName(t, "the held task sent in the fill window", task, ref)
+			}
+			r.takeTheTask()
+			if left := keptDecisions(t, r.pool, r.records, r.key); len(left) != 0 {
+				t.Fatalf("kept after the confirmation = %s, want nothing: the confirmation tells the decision the task named", keptRefs(left))
+			}
+			want := keptApprovalRow{approved: pair.Approved, latest: pair.Latest}
+			if row, kept := readKeptApproval(t, r.pool, r.key); !kept || row != want {
+				t.Fatalf("the kept approval after the confirmation = %+v (kept %t), want its row standing as %+v, claimed and held by nothing: "+
+					"the task sent did not name it", row, kept, want)
+			}
+			// The digest of version 9 reports the approval of 7 not current: version 9 owes no digest
+			// then, so the write rule tells the step what the gate reads, closed.
+			told = record.ToldStanding(gate)
+			gate.Verdict = &record.GateVerdict{Version: 9, Current: false}
+			gate.ToldOpen = record.ToldOpenAfter(told, gate)
+			r.putSpecGate(gate)
+			if closed := specGate(); record.GateOpen(closed) || record.ToldStanding(closed) || record.DigestOwed(closed) {
+				t.Fatalf("the gate after the digest of version 9 = %#v, want it closed and told closed", closed)
+			}
+			r.apply("ready-after-the-digest", intake.ClaimReady{Issue: r.key, Role: claim.RoleArchitect, Launch: r.machine().Claim().Generation + 1})
+			catchUps := catchUpRows(t, r.pool, r.key)
+			if len(catchUps) == 0 {
+				t.Fatalf("no catch-up of %s in the outbox, want the one the architect's next ready wrote", r.key)
+			}
+			decoded, err := record.DecodeOutboxPayload(catchUps[len(catchUps)-1])
+			if err != nil {
+				t.Fatalf("decode the catch-up of the next ready: %v", err)
+			}
+			next := decoded.(record.Notice).CatchUp
+			mustName(t, "the catch-up of the next ready", next.Decided, sentence, asks(9))
+			if next.Kept == nil || next.Kept.KeptApproval != pair {
+				t.Fatalf("the catch-up of the next ready keeps %+v, want the pair as it was kept, %+v", next.Kept, pair)
 			}
 		})
 	}

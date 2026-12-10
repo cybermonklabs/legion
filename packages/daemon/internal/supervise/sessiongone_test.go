@@ -220,17 +220,20 @@ func TestARestartedHoldersStopIsNotCutShortByTheEndOfItsDecision(t *testing.T) {
 // listener reads the session gone at once rather than live for the rest of its window, and a
 // message to a released role finds it gone and raises the wake that brings it back. The stop is
 // sent once for each process end: where the runtime's stop has returned (suspendNow,
-// letProcessGoFor, the root's exit), and over a process a report found gone whatever the runtime
-// answered (suspendOverADeadProcess). A death under a held suspension is one end, stopped once by
-// the death and not again by the suspension it ends (died, endHeld). A suspension that ends no
-// process sends nothing, and neither does a stop the runtime refused over a process that may still
-// run: deleting a running agent's registration would leave it unreachable until its next
-// heartbeat.
+// letProcessGoFor, the root's exit), and over a process a report found gone, once the suspension's
+// record is written, whatever the runtime answered (suspendOverADeadProcess). A death under a held
+// suspension is one end, stopped once by the death and not again by the suspension it ends (died,
+// endHeld). A suspension that ends no process sends nothing, and neither does a stop the runtime
+// refused over a process that may still run: deleting a running agent's registration would leave
+// it unreachable until its next heartbeat. A suspension over a process found gone whose record the
+// store refuses sends nothing either (TestADaemonDecisionWhoseRecordIsRefusedActsOnNothing).
 //
 // The negative controls are the stop taken out of suspendNow, where the first five rows and the
-// release before the repeated suspension record no stop, and letProcessGoFor ignoring the
-// stop-already-sent argument (cleanStopSent), where the suspension over a process the read found
-// gone and the death under a held release each record two.
+// release before the repeated suspension record no stop; letProcessGoFor ignoring the argument
+// that says the decision sends the clean stop itself (stops, stopSent), where the suspension over
+// a process the read found gone and the death under a held release each record two; and the
+// suspension over a process the read found gone telling letProcessGoFor the clean stop is owed
+// (stopOwed) instead of sending its own, where the row whose stop the runtime refuses records none.
 func TestASuspensionThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 	refused := errors.New("the pod would not stop")
 	held := func(t *testing.T, h *harness, by SuspendSource) {

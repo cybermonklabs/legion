@@ -7,7 +7,7 @@
 import { fileURLToPath } from "node:url";
 
 import { harnessVariables } from "./harness-ports";
-import { harnessProcessCount } from "./harness-processes";
+import { entryChunkOf, harnessProcessCount, webDistOf } from "./harness-processes";
 import { type Harness, startHarness } from "./harness-start";
 import {
   agentViewRefusal,
@@ -79,8 +79,8 @@ async function main(): Promise<void> {
   if (process.env.PLAYWRIGHT_BASE_URL) {
     throw new Error("unset PLAYWRIGHT_BASE_URL: this command starts its own servers");
   }
-  // It builds, seeds and hands out one server, where two-process mode needs B's build of its own
-  // (DISPATCH_E2E_WEB_DIST_B) and serves only the multiprocess specs `bun run e2e:multiprocess` runs.
+  // It builds, seeds and hands out one server, where two-process mode runs two behind the
+  // round-robin proxy and serves only the multiprocess specs `bun run e2e:multiprocess` runs.
   if (harnessProcessCount !== 1) {
     throw new Error(
       "unset DISPATCH_E2E_PROCESSES: this command runs one Dispatch server; " +
@@ -142,7 +142,13 @@ async function main(): Promise<void> {
   // a Dispatch that does not answer.
   const liveViewBoundMs = 10_000;
   const liveView = await untilInterrupted(
-    agentViewRefusal(baseUrl, await userHeaders("alice"), sessionIds.planner, liveViewBoundMs)
+    agentViewRefusal(
+      baseUrl,
+      await userHeaders("alice"),
+      sessionIds.planner,
+      entryChunkOf(webDistOf("a")),
+      liveViewBoundMs
+    )
   );
   check(liveView === undefined, `the Planner's live view: ${liveView}`);
 

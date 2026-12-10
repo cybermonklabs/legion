@@ -9,9 +9,9 @@ import {
   issueResultsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import { pageHairBorder, pageInkText, pagePaperBg } from "../../theme/classes";
-import { decisionsDocumentId } from "../decision-card/change-anchor";
-import { issueDecisionsQuery } from "../doc/spec-marks";
+import { pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageInkText } from "../../theme/shell-classes";
+import { decisionHeading } from "../issue/decision-heading";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { useWaitingWalk } from "../issue-page/waiting";
 import { PublishedReferenceNames } from "../refs/reference-names";
@@ -48,7 +48,7 @@ function threadReads(
 }
 
 /**
- * Dashboard (dispatch://INFRA-5702/spec#b-r-today-tab, #b-r-new-page): one screen of where the
+ * Dashboard: one screen of where the
  * issue stands for the reader, drawn from the top as R3, R4, R6 and R7 say - the phase track,
  * what waits on the reader, the four tiles and the agents at work - inside `NoTooltips`, so its
  * words and colours are the issue page's; on today's page it carries no `data-issue-page`, and on
@@ -64,14 +64,13 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH });
-  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH });
   const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
   // The list counts and draws once each read its items come from has answered (`loaded`), so no
   // item is drawn that leaves, and no count stands, as a read lands.
   const { items, loaded } = useWaitingItems(issueKey);
   const [drawn, setDrawn] = useState(WAITING_STEP);
-  // The header's count walks this list, one press after the other (dispatch://INFRA-3940 R5): it
+  // The header's count walks this list, one press after the other: it
   // is told how many items are drawn, to draw the next five when a press goes past the fifth, and
   // hands back the element that holds the list, whose items take the focus.
   const walkRoot = useWaitingWalk({
@@ -103,7 +102,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
               ]),
             ];
           case "decision":
-            return [item.decision.heading, item.decision.text];
+            return [decisionHeading(item.decision), item.decision.text];
           default:
             return [];
         }
@@ -116,7 +115,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
     () => [
       ...items.flatMap((item) =>
         item.kind === "decision"
-          ? (item.decision.links ?? []).flatMap((link) =>
+          ? (item.decision.shaped ?? []).flatMap((link) =>
               link.to.ref === undefined ? [] : [link.to.ref]
             )
           : []
@@ -144,9 +143,8 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
           className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
           ref={walkRoot}
         >
-          <PhaseTrack handoffs={handoffs ?? undefined} legion={legion} />
+          <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
           <WaitingList
-            decisionsDocument={decisionsDocumentId(issue.data?.artifacts, decisions.data)}
             drawn={drawn}
             issue={issue.data}
             items={loaded ? items : undefined}

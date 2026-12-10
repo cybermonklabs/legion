@@ -43,7 +43,7 @@ func defaultPlanPrinted() string {
 // count is 0.
 func plansPrintedWith(ratings string) string {
 	return "SR1: 1 finished issues\nSR1-1 closed 2026-11-17T00:00:00Z plan " + defaultPlanPrinted() +
-		" ratings " + ratings + " time 0h1m failed steps 0 on set model 0 off 0 unknown 0"
+		" ratings " + ratings + " time 0h1m failed steps 0 on set model 0 off 0 unknown 0 fixes 0"
 }
 
 // The read script prints the ratings as the command printed them, and plans.ts prints each reason
@@ -68,10 +68,11 @@ func TestTheReadScriptsPassIsReadAsTheCommandPrintedTheRatings(t *testing.T) {
 
 // planLine is one finished issue as `dispatch plans` prints it: `<ISSUE> closed <closed_at> plan
 // <plan> ratings <ratings> time <time> failed steps <n> on set model <on> off <off> unknown
-// <unknown>` (envoy-client's plans.ts), the line of an issue in no experiment's group, which every
-// issue read here and in the live proof is; the line of an issue of a group adds ` variant
-// <experiment>/<variant>` at its end. printedRatings is the ratings' text as printed, and ratings
-// is that text read.
+// <unknown> fixes <n>` (envoy-client's plans.ts), the line of an issue in no experiment's group,
+// which every issue read here and in the live proof is; the command leaves ` fixes <n>` out where
+// the Dispatch that answered sends no count of fixes, and the line of an issue of a group adds
+// ` variant <experiment>/<variant>` at its end. printedRatings is the ratings' text as printed,
+// and ratings is that text read.
 type planLine struct {
 	text, issue, closed, plan, printedRatings, time string
 	ratings                                         []printedRating
@@ -97,21 +98,33 @@ type printedRating struct {
 	reason string
 }
 
-// planHeaderPattern reads the header `<project>: <n> finished issues`, with nothing after it, as
-// plan-ratings-read.sh's awk anchors it.
-var planHeaderPattern = regexp.MustCompile(`^(\S+): (\d+) finished issues$`)
+// planHeaderPattern reads the header of a read with `--since`, `<project>: <n> finished issues`,
+// with nothing after it, anchored as plan-ratings-read.sh's awk anchors it.
+// planDefaultHeaderPattern reads the header of the driver's own read with no `--since`, which lists
+// the newest finished issues with a plan or a rating and counts them and every finished issue,
+// with nothing after it; the script never reads that header, since it always reads with
+// `--since`. n is the count of lines that follow.
+var (
+	planHeaderPattern        = regexp.MustCompile(`^(\S+): (\d+) finished issues$`)
+	planDefaultHeaderPattern = regexp.MustCompile(`^(\S+): (\d+) of \d+ finished issues with a plan or a rating; \d+ finished in all; --since <RFC 3339 time> prints every finished issue closed since then$`)
+)
 
-// planLinePattern reads one finished issue's line, which ends in its three counts, as
-// plan-ratings-read.sh's awk anchors it. The ratings are read apart (parseRatings).
-var planLinePattern = regexp.MustCompile(`^(\S+) closed (\S+) plan (none|(?:default|owner) \(\d+ tasks: [^)]*\)) ratings (none|.*) time (-|\d+h\d+m) failed steps (\d+) on set model (-|\d+) off (-|\d+) unknown (-|\d+)$`)
+// planLinePattern reads one finished issue's line, as plan-ratings-read.sh's awk anchors it: it
+// ends in its three counts, then its count of fixes where the line holds one, then its variant
+// where it names one. The ratings are read apart (parseRatings), and no check of the driver reads
+// the count of fixes or the variant.
+var planLinePattern = regexp.MustCompile(`^(\S+) closed (\S+) plan (none|(?:default|owner) \(\d+ tasks: [^)]*\)) ratings (none|.*) time (-|\d+h\d+m) failed steps (\d+) on set model (-|\d+) off (-|\d+) unknown (-|\d+)(?: fixes \d+)?(?: variant [a-z0-9-]+/[a-z0-9-]+)?$`)
 
-// parsePlans reads the output of `dispatch plans --project project`: the header `<project>: <n>
-// finished issues`, then exactly n lines of issues.
+// parsePlans reads the output of `dispatch plans --project project`: either header, then exactly n
+// lines of issues.
 func parsePlans(project, out string) ([]planLine, error) {
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	header := planHeaderPattern.FindStringSubmatch(lines[0])
+	if header == nil {
+		header = planDefaultHeaderPattern.FindStringSubmatch(lines[0])
+	}
 	if header == nil || header[1] != project {
-		return nil, fmt.Errorf("the first line %q is no header `%s: <n> finished issues`", lines[0], project)
+		return nil, fmt.Errorf("the first line %q is no header `%s: <n> finished issues` or `%s: <n> of <m> finished issues with a plan or a rating; …`", lines[0], project, project)
 	}
 	count, err := strconv.Atoi(header[2])
 	if err != nil {
@@ -184,13 +197,18 @@ func parseRatings(text string) ([]printedRating, error) {
 }
 
 // The parser of `dispatch plans` reads only what envoy-client's plans.ts prints, as
-// plan-ratings-read.sh's awk does, so the driver and the read script judge the same line alike:
+// plan-ratings-read.sh's awk does, so the driver and the read script judge an issue's line alike:
 // a rating is `<n>/<most> ` and then its reason as one JSON string, so a `null` in the reason's
-// place or a space before it is no rating, and the header is `<project>: <n> finished issues` with
-// nothing after it. The scale is the daemon's (steprecord.RatingLeast to steprecord.RatingMost):
-// its top is a rating, and a rating past either end, or out of another number, is none. The line
-// ends in the three counts, each a whole number or `-`. A line that ends at its failed steps, as
-// the command printed it before the counts, is no finished issue.
+// place or a space before it is no rating. The header is one of the command's two with nothing
+// after it: the `--since` header, which the script's awk anchors as the parser does, or the header
+// of the driver's own read with no `--since`, which the script never reads. The scale is the
+// daemon's (steprecord.RatingLeast to steprecord.RatingMost): its top is a rating, and a rating
+// past either end, or out of another number, is none. The line ends in the three counts, each a
+// whole number or `-`, then its count of fixes where the Dispatch that answered sends one, then
+// its variant where the issue is in an experiment's group. A line that ends at its failed steps is
+// no finished issue, since the command prints the three counts there, `-` for each a Dispatch
+// sends none of; nor is one whose end after the counts is anything but a count of fixes, a variant
+// `<experiment>/<variant>`, or the two in that order.
 func TestThePlansParserReadsOnlyWhatTheCommandPrints(t *testing.T) {
 	t.Parallel()
 	if parsed, err := parsePlans("SR1", plansPrintedWith(`4/5 "x"`)); err != nil || len(parsed) != 1 || len(parsed[0].ratings) != 1 || parsed[0].ratings[0] != (printedRating{rating: 4, reason: "x"}) {
@@ -212,6 +230,13 @@ func TestThePlansParserReadsOnlyWhatTheCommandPrints(t *testing.T) {
 	if parsed, err := parsePlans("SR1", strings.Replace(plansPrintedWith(`4/5 "x"`), "1 finished issues", "1 finished issues (of 4)", 1)); err == nil {
 		t.Errorf("the header `SR1: 1 finished issues (of 4)` parsed as %+v, want an error: the command prints the header with nothing after it", parsed)
 	}
+	defaultHeader := "SR1: 1 of 1 finished issues with a plan or a rating; 1 finished in all; --since <RFC 3339 time> prints every finished issue closed since then"
+	if parsed, err := parsePlans("SR1", strings.Replace(plansPrintedWith(`4/5 "x"`), "SR1: 1 finished issues", defaultHeader, 1)); err != nil || len(parsed) != 1 {
+		t.Errorf("the header of a read with no --since parsed as %+v, %v; want the one issue", parsed, err)
+	}
+	if parsed, err := parsePlans("SR1", strings.Replace(plansPrintedWith(`4/5 "x"`), "SR1: 1 finished issues", defaultHeader+" (more)", 1)); err == nil {
+		t.Errorf("a header of a read with no --since with text after it parsed as %+v, want an error", parsed)
+	}
 	for _, counts := range []setModelCounts{{on: "7", off: "1", unknown: "2"}, {on: "-", off: "-", unknown: "-"}} {
 		printed := strings.Replace(plansPrintedWith(`4/5 "x"`), "on set model 0 off 0 unknown 0", counts.String(), 1)
 		if parsed, err := parsePlans("SR1", printed); err != nil || len(parsed) != 1 || parsed[0].counts != counts {
@@ -222,6 +247,19 @@ func TestThePlansParserReadsOnlyWhatTheCommandPrints(t *testing.T) {
 		printed := strings.Replace(plansPrintedWith(`4/5 "x"`), " on set model 0 off 0 unknown 0", ending, 1)
 		if parsed, err := parsePlans("SR1", printed); err == nil || !strings.Contains(err.Error(), "is no finished issue") {
 			t.Errorf("the line ending %q after its failed steps parsed as %+v, %v; want an error naming the line: the command prints the three counts there", ending, parsed, err)
+		}
+	}
+	for _, tail := range []string{" unknown 0", " unknown 0 variant planning/b", " unknown 0 fixes 0 variant planning/b"} {
+		out := strings.Replace(plansPrintedWith(`4/5 "x"`), " unknown 0 fixes 0", tail, 1)
+		if parsed, err := parsePlans("SR1", out); err != nil || len(parsed) != 1 {
+			t.Errorf("the line ending %q parsed as %+v, %v; want one finished issue: the command leaves out a count of fixes the Dispatch sends none of, and ends the line of an issue of an experiment's group with its variant", tail, parsed, err)
+		}
+	}
+	for _, tail := range []string{" unknown 0 fixes", " unknown 0 fixes 0 1", " unknown 0 fixes 0 variant planning", " unknown 0 fixes 0 variant planning/b now",
+		" unknown 0 fixes 0 variant Planning/b", " unknown 0 variant planning/b fixes 0"} {
+		out := strings.Replace(plansPrintedWith(`4/5 "x"`), " unknown 0 fixes 0", tail, 1)
+		if parsed, err := parsePlans("SR1", out); err == nil {
+			t.Errorf("the line ending %q parsed as %+v, want an error: the command ends each line with its three counts, then its count of fixes where it holds one, then its variant where it names one", tail, parsed)
 		}
 	}
 }
@@ -280,8 +318,8 @@ func TestThePrintedReadHoldsTwoIssuesToTheirOrderRatingsTimesFailedStepsAndCount
 		{walkIssue: walkIssue{key: "SR1-2"}, rating: &record.PlanRating{Rating: 4, Reason: "The plan fit the work."}, failed: 1, steps: records("2026-11-16T22:50:00Z", "2026-11-16T23:55:00Z")},
 		{walkIssue: walkIssue{key: "SR1-1"}, steps: records("2026-11-16T23:58:00Z", "2026-11-16T23:59:00Z")},
 	}
-	newer := "SR1-2 closed 2026-11-17T01:00:00Z plan " + defaultPlanPrinted() + ` ratings 4/5 "The plan fit the work." time 1h5m failed steps 1 on set model 1 off 0 unknown 1`
-	older := "SR1-1 closed 2026-11-17T00:00:00Z plan " + defaultPlanPrinted() + " ratings none time 0h1m failed steps 0 on set model 1 off 0 unknown 1"
+	newer := "SR1-2 closed 2026-11-17T01:00:00Z plan " + defaultPlanPrinted() + ` ratings 4/5 "The plan fit the work." time 1h5m failed steps 1 on set model 1 off 0 unknown 1 fixes 2`
+	older := "SR1-1 closed 2026-11-17T00:00:00Z plan " + defaultPlanPrinted() + " ratings none time 0h1m failed steps 0 on set model 1 off 0 unknown 1 fixes 0"
 	printed := func(lines ...string) string { return "SR1: 2 finished issues\n" + strings.Join(lines, "\n") }
 	if _, err := plansPrintedHold("SR1", printed(newer, older), want); err != nil {
 		t.Fatalf("the two issues printed newest close first: %v, want them held", err)

@@ -63,7 +63,6 @@ test("a role record carries the process that wrote it, and one written before it
       client_instance_id: "a1b2c3d4e5f60718293a4b5c6d7e8f90",
     })
 
-    // What a build before the field wrote: it loads, and names no process.
     const older = roleStateFile(stateDirectory, "ses_b")
     await mkdir(dirname(older), { recursive: true })
     await writeFile(older, `${JSON.stringify({ session_id: "ses_b", role: "tester" })}\n`)

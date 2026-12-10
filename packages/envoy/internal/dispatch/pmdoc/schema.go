@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"sort"
@@ -56,16 +58,40 @@ func HasLinkKinds() bool {
 	return len(active.Load().linkKinds) > 0
 }
 
-// SchemaJSON returns a copy of the installed block schema as JSON: what the store's nodes built,
-// or the embedded file where nothing has been installed over it.
 func SchemaJSON() []byte {
 	return append([]byte(nil), active.Load().json...)
 }
 
-// IsTypedBlock reports whether name is a typed block the schema declares.
 func IsTypedBlock(name string) bool {
 	_, ok := typedBlock(name)
 	return ok
+}
+
+// BlockTypeAttributes is the attributes the installed schema declares for the typed block name,
+// in declaration order, and false for a type it does not declare. The schema's `server` flag is
+// what says whose a value is: the caller's or the server's. The block index reads a decision's
+// from it to tell a tie its caller writes from one the server derives (refs' DecisionFacts).
+func BlockTypeAttributes(name string) (BlockAttributes, bool) {
+	typ, ok := typedBlock(name)
+	return typ.Attributes, ok
+}
+
+// ServerAttributes is the names of the server attributes the installed schema declares for the
+// typed block name, in declaration order, read off the manifest once when it was compiled; none
+// for a type that declares none or that the schema does not declare. Every caller shares the
+// list, which none writes: settlement reads the decision type's to hold each to the store (docs'
+// decision_blocks.go).
+func ServerAttributes(name string) []string {
+	return active.Load().serverAttributes[name]
+}
+
+// ServerAttributesInMarkdown is the names of the server attributes the installed schema declares
+// for the typed block name that its markdown carries (BlockAttributeSchema.InMarkdown), in
+// declaration order, read off the manifest once when it was compiled; none for a type that
+// declares none or that the schema does not declare. Every caller shares the list, which none
+// writes.
+func ServerAttributesInMarkdown(name string) []string {
+	return active.Load().markdownServerAttributes[name]
 }
 
 func typedBlock(name string) (BlockTypeSchema, bool) {
@@ -125,7 +151,8 @@ func validateBlockSchema(value BlockSchema) error {
 			}
 		}
 	}
-	// A target names a type of the whole schema, so it is checked once every name is known.
+	// A target names a type of the whole schema, so it is checked once every name is known, and so
+	// is a parent.
 	for _, typ := range value.Types {
 		for _, attr := range typ.Attributes {
 			for _, target := range attr.Targets {
@@ -134,6 +161,28 @@ func validateBlockSchema(value BlockSchema) error {
 				}
 			}
 		}
+		if err := validateParents(typ, seenTypes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateParents refuses a type's parents (BlockTypeSchema.Parents) that no block could stand
+// in: a name the schema declares no type of, the type itself, and a name given twice.
+func validateParents(typ BlockTypeSchema, declared map[string]struct{}) error {
+	seen := make(map[string]struct{}, len(typ.Parents))
+	for _, parent := range typ.Parents {
+		if _, typed := declared[parent]; !typed {
+			return fmt.Errorf("type %q names the parent %q, which is no type the schema declares", typ.Name, parent)
+		}
+		if parent == typ.Name {
+			return fmt.Errorf("type %q names itself as its parent", typ.Name)
+		}
+		if _, repeated := seen[parent]; repeated {
+			return fmt.Errorf("type %q names the parent %q twice", typ.Name, parent)
+		}
+		seen[parent] = struct{}{}
 	}
 	return nil
 }
@@ -203,7 +252,7 @@ const ParentAttribute = "parent"
 func validateAttributeSchema(typeName, name string, attr BlockAttributeSchema) error {
 	switch attr.Kind {
 	case BlockAttributeString, BlockAttributeBool, BlockAttributeEnum, BlockAttributeStringList,
-		BlockAttributeBlockList, BlockAttributeActor, BlockAttributeTimestamp:
+		BlockAttributeBlockList, BlockAttributeActor, BlockAttributeTimestamp, BlockAttributeAsk, BlockAttributeMinutes, BlockAttributeIssue:
 	default:
 		return fmt.Errorf("type %q attribute %q has unknown kind %q", typeName, name, attr.Kind)
 	}
@@ -236,7 +285,7 @@ func validateAttributeSchema(typeName, name string, attr BlockAttributeSchema) e
 		}
 	}
 	if attr.Default != nil {
-		if err := validateAttributeValue(name, attr, attr.Default); err != nil {
+		if err := validateAttributeValue(typeName, name, attr, attr.Default); err != nil {
 			return fmt.Errorf("type %q attribute %q default: %w", typeName, name, err)
 		}
 		if items, _ := stringSlice(attr.Default); attr.Kind == BlockAttributeBlockList && len(items) > 0 {
@@ -246,9 +295,10 @@ func validateAttributeSchema(typeName, name string, attr BlockAttributeSchema) e
 	return nil
 }
 
-// validateAttributeValue refuses value, a tree's value of the attribute name declared as attr,
-// unless it is one of attr's kind. ParentAttribute holds at most one reference.
-func validateAttributeValue(name string, attr BlockAttributeSchema, value any) error {
+// validateAttributeValue refuses values outside the schema for attribute name of typeName.
+// Unknown enum values are named by their block and attribute in logs, not by their text.
+// ParentAttribute holds at most one reference.
+func validateAttributeValue(typeName, name string, attr BlockAttributeSchema, value any) error {
 	switch attr.Kind {
 	case BlockAttributeString, BlockAttributeActor:
 		if _, ok := value.(string); !ok {
@@ -266,6 +316,10 @@ func validateAttributeValue(name string, attr BlockAttributeSchema, value any) e
 		if _, ok := value.(bool); !ok {
 			return fmt.Errorf("must be a bool, got %T", value)
 		}
+	case BlockAttributeMinutes:
+		if _, ok := minutesAttributeValue(value); !ok {
+			return fmt.Errorf("attribute %q must be a non-negative safe whole number of minutes", name)
+		}
 	case BlockAttributeEnum:
 		text, ok := value.(string)
 		if !ok {
@@ -276,7 +330,7 @@ func validateAttributeValue(name string, attr BlockAttributeSchema, value any) e
 				return nil
 			}
 		}
-		return unknownElement(fmt.Errorf("must be one of %s, got %q", strings.Join(attr.Choices, ", "), text), text)
+		return unknownElement(fmt.Errorf("must be one of %s, got %q", strings.Join(attr.Choices, ", "), text), Element{Kind: ChoiceElement, Block: typeName, Attribute: name}.unknownName())
 	case BlockAttributeStringList:
 		switch items := value.(type) {
 		case []string:
@@ -304,6 +358,46 @@ func validateAttributeValue(name string, attr BlockAttributeSchema, value any) e
 			return err
 		}
 		return parentCount(name, items)
+	case BlockAttributeAsk:
+		reference, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("must be an ask reference, got %T", value)
+		}
+		return validateAskReference(reference)
+	case BlockAttributeIssue:
+		reference, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("must be an issue reference, got %T", value)
+		}
+		return validateIssueReference(reference)
+	}
+	return nil
+}
+
+// validateAskReference refuses the value of an `ask` attribute unless it is one ask of an issue,
+// written whole as every writer writes an ask's address (`dispatch://<ISSUE>/ask/<id>`), with
+// nothing before or after it. A part of an ask (`dispatch://<ISSUE>/ask/<id>#b-<block>`) is
+// refused with a reason of its own: it names a block of the ask's text, not the ask a decision
+// settles. Whether the ask is one of the block's own issue only the store can say, so that is no
+// rule of the schema's.
+func validateAskReference(value string) error {
+	ref, ok := text.ParseRef(value, text.Origins{})
+	if ok && ref.Kind == "block" && ref.Item == "ask" {
+		return fmt.Errorf("%q is a part of an ask: an ask attribute names the ask itself, dispatch://<ISSUE>/ask/<id>", value)
+	}
+	if !ok || ref.Kind != "ask" || ref.IssueKey == "" || "dispatch://"+ref.IssueKey+"/ask/"+ref.ID != value {
+		return fmt.Errorf("%q is not an ask of an issue as Dispatch writes one: dispatch://<ISSUE>/ask/<id>", value)
+	}
+	return nil
+}
+
+// validateIssueReference accepts only an issue's canonical address, not a tab, document or
+// block of it. Unlike ask and block pointers, an issue scalar may name another issue.
+// A document declaration grants no execution assignment.
+func validateIssueReference(value string) error {
+	ref, ok := text.ParseRef(value, text.Origins{})
+	if !ok || ref.Kind != "issue" || ref.IssueKey == "" || "dispatch://"+ref.IssueKey != value {
+		return fmt.Errorf("%q is not an issue as Dispatch writes one: dispatch://<KEY>", value)
 	}
 	return nil
 }
@@ -357,14 +451,59 @@ func validateBlockPointerValues(values []string) error {
 	return nil
 }
 
-func parseTypedAttributeValue(name string, attr BlockAttributeSchema, raw any) (any, error) {
+// Minutes use the integer domain JavaScript can hold exactly, including zero. coreNumber also
+// reads the numeric representations JSON and Yjs give back; neither changes the minute count.
+const maxWholeMinutes = 9_007_199_254_740_991
+
+func minutesAttributeValue(value any) (float64, bool) {
+	n, ok := coreNumber(value)
+	if !ok || !(n >= 0 && n <= maxWholeMinutes && math.Trunc(n) == n) {
+		return 0, false
+	}
+	if n == 0 {
+		return 0, true // Normalize negative zero as JavaScript's written form does.
+	}
+	return n, true
+}
+
+var minutesAttributePattern = regexp.MustCompile(`^(?:([0-9]+)h)?(?:([0-9]+)m)?$`)
+
+// parseMinutesAttributeValue is the one reader of written minutes: hours, minutes, or both,
+// without signs, spaces, fractions or days. The editor's minutes-attribute.ts uses the same grammar.
+func parseMinutesAttributeValue(name, raw string) (float64, error) {
+	if raw == "" || !minutesAttributePattern.MatchString(raw) {
+		return 0, fmt.Errorf("attribute %q must use whole hours and minutes (45m, 2h or 1h30m)", name)
+	}
+	hours, minutes, hasHours := strings.Cut(raw, "h")
+	if !hasHours {
+		minutes, hours = hours, ""
+	}
+	var total uint64
+	for index, digits := range [2]string{hours, strings.TrimSuffix(minutes, "m")} {
+		if digits == "" {
+			continue
+		}
+		scale := uint64(1)
+		if index == 0 {
+			scale = 60
+		}
+		part, err := strconv.ParseUint(digits, 10, 53)
+		if err != nil || part > (maxWholeMinutes-total)/scale {
+			return 0, fmt.Errorf("attribute %q exceeds the safe whole-minute range", name)
+		}
+		total += part * scale
+	}
+	return float64(total), nil
+}
+
+func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, raw any) (any, error) {
 	text, ok := raw.(string)
 	if !ok {
 		return nil, fmt.Errorf("must be encoded as a string, got %T", raw)
 	}
 	switch attr.Kind {
-	case BlockAttributeString, BlockAttributeEnum, BlockAttributeActor, BlockAttributeTimestamp:
-		if err := validateAttributeValue(name, attr, text); err != nil {
+	case BlockAttributeString, BlockAttributeEnum, BlockAttributeActor, BlockAttributeTimestamp, BlockAttributeAsk, BlockAttributeIssue:
+		if err := validateAttributeValue(typeName, name, attr, text); err != nil {
 			return nil, err
 		}
 		return text, nil
@@ -374,6 +513,8 @@ func parseTypedAttributeValue(name string, attr BlockAttributeSchema, raw any) (
 			return nil, fmt.Errorf("must be true or false")
 		}
 		return value, nil
+	case BlockAttributeMinutes:
+		return parseMinutesAttributeValue(name, text)
 	case BlockAttributeStringList:
 		var value []string
 		if err := json.Unmarshal([]byte(text), &value); err != nil {
@@ -383,19 +524,19 @@ func parseTypedAttributeValue(name string, attr BlockAttributeSchema, raw any) (
 			}
 			value = legacy
 		}
-		if err := validateAttributeValue(name, attr, value); err != nil {
+		if err := validateAttributeValue(typeName, name, attr, value); err != nil {
 			return nil, err
 		}
 		return value, nil
 	case BlockAttributeBlockList:
-		values, err := ParseBlockPointerValue(text)
+		pointers, err := ParseBlockPointerValue(text)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", ErrBlockPointer, err)
 		}
-		if err := parentCount(name, values); err != nil {
-			return nil, err
+		if err := parentCount(name, pointers); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrBlockPointer, err)
 		}
-		return values, nil
+		return pointers, nil
 	default:
 		return nil, fmt.Errorf("has unknown kind %q", attr.Kind)
 	}
@@ -434,10 +575,8 @@ func stringListWrittenWithGoEscapes(text string) ([]string, bool) {
 	return value, true
 }
 
-// defaultAttributes is the attributes a block of typ holds before it names any of its own: each
-// attribute's written default (writtenDefault).
-func defaultAttributes(typ BlockTypeSchema) Attrs {
-	attrs := make(Attrs, len(typ.Attributes))
+func defaultAttributes(typ BlockTypeSchema) BlockValues {
+	attrs := make(BlockValues, len(typ.Attributes))
 	for _, attr := range typ.Attributes {
 		if value, ok := writtenDefault(typ, attr); ok {
 			attrs[attr.Name] = value
@@ -450,24 +589,44 @@ func defaultAttributes(typ BlockTypeSchema) Attrs {
 // default, and false when it has none or when this build may not create the attribute yet. A
 // block an earlier build wrote, before the attribute existed, reads with that default (readElement,
 // renderTypedAttributes), as the browser editor reads it. An attribute this build cannot create is
-// left out, so that no write of this build adds it.
+// left out, so that no write of this build adds it. A server attribute has no written default
+// either: the server writes it into a block or nobody does, and a block it is not written into -
+// an open ask's, whose `state` no write keeps once the fleet is one build (docs' keptAskState) -
+// is read, taken at an agent's boundary (StripServerOwnedAttrs) and rendered without it. That is
+// why an open ask keeps no `state`: an ask an agent's upload or `doc-edit` adds is stored in the
+// route's version before settlement opens it, so a `state="open"` written then would cost a
+// version of its own, whose only change is that attribute; an ask a browser adds has no version
+// until settlement, whose one version would carry both the block and its state.
 func writtenDefault(typ BlockTypeSchema, attr BlockAttribute) (any, bool) {
-	if attr.Default == nil || !creatable(Element{Kind: AttributeElement, Block: typ.Name, Name: attr.Name}) {
+	if !hasWrittenDefault(typ, attr) {
 		return nil, false
 	}
 	return cloneSchemaValue(attr.Default), true
 }
 
-// withWrittenDefaults is attrs, a typed block's attributes as a stored tree holds them, with the
-// written default of each attribute of typ that it does not hold. It adds to attrs in place.
-func withWrittenDefaults(typ BlockTypeSchema, attrs Attrs) Attrs {
+// hasWrittenDefault reports whether typ's attribute attr has a written default (writtenDefault).
+func hasWrittenDefault(typ BlockTypeSchema, attr BlockAttribute) bool {
+	return attr.Default != nil && !attr.Server && creatable(Element{Kind: AttributeElement, Block: typ.Name, Name: attr.Name})
+}
+
+// nullReadsAbsent reports whether value, what a block of typ holds for its attribute attr, is a
+// null that reads as the block not holding attr: a null where attr has no written default
+// (writtenDefault). What a node the browser editor makes holds for such an attribute is the
+// editor's writtenDefault (packages/proof-editor/src/block-schema.ts): an ask block a browser
+// pasted reads here with `state` null, although the attribute's default is `open`. A null where
+// attr has a written default is no value of it, and is refused.
+func nullReadsAbsent(typ BlockTypeSchema, attr BlockAttribute, value any) bool {
+	return value == nil && !hasWrittenDefault(typ, attr)
+}
+
+func withWrittenDefaults(typ BlockTypeSchema, attrs BlockValues) BlockValues {
 	for _, attr := range typ.Attributes {
 		if _, present := attrs[attr.Name]; present {
 			continue
 		}
 		if value, ok := writtenDefault(typ, attr); ok {
 			if attrs == nil {
-				attrs = make(Attrs, len(typ.Attributes))
+				attrs = make(BlockValues, len(typ.Attributes))
 			}
 			attrs[attr.Name] = value
 		}
@@ -475,10 +634,6 @@ func withWrittenDefaults(typ BlockTypeSchema, attrs Attrs) Attrs {
 	return attrs
 }
 
-// TypedBlockAttributes is each attribute node carries, in the order its type declares them
-// (schema/blocks.json), which is the order its opening line writes them: the values a reader of
-// that line reads back, with no escape and no quotes. A block of no type the schema declares
-// carries none, and so does one whose attributes the renderer would refuse.
 func TypedBlockAttributes(node *Node) []model.BlockAttributeValue {
 	typ, ok := typedBlock(node.Type)
 	if !ok {
@@ -491,21 +646,29 @@ func TypedBlockAttributes(node *Node) []model.BlockAttributeValue {
 	return values
 }
 
+// InMarkdown reports whether a typed block's markdown carries the attribute: its `markdown` field,
+// true where the manifest names none. One it is false for is never rendered (typedAttributeValues),
+// and markdown that names it is read as if it did not (typedDirectiveRefusal), since its value
+// lives on the block's node, where the server writes it.
+func (a BlockAttributeSchema) InMarkdown() bool {
+	return a.Markdown == nil || *a.Markdown
+}
+
 // typedAttributeValues is a typed block's declared attributes, their written values and the kind
 // its type declares each under, in declaration order, leaving out one the block does not hold and
-// one the markdown never carries.
+// one the markdown never carries (InMarkdown).
 func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]model.BlockAttributeValue, error) {
 	values := make([]model.BlockAttributeValue, 0, len(typ.Attributes))
 	for _, attribute := range typ.Attributes {
 		name, definition := attribute.Name, attribute.BlockAttributeSchema
-		if name == "invalid" && definition.Server {
+		if !definition.InMarkdown() {
 			continue
 		}
-		value, present := n.Attrs[name]
+		value, present := n.Attrs.Block[name]
 		if !present {
 			value, present = writtenDefault(typ, attribute)
 		}
-		if !present || (value == nil && definition.Default == nil) {
+		if !present || nullReadsAbsent(typ, attribute, value) {
 			continue
 		}
 		encoded, err := encodeTypedAttribute(n.Type, name, definition, value)
@@ -528,8 +691,8 @@ func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]model.BlockAttributeV
 // version write, which lists every typed block's attributes beside the markdown it renders -
 // encodes each value once rather than walking the tree again for them.
 func renderTypedAttributes(n *Node, typ BlockTypeSchema) (string, []model.BlockAttributeValue, error) {
-	id, ok := n.Attrs[BlockIDAttr].(string)
-	if !ok || id == "" {
+	id := n.ID()
+	if id == "" {
 		return "", nil, fmt.Errorf("%w: typed block %q is missing blockId", ErrSchema, n.Type)
 	}
 	values, err := typedAttributeValues(n, typ)
@@ -539,16 +702,46 @@ func renderTypedAttributes(n *Node, typ BlockTypeSchema) (string, []model.BlockA
 	parts := make([]string, 0, len(values)+1)
 	parts = append(parts, TypedBlockIDAttribute(id))
 	for _, value := range values {
-		parts = append(parts, value.Name+`="`+escapeDirectiveAttribute(value.Value)+`"`)
+		parts = append(parts, formatDirectiveAttribute(value.Name, value.Value))
 	}
 	return strings.Join(parts, " "), values, nil
+}
+
+// RenderTypedDirectiveAttributes writes an opener's raw attributes (ParseTypedDirectiveOpen)
+// without supplying defaults. Known names are written in manifest order and other names follow
+// in sorted order. The result goes between the opener's braces.
+func RenderTypedDirectiveAttributes(blockType string, attrs BlockValues) string {
+	parts := make([]string, 0, len(attrs))
+	if id, _ := attrs[BlockIDAttr].(string); id != "" {
+		parts = append(parts, TypedBlockIDAttribute(id))
+	}
+	typ, _ := typedBlock(blockType)
+	for _, attribute := range typ.Attributes {
+		if value, ok := attrs[attribute.Name].(string); ok {
+			parts = append(parts, formatDirectiveAttribute(attribute.Name, value))
+		}
+	}
+	if len(parts) != len(attrs) {
+		for _, name := range slices.Sorted(maps.Keys(attrs)) {
+			if name != BlockIDAttr && !typ.Attributes.Has(name) {
+				if value, ok := attrs[name].(string); ok {
+					parts = append(parts, formatDirectiveAttribute(name, value))
+				}
+			}
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func formatDirectiveAttribute(name, value string) string {
+	return name + `="` + escapeDirectiveAttribute(value) + `"`
 }
 
 // encodeTypedAttribute is the text one attribute value is written as, before escaping and
 // quoting; it refuses a value whose kind is not the one the type declares.
 func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchema, value any) (string, error) {
 	switch definition.Kind {
-	case BlockAttributeString, BlockAttributeEnum, BlockAttributeActor, BlockAttributeTimestamp:
+	case BlockAttributeString, BlockAttributeEnum, BlockAttributeActor, BlockAttributeTimestamp, BlockAttributeAsk, BlockAttributeIssue:
 		text, ok := value.(string)
 		if !ok {
 			return "", fmt.Errorf("%w: typed block %q attribute %q must be a string", ErrSchema, blockType, name)
@@ -560,6 +753,15 @@ func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchem
 			return "", fmt.Errorf("%w: typed block %q attribute %q must be a bool", ErrSchema, blockType, name)
 		}
 		return strconv.FormatBool(flag), nil
+	case BlockAttributeMinutes:
+		minutes, ok := minutesAttributeValue(value)
+		if !ok {
+			return "", fmt.Errorf("%w: typed block %q attribute %q must be a non-negative safe whole number of minutes", ErrSchema, blockType, name)
+		}
+		var buffer [17]byte // 16 safe-integer digits and the minute suffix.
+		encoded := strconv.AppendUint(buffer[:0], uint64(minutes), 10)
+		encoded = append(encoded, 'm')
+		return string(encoded), nil
 	case BlockAttributeStringList:
 		items, ok := stringSlice(value)
 		if !ok {

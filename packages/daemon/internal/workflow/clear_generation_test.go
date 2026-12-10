@@ -62,17 +62,42 @@ func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 		ConflictRead: &record.ConflictRead{Head: "red-tests", Base: "main", At: time.Date(2026, 9, 25, 21, 1, 0, 0, time.UTC)},
 		MergeForward: &record.MergeForward{Head: "fix", Base: "main", Phase: phase.Reviewing, Why: record.ConflictRequiresCurrent,
 			AskedAt: time.Date(2026, 9, 25, 20, 58, 0, 0, time.UTC), Landed: "red-tests"},
+		// The review decision of the old run goes with the run, and the link the issue holds to
+		// another pull request stays with its told mark and its mark of the old run's clear's read
+		// cleared (dispatch://INFRA-5910 decision 23, D3).
+		ReviewDecision: &record.ReviewDecision{State: "approved", Head: "red-tests"},
 	}
 	seedPR(t, pool, pr)
+	told := time.Date(2026, 9, 25, 21, 2, 0, 0, time.UTC)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.ReplacePullRequestLinks(t.Context(), tx, issue.Key, []record.PullRequestLink{{Repo: "acme/gadgets", Number: 7}}); err != nil {
+			return err
+		}
+		if err := records.SetPullRequestLinkTold(t.Context(), tx, "acme/gadgets", 7, &told); err != nil {
+			return err
+		}
+		return records.MarkPullRequestLinkClearedRead(t.Context(), tx, "acme/gadgets", 7)
+	})
 	clearIssueGeneration(t, pool, issue)
 	var got *record.PullRequest
+	var links []record.PullRequestLink
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		got, err = record.NewStore().PullRequest(t.Context(), tx, issue.Key)
+		if got, err = record.NewStore().PullRequest(t.Context(), tx, issue.Key); err != nil {
+			return err
+		}
+		links, err = record.NewStore().PullRequestLinksOf(t.Context(), tx, issue.Key)
 		return err
 	})
 	if got == nil {
 		t.Fatal("the open pull request is gone, want it kept")
+	}
+	if got.ReviewDecision != nil {
+		t.Fatalf("after ClearGeneration: the review decision = %+v, want none: it was the old run's", *got.ReviewDecision)
+	}
+	if len(links) != 1 || links[0].Repo != "acme/gadgets" || links[0].Number != 7 || links[0].ToldAt != nil || links[0].ClearedRead {
+		t.Fatalf("after ClearGeneration: the links = %+v, want the one link kept with its told mark and its clear's read cleared", links)
 	}
 	if got.CheckedHead != "" || len(got.Failing) != 0 || len(got.Statuses) != 0 || got.Run != nil {
 		t.Fatalf("after ClearGeneration: checkedHead=%q failing=%v statuses=%v run=%+v, want \"\", none, none and nil",
@@ -196,7 +221,7 @@ func TestClearGenerationClearsTheWaitTheArchitectsEntryKept(t *testing.T) {
 			return testEngine(config.DesignGateRootIssues, nil).ClearGeneration(t.Context(), tx, issue, time.Now().UTC())
 		}},
 		{name: "a re-admission of the tree", key: "LEGION-292", clear: func(tx pgx.Tx, issue record.Issue) error {
-			return testEngine(config.DesignGateRootIssues, nil).ClearTreeGeneration(t.Context(), tx, issue.Tree, time.Now().UTC())
+			return testEngine(config.DesignGateRootIssues, nil).ClearTreeGeneration(t.Context(), tx, issue.Tree, issue.Generation, time.Now().UTC())
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -286,7 +311,7 @@ func TestAClearForgetsTheKeptDecisionsAStartForgets(t *testing.T) {
 		clear func(ctx context.Context, tx pgx.Tx, tree string) error
 	}{
 		{name: "the clear of the tree", clear: func(ctx context.Context, tx pgx.Tx, tree string) error {
-			return engine.ClearTreeGeneration(ctx, tx, tree, engine.now())
+			return engine.ClearTreeGeneration(ctx, tx, tree, 1, engine.now())
 		}},
 		{name: "the clear of each issue", clear: func(ctx context.Context, tx pgx.Tx, tree string) error {
 			for _, key := range []string{superseded.Issue, stands.Issue} {

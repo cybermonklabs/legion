@@ -43,11 +43,11 @@ const (
 //     project list, agentLastActivity, the issue's children, the five statements of search's
 //     document arm - searchQuery, searchQueryMeaning, relatedKeywordQuery, relatedMeaningQuery
 //     and relatedProbeSQL - the newest event under each priority, which the priorities read's
-//     statement (priorityReadQuery) reads among its parts, with a report of the newest event
-//     alone with its walk keyed (priorityNewestEventKeyedWalkQuery) and one of main's text with
-//     its walk keyed (keyedWalkOverMainsNewestEventQuery), and the move into backlog or icebox
-//     (backlogMoveLateral) in the second fault of the read's statement and in the listing with
-//     ?moved=true, each without and with
+//     walking statement (priorityReadWalkQuery) reads among its parts, with a report of the
+//     newest event alone with its walk keyed (priorityNewestEventKeyedWalkQuery) and one of
+//     main's text with its walk keyed (keyedWalkOverMainsNewestEventQuery), and the move into
+//     backlog or icebox (backlogMoveLateral) in the second fault of the read's statement and in
+//     the listing with ?moved=true, each without and with
 //     events_backlog_moves, with a reading of each walk over the members alone: main's
 //     (memberWalkQuery) and the walk keyed through issues_parent_key (keyedMemberWalkQuery). The
 //     listing and the project list add no migration, agentLastActivity reads
@@ -65,7 +65,9 @@ const (
 //     buffers too, for the reason given where each is measured.
 //
 //   - Protocol 2, one side alone: listIssueAsksQueryAll, listIssueRootMessagesQuery and
-//     listArtifactAsksQueryOpen, whose texts this release does not edit at all - their gain is
+//     listArtifactAsksQueryOpen. This release edits the two ask statements only to read each
+//     ask's answer state off its node (asks.NodeAnswerColumn), and listArtifactAsksQueryOpen also to
+//     pick its open asks by that state (asks.NodeStateOf); their gain is
 //     asks_issue_key (20261101182426) and messages_issue_roots (20261101182433), and for the
 //     artifact list the drop of asks_open_artifact (20261101182440), whose before side needs
 //     that index present. No one schema holds both sides of those, so each is measured alone,
@@ -84,7 +86,9 @@ const (
 // oracles are what the package's equality tests are held to. The newest event's before text is
 // main's, which priority_newest_event_test.go holds as its oracle in the same way.
 func TestStatementTimings(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its assertion compares two timings. Each pair fails unless the after text's
+	// median is below the before text's (benchtime.Pair, PairSeries) or within a bound of it
+	// (PairWithin), and a reading taken beside another test's work is that test's reading too.
 	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
 	subjects := runner.Subjects()
 
@@ -98,14 +102,14 @@ func TestStatementTimings(t *testing.T) {
 	listArguments[1] = []string{}
 	runner.Pair(t, "the issue list, unpaged",
 		benchtime.Statement{SQL: mainListIssuesQuery, Args: filters},
-		benchtime.Statement{SQL: listIssuesQuery, Args: listArguments})
+		benchtime.Statement{SQL: listingTextsV1.walk.unpaged, Args: listArguments})
 	// The paged read's before side is the one text the release before this change had: it
 	// answered a paged request by reading every matching issue, resolving all of them and
 	// cutting the page in Go, so the push-down is measured against the read it replaced rather
 	// than against itself.
 	runner.Pair(t, "the issue list, the first page of 20",
 		benchtime.Statement{SQL: mainListIssuesQuery, Args: filters},
-		benchtime.Statement{SQL: listIssuesPageQuery,
+		benchtime.Statement{SQL: listingTextsV1.walk.paged,
 			Args: slices.Concat(listArguments, []any{issueListTimingLimit, issueListTimingOffset})})
 
 	runner.Pair(t, "the project list",
@@ -307,8 +311,8 @@ func TestStatementTimings(t *testing.T) {
 	measureBacklogMoveAndMemberWalk(t, runner, ids, keys, priorities)
 }
 
-// priorityNewestEventTiming names the pair of the priorities read's whole statement
-// (priorityReadQuery) against main's newest-event statement (mainPriorityNewestEventQuery),
+// priorityNewestEventTiming names the pair of the priorities read's whole walking statement
+// (priorityReadWalkQuery) against main's newest-event statement (mainPriorityNewestEventQuery),
 // priorityKeyedWalkTiming the report of the newest event alone with its walk keyed, and
 // mainKeyedWalkTiming the report of main's text with its walk keyed. Every other reading of the
 // three carries one of the names as a prefix, and each name carries the first, so one -run
@@ -409,11 +413,12 @@ const keyedWalkOverMainsNewestEventQuery = `with recursive ` + keyedMemberTerms 
 // two arrays (keys and priorities) instead. database is a pool on the measurement database, which
 // the rows are read through.
 //
-// The pair is main's text against the priorities read's statement (priorityReadQuery), which
-// reads the newest event among the parts of the whole body, timed (benchtime.Runner.Pair) and
-// gated on the shared buffers of its top plan node under the plan made for its values and under
-// the generic plan (benchtime.Runner.PairBuffers): the statement's gain is the events it no longer
-// reads, and the top node's buffers are what a plan read on production shows on its top line.
+// The pair is main's text against the priorities read's walking statement
+// (priorityReadWalkQuery), which reads the newest event among the parts of the whole body, timed
+// (benchtime.Runner.Pair) and gated on the shared buffers of its top plan node under the plan
+// made for its values and under the generic plan (benchtime.Runner.PairBuffers): the statement's
+// gain is the events it no longer reads, and the top node's buffers are what a plan read on
+// production shows on its top line.
 // Two texts with the walk keyed are reported against main's text, each timed and read the same
 // way with no bound: priorityNewestEventKeyedWalkQuery, which must answer the read's newest
 // events, and keyedWalkOverMainsNewestEventQuery, which must answer main's. For each of the
@@ -432,7 +437,7 @@ func measurePriorityNewestEvent(t *testing.T, runner *benchtime.Runner, database
 	arguments := []any{keys, priorities, []string{}}
 	texts := []struct{ name, sql, memberIssueSubplan string }{
 		{"main's text (mainPriorityNewestEventQuery)", mainPriorityNewestEventQuery, ""},
-		{"the priorities read's statement (priorityReadQuery)", priorityReadQuery, priorityMemberIssueCTE},
+		{"the priorities read's walking statement (priorityReadWalkQuery)", priorityReadWalkQuery, priorityMemberIssueCTE},
 		{"the keyed-walk text (priorityNewestEventKeyedWalkQuery)", priorityNewestEventKeyedWalkQuery, ""},
 		{"main's text with the walk keyed (keyedWalkOverMainsNewestEventQuery)", keyedWalkOverMainsNewestEventQuery, ""},
 	}
@@ -440,7 +445,7 @@ func measurePriorityNewestEvent(t *testing.T, runner *benchtime.Runner, database
 		t.Logf("%s: %s, sha256 %x:\n%s", priorityNewestEventTiming, text.name, sha256.Sum256([]byte(text.sql)), text.sql)
 	}
 	mains := benchtime.Statement{SQL: mainPriorityNewestEventQuery, Args: arguments}
-	reads := benchtime.Statement{SQL: priorityReadQuery, Args: []any{ids, []string{}}}
+	reads := benchtime.Statement{SQL: priorityReadWalkQuery, Args: []any{ids, []string{}}}
 	keyed := benchtime.Statement{SQL: priorityNewestEventKeyedWalkQuery, Args: arguments}
 	mainsKeyed := benchtime.Statement{SQL: keyedWalkOverMainsNewestEventQuery, Args: arguments}
 
@@ -451,8 +456,8 @@ func measurePriorityNewestEvent(t *testing.T, runner *benchtime.Runner, database
 		name, text, wantName string
 		want                 func(t *testing.T) map[string]time.Time
 	}{
-		{priorityKeyedWalkTiming, priorityNewestEventKeyedWalkQuery, "the priorities read's statement", func(t *testing.T) map[string]time.Time {
-			return priorityReadNewestEvents(t, database, ids, []string{})
+		{priorityKeyedWalkTiming, priorityNewestEventKeyedWalkQuery, "the priorities read's walking statement", func(t *testing.T) map[string]time.Time {
+			return priorityReadNewestEvents(t, database, priorityReadWalkQuery, ids, []string{})
 		}},
 		{mainKeyedWalkTiming, keyedWalkOverMainsNewestEventQuery, "main's text", func(t *testing.T) map[string]time.Time {
 			return newestEventTimes(t, database, mainPriorityNewestEventQuery, keys, priorities, []string{})
@@ -550,14 +555,14 @@ const keyedMemberWalkQuery = `with recursive ` + keyedMemberTerms + `
 
 // measureBacklogMoveAndMemberWalk measures, in the group backlogMoveTiming:
 //
-//   - the second fault of the priorities read's statement (priorityReadQuery), over the arguments
-//     readPriorities binds for every live priority with no project named (ids, read by
-//     priorityReadSeed), as the newest event is measured;
-//   - the listing with ?moved=true (listIssuesQuery), over the arguments the listing route binds
-//     for `?project=<the largest project>&moved=true` (listIssues): the project of the subjects,
-//     the empty status list, no parent, no updated_since, the empty label list, open false, the
-//     empty priority list, the unset priority false, no closed window, the empty advances list,
-//     advances=none and advances=any false, moved true and own false;
+//   - the second fault of the priorities read's walking statement (priorityReadWalkQuery), over
+//     the arguments readPriorities binds for every live priority with no project named (ids,
+//     read by priorityReadSeed), as the newest event is measured;
+//   - the listing with ?moved=true (listingTextsV1.walk.unpaged), over the arguments the listing
+//     route binds for `?project=<the largest project>&moved=true` (listIssues): the project of the
+//     subjects, the empty status list, no parent, no updated_since, the empty label list, open
+//     false, the empty priority list, the unset priority false, no closed window, the empty
+//     advances list, advances=none and advances=any false, moved true and own false;
 //   - each walk over the members alone: main's (memberWalkQuery), which both statements of the
 //     read take, over the live priorities, and the walk keyed through issues_parent_key
 //     (keyedMemberWalkQuery), over their relations as two arrays (keys and priorities).
@@ -584,8 +589,8 @@ func measureBacklogMoveAndMemberWalk(t *testing.T, runner *benchtime.Runner, ids
 		project := runner.Subjects().Project
 		t.Logf("%s: the listing of project %s, with no other filter, and moved true", backlogListingTiming, project)
 		for _, text := range []struct{ name, sql string }{
-			{backlogFaultTiming + ": priorityReadQuery", priorityReadQuery},
-			{backlogListingTiming + ": listIssuesQuery", listIssuesQuery},
+			{backlogFaultTiming + ": priorityReadWalkQuery", priorityReadWalkQuery},
+			{backlogListingTiming + ": listingTextsV1.walk.unpaged", listingTextsV1.walk.unpaged},
 			{memberWalkTiming + ": memberWalkQuery", memberWalkQuery},
 			{keyedMemberWalkTiming + ": keyedMemberWalkQuery", keyedMemberWalkQuery},
 		} {
@@ -598,13 +603,13 @@ func measureBacklogMoveAndMemberWalk(t *testing.T, runner *benchtime.Runner, ids
 			})
 		}
 		fault := []any{ids, []string{}}
-		faultBefore := benchtime.Statement{SQL: priorityReadQuery, Args: fault, Setup: withoutIndex}
-		faultAfter := benchtime.Statement{SQL: priorityReadQuery, Args: fault}
+		faultBefore := benchtime.Statement{SQL: priorityReadWalkQuery, Args: fault, Setup: withoutIndex}
+		faultAfter := benchtime.Statement{SQL: priorityReadWalkQuery, Args: fault}
 		runner.PairWithin(t, backlogFaultTiming, []benchtime.Statement{faultBefore}, []benchtime.Statement{faultAfter})
 		pairBuffers(backlogFaultTiming, faultBefore, faultAfter)
 		listing := projectListingArguments(project, true)
-		listingBefore := benchtime.Statement{SQL: listIssuesQuery, Args: listing, Setup: withoutIndex}
-		listingAfter := benchtime.Statement{SQL: listIssuesQuery, Args: listing}
+		listingBefore := benchtime.Statement{SQL: listingTextsV1.walk.unpaged, Args: listing, Setup: withoutIndex}
+		listingAfter := benchtime.Statement{SQL: listingTextsV1.walk.unpaged, Args: listing}
 		runner.PairWithin(t, backlogListingTiming, []benchtime.Statement{listingBefore}, []benchtime.Statement{listingAfter})
 		pairBuffers(backlogListingTiming, listingBefore, listingAfter)
 		for _, walk := range []struct {
@@ -634,7 +639,12 @@ const newestEventWalkCTE = "CTE members_spread"
 // inside that subplan alone: the statement reads issues outside the walk for other parts too -
 // the first fault's scan of the open issues in flight, issueAdvancesTerms' climb from the listed
 // rows of the second fault and that fault's own climb (priorityBacklogTerms) - and none of those
-// is a member's row. Where memberIssueSubplan is empty (main's text and the keyed walks), every
+// is a member's row. The read's walk steps through the children term
+// (priorityMemberChildrenCTE), a CTE beside the walk whose only reader is the walk's own CTE
+// Scan, so that term's one scan of issues runs under the walk and its buffers are counted in
+// the walk's share here; what the share leaves out of the walk is each member's own issues row,
+// which is counted beside it.
+// Where memberIssueSubplan is empty (main's text and the keyed walks), every
 // read of issues outside the walk reads a member's row: in the keyed walk the probes through
 // issues_pkey, and in main's walk its join to issues. A node's buffers count every node under it,
 // so a CTE's are its own top node's. A plan with no one plan of the walk, or with no one plan of
@@ -777,7 +787,10 @@ func databaseHoldsDocumentSearch(t *testing.T, runner *benchtime.Runner) bool {
 // DISPATCH_BENCH_TIMING is set as well as DISPATCH_BENCH_DATABASE_URL: a person runs it on a quiet
 // machine, and CI never does.
 func TestRelatedTermsRefreshTiming(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its assertion compares two timings, the rounds' medians against the pass with
+	// no change, and a reading taken beside another test's work is that test's reading too. It runs
+	// only where DISPATCH_BENCH_TIMING is set, which CI never sets, and the marker holds all the
+	// same: the rule is about what the test does when it runs, not how often it does.
 	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
 	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
 	project := runner.Subjects().Project

@@ -15,10 +15,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type approvalRead struct {
@@ -32,6 +35,9 @@ type approvalRead struct {
 		By            *struct {
 			ID string `json:"id"`
 		} `json:"by"`
+		// CarriesVersion is the latest review's carries_version: the version of the approval the
+		// person gave that Dispatch carried to it, nil where it is no carry.
+		CarriesVersion *int `json:"carries_version"`
 	} `json:"approval"`
 }
 
@@ -83,7 +89,7 @@ func TestApprovalRequestOpensAnAskWhoseAnswerPinsAReviewToTheDocumentVersion(t *
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Approve me", "A spec")
@@ -213,7 +219,7 @@ func TestApprovalRequestSummaryAndARepeatWithANewSummary(t *testing.T) {
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	type approvalAsk struct {
@@ -359,7 +365,7 @@ func TestAVersionMoveKeepsTheLongestAcceptedSummaryWithinTheAskBound(t *testing.
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Long summary", "A spec")
@@ -416,7 +422,7 @@ func TestEditedLegacyTableCellPipeDocumentStalesApproval(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Approved table", "| header |\n| :--- |\n| `one\\|two` |\n")
@@ -487,7 +493,7 @@ func specMovedToVersionTwo(t *testing.T) (http.Handler, string, string) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Review a version", "A spec")
@@ -621,9 +627,11 @@ func TestAReviewNamingNoVersionOfTheDocumentIsRefusedWithNothingWritten(t *testi
 // that names no person, or a personal token holding no scope - and a person's broker token on a
 // machine, which holds the person scope and never approve (brokerTokenActor), are each refused 403
 // OAUTH_SCOPE_REQUIRED by the row's scope gate (gateRouteScopes), which runs before the handler.
-// A personal token of the same person holding approve passes that gate and is refused 400
-// INVALID_REVIEW, so the number check is live for the callers the 403 turned away. None of them
-// writes a review.
+// The person's broker token is refused the same on POST /api/v2/artifacts/{id}/reviews, the
+// /api/v2 route that answers this one, with the version in its body, before its decoder reads it.
+// A personal token of the same person holding approve
+// passes that gate and is refused 400 INVALID_REVIEW, so the number check is live for the callers
+// the 403 turned away. None of them writes a review.
 func TestAReviewByACallerWhoMayNotReviewIsRefusedForItsCredentialBeforeItsNumber(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -653,6 +661,11 @@ func TestAReviewByACallerWhoMayNotReviewIsRefusedForItsCredentialBeforeItsNumber
 
 	for _, number := range []string{"0", "two"} {
 		path := versionReviewPath(artifactID, number)
+		// The /api/v2 review names the version in its body, as JSON spells number there.
+		var version any = number
+		if whole, err := strconv.Atoi(number); err == nil {
+			version = whole
+		}
 		for _, row := range []struct {
 			caller string
 			send   func() *httptest.ResponseRecorder
@@ -663,21 +676,29 @@ func TestAReviewByACallerWhoMayNotReviewIsRefusedForItsCredentialBeforeItsNumber
 				send: func() *httptest.ResponseRecorder {
 					return rig.serve(caller.presenting(t, http.MethodPost, path, machineToken, body))
 				},
-				code: codeScopeRequired,
+				code: apicode.OAuthScopeRequired.V1Name(),
 			},
 			{
 				caller: "a personal token holding no scope",
 				send: func() *httptest.ResponseRecorder {
 					return agentRequest(t, rig.handler, http.MethodPost, path, body, unscoped)
 				},
-				code: codeScopeRequired,
+				code: apicode.OAuthScopeRequired.V1Name(),
 			},
 			{
 				caller: "a person's broker token on a machine, which never holds approve",
 				send: func() *httptest.ResponseRecorder {
 					return rig.serve(caller.presenting(t, http.MethodPost, path, personToken, body))
 				},
-				code: codeScopeRequired,
+				code: apicode.OAuthScopeRequired.V1Name(),
+			},
+			{
+				caller: "a person's broker token on the /api/v2 route that answers this one",
+				send: func() *httptest.ResponseRecorder {
+					return rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews", personToken,
+						map[string]any{"state": "approved", "version": version}))
+				},
+				code: apicode.OAuthScopeRequired.V1Name(),
 			},
 		} {
 			refused := row.send()
@@ -783,7 +804,7 @@ func TestApprovedSpecStaysApprovedThroughItsAskBlockSettlement(t *testing.T) {
 		t.Fatalf("approval of the spec as written = %#v, want approved at version 1", got.Approval)
 	}
 
-	// The settlement has run once it has indexed the decision block.
+	// The settlement has run once it has indexed the ask block.
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "decision", "Which transport?")
 	got := readApproval(t, handler, issue.PrimaryArtifactID)
 	if got.Approval.State != "approved" || got.Approval.LatestVersion != 1 || got.Approval.Version == nil || *got.Approval.Version != 1 {
@@ -928,8 +949,9 @@ func TestTheApprovalReadNamesTheReviewThatCommittedLast(t *testing.T) {
 
 // writeReviewInTx writes one review of kind in tx through the statements every production review
 // goes through (docs.QueueReview), sent as a batch of their own (store.RunWrite) rather than in a
-// route's write phase, for a test that holds a transaction of its own open. It returns the review
-// and its event as the batch left them; the caller commits tx and publishes the event.
+// route's write phase, for a test that holds a transaction of its own open. The review is no carry,
+// as every review but writeCarriedReview's: its insert names carries_version null. It returns the
+// review and its event as the batch left them; the caller commits tx and publishes the event.
 func writeReviewInTx(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -951,4 +973,110 @@ func writeReviewInTx(
 		return model.ArtifactReview{}, model.Event{}, err
 	}
 	return review, event, nil
+}
+
+// All three review routes carry the body session on the person's act, as an answer does.
+// The review, its event and the approval answer must agree; a direct person's review has no act.
+func TestAReviewBodyNamesTheActingSessionWithoutChangingThePerson(t *testing.T) {
+	t.Parallel()
+	rig := newApproveOnlyRig(t, testServerOptions{})
+	personal := mintPersonalToken(t, rig.handler, "alice", actingTokenName, nil)
+	for _, route := range []struct {
+		name, project, prefix string
+		versioned             bool
+	}{
+		{"unversioned", "RAA", "/api/v1", false},
+		{"versioned", "RAB", "/api/v1", true},
+		{"v2", "RAC", "/api/v2", false},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			issue := createInteractionIssue(t, rig.handler, route.project, "The review names its agent", "A spec")
+			path := route.prefix + "/artifacts/" + issue.PrimaryArtifactID + "/reviews"
+			if route.versioned {
+				path = versionReviewPath(issue.PrimaryArtifactID, "1")
+			}
+			body := func(session string) map[string]any {
+				input := map[string]any{
+					"state": "approved",
+					"actor": map[string]any{"kind": "session", "id": session, "owner": "mallory", "proven": true},
+				}
+				if route.prefix == "/api/v2" {
+					input["version"] = 1
+				}
+				return input
+			}
+			before := len(issueEvents(t, rig.handler, issue.Key))
+			refused := rig.send(t, rig.approveOnly, http.MethodPost, path, body("another-session"))
+			if refused.Code != http.StatusForbidden || responseCode(t, refused) != "ACTOR_SESSION_MISMATCH" {
+				t.Fatalf("review naming another session: status=%d body=%s, want 403 ACTOR_SESSION_MISMATCH", refused.Code, refused.Body.String())
+			}
+			if reviews := listReviews(t, rig.handler, issue.PrimaryArtifactID); len(reviews) != 0 {
+				t.Fatalf("the refused review wrote reviews: %+v", reviews)
+			}
+			if after := len(issueEvents(t, rig.handler, issue.Key)); after != before {
+				t.Fatalf("the refused review appended %d events", after-before)
+			}
+			// A supplied session grants no approve scope to the box's person-scoped token.
+			refused = rig.send(t, rig.person, http.MethodPost, path, body(brokerTestSession))
+			assertScopeRefused(t, "a body session without approve", refused, model.ScopeApprove)
+
+			requested := sessionRequest(t, rig.handler, http.MethodPost,
+				"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+				map[string]any{"actor": sessionActor()})
+			if requested.Code != http.StatusCreated {
+				t.Fatalf("request approval: status=%d body=%s", requested.Code, requested.Body.String())
+			}
+			request := decodeBody[struct {
+				Ask model.Ask `json:"ask"`
+			}](t, requested)
+			reviewed := agentRequest(t, rig.handler, http.MethodPost, path, body(actingSession), personal.Token)
+			if reviewed.Code != http.StatusCreated {
+				t.Fatalf("review with the session in the body: status=%d body=%s", reviewed.Code, reviewed.Body.String())
+			}
+			review := decodeBody[model.ArtifactReview](t, reviewed)
+			if review.AskID == nil || *review.AskID != request.Ask.ID {
+				t.Fatalf("review = %+v, want it to answer approval ask %s", review, request.Ask.ID)
+			}
+			for what, actor := range map[string]model.Actor{
+				"the review":          review.Actor,
+				"the stored review":   listReviews(t, rig.handler, issue.PrimaryArtifactID)[0].Actor,
+				"the review event":    newestEventActor(t, rig.handler, issue.Key, "artifact.approved"),
+				"the approval answer": latestAskEventActor(t, rig.database, request.Ask.ID, "ask.answered"),
+			} {
+				requirePersonActor(t, what, actor, "alice")
+				requireActingToken(t, what, actor.Act, actingSession, personal, model.ScopePerson, model.ScopeApprove)
+				if actor.Act.SessionProven {
+					t.Fatalf("%s proved a session the body alone named", what)
+				}
+			}
+			requireActingToken(t, "the stored approval answer", storedAskAnswer(t, rig.database, request.Ask.ID).Act,
+				actingSession, personal, model.ScopePerson, model.ScopeApprove)
+
+			agreed := rig.send(t, rig.approveOnly, http.MethodPost, path, body(brokerTestSession))
+			if agreed.Code != http.StatusCreated {
+				t.Fatalf("review naming the credential's own session: status=%d body=%s", agreed.Code, agreed.Body.String())
+			}
+			brokerReview := decodeBody[model.ArtifactReview](t, agreed)
+			requirePersonActor(t, "the broker review", brokerReview.Actor, brokerTestPerson)
+			if act := brokerReview.Actor.Act; act == nil || act.Session != brokerTestSession || !act.SessionProven {
+				t.Fatalf("broker review's act = %+v, want its proven session %s", act, brokerTestSession)
+			}
+
+			for _, supplied := range []bool{false, true} {
+				direct := body(actingSession)
+				if !supplied {
+					delete(direct, "actor")
+				}
+				reviewed = dispatchRequest(t, rig.handler, http.MethodPost, path, direct, "alice")
+				if reviewed.Code != http.StatusCreated {
+					t.Fatalf("direct review (body actor %t): status=%d body=%s", supplied, reviewed.Code, reviewed.Body.String())
+				}
+				directReview := decodeBody[model.ArtifactReview](t, reviewed)
+				requirePersonActor(t, "the direct review", directReview.Actor, "alice")
+				if directReview.Actor.Act != nil {
+					t.Fatalf("the direct review carries an act: %+v", directReview.Actor.Act)
+				}
+			}
+		})
+	}
 }

@@ -5,15 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -22,7 +24,7 @@ import (
 // whose work spans two repositories links the pull request it has in the second one, and a
 // result at that pull request's head names a commit of a repository the issue does not resolve
 // to. The record route takes such a commit (refuseUnknownCommit) and keeps the repository with
-// the row (model.CheckResult.CommitRepo); the results read says whose a result's commit is from
+// the row (displaymodel.CheckResult.CommitRepo); the results read says whose a result's commit is from
 // that row (commitRepositoryOf) and walks a branch check's result in a linked repository
 // (linkedBranchBases), where results_comparison.go walks every other result in the repository
 // the check's issue resolves to.
@@ -60,7 +62,7 @@ const linkedPullRequestReads = 10
 // A non-nil answer is the other repository's canonical name, stored in CheckResult.CommitRepo
 // by recordResultUnderOwnerLocks. A nil answer leaves the result in the issue's repository.
 // The results read and its read-through use that stored choice (commitRepositoryOf).
-func (s *server) refuseUnknownCommit(ctx context.Context, q refs.Queryer, issueKey string, repo *string, sha string) (*string, error) {
+func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issueKey string, repo *string, sha string) (*string, error) {
 	if repo == nil {
 		return nil, nil
 	}
@@ -130,7 +132,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q refs.Queryer, issueK
 	case unread:
 		return nil, nil
 	}
-	return nil, errorf(http.StatusBadRequest, "RESULT_COMMIT_UNKNOWN",
+	return nil, errorf(apicode.ResultCommitUnknown,
 		"%s no commit %s: record the result once the commit is pushed, or link the issue to an open or merged pull request of the repository that holds it%s%s%s",
 		repositoriesHold(checked), sha, reads.couldNotRead(), reads.setAside(), reads.leftUnread())
 }
@@ -195,7 +197,7 @@ func linkedReadRefusal(repo, sha string, err error) error {
 	if errors.Is(err, delivery.ErrTokenMint) {
 		failed = fmt.Sprintf("Dispatch's GitHub App could not mint an installation token for %s, a repository the issue links a pull request in, so GitHub could not be read for whether it holds commit %s", repo, sha)
 	}
-	refusal := errorf(http.StatusBadGateway, "GITHUB_UNREADABLE", "%s: %s. Nothing was recorded: %s", failed, reason, again)
+	refusal := errorf(apicode.GitHubUnreadable, "%s: %s. Nothing was recorded: %s", failed, reason, again)
 	refusal.retryAfter = retryAfter
 	return refusal
 }
@@ -341,7 +343,7 @@ type linkedRepository struct {
 // `before_merge` check with, so the route and the read take one list, under the rename pairs
 // the boot read. A link to a pull request of the issue's own repository names nothing here:
 // that repository is asked about the commit before any link is read.
-func (s *server) linkedRepositories(ctx context.Context, q refs.Queryer, issueKey string) ([]linkedRepository, error) {
+func (s *server) linkedRepositories(ctx context.Context, q store.Queryer, issueKey string) ([]linkedRepository, error) {
 	pulls, err := s.deps.Attributor.LinkedPullRequests(ctx, q, issueKey)
 	if err != nil {
 		return nil, err
@@ -437,7 +439,7 @@ type commitRepository struct {
 }
 
 // commitRepositoryOf is whose the commit of a result of the check of issueKey is taken to be,
-// commitRepo being the linked repository the result's row names (model.CheckResult.CommitRepo).
+// commitRepo being the linked repository the result's row names (displaymodel.CheckResult.CommitRepo).
 // It is the one place the results read decides it, and commitStands, onNamedBranch and
 // readThroughRepository each read it, so no two of them can answer the question apart.
 //
@@ -484,7 +486,7 @@ func (c *comparisonReader) commitRepositoryName(ctx context.Context, issueKey st
 
 // linkedBranchBases chooses the branches of one linked repository, each naming its repository
 // and the merge a result there must hold. The memo is per issue, when and repository.
-func (c *comparisonReader) linkedBranchBases(ctx context.Context, check model.CheckBlock, repo string) comparison {
+func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
 	key := [3]string{check.IssueKey, check.When, strings.ToLower(repo)}
 	if compared, held := c.linkedBases[key]; held {
 		return compared

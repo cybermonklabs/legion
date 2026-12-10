@@ -452,8 +452,8 @@ func TestAKeptPodsBindingCheckLiftsItsLaunchersHoldOff(t *testing.T) {
 		t.Fatalf("the restarted runtime's store holds Sandbox %v (%v)", s, err)
 	}
 	kept := launch{roles: []claim.Role{claim.RoleTester}}
-	if bound, err := r2.launcherBound(g.ctx, s, r2.storedPod(loc.Sandbox.Name), &kept); err != nil || !bound || kept.gitHubDefault != "sjawhar" {
-		t.Fatalf("launcherBound = %t, %v, default %q; want the kept pod bound with its Secret's default, sjawhar", bound, err, kept.gitHubDefault)
+	if unbound, err := r2.launcherBound(g.ctx, s, r2.storedPod(loc.Sandbox.Name), &kept); err != nil || unbound != "" || kept.gitHubDefault != "sjawhar" {
+		t.Fatalf("launcherBound = %q, %v, default %q; want the kept pod bound with its Secret's default, sjawhar", unbound, err, kept.gitHubDefault)
 	}
 	if handler, _, reason := accept(hello); handler == nil {
 		t.Fatalf("the kept pod's launcher was refused after its binding was read: %s", reason)
@@ -580,7 +580,10 @@ func TestTheRuntimesClientsShareOneLimiterAtTheDaemonsRate(t *testing.T) {
 
 // The informers list and watch on the informers' clients, and every other request goes through the
 // requests' clients: here a launch's read and create of its Sandbox (ensureSandbox). Swapped, every
-// watch would end at the requests' timeout and no other request would have one.
+// watch would end at the requests' timeout and no other request would have one. start waits for
+// each informer's first list alone (synced), and each reflector sends its watch after that list,
+// so the test waits until the three watches are sent, to whichever client, before it reads what
+// each client was sent: a watch sent to the wrong client then fails the comparison, naming both.
 func TestTheInformersWatchOnTheirClientsAndALaunchsRequestsGoThroughTheRequests(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -612,6 +615,14 @@ func TestTheInformersWatchOnTheirClientsAndALaunchsRequestsGoThroughTheRequests(
 		slices.Sort(got)
 		return slices.Compact(got)
 	}
+	clients := []*k8stesting.Fake{&informerDyn.Fake, &informerKube.Fake, &requestDyn.Fake, &requestKube.Fake}
+	testwait.Eventually(t, "the informers' watches of sandboxes, pods and services", func() bool {
+		var sent []string
+		for _, client := range clients {
+			sent = append(sent, verbs(client)...)
+		}
+		return slices.Contains(sent, "watch sandboxes") && slices.Contains(sent, "watch pods") && slices.Contains(sent, "watch services")
+	})
 	for _, c := range []struct {
 		name   string
 		client *k8stesting.Fake

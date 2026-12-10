@@ -10,6 +10,7 @@ import type {
   Sleep,
   WhoamiResponse,
 } from "@legion/contracts";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import { urlForText } from "@legion/contracts/log-text";
 import type { ActiveDispatchConfig } from "../dispatch-config";
 import type { DispatchHost, ExecFn } from "../dispatch-cwd";
@@ -17,11 +18,11 @@ import {
   DISPATCH_WRITE_RETRY,
   DispatchClient,
   type DispatchClientOptions,
+  type DispatchRunWait,
   type DispatchWriteRetry,
 } from "../dispatch-http";
 import type { Owner, ParsedDispatchRef } from "../dispatch-owner";
-import type { AgentArtifactRef, LocalPicture } from "../dispatch-picture-tools";
-import type { ToolImage } from "../dispatch-pictures";
+import type { AgentArtifactRef, LocalPicture, ToolImage } from "../dispatch-pictures";
 import type { Reading } from "./as-of";
 import { linkBaseOf } from "./links";
 
@@ -78,6 +79,11 @@ export interface ExecuteDispatchToolInput {
   /** The wait before each new attempt of a request Dispatch answered with no route
    *  (`DispatchClient`); a test passes one that returns at once. */
   readonly sleep?: Sleep;
+  /** The `User-Agent` the call's requests send (`DispatchClient`): the `dispatch` command names
+   *  itself and the host plugin that ships it (`dispatchCommandUserAgent`). */
+  readonly userAgent?: string;
+  /** Told once when a write waits for a run Dispatch may still be making of it. */
+  readonly onRunWait?: (wait: DispatchRunWait) => void;
   readonly exec?: ExecFn;
   /** The topics the session's Envoy subscriptions hold, or null when they cannot be read (Envoy
    *  off, or no answer from its listener); called only by a write that would name its owner as
@@ -178,6 +184,11 @@ export interface ResolvedArtifact {
   readonly owner: Owner;
   readonly issue?: IssueDetails;
   readonly artifact: Artifact;
+  /** Set where Dispatch's answer of the document said its retirement record holds it at the
+   *  read's cut (`Dispatch-Document-Retired`, `DocumentRead.retired`); a read command finds such a
+   *  document by its slug or its whole id (`resolveArtifact`'s `retired`). Never set because a
+   *  list left the document out. */
+  readonly retired?: true;
 }
 export interface OwnerResolution {
   readonly args: ToolArguments;
@@ -236,7 +247,8 @@ export function optionalString(args: Record<string, unknown>, name: string): str
 }
 
 /** A field the server reads as a tri-state: absent leaves it, null clears it, a string sets it.
- *  `assignee` is one, and `--clear-assignee` is how the command sends its null. */
+ *  `assignee` and `parent` are two, and `--clear-assignee` and `--clear-parent` are how the
+ *  command sends their null. */
 export function optionalNullableString(
   args: Record<string, unknown>,
   name: string
@@ -349,7 +361,12 @@ export interface SessionContext {
    * then every link prints as its `dispatch://` reference (`linkBaseOf`, `linkFor`).
    */
   readonly linkBase: string | undefined;
-  /** This host's own session id, trimmed; a command that needs one refuses an empty one itself. */
+  /** This host's own session id with Go's `strings.TrimSpace` cut from both ends (`goTrimSpace`):
+   *  Dispatch trims it on the routes that read it so and
+   *  refuses an id holding whitespace on those that read it with `requestSessionID`,
+   *  so an id blank to Go is none. A command that sends the id reads it here,
+   *  and one that needs one
+   *  refuses an empty one itself. */
   readonly hostSession: string | undefined;
   /**
    * A factory, not one instance: the constructor starts the request deadline, and the main path
@@ -406,15 +423,20 @@ export type ReadingContext<C extends SessionContext> = C & { readonly reading: R
 export type DispatchCommand = (context: CommandContext) => Promise<DispatchToolResult>;
 
 /** One `DispatchClient` of `input`'s server, credential and fetch, with its signal, its write
- *  pacing and its sleep, and `options` laid over them. */
+ *  pacing, its sleep, its `User-Agent` and its run-wait notice, and `options` laid over them. */
 export function dispatchClientFor(
-  input: Pick<ExecuteDispatchToolInput, "config" | "fetchImpl" | "signal" | "writeRetry" | "sleep">,
+  input: Pick<
+    ExecuteDispatchToolInput,
+    "config" | "fetchImpl" | "signal" | "writeRetry" | "sleep" | "userAgent" | "onRunWait"
+  >,
   options: DispatchClientOptions = {}
 ): DispatchClient {
   return new DispatchClient(input.config.url, input.config.credential, input.fetchImpl ?? fetch, {
     signal: input.signal,
     writeRetry: input.writeRetry,
     sleep: input.sleep,
+    userAgent: input.userAgent,
+    onRunWait: input.onRunWait,
     ...options,
   });
 }
@@ -422,9 +444,10 @@ export function dispatchClientFor(
 /**
  * The context every spec command starts from, built from the checked call. The client names the
  * configured server in a transport error (`DispatchClient`: its URL by `urlForText`, the failure
- * by `errorClass`), since a session whose Dispatch moved reads that message and nothing else;
- * every link is built on a clean base or printed as its reference (`linkBaseOf`). The client's
- * requests go to the URL as configured.
+ * by `errorClass`), since a session whose Dispatch moved reads that message and nothing else; a
+ * write the failure leaves unsettled names its request and quotes that message whole. Every link
+ * is built on a clean base or printed as its reference (`linkBaseOf`). The client's requests go to
+ * the URL as configured.
  */
 export function sessionContext(
   input: ExecuteDispatchToolInput,
@@ -439,7 +462,7 @@ export function sessionContext(
     pictures: checked.pictures,
     configUrl,
     linkBase: linkBaseOf(input.config.publicUrl ?? url),
-    hostSession: input.sessionId?.trim(),
+    hostSession: input.sessionId === undefined ? undefined : goTrimSpace(input.sessionId),
     newClient: (options = {}) => dispatchClientFor(input, options),
   };
 }

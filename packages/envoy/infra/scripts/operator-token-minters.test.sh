@@ -16,16 +16,16 @@
 #     holds (sa_uid) or uid-<namespace>-<name>, and refuses the second in a world marked
 #     refuse-serviceaccount-read; it lists a namespace's pods and the cluster's admission policies
 #     and their bindings, and reads a namespace;
-#   - gcloud describes roles from the world's role table (roles/container.admin's list is the
-#     real role's, read with `gcloud iam roles describe roles/container.admin` on 2026-11-20, cut
-#     to the permissions the check names and a few beside them), describes a project (the world's
-#     own refused in a world marked refuse-project-describe), lists the project's clusters (and
-#     says on stderr, as gcloud 593.0.0 does, which zones did not respond), writes a kubeconfig for
-#     a GKE cluster's get-credentials and for a fleet membership's, prints an access token, and
-#     answers Policy Analyzer as the API does: a binding on the resource itself or on its project is
-#     seen from any scope, one on the organization only from the organization's scope, a group is
-#     expanded only with --expand-groups and --output-group-edges, and a role is given as its
-#     permissions only with --expand-roles;
+#   - gcloud describes a role from the answer the test wrote for it beside the world's role table
+#     (edit_roles; roles/container.admin's list is the real role's, read with `gcloud iam roles
+#     describe roles/container.admin` on 2026-11-20, cut to the permissions the check names and a
+#     few beside them), describes a project (the world's own refused in a world marked
+#     refuse-project-describe), lists the project's clusters (and says on stderr, as gcloud 593.0.0
+#     does, which zones did not respond), writes a kubeconfig for a GKE cluster's get-credentials and
+#     for a fleet membership's, prints an access token, and answers Policy Analyzer as the API does: a
+#     binding on the resource itself or on its project is seen from any scope, one on the
+#     organization only from the organization's scope, a group is expanded only with --expand-groups
+#     and --output-group-edges, and a role is given as its permissions only with --expand-roles;
 #   - curl answers the GKE Hub API's list of the fleet's memberships, one membership a page, the
 #     locations it could not reach on the first page, so a reader that stops at one page, or reads
 #     `unreachable` from another, misses what the world holds;
@@ -36,43 +36,123 @@
 # the run to its exit and to the line naming what it planted. A row of a list of rights instead
 # plants the whole list in one world: each right on a ServiceAccount of its own (plant_rights), or
 # each permission through a role of its own on one member (plant_permissions), and holds one run a
-# world to each right's line (want_planted); row bf is two worlds. The rows are in eight files of
-# operator-token-minters/, by concern, each listing its rows in its header. After the world and its
-# helpers, each file's rows run in a process of their own, beside the other files' (run_row_file):
+# world to each right's line (want_planted); row bf is two worlds. The rows are in 28 files of
+# operator-token-minters/, by concern, each listing its rows in its header. The worlds fence_world,
+# uid_world and uid_follow_world are built once a file's process and copied for each row and item
+# that uses them (world_once). After the world and its helpers, each file's rows run in a process of
+# their own, beside the other files' (run_row_file):
 #
-#   - test-rows-run.sh: the run as a whole: a clean world, the permission names, reads that saw
-#     nothing, each step's witness, a refused identity, the admin tag, the report and its fixture,
-#     and a copy missing a part;
+#   - test-rows-run-1.sh: the run as a whole: a clean world, each step's witness, the report;
+#   - test-rows-run-2.sh: the run as a whole: pasted text, broken parts, the test's own readings;
 #   - test-rows-code.sh: the code read of the RBAC render and the IAM preview;
-#   - test-rows-rbac.sh: Kubernetes RBAC: each right of the list, who can become a holder, rights
-#     limited by name, custom resources, and the subjects a binding names;
-#   - test-rows-iam.sh: Google IAM: GKE IAM, the minters of the operator's and the broker's
-#     accounts, the hold writers, IAM impersonation and IAM writers, and a fleet member's project;
-#   - test-rows-pool.sh: the pool's other clusters: the project's other clusters, the pool
-#     project's own clusters, and the fleet's members;
-#   - test-rows-admission.sh: admission power: the rights on the admission objects, and outside
-#     them a webhook's backend, a policy engine's resources, and an admission policy's parameter
-#     objects;
+#   - test-rows-rbac-1.sh: Kubernetes RBAC: each right of the list, and who can become a holder;
+#   - test-rows-rbac-2.sh: Kubernetes RBAC: custom resources, and rights limited by name;
+#   - test-rows-rbac-3.sh: Kubernetes RBAC: the Users and Groups a binding names;
+#   - test-rows-rbac-4.sh: Kubernetes RBAC: writes to a binding, and client certificates;
+#   - test-rows-rbac-5.sh: Kubernetes RBAC: token Secrets, and rights a live role limits by name;
+#   - test-rows-iam-1.sh: Google IAM: GKE IAM, the accounts' minters, and the hold writers;
+#   - test-rows-iam-2.sh: Google IAM: IAM writers, and a fleet member's project;
+#   - test-rows-iam-3.sh: Google IAM: Google's service agents, and Deployment Manager;
+#   - test-rows-iam-4.sh: Google IAM: the broker's ServiceAccount by its UID, and its UID unread;
+#   - test-rows-iam-5.sh: Google IAM: the broker's member by UID in other worlds, on every check;
+#   - test-rows-iam-6.sh: Google IAM: the follow of a ServiceAccount named by its UID;
+#   - test-rows-iam-7.sh: Google IAM: a member by UID whose ServiceAccount is not followed;
+#   - test-rows-pool-1.sh: the pool's other clusters: the project's, and the fleet's members;
+#   - test-rows-pool-2.sh: the pool's other clusters: a fleet member's subjects, escalation rights;
+#   - test-rows-pool-3.sh: the pool's other clusters: the pool project's own, and the settings;
+#   - test-rows-admission-1.sh: admission power: the rights on the admission objects;
+#   - test-rows-admission-2.sh: admission power: a webhook's backend;
+#   - test-rows-admission-3.sh: admission power: policy engines, and a policy's parameters;
+#   - test-rows-admission-4.sh: each kubectl -o json answer not as the API server wrote it;
+#   - test-rows-admission-5.sh: the answer to the reviews, review's calls, and their CPU pins;
 #   - test-rows-become.sh: who can become a principal with a finding through a right a live role
 #     limits by name;
-#   - test-rows-fence.sh: the broker's pod fence, which credits what it refuses only when the
-#     renders and the cluster hold it as reviewed.
+#   - test-rows-fence-1.sh: the broker's pod fence as reviewed, its writers, and its residual;
+#   - test-rows-fence-2.sh: the broker's pod fence: each way it fails and credits nothing;
+#   - test-rows-fence-3.sh: the broker's pod fence: each binding spec its contract holds;
+#   - test-rows-fence-4.sh: the broker's pod fence: its verdict's fields, rules, and other grants.
 #
 # Every name here is an example name: example-project, example.com, and the namespaces and
-# accounts below. Run from anywhere: bash packages/envoy/infra/scripts/operator-token-minters.test.sh
+# accounts below. Run from anywhere, with bash 5.1 or later (each waits with `wait -n -p`):
+# bash packages/envoy/infra/scripts/operator-token-minters.test.sh
+# Rows (cy) and (cz) also need taskset and Linux's /proc/self/status, with which they pin review's
+# calls to one CPU (pin_one_cpu); without either, those two rows fail.
 # OPERATOR_MINTERS_TEST_ROWS="b p" runs those rows alone, as a control run by hand does, and
 # OPERATOR_MINTERS_SCRIPT names another copy of the script to run them against; a copy keeps the
-# directory operator-token-minters/ beside it, whose parts it sources (the rows files are this
-# test's own, beside it). A row of one plant per item runs up to 8 items at a time, each in a world
-# of its own (each). Up to one row file a core runs at a time, longest first;
-# OPERATOR_MINTERS_TEST_SLOTS names another count. Each file's rows print in the order of the list
-# above once every file has ended, with the seconds the file took.
-# CI runs it in envoy-go-checks (.github/workflows/ci-job-envoy-go-checks.yaml).
+# directory operator-token-minters/ beside it, whose files it sources (the rows files are this
+# test's own, beside it). Each row file is a part, test-rows-<part>.sh, and the test runs in three
+# forms. With --parts it prints the parts, one a line, longest first, and runs nothing else. With a
+# part's name it runs the setup and that part's rows alone, printing each row as it passes, then the
+# part's count and seconds and `all <n> rows passed`; any other argument, or more than one, exits 2
+# before the setup, naming the parts. With no argument it runs every part, up to one row file a
+# core at a time, longest first, and prints each file's rows in the order of the list above once
+# every file has ended, with the seconds the file took. OPERATOR_MINTERS_TEST_SLOTS names another
+# count, and bounds a row's items too: a row of one plant per item runs its items each in a world
+# of its own (each), up to 8 at a time and never more than the slots, so under
+# OPERATOR_MINTERS_TEST_SLOTS=1 a part runs one row file and one item at a time, and keeps about one
+# core busy (rows (cy) and (cz) pin their overlapping review calls to one CPU). CI runs each part as
+# a pool entry of its own under OPERATOR_MINTERS_TEST_SLOTS=1, in envoy-go-checks
+# (.github/workflows/ci-job-envoy-go-checks.yaml).
 set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly check="${OPERATOR_MINTERS_SCRIPT:-$script_dir/operator-token-minters.sh}"
+
+# The row files of operator-token-minters/, test-rows-<name>.sh, in the header's reading order, which
+# is the order their rows print in. Each is a part, which the command line below names.
+readonly row_files=(run-1 run-2 code rbac-1 rbac-2 rbac-3 rbac-4 rbac-5 iam-1 iam-2 iam-3 iam-4 iam-5
+  iam-6 iam-7 pool-1 pool-2 pool-3 admission-1 admission-2 admission-3 admission-4 admission-5 become
+  fence-1 fence-2 fence-3 fence-4)
+# The same files longest first, the order their processes start in, so a file started last is not
+# the one the run waits for, and the order --parts prints them in. The figures are the CPU-seconds
+# each row file's rows took under OPERATOR_MINTERS_TEST_SLOTS=1, one process at a time on one node,
+# where the whole test took 238.5: fence-2 14.7, admission-4 13.4, admission-2 11.2, run-2
+# 10.8, iam-1 10.2, pool-2 9.6, run-1 9.4, pool-1 9.2, iam-5 9.2, iam-3 9.1, iam-6 8.8, fence-1 8.8,
+# pool-3 8.6, rbac-2 8.5, rbac-3 8.1, iam-2 8.1, iam-7 7.8, code 7.8, fence-3 7.6, rbac-4 7.5,
+# iam-4 7.5, admission-3 7.4, rbac-1 7.3, admission-5 7.3, rbac-5 6.9, admission-1 4.6, fence-4
+# 4.5, become 4.4.
+readonly row_file_schedule=(fence-2 admission-4 admission-2 run-2 iam-1 pool-2 run-1 pool-1 iam-5
+  iam-3 iam-6 fence-1 pool-3 rbac-2 rbac-3 iam-2 iam-7 code fence-3 rbac-4 iam-4 admission-3 rbac-1
+  admission-5 rbac-5 admission-1 fence-4 become)
+# The two lists and the files on disk must hold the same names, so that a row file on disk is a
+# part and every part is listed; the test stops before anything else when they do not.
+on_disk=("$script_dir"/operator-token-minters/test-rows-*.sh)
+on_disk=("${on_disk[@]##*/test-rows-}")
+on_disk=("${on_disk[@]%.sh}")
+if [ "$(printf '%s\n' "${row_files[@]}" | sort)" != "$(printf '%s\n' "${row_file_schedule[@]}" | sort)" ] ||
+  [ "$(printf '%s\n' "${row_files[@]}" | sort)" != "$(printf '%s\n' "${on_disk[@]}" | sort)" ]; then
+  echo "FAIL: the row files in reading order (${row_files[*]}), in start order (${row_file_schedule[*]}) and on disk (${on_disk[*]}) differ" >&2
+  exit 1
+fi
+# The command line, read before the setup, so that --parts and a refused argument make nothing.
+# --parts prints the parts in their start order and exits; a part's name runs that part alone
+# (part); no argument runs every part; any other argument, or more than one, exits 2 naming them.
+part=""
+if [ "$#" -gt 1 ]; then
+  echo "usage: operator-token-minters.test.sh [--parts | PART]" >&2
+  echo "operator-token-minters.test.sh: $# arguments, where it takes one at most; the parts are: ${row_file_schedule[*]}" >&2
+  exit 2
+elif [ "${1-}" = --parts ]; then
+  printf '%s\n' "${row_file_schedule[@]}"
+  exit 0
+elif [ "$#" -eq 1 ]; then
+  for name in "${row_file_schedule[@]}"; do
+    [ "$1" != "$name" ] || part="$1"
+  done
+  [ -n "$part" ] || {
+    echo "operator-token-minters.test.sh: no part $1; the parts are: ${row_file_schedule[*]}" >&2
+    exit 2
+  }
+fi
+# slots: how many row files run at a time, and the bound on a row's items (each runs at most
+# min(8, slots) at once), held to a count before the setup.
+slots="${OPERATOR_MINTERS_TEST_SLOTS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
+[[ $slots =~ ^[1-9][0-9]*$ ]] || {
+  echo "FAIL: OPERATOR_MINTERS_TEST_SLOTS is $slots, which is no count of row files to run at a time" >&2
+  exit 2
+}
+
 # test_root holds what every row reads (the fakes, the world each row starts from, the fence's copy
 # of the check) and a directory for each row file's process. temporary_dir is where the running rows
 # write: test_root until the rows start, then each row file's own (run_row_file).
@@ -134,28 +214,49 @@ readonly unlisted_uid=9e8d7c6b-5a4f-4e3d-b2c1-0f9e8d7c6b5a
 # --- The world. ---
 
 # edit FILE JQ [ARGS...]: rewrites a world JSON file through a jq program. The program and the file
-# come first: after --args, jq takes every word as a positional string.
+# come first: after --args, jq takes every word as a positional string. The shell holds jq's output
+# and writes it back, so the edit starts jq alone: $( ... ) drops the last line break jq prints,
+# which the write puts back unless jq printed nothing.
 edit() {
-  local file="$1" program="$2"
+  local file="$1" program="$2" next
   shift 2
-  jq "$program" "$file" "$@" >"$file.next"
-  mv "$file.next" "$file"
+  next="$(jq "$program" "$file" "$@")"
+  printf '%s' "${next:+$next$'\n'}" >"$file"
 }
-# grant CLUSTER JSON: one RBAC grant on that cluster.
-grant() { edit "$world/clusters/$1/grants.json" '. + [$g]' --argjson g "$2"; }
-# sa_grant CLUSTER NAMESPACE NAME VERB GROUP RESOURCE SUBRESOURCE GRANT_NAMESPACE RESOURCE_NAME:
-# one grant to a ServiceAccount; an empty GRANT_NAMESPACE is a ClusterRoleBinding's, and an empty
-# RESOURCE_NAME names no resource.
+# subject_grant CLUSTER SUBJECT VERB GROUP RESOURCE SUBRESOURCE GRANT_NAMESPACE RESOURCE_NAME: one
+# RBAC grant to SUBJECT, a JSON subject (sa_subject, group_subject, user_subject) on that cluster; an
+# empty GRANT_NAMESPACE is a ClusterRoleBinding's, and an empty RESOURCE_NAME names no resource. The
+# edit that adds it builds it, so no other jq starts.
 subject_grant() {
   local cluster="$1" subject="$2" verb="$3" group="$4" resource="$5" sub="$6" namespace="$7" name="$8"
-  grant "$cluster" "$(jq -n --argjson s "$subject" --arg v "$verb" --arg g "$group" --arg r "$resource" --arg sub "$sub" --arg ns "$namespace" --arg n "$name" \
-    '{subject: $s, verb: $v, group: $g, resource: $r, subresource: $sub,
+  edit "$world/clusters/$cluster/grants.json" '. + [{subject: $s, verb: $v, group: $g, resource: $r, subresource: $sub,
       namespace: (if $ns == "" then null else $ns end), name: (if $n == "" then null else $n end),
-      binding: "a planted binding"}')"
+      binding: "a planted binding"}]' \
+    --argjson s "$subject" --arg v "$verb" --arg g "$group" --arg r "$resource" --arg sub "$sub" --arg ns "$namespace" --arg n "$name"
 }
-sa_subject() { jq -nc --arg ns "$1" --arg n "$2" '{kind: "ServiceAccount", namespace: $ns, name: $n}'; }
-group_subject() { jq -nc --arg n "$1" '{kind: "Group", name: $n}'; }
-user_subject() { jq -nc --arg n "$1" '{kind: "User", name: $n}'; }
+# plain VALUE...: whether each VALUE holds letters, digits and . _ : @ / - alone, which jq writes in
+# a JSON string as they are (the fakes' plain, in test-fakes.sh).
+plain() {
+  local value
+  for value in "$@"; do
+    [[ "$value" != *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:@/-]* ]] || return 1
+  done
+}
+# sa_subject NAMESPACE NAME, group_subject NAME, user_subject NAME: a JSON subject, the bytes jq -nc
+# prints for it: by the shell, with no process, where its names are plain, else by jq.
+sa_subject() {
+  if plain "$1" "$2"; then
+    printf '{"kind":"ServiceAccount","namespace":"%s","name":"%s"}\n' "$1" "$2"
+  else
+    jq -nc --arg ns "$1" --arg n "$2" '{kind: "ServiceAccount", namespace: $ns, name: $n}'
+  fi
+}
+group_subject() {
+  if plain "$1"; then printf '{"kind":"Group","name":"%s"}\n' "$1"; else jq -nc --arg n "$1" '{kind: "Group", name: $n}'; fi
+}
+user_subject() {
+  if plain "$1"; then printf '{"kind":"User","name":"%s"}\n' "$1"; else jq -nc --arg n "$1" '{kind: "User", name: $n}'; fi
+}
 # iam ATTACHED ROLE MEMBER...: one IAM binding.
 iam() {
   local attached="$1" role="$2"
@@ -164,7 +265,45 @@ iam() {
 }
 # unbind ATTACHED ROLE: removes the world's bindings of that role on that resource.
 unbind() { edit "$world/iam.json" 'map(select((.attached == $a and .role == $r) | not))' --arg a "$1" --arg r "$2"; }
-role() { edit "$world/roles.json" '. + {($r): $ARGS.positional}' --arg r "$1" --args "${@:2}"; }
+# edit_roles PROGRAM [ARGS...]: rewrites the world's role table, roles.json, through a jq program as
+# edit does (its input is the table, or null where the world holds none yet; it yields one table:
+# role names, each holding its permissions), and with it, for each role the table holds, the fake
+# gcloud's answer to `iam roles describe ROLE`: describe/role-<ROLE, each % made %25, each / %2F
+# and each line break %0A> (two roles never share a file, and an empty name, . or .. is a file name
+# too), holding what the fake printed when it read the table with a jq of its own. A role the write
+# takes out of the table loses its file, by rm (no write of the test's takes one out). Every write
+# of roles.json is this one, so each answer is its table's, and the fake answers with no process.
+# The one jq that edits the table prints the answers after it, each after a line `+<file>` (a role
+# taken out: `-<file>` alone), which no line of a pretty-printed object starts with, so the shell
+# splits them by those lines.
+edit_roles() {
+  local program="$1" input=(-n) out entry name gone=()
+  shift
+  [ ! -e "$world/roles.json" ] || input=("$world/roles.json")
+  out="$(jq -r 'def answer_file: "role-" + (gsub("%"; "%25") | gsub("/"; "%2F") | gsub("\n"; "%0A"));
+    (. // {} | keys) as $before | ('"$program"') as $t
+    | $t,
+      ($t | to_entries[] | "+\(.key | answer_file)", {name: .key, title: .key, stage: "GA", etag: "AA==", includedPermissions: .value}),
+      ($before - ($t | keys) | .[] | "-\(answer_file)")' "${input[@]}" "$@")"
+  entry="${out%%$'\n'[-+]*}"
+  printf '%s' "${entry:+$entry$'\n'}" >"$world/roles.json"
+  out="${out:${#entry}}"
+  while [ -n "$out" ]; do
+    out="${out:1}"
+    entry="${out%%$'\n'[-+]*}"
+    out="${out:${#entry}}"
+    name="${entry%%$'\n'*}"
+    if [ "${name:0:1}" = + ]; then
+      printf '%s\n' "${entry#*$'\n'}" >"$world/describe/${name:1}"
+    else
+      gone+=("$world/describe/${name:1}")
+    fi
+  done
+  [ "${#gone[@]}" -eq 0 ] || rm -f -- "${gone[@]}"
+}
+# role ROLE PERMISSION...: ROLE in the world's role table, holding the PERMISSIONs alone, over any
+# role of that name.
+role() { edit_roles '. + {($r): $ARGS.positional}' --arg r "$1" --args "${@:2}"; }
 # add_sa CLUSTER NAMESPACE NAME: one more ServiceAccount, and its namespace, on a cluster's world.
 add_sa() {
   edit "$world/clusters/$1/serviceaccounts.json" '. + [{namespace: $ns, name: $n}]' --arg ns "$2" --arg n "$3"
@@ -218,6 +357,8 @@ grade_member() {
 # cluster_admin CLUSTER SUBJECT: the built-in cluster-admin role bound to SUBJECT there.
 cluster_admin() { subject_grant "$1" "$2" "*" "*" "*" "*" "" ""; }
 grade_step="live: Workload Identity on fleet member grade (cluster example-grade/us-east1/grade-cluster)"
+# shellcheck disable=SC2034 # test-rows-pool-1.sh and test-rows-pool-3.sh read it
+fleet_step="live: Workload Identity: the fleet of project $project"
 # A fleet member that is no GKE cluster, edge, on the cluster edge-cluster.
 edge_member() {
   make_cluster edge-cluster
@@ -229,9 +370,21 @@ refuse_live() {
   : >"$world/clusters/operator-cluster/refuse-sar"
   : >"$world/refuse-analyze"
 }
-# The broker's pod fence's world (broker-fence.sh), which test-rows-fence.sh's rows and the report
-# fixture's (z) run in: comment-delivery's Google account and its resource, the broker's Workload
-# Identity member, and the contract the check under test carries.
+# hook_config SELECTOR CLIENT [RULES]: one MutatingWebhookConfiguration, hook-config, of one webhook,
+# pods.example.com, calling CLIENT; SELECTOR exclude names the guarded namespaces out, legion names
+# legion alone in, and empty sets none; RULES, a JSON array, its rules (none when absent).
+hook_config() {
+  jq -n --arg selector "${1:-}" --argjson client "$2" --argjson rules "${3:-null}" '[{kind: "MutatingWebhookConfiguration", metadata: {name: "hook-config"},
+    webhooks: [{name: "pods.example.com", clientConfig: $client}
+      + (if $selector == "exclude" then {namespaceSelector: {matchExpressions: [{key: "kubernetes.io/metadata.name", operator: "NotIn",
+          values: ["envoy-operator", "secrets-broker"]}]}}
+         elif $selector == "legion" then {namespaceSelector: {matchLabels: {"kubernetes.io/metadata.name": "legion"}}}
+         else {} end)
+      + (if $rules != null then {rules: $rules} else {} end)]}]'
+}
+# The broker's pod fence's world (broker-fence.sh), which the rows of test-rows-fence-1.sh to
+# test-rows-fence-4.sh and the report fixture's (z) run in: comment-delivery's Google account and
+# its resource, the broker's Workload Identity member, and the contract the check under test carries.
 readonly comment_delivery=comment-delivery@example-project.iam.gserviceaccount.com
 readonly comment_delivery_res="//iam.googleapis.com/projects/$project/serviceAccounts/$comment_delivery"
 readonly fence_wi_member="serviceAccount:example-project.svc.id.goog[dispatch/envoy-broker]"
@@ -272,10 +425,32 @@ readonly fence_check
 fence_objects | jq -c -L "$(dirname "$check")/operator-token-minters" --slurpfile contract "$fence_contract" \
   'include "rec"; include "broker-fence"; [objs] | fence_read($contract[0]) | if .state == "read" then . else error("the example fence is \(.state)") end' \
   >"$temporary_dir/fence-example-read.json"
-fence_example_digests="$(jq -c '.objects[] | select(.digest != "") | {name, spec}' "$temporary_dir/fence-example-read.json" |
-  while IFS= read -r object; do
-    jq -n --arg name "$(jq -r .name <<<"$object")" --arg digest "sha256:$(jq -S -c .spec <<<"$object" | sha256sum | cut -d' ' -f1)" '{($name): $digest}'
-  done | jq -s -c add)"
+# example_digests READ: sets fence_example_digests to {"<name>":"sha256:<hex>",...} as jq -c prints
+# it, for each policy fence_read's answer READ holds by a digest (null for none). A digest is the
+# sha256 of the spec as jq -S -c prints it, line break included. One jq prints each policy's name,
+# as a JSON string, and its spec, a line each, so one sha256sum hashes every spec, each written to
+# a file of its own.
+example_digests() {
+  local text lines sums files=() i sum
+  text="$(jq -S -c '.objects[] | select(.digest != "") | (.name | tostring), .spec' "$1")"
+  fence_example_digests=null
+  [ -n "$text" ] || return 0
+  mapfile -t lines <<<"$text"
+  for ((i = 1; i < ${#lines[@]}; i += 2)); do
+    files+=("$temporary_dir/fence-example-spec-$i")
+    printf '%s\n' "${lines[i]}" >"${files[-1]}"
+  done
+  text="$(sha256sum -- "${files[@]}")"
+  mapfile -t sums <<<"$text"
+  fence_example_digests=""
+  for ((i = 0; i < ${#sums[@]}; i++)); do
+    # sha256sum starts the line of a file name holding a backslash or a line break with a backslash
+    sum="${sums[i]%% *}"
+    fence_example_digests+=",${lines[2 * i]}:\"sha256:${sum#\\}\""
+  done
+  fence_example_digests="{${fence_example_digests:1}}"
+}
+example_digests "$temporary_dir/fence-example-read.json"
 readonly fence_example_digests
 jq --argjson digests "$fence_example_digests" '.objects |= map(if .digest then .digest = $digests[.name] else . end)' "$fence_contract" \
   >"$(dirname "$fence_check")/operator-token-minters/broker-fence.json"
@@ -287,7 +462,9 @@ jq --argjson digests "$fence_example_digests" '.objects |= map(if .digest then .
 # server's matchPolicy, objectSelector and scope, which the check must read as left out); and the
 # grants the fence answers: comment-delivery's exec, dispatch-measure's exec and legion/worker's
 # port forward in dispatch (row fk plants dispatch-measure's pod patch, which is no credit).
-fence_world() {
+# fence_world_build makes it, once a row file's process (world_once).
+fence_world() { world_once fence-world fence_world_build; }
+fence_world_build() {
   base_world
   edit "$world/clusters/operator-cluster/serviceaccounts.json" '. + [{namespace: "dispatch", name: "envoy-broker", gsa: $b}, {namespace: "dispatch", name: "dispatch"},
     {namespace: "legion", name: "dispatch-measure"}]' --arg b "$broker"
@@ -331,7 +508,100 @@ fence_edit() {
 # fence_run ARGS...: the check pinned to fence_objects (fence_check, or run_script's copy when a row
 # names one) with the full flags, the broker as dispatch/envoy-broker with its database login there,
 # then ARGS, against the current world; sets output and status as run does.
+# shellcheck disable=SC2120 # the row files pass ARGS; this file's one call, in fence_pod_change_shared, passes none
 fence_run() { run_script="${run_script:-$fence_check}" run --broker-workload dispatch/envoy-broker --db-secret dispatch/envoy-broker-db "$@"; }
+# The CREDIT and ALLOWANCE lines (fa) wants, and the FINDING lines the same grants are once the fence
+# is not credited. A credit's sentence names the use the policy refuses; the allowance's, the
+# residual of broker-fence.json.
+credit_line() { echo "CREDIT $1: $2, its use on envoy-broker-* pods refused by the ValidatingAdmissionPolicy $3 (bound Deny, failurePolicy Fail), declared and live alike"; }
+fence_residual="$(jq -r .residual.text "$fence_contract")"
+readonly fence_residual
+allowance_line() { echo "ALLOWANCE $1: $2, $fence_residual"; }
+fence_credits_want=(
+  "serviceAccount:$comment_delivery|create pods/exec in dispatch|broker-pod-connect"
+  "serviceAccount:$comment_delivery|get pods/exec in dispatch|broker-pod-connect"
+  "system:serviceaccount:legion:dispatch-measure|create pods/exec in dispatch|broker-pod-connect"
+  "system:serviceaccount:legion:worker|create pods/portforward in dispatch|broker-pod-connect"
+  "serviceAccount:$comment_delivery|create pods/exec in dispatch, declared by RoleBinding dispatch/comment-delivery|broker-pod-connect"
+  "serviceAccount:$comment_delivery|get pods/exec in dispatch, declared by RoleBinding dispatch/comment-delivery|broker-pod-connect"
+)
+want_fence_credits() {
+  local entry principal right policy
+  for entry in "${fence_credits_want[@]}"; do
+    IFS='|' read -r principal right policy <<<"$entry"
+    want_line "$(credit_line "$principal" "$right" "$policy")" "$1"
+    want_line "$(allowance_line "$principal" "$right")" "$1"
+  done
+}
+want_fence_findings() {
+  local entry principal right policy
+  for entry in "${fence_credits_want[@]}"; do
+    IFS='|' read -r principal right policy <<<"$entry"
+    want_line "FINDING $principal: $right" "$1"
+  done
+  [ "$(count_prefix "CREDIT ")" -eq 0 ] || fail "$1: a CREDIT line"
+  [ "$(count_prefix "ALLOWANCE ")" -eq 0 ] || fail "$1: an ALLOWANCE line"
+}
+# become_shared RESOURCE WAY...: rows (ai) and (aq), who can become a ServiceAccount with a finding,
+# every way in one world and one run. RESOURCE, when not empty, is the one namespaced, creatable
+# resource the world's discovery lists (api-resources), for a way on a custom resource. ci/runner
+# may create pods in envoy-operator, and each WAY, `verb|group|resource|subresource|name=the right
+# the run names` (an empty or left-out name names none), is granted in ci to a becomer of its own,
+# deploy/bot-<its place among the WAYs>, in deploy, which no grant gives a right in, so each chain
+# names ci/runner alone. The run must exit 1, its last line must count its FINDING and UNKNOWN lines
+# (want_recorded), and each WAY's line must name its own becomer.
+become_shared() {
+  local resource_line="$1" way verb group resource sub name i=0
+  shift
+  base_world
+  [ -z "$resource_line" ] || echo "$resource_line" >"$world/clusters/operator-cluster/api-resources"
+  add_sa operator-cluster ci runner
+  subject_grant operator-cluster "$(sa_subject ci runner)" create "" pods "" envoy-operator ""
+  for way in "$@"; do
+    i=$((i + 1))
+    IFS='|' read -r verb group resource sub name <<<"${way%%=*}"
+    add_sa operator-cluster deploy "bot-$i"
+    subject_grant operator-cluster "$(sa_subject deploy "bot-$i")" "$verb" "$group" "$resource" "$sub" ci "$name"
+  done
+  run
+  want_status 1 "deploy/bot-1 to bot-$#, each with one way to become ci/runner in ci"
+  want_recorded "deploy/bot-1 to bot-$#, each with one way to become ci/runner in ci"
+  i=0
+  for way in "$@"; do
+    i=$((i + 1))
+    want_line "FINDING system:serviceaccount:deploy:bot-$i: ${way#*=} in ci, so it can become system:serviceaccount:ci:runner, which can create pods in envoy-operator" \
+      "deploy/bot-$i with ${way#*=} in ci"
+  done
+}
+# fence_pod_change_shared SUBRESOURCE CREDIT ENTRY...: rows (fk) and (fh), a change of a pod in
+# dispatch (SUBRESOURCE empty) or of its ephemeral containers (SUBRESOURCE ephemeralcontainers) is
+# no credit, every ENTRY in one world and one run. Each ENTRY, `verb|who`, grants VERB on that pods
+# resource in dispatch to legion/WHO, a ServiceAccount of fence_world's that holds a grant the fence
+# credits. The run must exit 1, its last line must count its FINDING and UNKNOWN lines
+# (want_recorded), each ENTRY's finding must be on a line of its own, no line may hold `CREDIT
+# system:serviceaccount:legion:WHO: VERB CREDIT`, and the fence's credits stand (want_fence_credits).
+fence_pod_change_shared() {
+  local sub="$1" credit="$2" entry verb who right what
+  shift 2
+  right="pods${sub:+/$sub}"
+  what="patch or update of $right in dispatch, each on a ServiceAccount of its own"
+  fence_world
+  for entry in "$@"; do
+    IFS='|' read -r verb who <<<"$entry"
+    subject_grant operator-cluster "$(sa_subject legion "$who")" "$verb" "" pods "$sub" dispatch ""
+  done
+  # shellcheck disable=SC2119 # fence_run's ARGS are flags for the check; this run takes none
+  fence_run
+  want_status 1 "$what"
+  want_recorded "$what"
+  for entry in "$@"; do
+    IFS='|' read -r verb who <<<"$entry"
+    want_line "FINDING system:serviceaccount:legion:$who: $verb $right in dispatch" "legion/$who with $verb $right in dispatch"
+    ! has_prefix "CREDIT system:serviceaccount:legion:$who: $verb $credit" ||
+      fail "legion/$who with $verb $right in dispatch: the grant is credited"
+  done
+  want_fence_credits "$what"
+}
 
 # The checked permissions of roles/container.admin, as `gcloud iam roles describe` lists them, with
 # a few beside them it also holds.
@@ -354,7 +624,7 @@ readonly container_admin=(
 )
 
 build_world() {
-  mkdir -p "$world/clusters/operator-cluster" "$world/secrets"
+  mkdir -p "$world/clusters/operator-cluster" "$world/secrets" "$world/describe"
   printf '%s\n' "$project" >"$world/project"
   printf '%s\n' "$number" >"$world/number"
   jq -n '[{name: "operator-cluster", location: "us-central1", status: "RUNNING", autopilot: {enabled: true}}]' >"$world/clusters.json"
@@ -372,7 +642,7 @@ build_world() {
   echo '[]' >"$world/clusters/operator-cluster/grants.json"
   # The operator's own Role, bound to its Google service account alone.
   local user
-  user="$(jq -nc --arg n "$gsa" '{kind: "User", name: $n}')"
+  user="$(user_subject "$gsa")"
   subject_grant operator-cluster "$user" create "" serviceaccounts token envoy-operator envoy-operator
   subject_grant operator-cluster "$user" create "" pods "" envoy-operator ""
   subject_grant operator-cluster "$user" create batch jobs "" envoy-operator ""
@@ -383,49 +653,55 @@ build_world() {
     gkehub.memberships.create gkehub.memberships.update resourcemanager.projects.setIamPolicy resourcemanager.folders.setIamPolicy
     resourcemanager.organizations.setIamPolicy iam.serviceAccounts.setIamPolicy secretmanager.secrets.setIamPolicy iam.roles.update
     deploymentmanager.deployments.create deploymentmanager.deployments.update)
-  echo '{}' >"$world/roles.json"
-  role roles/container.admin "${container_admin[@]}"
-  role roles/owner "${owner_perms[@]}"
-  role roles/iam.serviceAccountTokenCreator iam.serviceAccounts.get iam.serviceAccounts.getAccessToken iam.serviceAccounts.getOpenIdToken \
-    iam.serviceAccounts.implicitDelegation iam.serviceAccounts.list iam.serviceAccounts.signBlob iam.serviceAccounts.signJwt \
-    resourcemanager.projects.get resourcemanager.projects.list
-  role roles/iam.serviceAccountKeyAdmin iam.serviceAccountKeys.create iam.serviceAccountKeys.delete iam.serviceAccountKeys.disable \
-    iam.serviceAccountKeys.enable iam.serviceAccountKeys.get iam.serviceAccountKeys.list iam.serviceAccounts.get iam.serviceAccounts.list \
-    resourcemanager.projects.get resourcemanager.projects.list
-  role roles/iam.serviceAccountUser iam.serviceAccounts.actAs iam.serviceAccounts.get iam.serviceAccounts.list resourcemanager.projects.get \
-    resourcemanager.projects.list
-  role roles/iam.workloadIdentityUser iam.serviceAccounts.get iam.serviceAccounts.getAccessToken iam.serviceAccounts.getOpenIdToken \
-    iam.serviceAccounts.list
-  role roles/cloudsql.admin cloudsql.instances.get cloudsql.users.create cloudsql.users.delete cloudsql.users.get cloudsql.users.list \
-    cloudsql.users.update resourcemanager.projects.get
-  role roles/secretmanager.secretAccessor resourcemanager.projects.get resourcemanager.projects.list secretmanager.versions.access
-  role roles/storage.objectViewer resourcemanager.projects.get resourcemanager.projects.list storage.objects.get storage.objects.list
-  role roles/container.serviceAgent container.pods.create container.pods.update container.serviceAccounts.createToken container.secrets.get
-  role roles/viewer container.pods.get resourcemanager.projects.get storage.objects.list
-  # Its deployments.* names read with `gcloud iam roles describe roles/deploymentmanager.editor` on
-  # 2026-11-23.
-  role roles/deploymentmanager.editor deploymentmanager.deployments.cancelPreview deploymentmanager.deployments.create \
-    deploymentmanager.deployments.delete deploymentmanager.deployments.get deploymentmanager.deployments.list \
-    deploymentmanager.deployments.stop deploymentmanager.deployments.update resourcemanager.projects.get
-  # Its names checked against `gcloud iam roles describe roles/gkehub.admin` on 2026-11-21.
-  role roles/gkehub.admin gkehub.features.create gkehub.features.update gkehub.memberships.create gkehub.memberships.delete \
-    gkehub.memberships.get gkehub.memberships.list gkehub.memberships.update gkehub.membershipbindings.create \
-    gkehub.membershipbindings.update gkehub.namespaces.create gkehub.namespaces.update gkehub.rbacrolebindings.create \
-    gkehub.rbacrolebindings.update gkehub.scopes.create gkehub.scopes.list gkehub.scopes.setIamPolicy gkehub.scopes.update \
-    resourcemanager.projects.get
-  # The IAM writers' roles, each name checked against `gcloud iam roles describe` on 2026-11-21, cut
-  # to the permission the check names and a few beside it.
-  role roles/resourcemanager.projectIamAdmin resourcemanager.projects.get resourcemanager.projects.getIamPolicy \
-    resourcemanager.projects.setIamPolicy
-  role roles/resourcemanager.folderIamAdmin resourcemanager.folders.get resourcemanager.folders.getIamPolicy \
-    resourcemanager.folders.setIamPolicy
-  role roles/resourcemanager.organizationAdmin resourcemanager.organizations.get resourcemanager.organizations.getIamPolicy \
-    resourcemanager.organizations.setIamPolicy
-  role roles/iam.serviceAccountAdmin iam.serviceAccounts.create iam.serviceAccounts.get iam.serviceAccounts.getIamPolicy \
-    iam.serviceAccounts.setIamPolicy
-  role roles/secretmanager.admin secretmanager.secrets.get secretmanager.secrets.getIamPolicy secretmanager.secrets.setIamPolicy \
-    secretmanager.versions.access
-  role roles/iam.roleAdmin iam.roles.create iam.roles.get iam.roles.list iam.roles.update
+  # Every base role in one write of the table (edit_roles): a word ROLE: starts ROLE, which holds the
+  # words after it alone, as role writes it.
+  local base_roles=(
+    roles/container.admin: "${container_admin[@]}"
+    roles/owner: "${owner_perms[@]}"
+    roles/iam.serviceAccountTokenCreator: iam.serviceAccounts.get iam.serviceAccounts.getAccessToken iam.serviceAccounts.getOpenIdToken
+      iam.serviceAccounts.implicitDelegation iam.serviceAccounts.list iam.serviceAccounts.signBlob iam.serviceAccounts.signJwt
+      resourcemanager.projects.get resourcemanager.projects.list
+    roles/iam.serviceAccountKeyAdmin: iam.serviceAccountKeys.create iam.serviceAccountKeys.delete iam.serviceAccountKeys.disable
+      iam.serviceAccountKeys.enable iam.serviceAccountKeys.get iam.serviceAccountKeys.list iam.serviceAccounts.get iam.serviceAccounts.list
+      resourcemanager.projects.get resourcemanager.projects.list
+    roles/iam.serviceAccountUser: iam.serviceAccounts.actAs iam.serviceAccounts.get iam.serviceAccounts.list resourcemanager.projects.get
+      resourcemanager.projects.list
+    roles/iam.workloadIdentityUser: iam.serviceAccounts.get iam.serviceAccounts.getAccessToken iam.serviceAccounts.getOpenIdToken
+      iam.serviceAccounts.list
+    roles/cloudsql.admin: cloudsql.instances.get cloudsql.users.create cloudsql.users.delete cloudsql.users.get cloudsql.users.list
+      cloudsql.users.update resourcemanager.projects.get
+    roles/secretmanager.secretAccessor: resourcemanager.projects.get resourcemanager.projects.list secretmanager.versions.access
+    roles/storage.objectViewer: resourcemanager.projects.get resourcemanager.projects.list storage.objects.get storage.objects.list
+    roles/container.serviceAgent: container.pods.create container.pods.update container.serviceAccounts.createToken container.secrets.get
+    roles/viewer: container.pods.get resourcemanager.projects.get storage.objects.list
+    # Its deployments.* names read with `gcloud iam roles describe roles/deploymentmanager.editor` on
+    # 2026-11-23.
+    roles/deploymentmanager.editor: deploymentmanager.deployments.cancelPreview deploymentmanager.deployments.create
+      deploymentmanager.deployments.delete deploymentmanager.deployments.get deploymentmanager.deployments.list
+      deploymentmanager.deployments.stop deploymentmanager.deployments.update resourcemanager.projects.get
+    # Its names checked against `gcloud iam roles describe roles/gkehub.admin` on 2026-11-21.
+    roles/gkehub.admin: gkehub.features.create gkehub.features.update gkehub.memberships.create gkehub.memberships.delete
+      gkehub.memberships.get gkehub.memberships.list gkehub.memberships.update gkehub.membershipbindings.create
+      gkehub.membershipbindings.update gkehub.namespaces.create gkehub.namespaces.update gkehub.rbacrolebindings.create
+      gkehub.rbacrolebindings.update gkehub.scopes.create gkehub.scopes.list gkehub.scopes.setIamPolicy gkehub.scopes.update
+      resourcemanager.projects.get
+    # The IAM writers' roles, each name checked against `gcloud iam roles describe` on 2026-11-21, cut
+    # to the permission the check names and a few beside it.
+    roles/resourcemanager.projectIamAdmin: resourcemanager.projects.get resourcemanager.projects.getIamPolicy
+      resourcemanager.projects.setIamPolicy
+    roles/resourcemanager.folderIamAdmin: resourcemanager.folders.get resourcemanager.folders.getIamPolicy
+      resourcemanager.folders.setIamPolicy
+    roles/resourcemanager.organizationAdmin: resourcemanager.organizations.get resourcemanager.organizations.getIamPolicy
+      resourcemanager.organizations.setIamPolicy
+    roles/iam.serviceAccountAdmin: iam.serviceAccounts.create iam.serviceAccounts.get iam.serviceAccounts.getIamPolicy
+      iam.serviceAccounts.setIamPolicy
+    roles/secretmanager.admin: secretmanager.secrets.get secretmanager.secrets.getIamPolicy secretmanager.secrets.setIamPolicy
+      secretmanager.versions.access
+    roles/iam.roleAdmin: iam.roles.create iam.roles.get iam.roles.list iam.roles.update
+  )
+  edit_roles 'reduce $ARGS.positional[] as $w ({table: {}};
+      if $w | endswith(":") then .role = $w[:-1] | .table[.role] = [] else .table[.role] += [$w] end)
+    | .table' --args "${base_roles[@]}"
 
   echo '[]' >"$world/iam.json"
   jq -n '{"group:cluster-admins@example.com": ["user:admin@example.com"]}' >"$world/groups.json"
@@ -486,7 +762,8 @@ build_world() {
        oldState: {type: "gcp:projects/iAMMember:IAMMember", inputs: {project: $p, role: "roles/owner", member: "serviceAccount:\($ci)"}}}
     ]}' >"$world/preview.json"
 }
-# The world (a) runs against, built once; base_world gives each row a fresh copy of it.
+# The world (a) runs against, built once; base_world gives each row a fresh copy of it, whole, so
+# the role answers under describe/ stay with their table.
 readonly base="$temporary_dir/base"
 build_world
 mv "$world" "$base"
@@ -494,9 +771,25 @@ base_world() {
   rm -rf "$world"
   cp -a "$base" "$world"
 }
+# world_once NAME BUILD: a fresh copy of the world BUILD makes from the base, which a row file's
+# process builds once, on first use, as NAME under its temporary_dir, and copies for each row and
+# item as base_world copies the base, so a row's plants stay in its own copy. Items of one `each`
+# may build it at once: each builds in a directory of its own process and renames it into place,
+# and one whose rename finds another's there drops its own and copies that one.
+world_once() {
+  local built="$temporary_dir/$1" building="$temporary_dir/$1.$BASHPID"
+  if [ ! -d "$built" ]; then
+    world="$building" "$2"
+    mv -T "$building" "$built" 2>/dev/null || rm -rf "$building"
+  fi
+  rm -rf "$world"
+  cp -a "$built" "$world"
+}
 # uid_world: the base world with the broker's ServiceAccount secrets-broker/secrets-broker holding the
 # UID broker_uid on the operator's cluster, so a run reads it (the rows on the broker's member by UID).
-uid_world() {
+# uid_world_build makes it, once a row file's process (world_once).
+uid_world() { world_once uid-world uid_world_build; }
+uid_world_build() {
   base_world
   sa_uid operator-cluster secrets-broker secrets-broker "$broker_uid"
 }
@@ -519,6 +812,153 @@ preview_step() {
 broker_member_step() {
   preview_step "$1" gcp:serviceaccount/iAMMember:IAMMember \
     "$(jq -nc --arg sa "projects/$project/serviceAccounts/$broker" --arg m "$2" '{serviceAccountId: $sa, role: "roles/iam.workloadIdentityUser", member: $m}')"
+}
+# --- The broker's ServiceAccount named by its UID: what the rows (ua) to (ul), (uo), (ut) and (um) of
+# test-rows-iam-4.sh and test-rows-iam-5.sh share, which the follow's rows (un) and (ve) read too.
+# uid_N is the broker's name member, uid_U its member by UID, and uid_U2 the member by UID of
+# legion/worker (other_uid, which a row that names it plants). The row files read these variables,
+# not all of which this file reads. ---
+# shellcheck disable=SC2034 # the row files read them
+{
+  uid_N="$broker_wi_member"
+  uid_U="$(uid_member "$broker_uid")"
+  uid_U2="$(uid_member "$other_uid")"
+  uid_broker_step="live: minters of the broker account $broker"
+  uid_gsa_step="live: minters of $gsa"
+  uid_signing_step="live: hold writers: the signing key hold-signing-example"
+  uid_pair_note="the broker's ServiceAccount secrets-broker/secrets-broker is allowed as"
+  # The broker step's witness UNKNOWN when neither of the broker's members is listed.
+  uid_neither="UNKNOWN $uid_broker_step: the analysis lists neither $uid_N nor $uid_U, one of which holds a permission on it by design, so it cannot be read as complete"
+  # The reason the run cannot compare a member by UID when the pool project's number is not read,
+  # and the signing step's own UNKNOWN then.
+  uid_number_reason="the number of the pool project $project is not read: gcloud projects describe $project gave no number (it needs resourcemanager.projects.get)"
+  uid_signing_unknown="UNKNOWN $uid_signing_step: the project number, which the key's resource name holds, is unknown: gcloud projects describe $project was refused (it needs resourcemanager.projects.get): ERROR: (gcloud.projects.describe) PERMISSION_DENIED: Permission 'resourcemanager.projects.get' denied on resource '//cloudresourcemanager.googleapis.com/projects/$project' (or it may not exist)."
+}
+# The rights the broker, gsa and signing steps name for a member X on the broker account's workload
+# binding (uid_b, uid_g X, uid_k X), as the check prints each for any member it finds there: a line
+# is `FINDING X: <right>`.
+uid_b() { printf '%s\n' "iam.serviceAccounts.getAccessToken, iam.serviceAccounts.getOpenIdToken on $broker_res through roles/iam.workloadIdentityUser, granted at $broker_res"; }
+uid_g() {
+  printf '%s\n' "iam.serviceAccounts.getAccessToken, iam.serviceAccounts.getOpenIdToken, iam.serviceAccounts.signJwt, iam.serviceAccounts.signBlob, iam.serviceAccounts.implicitDelegation on $gsa_res: $1 -> impersonates serviceAccount:$broker (roles/iam.workloadIdentityUser) -> roles/iam.serviceAccountTokenCreator, granted at $gsa_res"
+}
+uid_k() {
+  printf '%s\n' "secretmanager.versions.access on $signing_res: $1 -> impersonates serviceAccount:$broker (roles/iam.workloadIdentityUser) -> impersonates serviceAccount:$gsa (roles/iam.serviceAccountTokenCreator) -> roles/secretmanager.secretAccessor, granted at $signing_res"
+}
+# uid_bgk X: the broker, gsa and signing steps' FINDING lines of X on the broker account's workload
+# binding.
+uid_bgk() { printf '%s\n' "FINDING $1: $(uid_b)" "FINDING $1: $(uid_g "$1")" "FINDING $1: $(uid_k "$1")"; }
+# uid_workload MEMBER...: the broker account's roles/iam.workloadIdentityUser binding holds MEMBERs
+# alone, or no binding of that role when none is given.
+uid_workload() {
+  unbind "$broker_res" roles/iam.workloadIdentityUser
+  [ "$#" -eq 0 ] || iam "$broker_res" roles/iam.workloadIdentityUser "$@"
+}
+# uid_pass STEP TEXT WHAT: the step STEP passed, its PASS line holding TEXT.
+uid_pass() {
+  awk -v p="PASS $1: " -v t="$2" 'index($0, p) == 1 && index($0, t) > 0 { found = 1 } END { exit !found }' <<<"$output" ||
+    fail "$3: no line 'PASS $1: …' holding '$2'"
+}
+
+# --- The follow of a ServiceAccount of the pool named by its UID: what the rows (un), (va) and (vc)
+# to (vf) of test-rows-iam-6.sh and test-rows-iam-7.sh share. Each item runs in uid_follow_world's
+# world (row cd's world with ci/runner's UID, ci_uid, planted on the operator's cluster) or, for
+# (un), in that world with the broker's ServiceAccount in ci/runner's place, with a member M holding
+# roles/iam.workloadIdentityUser on grade-ci's account, an RBAC finding's. uid_follow_run keeps each
+# item's run; the row then holds each item, and an item by UID against its control, the same world
+# with a member by name as M (uid_twin). uid_follow_world_build makes uid_follow_world's world, once a
+# row file's process (world_once). ---
+uid_follow_world() { world_once uid-follow-world uid_follow_world_build; }
+uid_follow_world_build() {
+  base_world
+  grade_member
+  cluster_admin grade-cluster "$(user_subject "$grade_ci")"
+  add_sa operator-cluster ci runner
+  sa_uid operator-cluster ci runner "$ci_uid"
+  subject_grant operator-cluster "$(sa_subject legion worker)" create "" pods "" ci ""
+}
+# uid_become NAMESPACE:NAME [CLUSTER]: how a line of the follow ends that becomes that ServiceAccount,
+# and so acts as grade-ci, on CLUSTER (as a finding names a cluster; the operator's when empty, whose
+# lines name none).
+uid_become() { printf '%s\n' ", so it can become system:serviceaccount:$1, which can act as $grade_ci through Workload Identity${2:+ on cluster $2}"; }
+# shellcheck disable=SC2034 # the row files read them
+{
+  uid_ci_name="serviceAccount:$project.svc.id.goog[ci/runner]"
+  uid_grade_cluster="example-grade/us-east1/grade-cluster"
+  # The name member's follow line in uid_follow_world's world, as row cd prints it: legion/worker's
+  # on the operator's cluster.
+  uid_wf="FINDING system:serviceaccount:legion:worker: create pods in ci$(uid_become ci:runner)"
+}
+# uid_follow_member ITEM: the member M of an item of uid_follow_run.
+uid_follow_member() {
+  case "$1" in
+    va-name | vc-name | vd-name | ve-name) printf '%s\n' "$uid_ci_name" ;;
+    va-uid | vc-uid | ve-uid) uid_member "$ci_uid" ;;
+    vc-uid2) uid_member "$ci_uid2" ;;
+    vd-uid) uid_member "$unlisted_uid" ;;
+    vd-numeric) uid_member 1e3 ;;
+    vf-pool) uid_member "$ci_uid" other-project.svc.id.goog ;;
+    vf-number) uid_member "$ci_uid" "" 999999999999 ;;
+    vf-name) printf '%s\n' "serviceAccount:other-project.svc.id.goog[ci/runner]" ;;
+    un-name) printf '%s\n' "$uid_N" ;;
+    un-uid) printf '%s\n' "$uid_U" ;;
+  esac
+}
+# uid_follow_run ITEM: the run of ITEM, <row>-<its member>, in its world, kept for uid_follow_load in
+# $temporary_dir/uid-follow-ITEM.out and .status. (vc) adds other-cluster, whose ci/runner holds
+# ci_uid2 and which apps/deployer may create pods in ci on; (vd-numeric) plants 1000 as ci/runner's
+# UID in place of ci_uid; (ve) refuses the project's number, and unbinds GKE's service agent, whose
+# project number is then unread too.
+uid_follow_run() {
+  case "$1" in
+    un-*)
+      uid_world
+      grade_member
+      cluster_admin grade-cluster "$(user_subject "$grade_ci")"
+      subject_grant operator-cluster "$(sa_subject legion worker)" create "" pods "" secrets-broker ""
+      ;;
+    *) uid_follow_world ;;
+  esac
+  case "$1" in
+    vc-*)
+      add_cluster other-cluster us-east1
+      add_sa other-cluster ci runner
+      sa_uid other-cluster ci runner "$ci_uid2"
+      subject_grant other-cluster "$(sa_subject apps deployer)" create "" pods "" ci ""
+      ;;
+    vd-numeric) sa_uid operator-cluster ci runner 1000 ;;
+    ve-*)
+      : >"$world/refuse-project-describe"
+      unbind "$project_res" roles/container.serviceAgent
+      ;;
+  esac
+  iam "$grade_ci_res" roles/iam.workloadIdentityUser "$(uid_follow_member "$1")"
+  run
+  printf '%s\n' "$status" >"$temporary_dir/uid-follow-$1.status"
+  printf '%s\n' "$output" >"$temporary_dir/uid-follow-$1.out"
+}
+uid_follow_load() { status="$(<"$temporary_dir/uid-follow-$1.status")" output="$(<"$temporary_dir/uid-follow-$1.out")"; }
+# uid_twin CONTROL A B [END...]: sets UID_TWIN to the FINDING, UNKNOWN and ALLOWANCE lines of the
+# item CONTROL's run with A replaced by B wherever it is in them, less each line that ends with an END,
+# which an item by UID wants beside what its row adds; fails when CONTROL printed no line ending with
+# an END, so each END leaves out lines that are there.
+# shellcheck disable=SC2034 # UID_TWIN is for the row files, which read it
+uid_twin() {
+  local control="$1" a="$2" b="$3" line end
+  local -A ended=()
+  shift 3
+  UID_TWIN=()
+  while IFS= read -r line; do
+    for end in "$@"; do
+      if [[ "$line" == *"$end" ]]; then
+        ended[$end]=1
+        continue 2
+      fi
+    done
+    UID_TWIN+=("${line//"$a"/"$b"}")
+  done < <(grep -E '^(FINDING|UNKNOWN|ALLOWANCE) ' "$temporary_dir/uid-follow-$control.out" || true)
+  for end in "$@"; do
+    [ -n "${ended[$end]:-}" ] || fail "the control $control printed no line ending '$end'"
+  done
 }
 
 # --- Running the check. ---
@@ -575,15 +1015,53 @@ fail() {
   printf 'the check printed (exit %s):\n%s\n' "$status" "$output" >&2
   exit 1
 }
-# Each reads the output whole from a here-string, never a pipe into grep -q: under pipefail grep
-# stops at its first match, and a long output's next write then fails the pipeline with SIGPIPE,
-# reading a line that is there as one that is not (a row failed so under load on 2026-11-21).
-has_line() { grep -qxF -- "$1" <<<"$output"; }
-has_prefix() { grep -qF -- "$1" <<<"$output"; }
-count_prefix() { grep -c "^$1" <<<"$output" || true; }
+# has_line TEXT: a line of the output is TEXT (grep -qxF); has_prefix TEXT: a line holds TEXT,
+# anywhere in it (grep -qF); count_prefix TEXT: how many lines start with TEXT read as a basic
+# regular expression (grep -c "^TEXT"). Each answers in the shell, with no process, and starts that
+# grep for a TEXT the shell could answer otherwise: one holding a line break (two patterns to grep)
+# or a byte outside ASCII (which grep may read as part of a character), and for count_prefix one
+# that is empty or holds a character special in a basic regular expression. The grep reads the
+# output whole from a here-string, never a pipe into grep -q: under pipefail grep stops at its first
+# match, and a long output's next write then fails the pipeline with SIGPIPE, reading a line that is
+# there as one that is not.
+has_line() {
+  if [[ $1 == *$'\n'* || $1 == *[![:ascii:]]* ]]; then
+    grep -qxF -- "$1" <<<"$output"
+  else
+    [[ $'\n'$output$'\n' == *$'\n'"$1"$'\n'* ]]
+  fi
+}
+has_prefix() {
+  if [[ $1 == *$'\n'* || $1 == *[![:ascii:]]* ]]; then
+    grep -qF -- "$1" <<<"$output"
+  else
+    [[ $output == *"$1"* ]]
+  fi
+}
+count_prefix() {
+  if [[ -z $1 || $1 == *$'\n'* || $1 == *[![:ascii:]]* || $1 == *[]*.^\$\\[]* ]]; then
+    grep -c "^$1" <<<"$output" || true
+  else
+    # with a line break before the output, a line starting with TEXT is TEXT after a line break, so
+    # taking TEXT out after every line break shortens the output by TEXT's length a line
+    local all=$'\n'"$output" rest
+    rest=${all//$'\n'"$1"/$'\n'}
+    printf '%s\n' "$(((${#all} - ${#rest}) / ${#1}))"
+  fi
+}
 want_status() { [ "$status" -eq "$1" ] || fail "$2: exit $status, want $1"; }
 want_line() { has_line "$1" || fail "$2: no line '$1'"; }
 want_text() { has_prefix "$1" || fail "$2: no line holding '$1'"; }
+# want_line_with PREFIX SUFFIX WHAT: one line of the output both starts with PREFIX and ends with
+# SUFFIX, read as text by one awk (index and substr, no regex of either), so one line holding an
+# item's own text and another ending with another item's resource and role do not pass as one.
+want_line_with() {
+  line_prefix="$1" line_suffix="$2" awk '
+    BEGIN { prefix = ENVIRON["line_prefix"]; suffix = ENVIRON["line_suffix"] }
+    index($0, prefix) == 1 && substr($0, length($0) - length(suffix) + 1) == suffix { found = 1; exit }
+    END { exit !found }' <<<"$output" ||
+    fail "$3: no line starting '$1' and ending '$2'"
+}
 # want_lines WHAT KINDS LINE...: the run's lines whose first word is one of KINDS (`FINDING UNKNOWN`)
 # are exactly the LINEs, in any order, so a row holds the whole set and not only that a line is
 # there; fails naming each LINE the run did not print and each line of KINDS it printed beside them.
@@ -638,14 +1116,19 @@ plant_rights() {
 }
 # plant_permissions ATTACHED MEMBER PERMISSION...: each PERMISSION held by MEMBER on ATTACHED through
 # a role of its own that grants nothing else, projects/<project>/roles/only.<permission>; adds to
-# OWN_FINDINGS the finding each must print.
+# OWN_FINDINGS the finding each must print. Its write of each role (edit_roles) refuses a name
+# roles.json already holds, so a row that plants a role its world (or another of its items) wrote
+# stops there, under set -e, naming the role, rather than replace it; role writes over a name, for
+# the rows that change an existing role on purpose.
 plant_permissions() {
-  local attached="$1" member="$2" permission
+  local attached="$1" member="$2" permission only
   shift 2
   for permission in "$@"; do
-    role "projects/$project/roles/only.$permission" "$permission"
-    iam "$attached" "projects/$project/roles/only.$permission" "$member"
-    OWN_FINDINGS+=("$member"$'\t'"$permission on $attached through projects/$project/roles/only.$permission, granted at $attached")
+    only="projects/$project/roles/only.$permission"
+    edit_roles 'if has($r) then error("the role \($r) is already in roles.json") else . + {($r): $ARGS.positional} end' \
+      --arg r "$only" --args "$permission"
+    iam "$attached" "$only" "$member"
+    OWN_FINDINGS+=("$member"$'\t'"$permission on $attached through $only, granted at $attached")
   done
 }
 # planted_problems MODE: each way the run's output departs from OWN_FINDINGS, one a line:
@@ -673,6 +1156,18 @@ planted_problems() {
     }
     END { for (k in want) if (!(k in seen)) { sub(/\t/, ": ", k); print "missing: FINDING " k } }' "$planted" - <<<"$output"
 }
+# want_own_principals WHAT: no two entries of OWN_FINDINGS are on one principal (the text before an
+# entry's tab), as items that share a world must not be: the check prints one principal's sentence
+# once, and the fake answers each review by subject. Fails naming the principal two entries share.
+want_own_principals() {
+  local entry principal
+  local -A seen=()
+  for entry in "${OWN_FINDINGS[@]}"; do
+    principal="${entry%%$'\t'*}"
+    [ -z "${seen["p$principal"]:-}" ] || fail "$1: two entries of OWN_FINDINGS share the principal $principal"
+    seen["p$principal"]=1
+  done
+}
 # want_planted WHAT MODE: the run printed each finding OWN_FINDINGS holds and, with MODE own or only,
 # nothing planted_problems names, and exited 1; it fails once, listing every problem, before it
 # reads the exit. With MODE own or only it holds itself to its control: the output with the last
@@ -693,6 +1188,53 @@ want_planted() {
   fi
   OWN_FINDINGS=()
 }
+# new_container_rows PERMISSION...: each permission held by an agent's Google service account on the
+# project through a role of its own that grants nothing else (plant_permissions), all in one world
+# and one run; each is a finding naming its role.
+new_container_rows() {
+  base_world
+  plant_permissions "$project_res" "serviceAccount:$worker_gsa" "$@"
+  run
+  want_planted "$* held by $worker_gsa, each through a role of its own" lines
+  # An UNKNOWN beside the findings (a permission name the role does not hold) leaves exit 1 but
+  # means the world is not the clean one plus these grants.
+  [ "$(count_prefix 'UNKNOWN ')" -eq 0 ] || fail "$* held by $worker_gsa: an UNKNOWN beside the findings"
+}
+# recorded_differ: why the counts of the check's last line do not stand, one line, or nothing when
+# they do. A run that reaches the exit block (operator-token-minters.sh's result) ends on one of its
+# three lines, since nothing prints after it; any other last line (the crash report's, a copy
+# missing a part's, a --report that cannot be written, a usage error's text) is named. Otherwise its
+# finding and unknown counts (no finding and nothing unknown are 0) must equal the lines the run
+# printed that start `FINDING ` and `UNKNOWN `, which finding() and unknown() alone print, so a line
+# printed and not recorded is named. The last line is the shell's own tail -n 1 of the output.
+recorded_differ() {
+  local last="${output##*$'\n'}" findings unknowns printed_findings printed_unknowns
+  local exit1='^operator-token-minters: ([1-9][0-9]*) finding\(s\), (0|[1-9][0-9]*) unknown: exit 1$'
+  local exit2='^operator-token-minters: no finding, ([1-9][0-9]*) unknown: exit 2$'
+  if [[ $last =~ $exit1 ]]; then
+    findings="${BASH_REMATCH[1]}" unknowns="${BASH_REMATCH[2]}"
+  elif [[ $last =~ $exit2 ]]; then
+    findings=0 unknowns="${BASH_REMATCH[1]}"
+  elif [ "$last" = "operator-token-minters: no finding and nothing unknown: exit 0" ]; then
+    findings=0 unknowns=0
+  else
+    printf "the run did not reach the exit block; its last line is '%s'\n" "$last"
+    return 0
+  fi
+  printed_findings="$(count_prefix 'FINDING ')"
+  printed_unknowns="$(count_prefix 'UNKNOWN ')"
+  if [ "$findings" -ne "$printed_findings" ] || [ "$unknowns" -ne "$printed_unknowns" ]; then
+    printf 'the last line counts %s finding(s) and %s unknown; the run printed %s FINDING and %s UNKNOWN lines\n' \
+      "$findings" "$unknowns" "$printed_findings" "$printed_unknowns"
+  fi
+}
+# want_recorded WHAT: the counts of the check's last line stand (recorded_differ prints nothing), else
+# the row fails with WHAT and why.
+want_recorded() {
+  local differ
+  differ="$(recorded_differ)"
+  [ -z "$differ" ] || fail "$1: $differ"
+}
 rows=0
 passed() {
   rows=$((rows + 1))
@@ -701,9 +1243,15 @@ passed() {
 # row LETTER: whether a row runs: every row, or those OPERATOR_MINTERS_TEST_ROWS names.
 row() { [ -z "${OPERATOR_MINTERS_TEST_ROWS:-}" ] || [[ " $OPERATOR_MINTERS_TEST_ROWS " == *" $1 "* ]]; }
 # each FUNCTION ITEM...: FUNCTION ITEM for each item, each in a subshell with a world of its own,
-# up to 8 at a time; fails naming each item whose run failed, with what it printed.
+# up to min(8, slots) at a time, so that OPERATOR_MINTERS_TEST_SLOTS bounds the items as it bounds
+# the row files (one at a time under one slot); fails naming each item whose run failed, with what
+# it printed. Once the bound is reached it waits for one of its own running items, named by their
+# pids (wait -n -p), and drops that one: bash 5.2.21's `wait -n` with no pid also returns, at once,
+# a job an earlier plain `wait` already reaped (an earlier each's last items), so it ran more items
+# at once than the bound (row dg).
 each() {
-  local fn="$1" i=0 running=0 failed=0
+  local fn="$1" i=0 failed=0 each_slots=$((slots < 8 ? slots : 8)) each_done
+  local -A each_running=()
   shift
   for item in "$@"; do
     i=$((i + 1))
@@ -715,10 +1263,10 @@ each() {
       ) >"$temporary_dir/$fn-$i.out" 2>&1
       echo "$?" >"$temporary_dir/$fn-$i.status"
     } &
-    running=$((running + 1))
-    if [ "$running" -ge 8 ]; then
-      wait -n
-      running=$((running - 1))
+    each_running[$!]=1
+    if [ "${#each_running[@]}" -ge "$each_slots" ]; then
+      wait -n -p each_done "${!each_running[@]}"
+      unset "each_running[$each_done]"
     fi
   done
   wait
@@ -730,30 +1278,13 @@ each() {
   done
   [ "$failed" -eq 0 ] || { echo "FAIL: $failed of the $# items of $fn failed" >&2; exit 1; }
 }
+# cpus_first LIST: the first CPU of LIST, a Cpus_allowed_list value of /proc/<pid>/status (`0-3,8`
+# or `3`); cpus_one LIST: whether LIST is one CPU. Each is the shell alone, no process. Rows (cy) and
+# (cz) pin their items with them, and row (de) holds them to lists Linux printed.
+cpus_first() { printf '%s\n' "${1%%[,-]*}"; }
+cpus_one() { [[ $1 =~ ^[0-9]+$ ]]; }
 
 # --- The rows. ---
-
-# The row files of operator-token-minters/, test-rows-<name>.sh, in the header's reading order, which
-# is the order their rows print in.
-readonly row_files=(run code rbac iam pool admission become fence)
-# The same files longest first, the order their processes start in, so a file started last is not
-# the one the run waits for. The seconds are what each file's rows took in a run of the whole
-# harness at commit adaf0bf7629b, eight files at a time on eight CPUs, where the whole test took
-# 341 s: iam 340, rbac 278, pool 251, fence 192, run 183, admission 143, code 103, become 51.
-readonly row_file_schedule=(iam rbac pool fence run admission code become)
-on_disk=("$script_dir"/operator-token-minters/test-rows-*.sh)
-on_disk=("${on_disk[@]##*/test-rows-}")
-on_disk=("${on_disk[@]%.sh}")
-if [ "$(printf '%s\n' "${row_files[@]}" | sort)" != "$(printf '%s\n' "${row_file_schedule[@]}" | sort)" ] ||
-  [ "$(printf '%s\n' "${row_files[@]}" | sort)" != "$(printf '%s\n' "${on_disk[@]}" | sort)" ]; then
-  echo "FAIL: the row files in reading order (${row_files[*]}), in start order (${row_file_schedule[*]}) and on disk (${on_disk[*]}) differ" >&2
-  exit 1
-fi
-slots="${OPERATOR_MINTERS_TEST_SLOTS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
-[[ $slots =~ ^[1-9][0-9]*$ ]] || {
-  echo "FAIL: OPERATOR_MINTERS_TEST_SLOTS is $slots, which is no count of row files to run at a time" >&2
-  exit 2
-}
 
 # now_ms: the clock in milliseconds. A `date` with no %N, which is BSD's, gives whole seconds, so a
 # file's time is read in seconds there rather than failing the arithmetic below.
@@ -765,11 +1296,11 @@ now_ms() {
 }
 # run_row_file NAME: test-rows-NAME.sh's rows in a process of their own, which writes only under a
 # directory of its own (its temporary_dir, holding its world), so no row reads a file another
-# file's rows wrote; what they print, how many passed, the process's exit and its milliseconds go to
-# files of its own under test_root. The process runs under set -e, as `each` runs an item: a
-# subshell an `||` tested would run with it off. A row file's rows set variables of any name at its
-# top level (test-rows-rbac.sh reads a `name` there), so the file the count goes to is named, and
-# made readonly, before they run.
+# file's rows wrote; what they print goes to the function's own stdout and stderr, which its caller
+# names, and how many passed, the process's exit and its milliseconds go to files of its own under
+# test_root. The process runs under set -e, as `each` runs an item: a subshell an `||` tested would
+# run with it off. A row file's rows set variables of any name at its top level (test-rows-rbac-2.sh
+# reads a `name` there), so the file the count goes to is named, and made readonly, before they run.
 run_row_file() {
   local name="$1" started
   started=$(now_ms)
@@ -784,27 +1315,40 @@ run_row_file() {
     # shellcheck source=/dev/null # operator-token-minters/test-rows-NAME.sh, one of row_files
     . "$script_dir/operator-token-minters/test-rows-$name.sh"
     echo "$rows" >"$passed_file"
-  ) >"$test_root/rows-$name.out" 2>"$test_root/rows-$name.err"
+  )
   echo "$?" >"$test_root/rows-$name.status"
   echo "$(($(now_ms) - started))" >"$test_root/rows-$name.ms"
 }
+# With no argument, every part, up to slots row files at a time, longest first, each file's output
+# held in files of its own under test_root until every file has ended. With a part, that part's file
+# alone, its output printed as its rows pass, never held, so that a reader of the log (the CI pool
+# stamps each line with the time it was written) sees when each row passed.
 running=0
 for name in "${row_file_schedule[@]}"; do
+  [ -z "$part" ] || [ "$name" = "$part" ] || continue
   if [ "$running" -ge "$slots" ]; then
     wait -n || true
     running=$((running - 1))
   fi
-  run_row_file "$name" &
+  if [ -n "$part" ]; then
+    run_row_file "$name" &
+  else
+    run_row_file "$name" >"$test_root/rows-$name.out" 2>"$test_root/rows-$name.err" &
+  fi
   running=$((running + 1))
 done
 wait
 
-# Each file's output whole, in reading order. A file's process that did not exit 0 with its count
-# of passed rows written as its last act failed, whatever it printed.
+# Each file's output whole, in reading order (a part run alone printed its own as it ran). A file's
+# process that did not exit 0 with its count of passed rows written as its last act failed, whatever
+# it printed.
 failed=()
 for name in "${row_files[@]}"; do
-  cat "$test_root/rows-$name.out"
-  cat "$test_root/rows-$name.err" >&2
+  [ -z "$part" ] || [ "$name" = "$part" ] || continue
+  if [ -z "$part" ]; then
+    cat "$test_root/rows-$name.out"
+    cat "$test_root/rows-$name.err" >&2
+  fi
   exited="$(cat "$test_root/rows-$name.status" 2>/dev/null || echo none)"
   file_rows="$(cat "$test_root/rows-$name.passed" 2>/dev/null || true)"
   milliseconds="$(cat "$test_root/rows-$name.ms" 2>/dev/null || echo 0)"

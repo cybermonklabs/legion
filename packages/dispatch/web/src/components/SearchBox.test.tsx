@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type KeyboardEvent, type Ref, useRef, useState } from "react";
@@ -46,13 +46,12 @@ test("typing reaches onChange as the box's text, under the label's own accessibl
   }
 });
 
-test("the box takes at most as many characters as the server reads", () => {
+test("the empty box tells and enforces the server's character cap", () => {
   const view = render(<Host />);
   try {
-    expect(screen.getByRole("searchbox", { name: "Search issues" })).toHaveAttribute(
-      "maxlength",
-      String(SEARCH_QUERY_MAX)
-    );
+    const box = screen.getByRole("searchbox", { name: "Search issues" });
+    expect(box).toHaveAttribute("maxlength", String(SEARCH_QUERY_MAX));
+    expect(box).toHaveAttribute("title", `At most ${SEARCH_QUERY_MAX} characters`);
   } finally {
     view.unmount();
   }
@@ -63,30 +62,55 @@ test("a host's maxLength replaces that default", () => {
     <SearchBox label="Search labels" maxLength={8} onChange={() => undefined} value="" />
   );
   try {
-    expect(screen.getByRole("searchbox", { name: "Search labels" })).toHaveAttribute(
-      "maxlength",
-      "8"
-    );
+    const box = screen.getByRole("searchbox", { name: "Search labels" });
+    expect(box).toHaveAttribute("maxlength", "8");
+    expect(box).toHaveAttribute("title", "At most 8 characters");
   } finally {
     view.unmount();
   }
 });
 
-// The command bar is the one box a reader may overrun: it names the limit under the list
-// rather than cutting the words they typed, so it takes a query the server would refuse.
+// An ellipsis can cut a long query short in the box, so the title holds the whole query, and the
+// cap under it.
+test("a box that holds words still tells its cap in its title, under the whole query", () => {
+  const capped = render(
+    <SearchBox label="Search labels" maxLength={8} onChange={() => undefined} value="drift" />
+  );
+  try {
+    expect(screen.getByRole("searchbox", { name: "Search labels" })).toHaveAttribute(
+      "title",
+      "drift\nAt most 8 characters"
+    );
+  } finally {
+    capped.unmount();
+  }
+  const uncapped = render(
+    <SearchBox label="Search" maxLength={null} onChange={() => undefined} value="drift" />
+  );
+  try {
+    expect(screen.getByRole("searchbox", { name: "Search" })).toHaveAttribute("title", "drift");
+  } finally {
+    uncapped.unmount();
+  }
+});
+
+// The command bar leaves its query uncapped. It reports an overlong query below the list
+// instead of cutting the text the reader typed.
 test("a null maxLength caps the box at nothing", () => {
   const view = render(
     <SearchBox label="Search" maxLength={null} onChange={() => undefined} value="" />
   );
   try {
-    expect(screen.getByRole("searchbox", { name: "Search" })).not.toHaveAttribute("maxlength");
+    const box = screen.getByRole("searchbox", { name: "Search" });
+    expect(box).not.toHaveAttribute("maxlength");
+    expect(box).not.toHaveAttribute("title");
   } finally {
     view.unmount();
   }
 });
 
-// The one box that drives a list of its own: focus stays here while the arrows move the
-// highlight, so the box is the combobox and names the highlighted row.
+// The command bar and New thread's agent filter both drive lists. This case models the
+// command bar, which names the highlighted row while focus stays in the box.
 test("a box given a list is that list's combobox, and says which row is highlighted", () => {
   const view = render(
     <SearchBox
@@ -106,7 +130,7 @@ test("a box given a list is that list's combobox, and says which row is highligh
   }
 });
 
-// Every other page's box claims no list, so a reader meets a plain search field there.
+// Unlike the command bar and New thread's agent filter, a plain search field claims no list.
 test("a box with no list is a plain search box, claiming no rows", () => {
   const view = render(<Host />);
   try {
@@ -188,6 +212,51 @@ test("a host's test id rides along, so a check that names one keeps it", () => {
       "data-control",
       "search-box"
     );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a search box given a hint draws it inside its box and keeps data-control on the input", () => {
+  const view = render(
+    <SearchBox
+      className="w-full"
+      hint="f"
+      label="Search asks"
+      onChange={() => undefined}
+      placeholder="Issue, title, question or author"
+      value=""
+    />
+  );
+  try {
+    const box = screen.getByRole("searchbox", { name: "Search asks" });
+    expect(box).toHaveAttribute("data-control", "search-box");
+    // The key is told to a screen reader as the box's own shortcut, and drawn beside the text.
+    expect(box).toHaveAttribute("aria-keyshortcuts", "f");
+    const wrapper = box.parentElement;
+    if (wrapper === null) throw new Error("the box with a hint is drawn in no wrapper");
+    const hint = wrapper.querySelector("kbd");
+    expect(hint).toHaveTextContent("f");
+    expect(hint?.closest('[aria-hidden="true"]')).not.toBeNull();
+    // The caller's layout is the wrapper's, and the box fills it with room for the hint.
+    expect(wrapper).toHaveClass("w-full");
+    expect(box).toHaveClass("w-full");
+    expect(box).toHaveClass("pr-8");
+    expect(wrapper.querySelectorAll("[data-control]")).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each([false, true])("only a bar search paints a separate field (inBar=%s)", (inBar) => {
+  const view = render(
+    <SearchBox inBar={inBar} label="Search" onChange={() => undefined} value="" />
+  );
+  try {
+    const input = screen.getByRole("searchbox", { name: "Search" });
+    expect(input.classList.contains("bar-search-input")).toBe(inBar);
+    expect(input.parentElement?.classList.contains("bar-control")).toBe(inBar);
+    expect(input.classList.contains("min-h-11")).toBe(!inBar);
   } finally {
     view.unmount();
   }

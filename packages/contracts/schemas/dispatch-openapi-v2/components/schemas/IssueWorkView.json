@@ -1,0 +1,69 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "bindings": {
+      "items": {
+        "$ref": "#/components/schemas/WorkBindingRecord"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "dispositions": {
+      "items": {
+        "$ref": "#/components/schemas/WorkDispositionRecord"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "merge_inclusions": {
+      "items": {
+        "$ref": "#/components/schemas/WorkMergeInclusionRecord"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "reservations": {
+      "items": {
+        "$ref": "#/components/schemas/WorkReservationRecord"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "selection": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/WorkSelectionRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "works": {
+      "items": {
+        "$ref": "#/components/schemas/WorkRecord"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "works",
+    "bindings",
+    "reservations",
+    "selection",
+    "dispositions",
+    "merge_inclusions"
+  ],
+  "type": "object"
+}

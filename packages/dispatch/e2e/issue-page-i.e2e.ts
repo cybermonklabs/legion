@@ -1,6 +1,7 @@
+/** @stack real the server's reads fold the outline; read marks and typed words persist */
 import AxeBuilder from "@axe-core/playwright";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
-
+import { ownWords } from "../web/src/features/issue/decision-words";
 import { firstLineOf } from "../web/src/features/issue-page/first-line";
 import {
   FOOT_HEIGHT_PROPERTY,
@@ -24,6 +25,7 @@ import {
 import { blockNodeId, checkStanding } from "../web/src/features/issue-page/statement-rules";
 import { DRAWN_LEVELS } from "../web/src/features/issue-page/tree-fold";
 import { REF_PREVIEW_OPEN_DELAY_MS } from "../web/src/features/refs/ref-preview-timing";
+import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { pageFocusedRow } from "../web/src/theme/classes";
 import {
   answerAsk,
@@ -33,6 +35,7 @@ import {
   createIssue,
   createMessage,
   createProject,
+  createProjectDocument,
   getArtifact,
   getArtifactText,
   getAsk,
@@ -45,6 +48,7 @@ import {
   listIssueMessages,
   listMyReplies,
   patchIssue,
+  renameArtifact,
   resolveComment,
 } from "./api";
 import { countDocumentSockets, cursorLabel } from "./editor";
@@ -62,6 +66,7 @@ import {
 } from "./issue-layout-seed";
 import { asPlanner, PROJECT } from "./issue-layout-seed-support";
 import {
+  decisionClosingWords,
   OPEN_QUESTION_BLOCK_ID,
   planTaskBlockId,
   requirementBlockId,
@@ -128,6 +133,8 @@ import {
 } from "./issue-page-i";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
+import { expectIssueReference } from "./reference-surfaces";
+import { spendPageClock } from "./round-trips";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -333,16 +340,45 @@ async function enterNode(
     .toBe(true);
 }
 
-/** Makes the project CITED and an issue of it whose title runs past a phone's line, and answers
- *  that issue's key, for a document of the seeded project to cite. */
-async function seedCitedIssue(): Promise<string> {
-  await createProject({ key: "CITED", name: "Cited issues" });
-  const cited = await createIssue({
-    force: true,
-    project: "CITED",
-    title: "A cited issue of another project, whose title runs past a phone's line",
-  });
-  return cited.key;
+/** Makes the project CITED and a document of it named each of `names`, and answers each
+ *  document's address, for a document of the seeded project to cite. Each document is written as
+ *  `d<n>` and then renamed, and a rename moves no slug, so its address stays short while the
+ *  editor draws its whole name in the address's place once the read of it answers. The project is
+ *  another, so nothing the page reads before the editor opens has the names in hand. */
+async function seedCitedDocuments(names: readonly string[]): Promise<string[]> {
+  await createProject({ key: "CITED", name: "Cited documents" });
+  const addresses: string[] = [];
+  for (const [index, name] of names.entries()) {
+    const { artifact } = await createProjectDocument("CITED", {
+      content: `# Cited document ${index + 1}\n\nWhat it says.\n`,
+      name: `d${index + 1}`,
+    });
+    await renameArtifact(artifact.id, { name });
+    addresses.push(`dispatch://CITED/artifact/${artifact.slug}`);
+  }
+  return addresses;
+}
+
+/** Makes one document of CITED whose name runs past a phone's line (`seedCitedDocuments`), and
+ *  answers its address. */
+async function seedCitedDocument(): Promise<string> {
+  const [cited] = await seedCitedDocuments([
+    "A cited document of another project, whose name runs past a phone's line",
+  ]);
+  if (cited === undefined) throw new Error("the seed wrote no cited document");
+  return cited;
+}
+
+/** Makes sixty documents of CITED whose names run long (`seedCitedDocuments`), and answers their
+ *  addresses, for the words above a statement to cite ten to a paragraph. Each address is shorter
+ *  than the name the editor draws in its place, so the words grow as the names are drawn. */
+async function seedSixtyCitedDocuments(): Promise<string[]> {
+  return seedCitedDocuments(
+    Array.from(
+      { length: 60 },
+      (_, index) => `A cited document of another project, number ${index + 1}, whose name runs long`
+    )
+  );
 }
 
 /** The kinds a row draws no tag for, because they are the conversation's own words rather than
@@ -570,10 +606,14 @@ async function seededOutline(seeded: WholeIssueSeed): Promise<SeededOutline> {
     add(id, requirement.text);
     if (requirement.checks === 0) frontier.add(id);
   }
-  for (const decision of (await getIssueDecisions(seeded.key)).decisions ?? []) {
-    const id = blockNodeId(slug(seeded.decisionsArtifactId), decision.block_id);
-    add(id, decision.text);
-    if (decision.waiting_review) frontier.add(id);
+  // Each decision is a `decision` block of a document of the issue, which the decisions read's
+  // entry names (`document`), drawn under that block's node with its own content's words
+  // (`ownWords`); an entry that names no document is an ask, read above.
+  for (const entry of (await getIssueDecisions(seeded.key)).entries ?? []) {
+    if (entry.document === null) continue;
+    const id = blockNodeId(slug(entry.document.artifact_id), entry.document.block_id);
+    add(id, ownWords(entry.text));
+    if (entry.waiting_review) frontier.add(id);
   }
   for (const check of (await getIssueResults(seeded.key)).checks ?? []) {
     const id = blockNodeId(slug(check.artifact_id), check.block_id);
@@ -779,11 +819,12 @@ test("with no filter the page is the conversation, each node edited once, folded
       [...new Set(idsOf(whole))].sort(),
       "the rows of the outline are not the nodes of the issue's conversation"
     ).toEqual([...outline.nodes].sort());
-    // The planner's citation of a child is a link to the child, by its key and its title.
-    await expect(
+    // The planner's citation of a child is a link to the child, by its status mark and its key,
+    // its title in its accessible name, since a row opens no peek.
+    await expectIssueReference(
       rowReference(nodeRow(page, citing.id).first(), `dispatch://${cited}`),
-      `the message that cites ${cited} does not draw it as its key and its title`
-    ).toHaveText(`${cited} ${(await getIssue(cited)).title}`);
+      await getIssue(cited)
+    );
     // The children are rows of the outline's top level, under no other row: the issue itself
     // is no row.
     for (const child of seeded.children.keys) {
@@ -1086,15 +1127,14 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
     await unfoldEveryBranch(page);
     const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
     const verificationSlug = (await getArtifact(seeded.verificationArtifactId)).slug;
-    const decisionsSlug = (await getArtifact(seeded.decisionsArtifactId)).slug;
-    const decision = blockNodeId(decisionsSlug, seeded.decisionBlockId);
+    const decision = blockNodeId(specSlug, seeded.decisionBlockId);
     const check = blockNodeId(verificationSlug, SPINE_CHECK_BLOCK_ID);
 
-    // The decision sits under the ask it answers: the question its block names.
-    const stored = ((await getIssueDecisions(seeded.key)).decisions ?? []).find(
-      (one) => one.block_id === seeded.decisionBlockId
+    // The decision sits under the ask it settles: the ask its block's `from_ask` names.
+    const stored = ((await getIssueDecisions(seeded.key)).entries ?? []).find(
+      (one) => one.document?.block_id === seeded.decisionBlockId
     );
-    expect(stored?.asks, "the server holds no ask the decision answers").toEqual([
+    expect(stored?.from_ask, "the server holds no ask the decision answers").toEqual([
       seeded.answeredAskId,
     ]);
     expect(
@@ -1182,7 +1222,6 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
     const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
     const verificationSlug = (await getArtifact(seeded.verificationArtifactId)).slug;
     const planSlug = (await getArtifact(seeded.planArtifactId)).slug;
-    const decisionsSlug = (await getArtifact(seeded.decisionsArtifactId)).slug;
     const slugs = new Set(((await getIssue(seeded.key)).artifacts ?? []).map((one) => one.slug));
     const settling = watchApiRequests(page);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
@@ -1194,7 +1233,7 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
 
     // The decision that answers the issue's answered ask sits under that ask.
     expect(
-      parentOf(blockNodeId(decisionsSlug, seeded.decisions[1] ?? "")),
+      parentOf(blockNodeId(specSlug, seeded.decisions[1] ?? "")),
       "the decision that answers the ask is not drawn under it"
     ).toBe(seeded.answeredAskId);
 
@@ -1815,33 +1854,33 @@ test("a row that edits a statement is no taller than the window, and the page ar
 // sideways. Prose wraps, a run with no space in it too, and a wide block scrolls sideways inside
 // itself alone, as the document's reading view draws it. On a real spec at 390 by 664, Enter on a
 // plain statement opened a box whose words were 414 px wide in a 320 px one. Read in this row's
-// 350 px box before the fix, two things were wider than it. A reference the editor draws as its
-// issue's title is one line of up to 24em, 384 px, that nothing held to its line, and in a bullet
-// it starts 30 px in: 414 px. A note's title is an item of the note's header, which held this
-// path, a run with no space in it, at its whole width, 862 px, since the editor's `break-word`
-// gives the run no place to break while the header sizes it. No seed cites an issue in a bullet
-// or titles a block with such a run, and no row read the editor at a phone's width, so no row met
-// it.
-// SLOW(>=2s): a seeded issue, an issue of another project and a spec citing it, a load waited on
-// until the focus lands, then End and Enter, waited on until the editor draws the cited issue's
-// name.
+// 350 px box before the fix, two things were wider than it. A reference the editor draws by a
+// long name is one line of up to 24em, 384 px, that nothing held to its line, and in a bullet it
+// starts 30 px in: 414 px. A note's title is an item of the note's header, which held this path,
+// a run with no space in it, at its whole width, 862 px, since the editor's `break-word` gives
+// the run no place to break while the header sizes it. No seed cited a long-named target in a
+// bullet or titled a block with such a run, and no row read the editor at a phone's width, so no
+// row met it. The bullet here cites a document, which the editor draws by its whole name.
+// SLOW(>=2s): a seeded issue, a document of another project written and renamed and a spec citing
+// it, a load waited on until the focus lands, then End and Enter, waited on until the editor draws
+// the cited document's name.
 test("a row's editor on a phone does not scroll sideways, and its words wrap @phone @phone-only", async ({
   browser,
 }) => {
   await phase(browser, seedNoChildren, async (page) => {
     await page.setViewportSize({ height: 664, width: 390 });
-    // The cited issue is another project's, so its name is drawn once the editor's read of it
+    // The cited document is another project's, so its name is drawn once the editor's read of it
     // answers, as in the row of the names a document cites.
-    const cited = await seedCitedIssue();
+    const cited = await seedCitedDocument();
     const spec = await createIssue({
       force: true,
       project: PROJECT,
       spec: [
-        "# A plain statement under a cited issue and a path",
+        "# A plain statement under a cited document and a path",
         "",
         "## Problem",
         "",
-        `- dispatch://${cited}`,
+        `- ${cited}`,
         "",
         `:::callout{#n-path kind="note" title="${UNBROKEN_PATH}"}`,
         "The note's own words.",
@@ -1861,7 +1900,7 @@ test("a row's editor on a phone does not scroll sideways, and its words wrap @ph
     const box = nodeRow(page, statement).first().locator("[data-editor-box]");
     await expect(
       box.locator("a.dispatch-reference"),
-      "the row's editor draws no name for the cited issue"
+      "the row's editor draws no name for the cited document"
     ).toBeVisible();
     await nextFrames(page);
     const drawn = await box.evaluate((element) => {
@@ -1890,18 +1929,19 @@ test("a row's editor on a phone does not scroll sideways, and its words wrap @ph
 
 // The same ruling's other half: a wide block the node itself holds is still whole by its own
 // scroll, so a box held to its width cuts none of it. A note is the block that holds a table - a
-// statement holds paragraphs alone (`pmdoc/schema/blocks.json`) - and this one names an issue too,
-// whose title is what widened the box at f5d49c35, while the table already scrolled inside itself.
-// SLOW(>=2s): a seeded issue, an issue of another project and a spec citing it, a load waited on
-// until the focus lands, then End and Enter, waited on until the editor draws the cited issue's
-// name, a scroll of the editor's box waited on until it stops with the table's middle on screen,
-// and a scroll of the table waited on until its last column shows.
+// statement holds paragraphs alone (`pmdoc/schema/blocks.json`) - and this one cites a document
+// too, which the editor draws by its whole name, as wide as the reference that widened the box at
+// f5d49c35, while the table already scrolled inside itself.
+// SLOW(>=2s): a seeded issue, a document of another project written and renamed and a spec citing
+// it, a load waited on until the focus lands, then End and Enter, waited on until the editor draws
+// the cited document's name, a scroll of the editor's box waited on until it stops with the
+// table's middle on screen, and a scroll of the table waited on until its last column shows.
 test("a table a row's editor holds scrolls sideways inside itself, and the box around it does not @phone @phone-only", async ({
   browser,
 }) => {
   await phase(browser, seedNoChildren, async (page) => {
     await page.setViewportSize({ height: 664, width: 390 });
-    const cited = await seedCitedIssue();
+    const cited = await seedCitedDocument();
     const columns = Array.from({ length: 16 }, (_, index) => index + 1);
     const spec = await createIssue({
       force: true,
@@ -1916,7 +1956,7 @@ test("a table a row's editor holds scrolls sideways inside itself, and the box a
         ":::",
         "",
         ':::callout{#n-table kind="note"}',
-        `The note names dispatch://${cited} and lists what it found in sixteen columns.`,
+        `The note names ${cited} and lists what it found in sixteen columns.`,
         "",
         `| ${columns.map((column) => `column ${column}`).join(" | ")} |`,
         `| ${columns.map(() => "---").join(" | ")} |`,
@@ -1931,7 +1971,7 @@ test("a table a row's editor holds scrolls sideways inside itself, and the box a
     const box = nodeRow(page, note).first().locator("[data-editor-box]");
     await expect(
       box.locator("a.dispatch-reference"),
-      "the row's editor draws no name for the cited issue"
+      "the row's editor draws no name for the cited document"
     ).toBeVisible();
     const table = box.locator("table");
     await expect(table, "the row's editor draws no table in the note").toHaveCount(1);
@@ -1970,11 +2010,9 @@ test("a table a row's editor holds scrolls sideways inside itself, and the box a
     // A reader's sideways scroll over the table, as a trackpad makes it, with the table in the
     // middle of the editor's box: the box to write in stands over the screen's last lines, and a
     // wheel over it is the box's, not the table's. The reader brings the table there with the
-    // wheel too, over the editor's box, which scrolls inside itself. A script's scroll does not do
-    // it: once the editor's drawing settles, the row puts the node's block at the box's top again
-    // (`refocusWhenSettled`, 200 ms after the cited issue's name is drawn), which a reader's wheel
-    // stops and a script's scroll does not. On a slow machine that second placing undid the
-    // script's scroll before the sideways wheel reached the table (CI at db240615).
+    // wheel too, over the editor's box, which scrolls inside itself, as a reader does: the row's
+    // placement of the node's block at the box's top (`refocusWhenSettled`) runs again as the
+    // editor's drawing moves it, until the reader moves the page.
     const held = await box.boundingBox();
     const placed = await table.boundingBox();
     expect(held, "the row's editor has no box on the page").not.toBeNull();
@@ -2162,32 +2200,24 @@ test("zooming back out of a top-level row keeps that row on screen", async ({ br
 
 // The tester's finding at #4205's 861adff1, on editing in a node and "after each move the
 // focused row is on screen": the row's editor holds the statement's whole document in a box of
-// its own scroll, and the words above the statement in that document cite issues of another
+// its own scroll, and the words above the statement in that document cite targets of another
 // project, whose names the editor draws only once its reads of them answer - after the caret is
 // in. The words above grow, the box keeps the caret's block in place by scrolling itself, and the
 // window, which anchors its own scroll on what the box draws, scrolls by as much: the caret went
 // under the band at the top, at -43 px at 1440 by 900 and at -97 px at 390 by 664, and on a real
 // issue of some 160 rows the whole editing row stood above the window. The seeds' documents cite
-// nothing outside the issue's own project above a statement, so no row met it.
-// SLOW(>=2s): a whole seeded issue, sixty issues of another project and a long spec citing them,
-// a load waited on until the focus lands, then End and Enter, waited on until the editor's reads
-// of the names have answered.
+// nothing outside the issue's own project above a statement, so no row met it. Here the words
+// cite documents, each by an address shorter than the whole name the editor draws in its place.
+// SLOW(>=2s): a whole seeded issue, sixty documents of another project written and renamed and a
+// long spec citing them, a load waited on until the focus lands, then End and Enter, waited on
+// until the editor's reads of the names have answered.
 test("the caret Enter puts in a statement stays on screen while the editor draws the names its document cites", async ({
   browser,
 }) => {
   await phase(browser, seedWholeIssue, async (page) => {
-    // The cited issues are another project's, so nothing the page reads before the editor opens
-    // has their names in hand.
-    await createProject({ key: "CITED", name: "Cited issues" });
-    const cited: string[] = [];
-    for (let number = 1; number <= 60; number += 1) {
-      const issue = await createIssue({
-        force: true,
-        project: "CITED",
-        title: `A cited issue of another project, number ${number}, whose title runs long`,
-      });
-      cited.push(issue.key);
-    }
+    // The cited documents are another project's, so nothing the page reads before the editor
+    // opens has their names in hand.
+    const cited = await seedSixtyCitedDocuments();
     const spec = await createIssue(
       {
         force: true,
@@ -2198,10 +2228,7 @@ test("the caret Enter puts in a statement stays on screen while the editor draws
           "## Problem",
           "",
           ...Array.from({ length: 6 }, (_, paragraph) => [
-            `Paragraph ${paragraph + 1} cites ${cited
-              .slice(paragraph * 10, paragraph * 10 + 10)
-              .map((key) => `dispatch://${key}`)
-              .join(", ")}.`,
+            `Paragraph ${paragraph + 1} cites ${cited.slice(paragraph * 10, paragraph * 10 + 10).join(", ")}.`,
             "",
           ]).flat(),
           "## Requirements",
@@ -2258,32 +2285,24 @@ test("the caret Enter puts in a statement stays on screen while the editor draws
 
 // The box a row's editor scrolls in anchors its own scroll on the words it holds, and the window
 // anchors nothing inside it: `EditorBox` (StagedDocument.tsx) puts `overflow-anchor: none` on an
-// element around the box, not on the box. The editor draws the names of the issues a document
-// cites after the caret is in, so the words above the caret grow, and the box, anchored on the
-// words the caret is in, scrolls by as much in the same frame, so those words stay where they
-// stand. With the property on the box itself, the box anchored nothing: at 1440 by 900 the caret
-// went from 111 px down the window to 136 px, 443 px and then 597 px, for some 600 ms, until the
-// row's second look at the block (`holdEditorAtBlock`) put it back. The row above reads the caret
-// once, after that second look, so it passed with the property on either element.
-// SLOW(>=2s): a whole seeded issue, sixty issues of another project and a long spec citing them,
-// a load waited on until the focus lands, then End and Enter, and the caret read on every frame
-// for two seconds from the frame it is in the statement.
+// element around the box, not on the box. The editor draws the names of the documents a document
+// cites after the caret is in, each in place of a shorter address, so the words above the caret
+// grow, and the box, anchored on the words the caret is in, scrolls by as much in the same frame,
+// so those words stay where they stand. With the property on the box itself, the box anchored
+// nothing: at 1440 by 900 the caret went from 111 px down the window to 136 px, 443 px and then
+// 597 px, for some 600 ms, until the row's second look at the block (`holdEditorAtBlock`) put it
+// back. The row above reads the caret once, after that second look, so it passed with the
+// property on either element.
+// SLOW(>=2s): a whole seeded issue, sixty documents of another project written and renamed and a
+// long spec citing them, a load waited on until the focus lands, then End and Enter, and the caret
+// read on every frame for two seconds from the frame it is in the statement.
 test("the words the caret Enter puts in a statement stand still while the editor draws the names above them", async ({
   browser,
 }) => {
   await phase(browser, seedWholeIssue, async (page) => {
-    // The cited issues are another project's, so nothing the page reads before the editor opens
-    // has their names in hand, and the editor draws them after the caret is in.
-    await createProject({ key: "CITED", name: "Cited issues" });
-    const cited: string[] = [];
-    for (let number = 1; number <= 60; number += 1) {
-      const issue = await createIssue({
-        force: true,
-        project: "CITED",
-        title: `A cited issue of another project, number ${number}, whose title runs long`,
-      });
-      cited.push(issue.key);
-    }
+    // The cited documents are another project's, so nothing the page reads before the editor
+    // opens has their names in hand, and the editor draws them after the caret is in.
+    const cited = await seedSixtyCitedDocuments();
     const spec = await createIssue(
       {
         force: true,
@@ -2294,10 +2313,7 @@ test("the words the caret Enter puts in a statement stand still while the editor
           "## Problem",
           "",
           ...Array.from({ length: 6 }, (_, paragraph) => [
-            `Paragraph ${paragraph + 1} cites ${cited
-              .slice(paragraph * 10, paragraph * 10 + 10)
-              .map((key) => `dispatch://${key}`)
-              .join(", ")}.`,
+            `Paragraph ${paragraph + 1} cites ${cited.slice(paragraph * 10, paragraph * 10 + 10).join(", ")}.`,
             "",
           ]).flat(),
           "## Requirements",
@@ -2614,8 +2630,9 @@ test("a view replaces the outline, and the outline comes back", async ({ browser
 
     // Each view's control draws that view in the outline's place, and Conversation's draws the
     // outline back. The outline is read by its own rows rather than by a tree: every view draws
-    // a tree of its own, and no view's row carries the outline's mark.
-    for (const view of ["spec", "verification", "plan", "decisions"] as const) {
+    // a tree of its own, and no view's row carries the outline's mark. The views are the filter
+    // row's four filters, in its order: every control of it but Conversation.
+    for (const view of PRESET_ORDER.filter((one) => one !== "conversation")) {
       await presetToggle(page, view).click();
       await expect(page).toHaveURL(new RegExp(`${presetPath(seeded.key, view)}$`));
       await expect(
@@ -2672,8 +2689,9 @@ test("a view replaces the outline, and the outline comes back", async ({ browser
 // row is a guard that passes at the commit before the outline as well. The outline's own reading
 // is the one before it: a thread the outline folds is not read, however long the page stays
 // open, until the reader opens it.
-// SLOW(>=2s): a seeded thread and a reply, the Inbox polled, a load settled and left folded for a
-// fixed two seconds, then the thread opened and waited on for the dwell that marks it read.
+// SLOW(>=2s): a seeded thread and a reply, the Inbox polled, a load settled and left folded for
+// two seconds of the page's clock, spent at once, then the thread opened and waited on for the
+// dwell that marks it read.
 test("a thread read on the outline is read in the Inbox", async ({ browser }) => {
   await phase(browser, seedReplyNesting, async (page, seeded) => {
     // An agent replies in alice's thread, which makes the thread unread in her Inbox.
@@ -2689,6 +2707,7 @@ test("a thread read on the outline is read in the Inbox", async ({ browser }) =>
       );
     await expect.poll(unread, { message: "the agent's reply left the thread read" }).toBe(true);
 
+    await page.clock.install();
     // The page opens at 1440 by 900 with the thread folded, since it holds no open question.
     // The load is let settle first, so the tree the span reads and the one opened after it hold
     // every node the reads draw, and no branch drawn late is left shut by the opening.
@@ -2698,9 +2717,15 @@ test("a thread read on the outline is read in the Inbox", async ({ browser }) =>
     await expectLoadSettled(settling);
     await expectOpeningLanded(page);
     await expect(nodeRow(page, seeded.head), "the thread's head draws no row").toHaveCount(1);
-    // A mark's absence is the claim, so the wait is a span: two seconds, twice the dwell that
-    // marks a thread read, after which the folded thread is still unread.
-    await page.waitForTimeout(2_000);
+    // A mark's absence is the claim, so the wait is a span of the page's clock: twice the dwell
+    // that marks a thread read.
+    await spendPageClock(
+      page,
+      2 * DWELL_MS,
+      () => settling.quietFor(0),
+      true,
+      "a request the page sent in the span never ended"
+    );
     expect(await unread(), "the thread was marked read before the reader opened it").toBe(true);
     expect(
       rowOf(await drawnRows(page), seeded.head)?.expanded,
@@ -3163,8 +3188,8 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
     // this head: the links in a node's words and its chips carry no `data-dispatch-ref` or
     // `data-dispatch-href` (`row-references.ts`, `NodeRow.tsx`'s `Chip`), so a focused one opens
     // no card either, and the card a focused link opens is not this row's to read.
-    const decisionsSlug = (await getArtifact(seeded.decisionsArtifactId)).slug;
-    const decision = nodeRow(page, blockNodeId(decisionsSlug, seeded.decisions[0] ?? "")).first();
+    const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
+    const decision = nodeRow(page, blockNodeId(specSlug, seeded.decisions[0] ?? "")).first();
     await decision.focus();
     await page.keyboard.press("o");
     await focusThePage(page);
@@ -3364,13 +3389,12 @@ test("the tree's keys move, fold, zoom and open the focused node", async ({ brow
 
     // w moves into the decision behind the focused node.
     const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
-    const decisionsSlug = (await getArtifact(seeded.decisionsArtifactId)).slug;
     await nodeRow(page, blockNodeId(specSlug, requirementBlockId(1)))
       .first()
       .focus();
     await page.keyboard.press("w");
     expect(await focusedRow(page), "w did not move into the decision behind the node").toBe(
-      blockNodeId(decisionsSlug, seeded.decisions[0] ?? "")
+      blockNodeId(specSlug, seeded.decisions[0] ?? "")
     );
 
     // z cycles the whole tree: first lines, first lines with bodies to depth two, everything.
@@ -3908,11 +3932,10 @@ test("the chain is reachable and only gaps that tell a node apart are drawn", as
   test.setTimeout(120_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
-    const decisionsSlug = (await getArtifact(seeded.decisionsArtifactId)).slug;
     const verificationSlug = (await getArtifact(seeded.verificationArtifactId)).slug;
     const planSlug = (await getArtifact(seeded.planArtifactId)).slug;
     const informed = blockNodeId(specSlug, requirementBlockId(1));
-    const decision = blockNodeId(decisionsSlug, seeded.decisions[0] ?? "");
+    const decision = blockNodeId(specSlug, seeded.decisions[0] ?? "");
     const check = blockNodeId(verificationSlug, seeded.checks.passed);
     const results = (await getIssueResults(seeded.key)).checks ?? [];
     const latest = results.find((one) => one.block_id === seeded.checks.passed)?.results?.[0];
@@ -4663,20 +4686,25 @@ function changeIn(before: string, after: string): string {
 // leave the caret at its start - unguarded, each put it between the statement and the block above
 // or below, and the `Y` became a paragraph of its own there - and select-all selects the
 // statement's words alone, which the `Y` replaces - unguarded, the `Y` replaced the whole spec.
-// In a decision's heading, Ctrl+Home leaves the caret at its start and Ctrl+End takes it to its
-// end - unguarded, they took it to the start of the document's first heading and the end of its
-// last paragraph; the spec opens and closes with typed blocks whose header and foot take no
-// caret, and Chromium's Ctrl+Home and Ctrl+End leave the caret where it is there. Backspace
-// pressed three times at the heading's start leaves the caret there too - unguarded, the editor
-// took the heading a level down and then made it a paragraph (Milkdown's `DowngradeHeading`), and
-// the third joined it to the paragraph above; the spec's statements are typed blocks, which no
-// join crosses. A paste of two lines at the heading's start, sent as a browser sends a paste, is
-// refused - unguarded, the editor put a line break into the heading, and the stored `## Keep...`
-// became a heading of two lines, `Two\`, `linesYKeep...` and `---` under them. Each time the
-// stored document holds the `Y` in that block, where the move stopped, and every other block byte
-// for byte as it was; the block is put back through the row after - past the `Y` and Backspace in
-// a heading, since Delete at a heading's start takes it a level down - and the stored document
-// read back as it was before.
+// In a decision - a `decision` block of the spec's `## Decisions` part, whose first block is its
+// heading and whose last is its words - Ctrl+Home leaves the caret at the heading's start and
+// Ctrl+End takes it to the end of the decision's words, the end of the node's own block -
+// unguarded, on the decisions document a decision was a section of before it was a block of the
+// spec, they took it to the start of the document's first heading and the end of its last
+// paragraph; the spec opens and closes with typed blocks whose header and foot take no caret, and
+// Chromium's Ctrl+Home and Ctrl+End leave the caret where it is there. Backspace pressed three
+// times at the heading's start leaves the caret there too - unguarded, on that document, the
+// editor took the heading a level down and then made it a paragraph (Milkdown's
+// `DowngradeHeading`), and the third joined it to the paragraph above; on the spec's `decision`
+// block, before the editor held the blocks inside the node's block too (`holdEditsToBlock`), the
+// three made the decision's `### Keep...` a paragraph inside it. The spec's statements are typed
+// blocks, which no join crosses. A paste of two lines at the heading's start, sent as a
+// browser sends a paste, is refused - unguarded, on that document, the editor put a line break
+// into the heading, and the stored `## Keep...` became a heading of two lines, `Two\`,
+// `linesYKeep...` and `---` under them. Each time the stored document holds the `Y` in that block,
+// where the move stopped, and every other block byte for byte as it was; the block is put back
+// through the row after - past the `Y` and Backspace in a heading, since Delete at a heading's
+// start takes it a level down - and the stored document read back as it was before.
 // SLOW(>=2s): the whole issue seeded and loaded, then seven edits made through the row, each read
 // back from the stored document, put back through the row and read back again.
 test("the keys of a row's editor move its caret and edit inside the node's own block alone", async ({
@@ -4687,11 +4715,12 @@ test("the keys of a row's editor move its caret and edit inside the node's own b
   try {
     await expectTreeDrawn(page);
     const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
-    const decisionsSlug = (await getArtifact(seeded.decisionsArtifactId)).slug;
     const statementBlock = requirementBlockId(2);
     const statement = blockNodeId(specSlug, statementBlock);
     const words = requirementText(2);
     const heading = "Keep every address the old page answered";
+    // The decision's last words, which end its block, the spec's `## Decisions` part's second.
+    const closing = decisionClosingWords(seeded.key, 2);
     const decision = seeded.decisions[1] ?? "";
 
     /** Enter on the focused row, the caret in its node's block `blockId`, and the editor's own
@@ -4823,13 +4852,13 @@ test("the keys of a row's editor move its caret and edit inside the node's own b
     // A decision's heading, reached by `w` from the third requirement, which that decision
     // shapes.
     const inHeading = {
-      artifactId: seeded.decisionsArtifactId,
+      artifactId: seeded.specArtifactId,
       blockId: decision,
       focus: async () => {
         await focusRow(page, blockNodeId(specSlug, requirementBlockId(3)));
         await page.keyboard.press("w");
         expect(await focusedRow(page), "w did not move into the decision behind r3").toBe(
-          blockNodeId(decisionsSlug, decision)
+          blockNodeId(specSlug, decision)
         );
       },
       undo: async () => {
@@ -4846,13 +4875,14 @@ test("the keys of a row's editor move its caret and edit inside the node's own b
     });
     await editThroughRow({
       ...inHeading,
-      edited: `${heading}Y`,
+      edited: `${closing}Y`,
       keys: ["Control+End"],
       name: "Ctrl+End",
       undo: async () => {
         await page.keyboard.press("Control+End");
         await page.keyboard.press("Backspace");
       },
+      words: closing,
     });
     await editThroughRow({
       ...inHeading,

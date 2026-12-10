@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -11,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The rows every run of the subcommand reads: two Dispatch sign-ins of one person, one approved
@@ -49,7 +49,8 @@ insert into oauth_refresh_tokens (signature, request_id, credential_id, request,
 // endCredential; and a run with no BROKER_DATABASE_URL, which must refuse rather than report a
 // clean sweep of a database it never opened.
 func TestTheBinaryRevokeDispatchSignInsEndsEverySignInAndItsTokens(t *testing.T) {
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testwait.Context(t)
 	binary := buildBroker(t)
 	databaseURL := storetest.URL(t)
 	st, err := store.Open(ctx, databaseURL)
@@ -122,13 +123,13 @@ func TestTheBinaryRevokeDispatchSignInsEndsEverySignInAndItsTokens(t *testing.T)
 // setting — requires the exit code wantExit, and answers everything it printed.
 func runRevokeDispatchSignIns(t *testing.T, binary, databaseURL string, wantExit int) string {
 	t.Helper()
-	cmd := exec.Command(binary, revokeDispatchSignInsCommand)
-	cmd.Env = []string{"BROKER_DATABASE_URL=" + databaseURL, "PATH=" + os.Getenv("PATH")}
-	out, err := cmd.CombinedOutput()
-	if exit := exitCodeOf(t, err); exit != wantExit {
-		t.Fatalf("broker %s exited %d, want %d:\n%s", revokeDispatchSignInsCommand, exit, wantExit, out)
+	ran := runAtStart(t, "broker "+revokeDispatchSignInsCommand, binary,
+		[]string{"BROKER_DATABASE_URL=" + databaseURL, "PATH=" + os.Getenv("PATH")}, revokeDispatchSignInsCommand)
+	out := ran.output()
+	if ran.exit != wantExit {
+		t.Fatalf("broker %s exited %d, want %d:\n%s", revokeDispatchSignInsCommand, ran.exit, wantExit, out)
 	}
-	return string(out)
+	return out
 }
 
 // exitCodeOf is the exit code a finished command's error carries, 0 for one that succeeded; any

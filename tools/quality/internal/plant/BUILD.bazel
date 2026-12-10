@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "plant",
+    srcs = ["plant.go"],
+    embedsrcs = [
+        "testdata/packages/daemon/internal/planted/planted.go",
+        "testdata/packages/pi-shared/src/planted-a.ts",
+        "testdata/packages/pi-shared/src/planted-b.ts",
+        "testdata/planted/heading.md",
+        "testdata/planted/limit.sql",
+        "testdata/planted/shellcheck-error.sh.planted",
+        "testdata/planted/truthy.yaml",
+        "testdata/planted/unclassified.qrk",
+        "testdata/planted/unparsable.sql",
+        "testdata/planted/warning.sh.planted",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/quality/internal/plant",
+    visibility = ["//tools/quality:__subpackages__"],
+    deps = ["//tools/quality/internal/gitx"],
+)
+
+go_test(
+    name = "plant_test",
+    srcs = ["plant_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":plant"],
+    deps = ["//tools/quality/internal/testgit"],
+)

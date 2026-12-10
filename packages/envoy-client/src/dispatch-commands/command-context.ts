@@ -1,21 +1,25 @@
 import type { Actor, ArtifactUploadResponse, CreateArtifactInput } from "@legion/contracts";
 import { type DispatchOrigin, defaultExec, resolveOrigin } from "../dispatch-cwd";
-import { type AsOfRead, DispatchWriteLandedError } from "../dispatch-http";
+import { DispatchWriteLandedError } from "../dispatch-http";
 import { shownPictures, textWithPictures } from "../dispatch-picture-tools";
 import { ToolInputError } from "../tool-input-errors";
+import type { Reading } from "./as-of";
 import {
   type CommandContext,
-  type ExecuteDispatchToolInput,
   optionalString,
   type ResolvedArtifact,
   type SessionContext,
 } from "./context";
 import { documentTargets } from "./document-targets";
 
-function toolActor(origin: DispatchOrigin, input: ExecuteDispatchToolInput): Actor {
+/** The actor a write of the call carries: this session, by its id as `hostSession` reads it
+ *  (trimmed as Dispatch trims it), or `unknown` for a host that names no session or names one
+ *  blank to Go. */
+function toolActor(origin: DispatchOrigin, session: SessionContext): Actor {
+  const { input, hostSession } = session;
   return {
     kind: "session",
-    id: input.sessionId ?? "unknown",
+    id: hostSession || "unknown",
     origin: {
       ...origin,
       host: input.host,
@@ -28,23 +32,25 @@ function toolActor(origin: DispatchOrigin, input: ExecuteDispatchToolInput): Act
  * The context a command that acts for this session runs on, built once per call: the origin a
  * write is recorded against (a subprocess, which is why no command that answers without one
  * reaches this), the client every request goes through, the owner the call names with Dispatch's
- * own key for it, and the pictures helpers a write posts with. A read command at a cut (`read`)
- * resolves the owner and its documents as they stood at that cut.
+ * own key for it, and the pictures helpers a write posts with. A read command (`reads` in the
+ * command table) hands its `reading`: it resolves the owner and its documents as they stood at its
+ * cut, where it names one, and a document it names among the retired ones too
+ * (`documentTargets`).
  */
 export async function commandContext(
   session: SessionContext,
-  read?: AsOfRead
+  reading?: Pick<Reading, "cut">
 ): Promise<CommandContext> {
   const { input, ownerArguments, pictures } = session;
   const actor = toolActor(
     await resolveOrigin(input.env ?? process.env, input.exec ?? defaultExec, input.cwd),
-    input
+    session
   );
   const client = session.newClient();
   const { owner, documentOwner, resolveDocument } = await documentTargets(
     client,
     ownerArguments,
-    read
+    reading
   );
   // An external issue reference beside an issue ref is compared here, once Dispatch has resolved
   // it to the key the ref spells (`ownerConflictProblems` compares native keys before any request).

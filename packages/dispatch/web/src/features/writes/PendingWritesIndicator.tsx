@@ -14,29 +14,57 @@ import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   borderDefault,
   calloutWarningBorder,
-  card,
   dangerText,
   secondaryButtonCompact,
+  surfaceBg,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
+import { KEPT_EDIT_WORDS } from "../conversation/composer-words";
+import { type ComposerSend, composerSend } from "../conversation/held-sends";
+import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
 import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
-import { retryNote, SendInterruptedError, SendStoppedError } from "./keyed-write";
+import {
+  notConfirmedRowNote,
+  notSentRowNote,
+  type RowWrite,
+  SendInterruptedError,
+  SendStoppedError,
+} from "./keyed-write";
 import { StopTrying } from "./StopTrying";
-import { useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
+import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
+import { ofKind, useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
+import { DISCARD_LABEL } from "./write-words";
 
-/** Why `refusal` left a write unsaved, in the reader's words. One that ended without Dispatch's
- *  verdict - stopped, its key run out, or interrupted by a reload - may have landed, and what its
- *  Retry does is `retryNote`'s, by whether the write goes under its key (`keyed`, `Write.keyed`):
- *  a `PUT` or a `DELETE` sends none, so no Retry of one asks under a key. */
-function refusalReason(keyed: boolean, refusal: Error): string {
-  if (!(refusal instanceof SendStoppedError)) {
-    return apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
-  }
-  const retry = retryNote(keyed, refusal, "saved");
-  return refusal instanceof SendInterruptedError
-    ? `this page was closed before Dispatch confirmed it. ${retry}`
-    : `Dispatch has not confirmed it. ${retry}`;
+/** A legacy edit only reads on take-up and retry. Even if its kept presentation is the shell's,
+ *  the shell must not describe that read as a save or promise to resend under its old key. It
+ *  answers the write's record, whose draft - the text the reader last held, which can be later
+ *  than the text its save sent, where they wrote over its refusal - is what the row offers to
+ *  copy. */
+function checkingEdit(row: Write): ComposerSend | undefined {
+  const detail = ofKind(row, composerSend)?.detail;
+  return detail?.request.edit?.olderBuild === true ? detail : undefined;
+}
+
+/** A legacy edit's read failed, or the reader stopped the check. Neither says the save failed. */
+function checkFailure(refusal: Error): string {
+  return refusal instanceof KeptEditUncheckedError
+    ? `${KEPT_EDIT_WORDS.readFailed} ${apiErrorMessage(refusal.cause, NETWORK_ERROR_MESSAGE)}`
+    : KEPT_EDIT_WORDS.stopped;
+}
+/** What the row of `write`, which `refusal` ended, says, in the reader's words, but for a
+ *  conflict, which says it in its own (`conflictWords`). One that ended without Dispatch's verdict
+ *  after a request of it went out, or may have - stopped, interrupted by a reload after its
+ *  request went out, or its key run out - may have landed: it says Dispatch has not confirmed it
+ *  and that it may have been made (`notConfirmedRowNote`). One a reload interrupted before any
+ *  request of it went out says it was not saved because the page closed first
+ *  (`notSentRowNote`). Each ends with what its Retry does, by whether the write goes under its key
+ *  (`keyed`, `Write.keyed`): a `PUT` or a `DELETE` sends none, so no Retry of one asks under a
+ *  key. Dispatch's refusal, or an error, says it was not saved and why. */
+function refusedLine(write: RowWrite, refusal: Error): string {
+  if (refusal instanceof SendInterruptedError) return notSentRowNote(write, refusal);
+  if (refusal instanceof SendStoppedError) return notConfirmedRowNote(write, refusal);
+  return `Not saved: ${write.label} — ${apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE)}`;
 }
 
 /** The reader's own text a write a conflict refused carried, drawn as they wrote it, with a way
@@ -67,6 +95,24 @@ function DraftToCopy({ text }: { text: string }): ReactNode {
   );
 }
 
+/** A write still out, in `text`, with Stop trying once it is late (`onStop`). */
+function OutLine({
+  onStop,
+  row,
+  text,
+}: {
+  onStop: () => void;
+  row: Write;
+  text: string;
+}): ReactNode {
+  return (
+    <>
+      <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>{text}</span>
+      {row.status === "late" ? <StopTrying onStop={onStop} stopping={row.stopping} /> : null}
+    </>
+  );
+}
+
 /** The writes the indicator shows: every one shown there that Dispatch has not yet made, but for
  *  a refusal a surface mounted now settles with the reader (`claimed`), which is that surface's. */
 function shown(rows: readonly Write[]): readonly Write[] {
@@ -76,27 +122,6 @@ function shown(rows: readonly Write[]): readonly Write[] {
       row.status !== "made" &&
       !(row.status === "refused" && row.claimed)
   );
-}
-
-/** Whether `row` waits its turn behind an earlier write to its target and was never sent. */
-export function waitingToSend(row: Write): boolean {
-  return row.status === "queued" && !row.sent;
-}
-
-/** Whether `row` waits for its person's sign-out in another tab of this browser: none of its
- *  attempts starts until that tab says how it ended (`Writes.holdFor`). A refused one waits for
- *  nothing. */
-export function heldForSignOut(row: Write): boolean {
-  return row.signingOutElsewhere && row.status !== "refused";
-}
-
-/** How much of `row`'s upload has gone up, while its body is still going up on its first try;
- *  `undefined` for any other write. Until an attempt of it has failed, it is uploading, not being
- *  tried again. */
-export function uploadedPercent(row: Write): number | undefined {
-  return (row.status === "sending" || row.status === "late") && !row.retried
-    ? row.uploaded
-    : undefined;
 }
 
 /** Focuses the first of `candidates` that takes the focus, without scrolling; says whether one
@@ -257,10 +282,13 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
  * still going up, `Uploading… N%`, which is never "still trying" until an attempt of it has
  * failed; a late one with Stop trying; a refused one with why, Retry and Discard. A refusal only
  * the reader can settle (`isConflict`) says why in its own words and offers no Retry, since
- * Dispatch refuses its body the same way every time: the reader's own text the write carried is
- * drawn as written, to copy, beside Discard. One a page mounted now settles with the reader
- * (`Writes.claim`) is that page's, and stands here again once the page goes. A write still within
- * its deadline is only counted, since there is nothing to do about it yet.
+ * Dispatch refuses its body the same way every time. A conflict's line, and the line of a write
+ * whose composer did not survive a reload, draw the reader's own text the write carried as
+ * written, to copy, beside Discard (`writeDraft`). No line of a refused write is an `alert`,
+ * whether Dispatch refused it, it failed otherwise, or it ended without Dispatch's verdict
+ * (`SendStoppedError`: stopped, interrupted, or its key spent). A refusal a surface claims stays
+ * with that surface and is shown here again when it hands the refusal back (`Writes.unclaim`). A
+ * write still within its deadline is only counted, since there is nothing to do about it yet.
  */
 export function PendingWritesIndicator(): ReactNode {
   const writes = useWrites();
@@ -269,11 +297,16 @@ export function PendingWritesIndicator(): ReactNode {
   const panel = usePanelFocusReturn();
   if (rows.length === 0) return null;
   const out = rows.filter(
-    (row) => row.status !== "refused" && !waitingToSend(row) && !heldForSignOut(row)
+    (row) =>
+      checkingEdit(row) === undefined &&
+      row.status !== "refused" &&
+      !waitingToSend(row) &&
+      !heldForSignOut(row)
   );
   const late = out.some((row) => row.status === "late" && uploadedPercent(row) === undefined);
   const named = rows.filter(
     (row) =>
+      checkingEdit(row) !== undefined ||
       row.status === "late" ||
       row.status === "refused" ||
       heldForSignOut(row) ||
@@ -285,7 +318,7 @@ export function PendingWritesIndicator(): ReactNode {
   return (
     <section
       aria-label="Pending changes"
-      className={`w-full max-w-md rounded-xl border px-3 py-2 text-xs shadow-lg ${card} ${
+      className={`w-full max-w-md rounded-xl border px-3 py-2 text-xs shadow-lg ${surfaceBg} ${
         actionable ? calloutWarningBorder : borderDefault
       }`}
       data-testid="pending-writes"
@@ -302,7 +335,12 @@ export function PendingWritesIndicator(): ReactNode {
           {named.map((row) => {
             const uploaded = uploadedPercent(row);
             const conflict = row.status === "refused" ? conflictWords(row.refusal) : undefined;
-            const draft = conflict === undefined ? undefined : writeDraft(row);
+            const checking = checkingEdit(row);
+            const notHeld =
+              checking !== undefined &&
+              row.status === "refused" &&
+              row.refusal instanceof KeptEditNotHeldError;
+            const draft = checking?.draft.draft.body ?? writeDraft(row);
             return (
               <li
                 className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
@@ -312,19 +350,22 @@ export function PendingWritesIndicator(): ReactNode {
                 {row.status === "refused" ? (
                   <>
                     <span className={`min-w-0 flex-1 ${dangerText}`}>
-                      {conflict ?? "Not saved"}: {row.label}
-                      {conflict === undefined
-                        ? ` — ${refusalReason(row.keyed, row.refusal)}`
-                        : null}
+                      {checking !== undefined
+                        ? notHeld
+                          ? KEPT_EDIT_WORDS.notHeldInPending
+                          : checkFailure(row.refusal)
+                        : conflict === undefined
+                          ? refusedLine(row, row.refusal)
+                          : `${conflict}: ${row.label}`}
                     </span>
                     {draft === undefined ? null : <DraftToCopy text={draft} />}
-                    {conflict === undefined ? (
+                    {conflict === undefined && !notHeld ? (
                       <button
                         className={secondaryButtonCompact}
                         onClick={() => writes.retry(row.id)}
                         type="button"
                       >
-                        Retry
+                        {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
                       </button>
                     ) : null}
                     <button
@@ -332,9 +373,17 @@ export function PendingWritesIndicator(): ReactNode {
                       onClick={() => writes.discard(row.id)}
                       type="button"
                     >
-                      Discard
+                      {DISCARD_LABEL}
                     </button>
                   </>
+                ) : checking !== undefined ? (
+                  <OutLine
+                    onStop={() => writes.stop(row.id)}
+                    row={row}
+                    text={
+                      row.status === "late" ? KEPT_EDIT_WORDS.checking : KEPT_EDIT_WORDS.checkingNow
+                    }
+                  />
                 ) : heldForSignOut(row) ? (
                   <>
                     <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
@@ -346,7 +395,7 @@ export function PendingWritesIndicator(): ReactNode {
                         onClick={() => writes.discard(row.id)}
                         type="button"
                       >
-                        Discard
+                        {DISCARD_LABEL}
                       </button>
                     ) : null}
                   </>
@@ -360,20 +409,17 @@ export function PendingWritesIndicator(): ReactNode {
                       onClick={() => writes.discard(row.id)}
                       type="button"
                     >
-                      Discard
+                      {DISCARD_LABEL}
                     </button>
                   </>
                 ) : (
-                  <>
-                    <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
-                      {uploaded === undefined
-                        ? row.label
-                        : `${row.label} — Uploading… ${uploaded}%`}
-                    </span>
-                    {row.status === "late" ? (
-                      <StopTrying onStop={() => writes.stop(row.id)} stopping={row.stopping} />
-                    ) : null}
-                  </>
+                  <OutLine
+                    onStop={() => writes.stop(row.id)}
+                    row={row}
+                    text={
+                      uploaded === undefined ? row.label : `${row.label} — Uploading… ${uploaded}%`
+                    }
+                  />
                 )}
               </li>
             );

@@ -1,6 +1,8 @@
 import * as bunTest from "bun:test";
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import { type AgentStreamFrame, LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts";
+import type { AgentStreamFrame } from "@legion/contracts";
+import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
+import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -11,7 +13,10 @@ import {
   type FakeLiveSockets,
   installFakeLiveSockets,
 } from "../__tests__/live-socket-harness";
+import { runningPage } from "../__tests__/running-page";
+import type { SocketRoundTrip } from "../lib/timing-contract";
 import { ApiError, isDeliveryNotConfigured } from "./client";
+import { type ReloadReason, subscribeReload } from "./event-compatibility";
 import {
   type AgentHandlers,
   createLiveSocket,
@@ -809,6 +814,9 @@ function agentView() {
     onFrame: (data) => {
       seen.push(["frame", data]);
     },
+    onEnded: (reason) => {
+      seen.push(["ended", reason]);
+    },
     onUnavailable: (code, message) => {
       seen.push(["unavailable", { code, message }]);
     },
@@ -981,6 +989,92 @@ test("a 1012 reopens within the first attempt's spread and reports a gap to the 
   }
 });
 
+// A browser sets no header on a websocket, so the socket names the page's build in its address,
+// which is how Dispatch tells a socket of one build from another's.
+test("the socket names the page's entry chunk in its address", async () => {
+  const script = runningPage("/assets/index-current.js");
+  const stop = live.subscribeEvents(eventFeed().handlers);
+  try {
+    const address = new URL(sockets.latest().url);
+    expect(address.pathname).toBe("/ws/live");
+    expect(address.searchParams.get("web_build")).toBe("/assets/index-current.js");
+  } finally {
+    stop();
+    script.remove();
+  }
+});
+
+// Dispatch closes the socket of a retired build with 4002. Another socket would be closed the same
+// way, so the page stops: no reconnect on any timer, on the network coming back or on a new
+// subscription, and the shell is told to offer Reload.
+test("a 4002 stops reconnecting and asks the shell for a reload", () => {
+  jest.useFakeTimers();
+  const reasons: ReloadReason[] = [];
+  const stopReload = subscribeReload((reason) => {
+    reasons.push(reason);
+  });
+  const stop = live.subscribeEvents(eventFeed().handlers);
+  let stopLater: (() => void) | undefined;
+  try {
+    sockets.latest().open();
+    sockets.latest().drop(LIVE_SOCKET_BUILD_RETIRED_CLOSE);
+    expect(reasons).toEqual(["build-retired"]);
+    expect(live.state()).toMatchObject({ state: "closed", since: null, stuck: false });
+
+    jest.advanceTimersByTime(5 * 60_000);
+    window.dispatchEvent(new Event("online"));
+    stopLater = live.subscribeEvents(eventFeed().handlers);
+    expect(sockets.sockets).toHaveLength(1);
+    expect(live.state().state).toBe("closed");
+  } finally {
+    stopLater?.();
+    stop();
+    stopReload();
+  }
+});
+
+// No socket carries a subscription of a retired page again, so each one fails as Dispatch's
+// refusal of it would, and its view draws its failed line rather than waiting for ever: a delivery
+// view still loading rejects, one already drawn keeps its data and reads as a failed refetch, an
+// agent view hears it is unavailable, and a view the page subscribes after fails at once.
+test("a 4002 fails every subscription the page holds and every one it makes after", async () => {
+  const answered = observe();
+  const agent = agentView();
+  const stops: (() => void)[] = [answered.unsubscribe];
+  try {
+    const { socket, sub } = await opened();
+    socket.receive(snapshot(sub));
+    const loading = { ...view, window: { preset: 7 } } satisfies DeliveryLiveView;
+    const pending = observe(loading, ["delivery", "timeline", loading]);
+    stops.push(pending.unsubscribe, live.subscribeAgent(SESSION_A, agent.handlers));
+    await settle();
+
+    socket.drop(LIVE_SOCKET_BUILD_RETIRED_CLOSE);
+    await settle();
+    const later = { ...view, window: { preset: 14 } } satisfies DeliveryLiveView;
+    const afterwards = observe(later, ["delivery", "timeline", later]);
+    stops.push(afterwards.unsubscribe);
+    await settle();
+
+    const retired = { error: { code: "BUILD_RETIRED" }, status: "error" };
+    expect({
+      answered: answered.observer.getCurrentResult(),
+      pending: pending.observer.getCurrentResult(),
+      afterwards: afterwards.observer.getCurrentResult(),
+    }).toMatchObject({
+      answered: { ...retired, data: body },
+      pending: retired,
+      afterwards: retired,
+    });
+    expect(agent.seen).toEqual([
+      ["unavailable", expect.objectContaining({ code: "BUILD_RETIRED" })],
+    ]);
+    expect(sockets.sockets).toHaveLength(1);
+  } finally {
+    for (const stop of stops) stop();
+  }
+});
+
 // The feed decides what a gap costs from what Dispatch says of its replay, so the socket hands each
 // start's `replay_complete` over beside the gap it reports.
 test("each events_start hands the event feed whether its replay covers the gap", () => {
@@ -1068,6 +1162,41 @@ test("an ended frame resubscribes only its subscription", async () => {
   } finally {
     stopAgent();
     stopFeed();
+    unsubscribe();
+  }
+});
+
+// An end is an end of the view's connection to the session: the view hears it before its
+// subscription is sent again, so it drops what it proved on the connection that ended before the
+// new subscription's replay can arrive.
+test("an agent view's ended frame calls onEnded before its subscribe is sent again", async () => {
+  const { unsubscribe } = observe();
+  // What the view was told, each with the agent subscribes the socket had sent by then.
+  const told: [string, number][] = [];
+  const stopAgent = live.subscribeAgent(SESSION_A, {
+    ...agentView().handlers,
+    onEnded: (reason) => {
+      const sent = sockets.latest().subscribes();
+      told.push([reason, sent.filter((frame) => frame.view.kind === "agent").length]);
+    },
+  });
+  try {
+    const { socket } = await opened();
+    const agentSub = agentSubscription(socket, SESSION_A).sub;
+    socket.receive({ type: "ended", sub: agentSub, reason: "behind" });
+    socket.receive({ type: "ended", sub: agentSub, reason: "dropped" });
+    // Each end reached the view before the subscribe it led to, and each was then sent again.
+    expect(told).toEqual([
+      ["behind", 1],
+      ["dropped", 2],
+    ]);
+    expect(socket.subscribes().filter((frame) => frame.view.kind === "agent")).toEqual([
+      { type: "subscribe", sub: agentSub, view: { kind: "agent", session_id: SESSION_A } },
+      { type: "subscribe", sub: agentSub, view: { kind: "agent", session_id: SESSION_A } },
+      { type: "subscribe", sub: agentSub, view: { kind: "agent", session_id: SESSION_A } },
+    ]);
+  } finally {
+    stopAgent();
     unsubscribe();
   }
 });
@@ -1246,6 +1375,148 @@ test("one socket carries a delivery view, the event feed and two agent views", a
     unsubscribe();
   }
 });
+
+test("agent frames get only their socket's latest measured heartbeat round trip", () => {
+  const samples: (number | undefined)[] = [];
+  const agent = agentView();
+  const stop = live.subscribeAgent(SESSION_A, {
+    ...agent.handlers,
+    onFrame: (_data, _receivedAt, roundTrip) => samples.push(roundTrip.latest()),
+  });
+  const receiveFrame = (socket: FakeLiveSocket) => {
+    socket.receive({
+      data: { commands: [], kind: "commands", seq: 1, v: 1 } satisfies AgentStreamFrame,
+      event: "frame",
+      sub: agentSubscription(socket, SESSION_A).sub,
+      type: "agent",
+    });
+  };
+  try {
+    const first = sockets.latest();
+    first.open();
+    first.receive({ type: "heartbeat" });
+    receiveFrame(first);
+    first.receive({ round_trip_ms: 1.25, type: "heartbeat" });
+    receiveFrame(first);
+    first.receive({ round_trip_ms: 2.5, type: "heartbeat" });
+    receiveFrame(first);
+
+    first.drop(LIVE_SOCKET_MAX_AGE_CLOSE);
+    const reopened = sockets.latest();
+    reopened.open();
+    receiveFrame(reopened);
+    expect(samples).toEqual([undefined, 1.25, 2.5, undefined]);
+  } finally {
+    stop();
+  }
+});
+
+test("first RTT waits end on rotation and an old socket cannot satisfy a new frame", () => {
+  const sources: SocketRoundTrip[] = [];
+  const outcomes: (number | undefined)[] = [];
+  const cancelled = jest.fn();
+  const stop = live.subscribeAgent(SESSION_A, {
+    ...agentView().handlers,
+    onFrame: (_data, _receivedAt, roundTrip) => sources.push(roundTrip),
+  });
+  const frame = (socket: FakeLiveSocket) =>
+    socket.receive({
+      data: { commands: [], kind: "commands", seq: 1, v: 1 } satisfies AgentStreamFrame,
+      event: "frame",
+      sub: agentSubscription(socket, SESSION_A).sub,
+      type: "agent",
+    });
+  try {
+    const first = sockets.latest();
+    first.open();
+    frame(first);
+    const old = sources[0];
+    if (old === undefined) throw new Error("Expected the first socket's round trip source");
+    old.waitForFirst((value) => outcomes.push(value));
+    const cancel = old.waitForFirst(cancelled);
+    cancel();
+    first.receive({ type: "heartbeat" });
+    expect(outcomes).toEqual([]);
+    first.drop(LIVE_SOCKET_MAX_AGE_CLOSE);
+    expect(outcomes).toEqual([undefined]);
+
+    const second = sockets.latest();
+    second.open();
+    frame(second);
+    const current = sources[1];
+    if (current === undefined) throw new Error("Expected the new socket's round trip source");
+    expect(current).not.toBe(old);
+    current.waitForFirst((value) => outcomes.push(value));
+    first.receive({ round_trip_ms: 9, type: "heartbeat" });
+    expect(outcomes).toEqual([undefined]);
+    expect(current.latest()).toBeUndefined();
+    second.receive({ round_trip_ms: 2, type: "heartbeat" });
+    expect(outcomes).toEqual([undefined, 2]);
+    second.receive({ round_trip_ms: 4, type: "heartbeat" });
+    expect(current.latest()).toBe(4);
+    expect(outcomes).toEqual([undefined, 2]);
+    expect(cancelled).not.toHaveBeenCalled();
+    const ended = jest.fn();
+    old.waitForFirst(ended);
+    expect(ended.mock.calls).toEqual([[undefined]]);
+    const ready = jest.fn();
+    current.waitForFirst(ready);
+    expect(ready.mock.calls).toEqual([[4]]);
+    live.close();
+    expect(ready.mock.calls).toEqual([[4]]);
+  } finally {
+    stop();
+  }
+});
+
+test.each(["close", "error", "replacement", "retired build", "shutdown"] as const)(
+  "a pending first RTT wait ends once on socket %s",
+  (end) => {
+    jest.useFakeTimers();
+    let source: SocketRoundTrip | undefined;
+    const done = jest.fn();
+    const stop = live.subscribeAgent(SESSION_A, {
+      ...agentView().handlers,
+      onFrame: (_data, _receivedAt, roundTrip) => {
+        source = roundTrip;
+      },
+    });
+    try {
+      const socket = sockets.latest();
+      socket.open();
+      socket.receive({
+        data: { commands: [], kind: "commands", seq: 1, v: 1 } satisfies AgentStreamFrame,
+        event: "frame",
+        sub: agentSubscription(socket, SESSION_A).sub,
+        type: "agent",
+      });
+      if (source === undefined) throw new Error("Expected a socket round trip source");
+      source.waitForFirst(done);
+      switch (end) {
+        case "close":
+          socket.drop();
+          break;
+        case "error":
+          socket.fail();
+          break;
+        case "replacement":
+          window.dispatchEvent(new Event("offline"));
+          break;
+        case "retired build":
+          socket.drop(LIVE_SOCKET_BUILD_RETIRED_CLOSE);
+          break;
+        case "shutdown":
+          live.close();
+          break;
+      }
+      expect(done.mock.calls).toEqual([[undefined]]);
+      socket.receive({ round_trip_ms: 2, type: "heartbeat" });
+      expect(done.mock.calls).toEqual([[undefined]]);
+    } finally {
+      stop();
+    }
+  }
+);
 
 // The browser check of what an open live view costs reads this count (D15, INFRA-812): at most
 // two views are mounted, so at most two agent subscriptions are open, and a view that sleeps

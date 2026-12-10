@@ -63,9 +63,6 @@ lone_leg() {
   printf '%s\n' "$3" > "$1/down/rows/$2.txt"
 }
 
-# run_select <root>: runs the script under test over that case's directories for $caller, setting
-# `out` to its combined output and `status` to its exit code. Not a subshell, so both survive the
-# call.
 run_select() {
   set +e
   out=$("$select_script" "$1/down" "$1/out" "$caller" 2>&1)
@@ -73,7 +70,6 @@ run_select() {
   set -e
 }
 
-# held <root> <path>: the one line of a file the script wrote, or `absent`.
 held() {
   if [ -f "$1/out/$2" ]; then cat "$1/out/$2"; else echo absent; fi
 }
@@ -226,6 +222,51 @@ run_select "$root"
 check "an absent download directory is the same" "$(is "$status" 0)"
 check "and the output directories are written" "$(is "$(find "$root/out" -type d | wc -l)" 3)"
 
+echo "case: a failed listing is not an empty download"
+mkdir "$work/fail-bin"
+for tool in ls find; do
+  printf '#!/usr/bin/env bash\nexit 42\n' > "$work/fail-bin/$tool"
+  chmod +x "$work/fail-bin/$tool"
+  root=$(fixture "$tool-failed")
+  leg "$root" shard-1 1 present
+  set +e
+  stdout=$(PATH="$work/fail-bin:$PATH" "$select_script" "$root/down" "$root/out" "$caller" 2>"$root/err")
+  status=$?
+  set -e
+  check "$tool failure prints no selection (got $status|$stdout)" "$(is "$status|$stdout" '1|')"
+  check "$tool failure names the download directory" "$(contains "$(<"$root/err")" "could not list $root/down")"
+  rm "$work/fail-bin/$tool"
+done
+
+echo "case: each listing of a lone artifact must succeed"
+cat > "$work/fail-bin/find" <<'FIND'
+#!/usr/bin/env bash
+[ "$1" != "$FAIL_LIST" ] || exit 42
+exec "$REAL_FIND" "$@"
+FIND
+chmod +x "$work/fail-bin/find"
+for listing in down out; do
+  root=$(fixture "lone-$listing-failed")
+  lone_leg "$root" shard-1 present
+  if [ "$listing" = down ]; then
+    printf 'stray\n' > "$root/down/notes.txt"
+    fail_list="$root/down"
+  else
+    fail_list=blob-report
+  fi
+  set +e
+  stdout=$(REAL_FIND="$(type -P find)" FAIL_LIST="$fail_list" PATH="$work/fail-bin:$PATH" \
+    "$select_script" "$root/down" "$root/out" "$caller" 2>"$root/err")
+  status=$?
+  set -e
+  check "lone $listing failure prints no selection (got $status|$stdout)" "$(is "$status|$stdout" '1|')"
+  check "lone $listing failure names the unread directory" "$(contains "$(<"$root/err")" "could not list $root/$listing")"
+  if [ "$listing" = down ]; then
+    check "an unread download is not copied" "$(is "$(held "$root" notes.txt)" absent)"
+  fi
+done
+rm "$work/fail-bin/find"
+
 echo "case: the rows file travels with its blob"
 # A leg's rows are the count its log printed, which reading one holds against the merged report.
 # Taking one attempt's blob beside another's rows would report a mismatch that never happened.
@@ -243,9 +284,9 @@ check "and the output holds one file per leg per directory" \
   "$(is "$(find "$root/out" -type f | wc -l)" 4)"
 
 echo "case: the pull-request caller's artifacts read under its own id"
-# ci.yaml calls dispatch-browser.yaml three times, and one run of a pull request can run several
-# of those callers, so every artifact name starts with the caller's id: the pull-request lane's
-# merge job reads dispatch-browser-pr-blob-<leg>-<attempt>.
+# ci.yaml calls dispatch-browser.yaml from two jobs of a pull request's run, one at a time, and
+# every artifact name starts with the caller's id: the pull-request lane's merge job reads
+# dispatch-browser-pr-blob-<leg>-<attempt>.
 caller=dispatch-browser-pr
 root=$(fixture pr-caller)
 leg "$root" shard-1 1 first-attempt
@@ -294,13 +335,14 @@ check "its blob lands under its own name" \
 check "and its rows travel with it" \
   "$(is "$(held "$root" 'rows/alone-chromium hidpi.txt')" spaced)"
 
-echo "case: the references caller reads its own blobs and refuses the pull-request caller's"
-# ci.yaml's dispatch-browser-pr and dispatch-references jobs both call dispatch-browser.yaml on a
-# pull request that changes what the reference rows test, and an artifact name is unique within a
-# run, so the references lane's blobs are named under its caller's id and its merge job passes
-# that id here. A blob of the pull-request caller in its download directory is a download pattern
-# that took another lane's rows, which fails rather than merging them into this lane's report.
-caller=dispatch-references
+echo "case: the reference rows' merge job reads its own blobs and refuses the pull-request lane's"
+# The pull-request job's shard legs run the reference rows after their own, and an artifact name is
+# unique within a run, so the reference rows' blobs are named under the caller's id and
+# `references`, and their merge job passes that as <job>. A blob of the pull-request lane's own in
+# its download directory is a download pattern that took another selection's rows, which fails
+# rather than merging them into this report, and the pull-request lane's merge job refuses these
+# blobs the same way.
+caller=dispatch-browser-pr-references
 root=$(fixture references-caller)
 leg "$root" shard-1 1 references-first
 leg "$root" shard-1 2 references-second
@@ -315,10 +357,18 @@ root=$(fixture references-caller-pull-request-blob)
 leg "$root" shard-1 1 references-blob
 caller=dispatch-browser-pr leg "$root" shard-1 1 pull-request-blob
 run_select "$root"
-check "a blob of the pull-request caller fails" "$(is "$status" 1)"
+check "a blob of the pull-request lane fails" "$(is "$status" 1)"
 check "naming it" "$(contains "$out" 'down/dispatch-browser-pr-blob-shard-1-1 is not a leg')"
-check "and the name it must have" "$(contains "$out" 'dispatch-references-blob-<leg>-<attempt>')"
+check "and the name it must have" "$(contains "$out" 'dispatch-browser-pr-references-blob-<leg>-<attempt>')"
 check "and merges nothing" "$(is "$(grep -rl references-blob "$root/out" | wc -l)" 0)"
+
+root=$(fixture pull-request-caller-references-blob)
+caller=dispatch-browser-pr-references leg "$root" shard-1 1 references-blob
+caller=dispatch-browser-pr
+run_select "$root"
+check "the pull-request lane's merge job refuses a reference rows' blob" "$(is "$status" 1)"
+check "naming it" "$(contains "$out" 'down/dispatch-browser-pr-references-blob-shard-1-1 is not a leg')"
+check "and merges nothing" "$(is "$(find "$root/out" -type f | wc -l)" 0)"
 caller=dispatch-browser
 
 echo "case: a call that names no directories"

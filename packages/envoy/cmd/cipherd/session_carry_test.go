@@ -20,13 +20,13 @@
 //
 //   - The same machine credential with a new runtime id: a machine's own session restarting on the
 //     same box. The identity key is a file on that box's disk, so the exchange moves the one
-//     credential the machine already holds rather than minting another (exchange.MachineSubject),
+//     credential the machine already holds rather than minting another (google.MachineSubject),
 //     and only the runtime id is new.
 //   - A new machine credential of the same Google account: the box is replaced. A second identity
 //     token of the same fleet account, presented under a key of its own, mints a second launcher
 //     credential, because the key is part of the subject a credential is keyed by.
 //   - A person's second sign-in: the person signs in on a second box, under a second box key, and
-//     holds a credential per box (exchange.PersonSubject) with one login behind both.
+//     holds a credential per box (google.PersonSubject) with one login behind both.
 //
 // What every carry arm asserts is the same: the session, proving the enrollment the new box made,
 // reads the same value from the same grant id, and the broker holds exactly one requests row and
@@ -50,11 +50,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The session names this test's arms move from box to box, one per arm, so no arm's rows are
@@ -82,6 +83,7 @@ const (
 //
 // It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.URL(t)
 	// Three issuers this test controls: the cluster's, GitHub's, and the one standing in for
 	// Google, which the machine grant and the person sign-in both trade tokens of. The cluster's
@@ -101,7 +103,7 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 		"BROKER_SIGNIN_ISSUER="+cluster.URL())})
 	requireHealthy(t, broker.Addr)
 
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	db := connectToBroker(t, databaseURL)
 
 	// Each subtest reads and writes through a rig of its own, holding that subtest's t: a
@@ -146,7 +148,7 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 			boxes: func(rig carryRig) (box, box) {
 				// The box is replaced: the same fleet account, a key of the new box's own, and so
 				// a launcher credential of its own, since the key is part of the subject a
-				// credential is keyed by (exchange.MachineSubject).
+				// credential is keyed by (google.MachineSubject).
 				firstKey, secondKey := proofKey(rig.t), proofKey(rig.t)
 				first := rig.machineCredential(firstKey, carryRebuildSession)
 				second := rig.machineCredential(secondKey, carryRebuildSession)
@@ -319,6 +321,7 @@ const enrollmentTookName = "broker: an enrollment took a session name from the a
 //
 // It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant(t *testing.T) {
+	t.Parallel()
 	// One issuer stands in for the cluster's ServiceAccount token issuer and for the approval
 	// page's provider, as approval_page_test.go's fixture has one serve both.
 	issuer := oidctest.New(t)
@@ -334,7 +337,7 @@ func TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant(t *testing.T)
 	stored := writeTempFile(t, "memory-secrets.json",
 		[]byte(`{"secrets": [`+fakeSecret("example/agent-secrets/person-secret", fleetPerson, personSecretValue)+`]}`))
 	binary := buildBroker(t)
-	oldPrincipal, movedPrincipal := exchange.AccountPrincipal(podAccount), exchange.AccountPrincipal(pairedPodAccount)
+	oldPrincipal, movedPrincipal := kubernetes.Principal(podAccount), kubernetes.Principal(pairedPodAccount)
 
 	// moving is one arm's broker and the state its move starts from: the service's launcher
 	// credential, the old account's pod enrolled under pairedSession, and the grant it holds.
@@ -367,7 +370,7 @@ func TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant(t *testing.T)
 		broker.AwaitRecord(t, "session account pairs", nil)
 		base := "http://" + broker.Addr
 		m := moving{broker: broker,
-			rig:  carryRig{t: t, ctx: context.Background(), addr: broker.Addr, base: base, db: connectToBroker(t, databaseURL), signIn: issuer},
+			rig:  carryRig{t: t, ctx: testwait.Context(t), addr: broker.Addr, base: base, db: connectToBroker(t, databaseURL), signIn: issuer},
 			pods: podBroker{t: t, base: base, issuer: issuer, key: podKey, audience: podAudience}}
 		m.launcher = m.pods.logIn(service, loginAccount)
 		m.old, m.grant = m.rig.pairedGrant(m.pods, m.launcher, oldPod)
@@ -385,6 +388,7 @@ func TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant(t *testing.T)
 		if holder, _ := sessionHolder(t, m.rig.db, pairedSession); holder != oldPrincipal {
 			t.Fatalf("after the refusal the name %s is held by %q, want the old account %q still", pairedSession, holder, oldPrincipal)
 		}
+		awaitLogCaughtUp(t, m.broker)
 		if takes := recordsWith(m.broker.Log(), enrollmentTookName, nil); len(takes) != 0 {
 			t.Fatalf("the broker logged %v, want no take: its refusal took nothing", takes)
 		}
@@ -576,12 +580,12 @@ func (r carryRig) endSession(launcherKey *ecdsa.PrivateKey, credentialID string,
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodDelete, r.base+path, nil)
+	request, err := http.NewRequestWithContext(testwait.Context(r.t), http.MethodDelete, r.base+path, nil)
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	request.Header.Set("Proof", signed)
-	response, err := http.DefaultClient.Do(request)
+	response, err := brokerHTTP.Do(request)
 	if err != nil {
 		r.t.Fatalf("DELETE %s: %v", path, err)
 	}
@@ -660,7 +664,7 @@ func sessionHolder(t *testing.T, conn *pgx.Conn, session string) (string, bool) 
 	t.Helper()
 	var principal string
 	var fixed bool
-	if err := conn.QueryRow(context.Background(), `select principal, expires_at = 'infinity' from oauth_session_bindings
+	if err := conn.QueryRow(testwait.Context(t), `select principal, expires_at = 'infinity' from oauth_session_bindings
 		where session = $1`, session).Scan(&principal, &fixed); err != nil {
 		t.Fatalf("read the claim on %s: %v", session, err)
 	}

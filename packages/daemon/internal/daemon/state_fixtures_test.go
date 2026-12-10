@@ -1,8 +1,5 @@
 package daemon
 
-//ci:reads packages/contracts/fixtures/daemon-api/* TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds (testgolden.Check, paths from apifixture.Path)
-//ci:reads packages/daemon/internal/api/state_golden_test.go apiSettings (stringConstant parses apiGoldenFile, ../api/state_golden_test.go, for its settingsFixtureFile and minimalSettingsFile)
-
 import (
 	"bytes"
 	"context"
@@ -32,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -195,8 +193,9 @@ type composition struct {
 	// now is the daemon's one clock at the read (plan.clock), which the source, the workflow
 	// engine and the admission read (source.now, workflow.Config.Clock, admit's UseClock).
 	now time.Time
-	// startedAt is when this daemon process started (source.startedAt), which its boot row also
-	// records.
+	// startedAt is when this daemon became ready (source.startedAt). Each seed records its newest
+	// boot's row at that moment too, as a daemon without the workflow records it; a daemon with the
+	// workflow records its row earlier, before its readiness probes (workflowRuntime.recordBoot).
 	startedAt time.Time
 	// wakes are the launches the pacing holds in the machines (supervision.waitingWakes). A
 	// machine holds one only inside a wave, and none restored from the store does, so this is one
@@ -226,6 +225,11 @@ type composition struct {
 	// consumers is the durable consumers' lag as NATS answers it after the state's commit
 	// (api.Options.ConsumerLag); nil is a daemon with no workflow, which serves none.
 	consumers []intake.ConsumerLag
+	// armed restores each claim's machine with the read's clock and a fake runtime, as the boot
+	// restores one (supervisorOn): a claim restored not yet ready arms its boot and registration
+	// timers on them. false restores each with neither (supervisorOf), which every fixture's claims
+	// allow.
+	armed bool
 }
 
 // served is GET /legion/v1/state of the daemon c describes over s's store, asked as `legion state`
@@ -238,9 +242,8 @@ func (s *seeding) served(c composition) []byte {
 	s.must("the project token of "+cfg.Project, err)
 	// What the boot reads of the store before it serves (openSupervision): the project's claims,
 	// each restored to a machine of its own, and its sessions' capability reports.
-	claims, err := s.st.Claims(s.ctx)
+	claims, err := s.st.EveryClaimOfProject(s.ctx, projectToken)
 	s.must("the claims", err)
-	claims = ofProject(claims, projectToken)
 	reports, err := s.st.CapabilityReports(s.ctx)
 	s.must("the capability reports", err)
 	clock := &heldClock{at: c.now}
@@ -256,7 +259,13 @@ func (s *seeding) served(c composition) []byte {
 	// with no runtime: the composition runs none, and gives the repository caches and the Dispatch
 	// token counts by hand. It holds no refresh gate, which openSupervision adds for the run path and
 	// the state route never reads. The image probe's report is set after, as run sets it.
-	supervising := newSupervision(cfg, log, p, nil, supervisorOf(s.t, claims...), claims, reports)
+	var machines *supervisor
+	if c.armed {
+		machines = supervisorOn(s.t, supervise.Deps{Clock: clock, Runtime: fake.NewRuntime()}, claims...)
+	} else {
+		machines = supervisorOf(s.t, claims...)
+	}
+	supervising := newSupervision(cfg, log, p, nil, machines, claims, reports)
 	supervising.imageReport, supervising.probed = c.image, c.probed
 	if c.caches != nil {
 		supervising.cacheStatuses = func() []sandbox.CacheStatus { return c.caches }
@@ -277,7 +286,7 @@ func (s *seeding) served(c composition) []byte {
 	if cfg.DispatchURL != "" {
 		stateRun = stateTestRun
 	}
-	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, admission.ArchitectStallArms, nil, stateRun)
+	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, admission, nil, stateRun)
 	view.wakes = func() []supervise.WaitingWake { return c.wakes }
 	if c.dispatchTokens != nil {
 		if !cfg.DispatchTokenBroker {
@@ -407,6 +416,23 @@ func (s *seeding) published(project string, at time.Time) {
 	})
 }
 
+// ranked seeds the last decision Dispatch returned for the fixture's waiting line and holders,
+// read for the line's keys in waiting, the first of which in the decision's line is first. The
+// fixtures' returned issues stand in one band, so the bands give them in the line's own order.
+func (s *seeding) ranked(project string, readAt time.Time, first string, waiting []string, holders []record.RankHolder, bands ...record.RankBand) {
+	s.t.Helper()
+	var returned []string
+	for _, band := range bands {
+		returned = append(returned, band.Returned...)
+	}
+	s.in("the delivery rank decision", func(ctx context.Context, tx pgx.Tx) error {
+		return s.records.PutRankState(ctx, tx, project, record.RankState{Decision: &record.RankDecision{
+			Project: project, Setting: record.PriorityFirst, ReadAt: readAt, Bands: bands, First: first, Holders: holders,
+			Waiting: waiting, Returned: returned,
+		}})
+	})
+}
+
 // must fails the seed where a writer of the store refused what it was given.
 func (s *seeding) must(what string, err error) {
 	s.t.Helper()
@@ -496,6 +522,28 @@ func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 		if !known {
 			s.t.Fatalf("seed the step of claim %s: the store holds no such claim", c.Token)
 		}
+	}
+	return c
+}
+
+// claimAt is claimAs with the claim's row then dated at at: the moment the claim's machine last
+// persisted it (updated_at), and, for a claim the write left suspended or retired, the moment it
+// stopped (the claim store's stopped_at, which the write stamps with Postgres's now()), which the
+// state dates a slot holder's `stopped` by (record.Store.HolderClaims), and for a claim the write
+// left in a start that has not reached its agent's ready, the moment its start began (the claim
+// store's starting_since, stamped the same way), which the state dates such a claim's `working` by
+// where nothing else of its start holds a time. A zero at leaves the row as claimAs wrote it, at
+// the wall clock.
+func (s *seeding) claimAt(at time.Time, c supervise.Claim) supervise.Claim {
+	s.t.Helper()
+	c = s.claimAs(c)
+	if at.IsZero() {
+		return c
+	}
+	if _, err := s.st.Pool().Exec(s.ctx, `update claims set updated_at = $2::timestamptz,
+		stopped_at = case when stopped_at is null then null else $2::timestamptz end,
+		starting_since = case when starting_since is null then null else $2::timestamptz end where token = $1`, string(c.Token), at); err != nil {
+		s.t.Fatalf("date the claim %s at %s: %v", c.Token, at, err)
 	}
 	return c
 }

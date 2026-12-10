@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
@@ -21,7 +22,7 @@ func writeFile(t *testing.T, path, content string) {
 // versions is every listed secret's Version under prefix, by ID.
 func versions(t *testing.T, store *memory.Store) map[string]string {
 	t.Helper()
-	listings, err := store.List(context.Background(), prefix)
+	listings, err := store.List(context.Background(), prefix, secretstore.ReadOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +61,7 @@ func TestOpenFollowsTheFile(t *testing.T) {
 	if len(changed) != 1 || changed[deel] == before[deel] || changed[deel] == "" {
 		t.Fatalf("after a rewrite that changes its value, List = %v; want deel-api-key alone at a new version than %s", changed, before[deel])
 	}
-	if value, err := store.Read(context.Background(), memory.Source(deel)); err != nil || value != "second" {
+	if value, err := store.Read(context.Background(), memory.Source(deel), secretstore.ReadOptions{}); err != nil || value != "second" {
 		t.Fatalf("Read after the rewrite = %d bytes, %v; want the new value", len(value), err)
 	}
 }

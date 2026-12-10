@@ -10,13 +10,17 @@
  *
  * Two tables are other files', and this list reads them where they are (`ASK_SHARED_WORDS`): how
  * a closed question was closed, `refs/actor.ts`'s `ASK_RESOLUTION_WORDS`, which the issue page's
- * list reads too, and each urgency's word, `inbox/ask-urgency.ts`'s `URGENCY_LABELS`.
+ * list reads too, and each urgency's word, `inbox/ask-urgency.ts`'s `URGENCY_LABELS`. So does one
+ * word: an empty box's refusal, which every box that sends a draft shares
+ * (`inbox/draft-store.ts`).
  *
  * This file, as every file under `features/ask-body/`, imports no file under
  * `features/issue-page/` (R22).
  */
 import { URGENCY_LABELS } from "../inbox/ask-urgency";
+import { EMPTY_DRAFT_REFUSAL } from "../inbox/draft-store";
 import { ASK_RESOLUTION_WORDS } from "../refs/actor";
+import { stillSendingText } from "../writes/write-words";
 
 /** The card's own words, around the body: its name for a screen reader, the box that keeps an
  *  answer the reader could not send, and the session's copy handles. */
@@ -33,13 +37,28 @@ export const ASK_CARD_WORDS = Object.freeze({
 } as const);
 
 /** The body's first line and the line under it: the kind of every ask, the urgency word a
- *  caller that sets `urgencyWord` has drawn beside it, who asked, and whose turn it is. */
+ *  caller that sets `kindWords` has drawn beside it, who asked, the label of where the ask
+ *  stands, and whose turn it is. The header draws the same asker and label on a record and on a
+ *  decision block's own header (`AskHeader.tsx`). */
 export const ASK_LINE_WORDS = Object.freeze({
   /** The asker of a block ask the server indexed with no author. */
   asked: "asked",
-  /** The kind of every ask, at the right end of the first line: the new issue page's one word
-   *  for an ask (`NODE_TYPE_NAMES.ask` in `issue-page/page-words.ts`). */
+  /** Before the asker on a decision block's own header: "Asked by planner". */
+  asked_by: "Asked by",
+  /** The kind of every ask, on the first line, after an approval request's mark and the urgency
+   *  word where the body draws them: the new issue page's one word for an ask
+   *  (`NODE_TYPE_NAMES.ask` in `issue-page/page-words.ts`). */
   kind: "question",
+  /** A decision block's urgency mark where the block cannot be answered as written. */
+  malformed: "Malformed",
+  /** The state label of every header (`askStateLabel`): a resolved ask's names how it was
+   *  resolved (`ASK_RESOLUTION_WORDS`), where it is known. */
+  state: Object.freeze({
+    answered: "Answered",
+    closed: "Closed",
+    open: "Open",
+    resolved: ASK_RESOLUTION_WORDS.resolved,
+  } as const),
   /** The urgency words the first line draws beside the kind (R17), only for an ask so urgent it
    *  carries one: the card's notch's words for those urgencies (`URGENCY_LABELS`). An ask of
    *  urgency `low` or `med` draws none. */
@@ -48,8 +67,6 @@ export const ASK_LINE_WORDS = Object.freeze({
     high: URGENCY_LABELS.high,
   } as const),
   waiting_on: "Waiting on",
-  /** Whom the ask waits on, where that is the reader. */
-  you: "you",
 } as const);
 
 /** An approval request's words: its mark, its document's link, and the approval it follows. */
@@ -87,24 +104,37 @@ export const ASK_FORM_WORDS = Object.freeze({
   other: "Other",
   placeholder: Object.freeze({
     add_note: "Add a note (optional)",
+    /** The box's placeholder while the reader asks a question back (the menu's Ask back). */
+    ask_back: "Ask a question back",
     note: "Note (optional)",
-    own_words: "Answer in your own words, or ask a question back",
+    own_words: "Answer in your own words",
     why: "Why?",
   } as const),
   /** Under Answer while the option picked needs a reason: "Add a reason to send Request
    *  changes". */
   reason_hint: "Add a reason to send",
   question_shaped: "Your answer reads as a question",
+  /** Why a send refuses the draft as it stands, as the button's description from the start and,
+   *  after the reader presses it or its Ctrl/Cmd+Enter, on a line under the box:
+   *  Answer's where no option is picked and no words are written, and
+   *  Ask back's where the box is empty, which every box that sends a draft refuses with
+   *  (`inbox/draft-store.ts`'s `EMPTY_DRAFT_REFUSAL`). Being answers to a press, they are
+   *  `ASK_BODY_ANSWERS`' (`issue-page/page-words-dashboard.ts`). */
+  refused: Object.freeze({
+    answer: "Pick an option or write an answer.",
+    empty: EMPTY_DRAFT_REFUSAL,
+  } as const),
   reason_label: "Reason",
   reason_required: "Reason (required)",
   save_answer: "Save answer",
   saving: "Saving…",
   sending: "Sending…",
-  /** What a stopped write says of the answer and the question back (`stoppedNote`), and of an
-   *  answer stopped as the question closed. */
+  /** What a late or stopped write says of the answer and the question back (`stillSendingText`,
+   *  `stoppedNote`), and of an answer stopped as the question closed. */
   stopped: Object.freeze({
     answer: "your answer",
     answer_done: "saved",
+    answer_late: stillSendingText("answer", "saved"),
     closed: "The question has closed, and the record above shows how.",
     clarification: "your clarification",
     clarification_done: "sent",
@@ -122,7 +152,26 @@ export const ASK_HAND_ON_WORDS = Object.freeze({
   hand_to: "Hand this question to",
   handed_on_by: "handed on by",
   handing_on: "Handing on…",
+  /** The row that heads the people, which no pick takes. */
   nobody: "Nobody",
+} as const);
+
+/** The card's split button: its menu, which holds every action of the card but the one the
+ *  button itself presses, each item's key, and why an item cannot run now. */
+export const ASK_MENU_WORDS = Object.freeze({
+  /** The Ask back item while the reader asks a question back: back to answering. */
+  answer_instead: "Answer instead",
+  ask_back: "Ask back",
+  decline: "Decline to answer",
+  define: "Define selected words",
+  /** Why Define cannot run: no words of the question are selected. */
+  define_refused: "Select words in the question first",
+  hand_on: "Hand this question to…",
+  /** Why Hand this question to… cannot run: a hand-on of the question is out. */
+  hand_on_refused: "The question is being handed on",
+  rewrite: "Rewrite",
+  /** Why Rewrite cannot run: one is running. */
+  rewrite_refused: "A rewrite is running",
 } as const);
 
 /** Decline to answer, and the dialog it opens. */

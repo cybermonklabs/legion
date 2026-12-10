@@ -20,12 +20,12 @@ import (
 // require_loopback_dsn in scripts/e2e/lib/loopback-dsn.sh says what the shell reads before a live
 // proof starts. Those are the two places the frames of a live proof are written.
 //
-// The check rests on pgx reading these DSNs as libpq does. pgx v5.11.0's own pgconn/parse_url.go
-// is written to match libpq's URI parser and says so in its first comment. That comment also
-// lists the differences pgx makes on purpose, and the cases below meet one: pgx takes a query
-// parameter libpq does not know, where libpq refuses the whole string. Why nothing watches that
-// pin, and what a raise of it moves, is written in that same shell comment, which asks whoever
-// raises pgx to drive the cases below again.
+// The check rests on pgx reading these DSNs as libpq does. The pgconn/parse_url.go of the pgx
+// this module's go.mod pins is written to match libpq's URI parser and says so in its first
+// comment. That comment also lists the differences pgx makes on purpose, and the cases below meet
+// one: pgx takes a query parameter libpq does not know, where libpq refuses the whole string.
+// Where that pin is declared, and what a raise of it moves, are written in that same shell
+// comment, which asks whoever raises pgx to drive the cases below again.
 //
 // The shapes the two parsers read differently are the point of the check, so each is driven here:
 // the one measured in this pod, the ones the shell guard's own cases
@@ -44,9 +44,9 @@ func TestDatabaseURLRefusesARewriteThatMovesTheConnection(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		dsn      string
-		database string // the database the rewrite asks for
-		want     string // the rewrite, where the check takes the DSN
-		refuse   string // the whole refusal, where the check refuses it
+		database string
+		want     string
+		refuse   string
 		secret   string // the password the DSN carries, which no refusal may print
 	}{
 		{

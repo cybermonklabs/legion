@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `schemas/dispatch-openapi-v2.json` declares a `304` with no content on each `/api/v2` GET
+  operation that answers an `ETag`: every one but the nine reads whose answer carries none (the
+  agents' answers, the asks, the caller's threads, the delivery timeline, measures and pipeline,
+  a project's Legion board, the search results and the search coverage) and a run's event
+  stream. The `/api/v1` document, `schemas/dispatch-openapi.json`, is unchanged.
+time: 2026-12-04T04:27:06Z
+custom:
+  Issue: INFRA-7742

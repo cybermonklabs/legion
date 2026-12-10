@@ -4,14 +4,13 @@
 // exits too, rather than living on with its socket bound for a session nobody runs.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { existsSync, realpathSync } from "node:fs"
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection"
 import type { Subprocess } from "bun"
-import { resolveModSocketPath } from "../hooks/mod-protocol"
 import { fakeHost } from "./fake-nats-server"
+import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 import { ROW_GUARD_MS } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -19,7 +18,6 @@ const require = createRequire(import.meta.url)
 const NATS_PROTOCOL = require.resolve("nats/lib/nats-base-client/protocol.js")
 /** The plugins' NATS dial (`connectNats`), by the path a stack frame names it with. */
 const NATS_CONNECTION = realpathSync(require.resolve("@legion/envoy-client/nats-connection"))
-/** The dial timeout of the server's NATS dial (`natsDialTimeoutMs`). */
 const DIAL_TIMEOUT_MS = await natsDialTimeoutMs()
 
 // Each row waits on what the server does, with no deadline of its own, so its only bound is a hang
@@ -27,41 +25,6 @@ const DIAL_TIMEOUT_MS = await natsDialTimeoutMs()
 // 20 s and 30 s stood here before, and each row overran its own with its file on one CPU that 200
 // busy loops share, where the rows take what they take.
 setDefaultTimeout(ROW_GUARD_MS)
-/** Each session's home, which is also its `XDG_RUNTIME_DIR`; `mkdtemp` adds six characters. */
-const HOME_PREFIX = "claude-envoy-fatal-"
-
-/** The root the session homes go in, once it is chosen (`homeRoot`). */
-let chosenRoot: string | undefined
-
-/**
- * The root each session's home is made in: `tmpdir()`, as for any other scratch directory, when
- * the session's mod socket, `<home>/claude-envoy/ce-<hash>.sock`, fits the 100 bytes
- * `resolveModSocketPath` allows (`MOD_SOCKET_PATH_MAX_BYTES`) under a home made there, and `/tmp`
- * otherwise, which it says once on stderr. The product's own resolver measures the path, so the
- * bound is the one the server keeps. A `TMPDIR` over 36 bytes, such as a dev box's data disk or a
- * Legion pod's, leaves the socket no room and takes `/tmp`.
- */
-function homeRoot(): string {
-  if (chosenRoot !== undefined) return chosenRoot
-  const refusals: string[] = []
-  for (const root of new Set([tmpdir(), "/tmp"])) {
-    const { refusal } = resolveModSocketPath("ses_fatal", {
-      XDG_RUNTIME_DIR: join(root, `${HOME_PREFIX}XXXXXX`),
-    })
-    if (refusal !== undefined) {
-      refusals.push(refusal)
-      continue
-    }
-    if (refusals.length > 0) {
-      console.error(
-        `channel-fatal-exit.test.ts: ${refusals.join("; ")}; the homes go under ${root}`,
-      )
-    }
-    chosenRoot = root
-    return root
-  }
-  throw new Error(`no root leaves a session's mod socket room: ${refusals.join("; ")}`)
-}
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
@@ -160,9 +123,6 @@ function muteHub(): { url: string; connections(): number } {
   return { url: `nats://${host}:${server.port}`, connections: () => connections }
 }
 
-/** The timeout of a dial this test's server starts: the `timeout` its own connection options set,
- * or, where they set none, the installed nats protocol's `this.options.timeout || <number>`, read
- * from that very source. It is the delay of the timers `dialHoldPreload` holds. */
 async function natsDialTimeoutMs(): Promise<number> {
   const options = natsConnectionOptions({
     servers: [],
@@ -246,7 +206,7 @@ async function startServer(
   natsUrls: readonly string[],
   options: { readonly holdDial?: boolean } = {},
 ): Promise<Started> {
-  const home = await mkdtemp(join(homeRoot(), HOME_PREFIX))
+  const home = await modSocketScratch("claude-envoy-fatal-")
   cleanups.push(() => rm(home, { recursive: true, force: true }))
   const configDirectory = join(home, "claude-config")
   await mkdir(configDirectory)
@@ -313,10 +273,7 @@ async function startServer(
   )
   server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`)
   server.stdin.flush()
-  const socket = resolveModSocketPath(sessionID, { XDG_RUNTIME_DIR: home })
-  if (socket.path === undefined)
-    throw new Error(`the session names no mod socket: ${socket.refusal}`)
-  const socketPath = socket.path
+  const socketPath = sessionModSocket(sessionID, { XDG_RUNTIME_DIR: home })
   return { server, socketPath, dialHoldRecord: dialHold?.record, stderr: () => stderr }
 }
 
@@ -326,8 +283,6 @@ async function exitWithin(server: Subprocess, ms: number): Promise<number | unde
   return Promise.race([server.exited, late])
 }
 
-/** How an ended server left: its own exit, possibly after the entry's start-failure line, or a
- * signal death. */
 function exitEvent(started: Started): string {
   const { exitCode, signalCode } = started.server
   if (signalCode !== null) return `killed by ${signalCode}`

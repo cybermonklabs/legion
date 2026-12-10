@@ -7,15 +7,19 @@ import (
 	"log/slog"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type adviceAsk struct {
@@ -40,18 +44,9 @@ type adviceDeclinedAsk struct {
 	Note     string `json:"note"`
 }
 
-// The routes of the two writes whose author may be about to put a question to a person: the ask
-// route, and a document edit, whose ops can add the ask blocks that settle into asks. Each names
-// itself in its own writeAdvice call, which is where the log line of an omitted advice query
-// gets its route, and routeEditDocument names the same write to supersededApprovalAdvice.
-const (
-	routeOpenAsk      = "POST /api/v1/issues/{key}/asks"
-	routeEditDocument = "POST /api/v1/artifacts/{id}/edits"
-)
-
 type writeAdvice struct {
 	IssueStatus             string      `json:"issue_status"`
-	SessionWritesSinceHuman int         `json:"session_writes_since_human"`
+	SessionWritesSinceHuman int         `json:"session_writes_since_human" description:"The calling session's messages, comments and asks (message.created, comment.created and ask.opened events) on this issue since the issue's newest event by a person, counted up to 100: 100 means 100 or more. This write is counted when it is one of them; any other write, such as a document write, is not."`
 	YourOpenAsks            []adviceAsk `json:"your_open_asks"`
 	// LegionManagedStatus is whether the Legion daemon owns the issue's status (the issue, or
 	// an issue above it, carries the legion label). A pointer, omitted when nil, because it is
@@ -68,9 +63,6 @@ type writeAdvice struct {
 	// SupersededApproval is set by a document write that stored a version replacing the one a
 	// person or a plan review had approved; nil (omitted) everywhere else.
 	SupersededApproval *supersededApproval `json:"superseded_approval,omitempty"`
-	// StandingReview is the person's review the issue's specification already carries, set only
-	// on a question opened on an issue (createAskFor); nil (omitted) everywhere else.
-	StandingReview *standingReview `json:"standing_review,omitempty"`
 	// MovedApprovalRequest is set by a document write that took an open approval request back
 	// from the person it waits on; nil (omitted) everywhere else.
 	MovedApprovalRequest *movedApprovalRequest `json:"moved_approval_request,omitempty"`
@@ -106,8 +98,40 @@ func (e *adviceQueryError) Unwrap() error {
 	return e.err
 }
 
-// sessionWriteTypes are the events session_writes_since_human counts; its query binds them.
+// sessionWriteTypes are the events session_writes_since_human counts, in the order the predicate
+// of events_issue_session_writes (migration 20261210003352) names them. The count writes them
+// into its text (sessionWritesSinceHumanQuery), so the planner proves that predicate under the
+// generic plan too: a change of this list needs a new index whose predicate holds the new list.
 var sessionWriteTypes = []string{"message.created", "comment.created", "ask.opened"}
+
+// sessionWritesSinceHumanQuery counts the calling session's ($2) messages, comments and asks on
+// the issue ($1) since the issue's newest event by a person, up to
+// contracts.SessionWritesSinceHumanMax, the number at which the `dispatch` command's cadence line
+// says "or more". That event's id is one walk back through events_issue_person_events (migration
+// 20261210003351), and the writes after it one walk back through events_issue_session_writes
+// (20261210003352), newest first, that stops after the cap's number of live writes. The cap
+// bounds the rows the walk answers, not the entries it visits: on its way it may pass index
+// entries and heap row versions that are dead or that the write's snapshot does not see, such as
+// the version the outbox's publish update leaves until vacuum removes it, and it promises no bound
+// on those. What still bounds the read is the 500 ms statement_timeout of the advice's savepoint
+// (adviseWrite), past which the advice is omitted and the write commits without it. Each half
+// writes its index's predicate as the migration writes it, the type list among them, and its
+// strict = on issue_key proves the predicate's issue_key is not null, so both are read through
+// their indexes under the generic plan a prepared statement settles on as well as under a plan
+// made for the values (TestSessionWritesSinceHumanReadsThroughItsIndexes).
+var sessionWritesSinceHumanQuery = `
+	select count(*) from (
+		select from events
+		where issue_key = $1 and actor->>'kind' = 'session' and actor->>'id' = $2
+		  and type in (` + store.QuoteLiterals(sessionWriteTypes) + `)
+		  and id > (
+			select coalesce(max(id), 0) from events
+			where issue_key = $1 and actor->>'kind' = 'user'
+		  )
+		order by id desc
+		limit ` + strconv.Itoa(contracts.SessionWritesSinceHumanMax) + `
+	) writes
+`
 
 // adviceOpenAskLimit is how many of the caller's open asks your_open_asks names: the oldest two,
 // enough to tell a session it is waiting on answers without listing a backlog.
@@ -138,7 +162,7 @@ type adviceAsks struct {
 // ordinary issue gains no query at all. status is the issue's status as the write committed it,
 // the same value writeAdvice reports. route names the caller for the two queries whose failure
 // is logged rather than returned (declinedAsksAdvice, legionManagedStatusAdvice). appending is
-// the event the write appends after the advice is read (writeAdvice), and asks what the write
+// the event the write appends after the advice is read (writeAdvice), and moved what the write
 // moves about the issue's open asks (adviceAsks). row is the issue row as the write leaves it
 // when the write reads its advice before it writes that row (writeAdviceBefore), nil to read
 // the stored one.
@@ -148,7 +172,7 @@ func (s *server) computeWriteAdvice(
 	route string,
 	issueKey string,
 	actor model.Actor,
-	asks adviceAsks,
+	moved adviceAsks,
 	status string,
 	appending string,
 	opensAQuestion bool,
@@ -158,36 +182,30 @@ func (s *server) computeWriteAdvice(
 	if err := s.runAdviceQueryHook(ctx, tx, "session_writes_since_human"); err != nil {
 		return nil, &adviceQueryError{query: "session_writes_since_human", err: err}
 	}
-	if err := tx.QueryRow(ctx, `
-		with last_human as materialized (
-			select coalesce(max(id), 0) as last_id from events
-			where issue_key = $1 and actor->>'kind' = 'user'
-		)
-		select count(*) from events, last_human
-		where issue_key = $1 and actor->>'kind' = 'session' and actor->>'id' = $2
-		  and type = any($3::text[])
-		  and id > last_human.last_id
-	`, issueKey, actor.ID, sessionWriteTypes).Scan(&advice.SessionWritesSinceHuman); err != nil {
+	if err := tx.QueryRow(ctx, sessionWritesSinceHumanQuery, issueKey, actor.ID).Scan(&advice.SessionWritesSinceHuman); err != nil {
 		return nil, &adviceQueryError{query: "session_writes_since_human", err: err}
 	}
 	// The write's own event is not appended yet (writeAdvice), and it is the session's newest
 	// write: under the issue's owner lock no other event of the issue commits before it, and the
-	// write appends no human event, so the count it would have read after the append is one more.
+	// write appends no human event, so the count it would have read after the append is one more,
+	// up to the cap.
 	if slices.Contains(sessionWriteTypes, appending) {
-		advice.SessionWritesSinceHuman++
+		advice.SessionWritesSinceHuman = min(advice.SessionWritesSinceHuman+1, contracts.SessionWritesSinceHumanMax)
 	}
 	if err := s.runAdviceQueryHook(ctx, tx, "your_open_asks"); err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
+	// An ask is open as its node holds it (asks.NodeStateOf), as every read of an answer reads it
+	// (R3): the read takes one issue's asks, so it picks by the node alone.
 	rows, err := tx.Query(ctx, `
-		select id::text, question from asks
+		select id::text, question from asks a
 		where issue_key = $1
 		  and author->>'kind' = 'session' and author->>'id' = $2
-		  and ((state = 'open' and id::text <> all(coalesce($3::text[], '{}')))
+		  and ((`+asks.NodeStateOf("a")+` = 'open' and id::text <> all(coalesce($3::text[], '{}')))
 		    or id::text = any(coalesce($5::text[], '{}')))
 		order by created_at, id
 		limit $4
-	`, issueKey, actor.ID, asks.excluded, adviceOpenAskLimit, asks.opened)
+	`, issueKey, actor.ID, moved.excluded, adviceOpenAskLimit, moved.opened)
 	if err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
@@ -305,26 +323,25 @@ const declinedAskHeadUnits = 200
 // declinedAskHeadUnits UTF-16 units with an ellipsis where it was cut, so a reader is never
 // shown a sentence that stops for no reason.
 //
-// The count is itemblocks.Units16's, the unit the rest of this package bounds a text in, and
-// the walk reads whole runes, so a character whose UTF-16 form is a surrogate pair is carried
-// whole or not at all (model.EventBody cuts the same way). A combining sequence can still be
-// cut in two, exactly as textHead's own slice cuts one: the two sides agree, and the mark that
-// is left behind sits on the ellipsis.
-func declinedAskHead(text string) string {
-	flat := strings.Join(strings.Fields(text), " ")
-	units := 0
-	for index, r := range flat {
-		if units+utf16.RuneLen(r) > declinedAskHeadUnits {
-			return flat[:index] + "…"
-		}
-		units += utf16.RuneLen(r)
+// The cut is text.HeadUnits16's, in the unit the rest of this package bounds a text in, of
+// whole runes, so a character whose UTF-16 form is a surrogate pair is carried whole or not at all
+// (model.EventBody cuts the same way). A combining sequence can still be cut in two, exactly as
+// textHead's own slice cuts one: the two sides agree, and the mark that is left behind sits on the
+// ellipsis.
+func declinedAskHead(body string) string {
+	head, cut := text.HeadUnits16(strings.Join(strings.Fields(body), " "), declinedAskHeadUnits)
+	if cut {
+		return head + "…"
 	}
-	return flat
+	return head
 }
 
-// declinedAsk is the SQL predicate, on asks, that holds for an ask a person declined to answer
-// (model.AskResolutionDeclined), as withdrawnAsk is the one for an ask a close withdrew.
-const declinedAsk = `state = 'resolved' and resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
+// declinedResolution is the SQL predicate, on resolution, an ask's resolution as its node holds it
+// (asks.NodeResolutionOf), that holds for an ask a person declined to answer
+// (model.AskResolutionDeclined), as withdrawnAsk is the one for an ask a close withdrew. The
+// resolution is read off the node, as every read of an answer reads it (R3); it is none on an ask
+// the node holds other than resolved.
+const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
 
 // readDeclinedAsks is declinedAsksAdvice's read, apart so its rows are closed before the
 // savepoint they were read on is released. Nil, not an empty list, where the issue holds no
@@ -343,9 +360,11 @@ func (s *server) readDeclinedAsks(ctx context.Context, tx pgx.Tx, issueKey strin
 	}
 	// The note is the resolution's reason, which a person who wrote none leaves empty.
 	rows, err := tx.Query(ctx, `
-		select id::text, question, coalesce(resolution->>'reason', '') from asks
-		where issue_key = $1 and `+declinedAsk+`
-		order by created_at, id
+		select a.id::text, a.question, coalesce(r.resolution->>'reason', '')
+		from asks a
+		cross join lateral (select `+asks.NodeResolutionOf("a")+` as resolution) r
+		where a.issue_key = $1 and r.`+declinedResolution+`
+		order by a.created_at, a.id
 	`, issueKey)
 	if err != nil {
 		return nil, err
@@ -494,7 +513,7 @@ func (s *server) adviseWrite(
 }
 
 func (s *server) logAdviceError(route, issueKey, query string, err error) {
-	slog.Warn("dispatch: write advice omitted", "route", route, "issue", issueKey, "query", query, "error", err)
+	slog.Warn("dispatch: write advice omitted", "route", route, "issue", issueKey, "query", query, "error", docs.LoggedError(err))
 }
 
 // adviceSavepoint opens the savepoint one document report runs behind and bounds its statements,
@@ -548,7 +567,7 @@ type editBlocks struct {
 	DecisionBlockChecks []decisionBlockCheck `json:"decision_block_checks,omitempty"`
 }
 
-// decisionBlockCheck is one added decision block's related-item check: the block, its
+// decisionBlockCheck is one added ask block's related-item check: the block, its
 // question, and the check's result.
 type decisionBlockCheck struct {
 	BlockID     string             `json:"block_id"`
@@ -561,7 +580,7 @@ type decisionBlockCheck struct {
 // new approval of the new version restores it. A person's review restores the approval of a
 // document that is not a plan; a plan's comes back through a plan review recorded with
 // `dispatch plan-approve`, since Dispatch refuses a request for a person's approval of any plan
-// (requestArtifactApproval, PLAN_APPROVED_BY_REVIEW), whoever approved it. Every write that
+// (requestApproval, PLAN_APPROVED_BY_REVIEW), whoever approved it. Every write that
 // supersedes an approval is reported, whatever the document is: the approval it made stale is a
 // fact about that document and nothing else. The writer is the only one who can be told in time,
 // and only the write that superseded the approval is told: a write on a document whose approval
@@ -569,11 +588,11 @@ type decisionBlockCheck struct {
 //
 // Whether a Legion design gate was among the things that approval held open is what DesignGates
 // answers. Dispatch keeps, issue by issue, which document each gated step records (design_gates,
-// PUT /api/v1/issues/{key}/design-gates), and the list is that record read for this document,
-// kept to the live gates: the issue is not done, and the row holds its tree, as the daemon that
-// published it says or, where it said nothing, as the project's own list of gated steps says
-// (supersededApprovalGates). Where nothing is left, this write closed no gate anyone here knows
-// of.
+// PUT /api/v1/issues/{key}/design-gates and PATCH /api/v2/issues/{key}'s design_gates), and the
+// list is that record read for this document, kept to the live gates: the issue is not done, and
+// the row holds its tree, as the daemon that published it says or, where it said nothing, as the
+// project's own list of gated steps says (supersededApprovalGates). Where nothing is left, this
+// write closed no gate anyone here knows of.
 type supersededApproval struct {
 	// ApprovedVersion is the version that approval pinned, the one this write superseded.
 	ApprovedVersion int `json:"approved_version"`
@@ -594,7 +613,8 @@ type supersededApproval struct {
 // the one the advice is about, so the row names it nowhere.
 type supersededApprovalGate struct {
 	Issue string `json:"issue"`
-	Step  string `json:"step" enum:"decisions,criteria,spec"`
+	// kept for one release: steps-write-admits
+	Step string `json:"step" enum:"decisions,criteria,spec"`
 }
 
 // supersededApprovalAdvice reports the approval the write of version just made stale, or nil when
@@ -660,8 +680,9 @@ func (s *server) supersededApprovalAdvice(
 }
 
 // supersededApprovalGates reads Dispatch's record of which issues' design gates record this
-// document (design_gates, written by PUT /api/v1/issues/{key}/design-gates), keeping the live
-// rows and no others. Two things decide that.
+// document (design_gates, written by PUT /api/v1/issues/{key}/design-gates and by PATCH
+// /api/v2/issues/{key}'s design_gates), keeping the live rows and no others. Two things decide
+// that.
 //
 // The issue must not be done, since the approved requirement says "A gate is live for this
 // sentence while the issue holding it is not `done` in Dispatch". Nothing clears a parked
@@ -671,12 +692,13 @@ func (s *server) supersededApprovalAdvice(
 //
 // The row must hold its tree, and the daemon that published it says whether it does
 // (design_gates.holds): which steps a tree is gated on is the daemon's rule, and the project's
-// own list (projects.gated_steps, written by PUT /api/v1/projects/{key}/gated-steps) is not the
-// whole of it. A root's architect may register its Verification document as `criteria` beside a
-// deployment whose list names `spec` and not `criteria`, and that row holds the tree although the
-// list does not name its step. A daemon also records a gate row for a step it does not gate - with
-// `gates.design: off` the registration records the spec step, approves it, and no later event ever
-// moves it - and that row holds nothing.
+// own list (projects.gated_steps, written by PUT /api/v1/projects/{key}/gated-steps, the
+// publication of the same boot that writes these rows, or by PATCH /api/v2/projects/{key}'s
+// gated_steps) is not the whole of it. A root's architect may register its Verification document
+// as `criteria` beside a deployment whose list names `spec` and not `criteria`, and that row holds
+// the tree although the list does not name its step. A daemon also records a gate row for a step
+// it does not gate - with `gates.design: off` the registration records the spec step, approves
+// it, and no later event ever moves it - and that row holds nothing.
 //
 // A null holds is a row whose publish did not say whether it holds its tree, and the rule keeps it
 // where the project's list names its step (`coalesce`), which is how every row was read before
@@ -693,17 +715,23 @@ func (s *server) supersededApprovalAdvice(
 // working.
 //
 // The order is the issue's key and then the order a gate runs the steps in ($2,
-// model.GatedStepsKnown), the order the issue read lists an issue's own gates in.
-func supersededApprovalGates(ctx context.Context, q docs.Queryer, artifactID string) ([]supersededApprovalGate, error) {
+// model.GatedStepsKnown), the order the issue read lists an issue's own gates in. A row of a step
+// outside that list, the retired `decisions` step a daemon of the release before wrote, is left
+// out, and a project's stored list of that step alone reads as [spec], as every read of a stored
+// list does (gatedStepsWithout).
+func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID string) ([]supersededApprovalGate, error) {
 	rows, err := q.Query(ctx, `
 		select g.issue, g.step
 		from design_gates g
 		join issues i on i.key = g.issue
 		join projects p on p.key = i.project_key
 		where g.artifact_id = $1 and i.status <> 'done'
-			and coalesce(g.holds, g.step = any(p.gated_steps))
+		  and g.step = any($2::text[]) -- kept for one release: design-gate-rows
+		  and coalesce(g.holds, g.step = any(p.gated_steps) or (g.step = $3 and p.gated_steps = array[$4]::text[])) -- kept for one release: check-narrowings
 		order by g.issue, array_position($2::text[], g.step)
-	`, artifactID, model.GatedStepsKnown)
+	`, artifactID, model.GatedStepsKnown,
+		// kept for one release: check-narrowings
+		model.GatedStepSpec, retiredDecisionsStep)
 	if err != nil {
 		return nil, fmt.Errorf("read the design gates this document records: %w", err)
 	}
@@ -724,7 +752,7 @@ func supersededApprovalGates(ctx context.Context, q docs.Queryer, artifactID str
 // right below version. A document with no review at all, an approval of an older version, an
 // approval of version itself (the approval carry's own review) and a changes request each report
 // nothing.
-func newestReviewAsApproval(ctx context.Context, q docs.Queryer, artifactID string, version int) (*supersededApproval, error) {
+func newestReviewAsApproval(ctx context.Context, q store.Queryer, artifactID string, version int) (*supersededApproval, error) {
 	review, err := docs.NewestReview(ctx, q, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the document's newest review: %w", err)
@@ -873,7 +901,7 @@ func (s *server) movedApprovalRequestAdvice(
 // whose row is missing is simply absent from the map, which is what the caller reports it as.
 func movedApprovalArtifacts(
 	ctx context.Context,
-	q docs.Queryer,
+	q store.Queryer,
 	documents []model.AskApprovalDocument,
 ) (map[string]model.Artifact, error) {
 	ids := make([]string, len(documents))
@@ -935,7 +963,7 @@ var typedOpening = regexp.MustCompile(`:{3,}[A-Za-z0-9_-]+\{`)
 func readDocumentBlocks(markdown string) *documentBlocks {
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
-		slog.Warn("dispatch: decision block count failed", "error", err)
+		slog.Warn("dispatch: ask block count failed", "error", docs.LoggedError(err))
 		return nil
 	}
 	return documentBlocksOf(tree)
@@ -945,10 +973,10 @@ func readDocumentBlocks(markdown string) *documentBlocks {
 func documentBlocksOf(tree *pmdoc.Node) *documentBlocks {
 	blocks := &documentBlocks{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		switch node.Type {
-		case "ask":
+		switch {
+		case pmdoc.TypeWaitsOnPerson(node.Type):
 			blocks.DecisionBlocks++
-		case "code_block":
+		case node.Type == "code_block":
 			// Code is text on purpose, and its children are text nodes, whose own visits read
 			// nothing, so the walk moves on past it: pmdoc.Walk's false stops the whole
 			// traversal, which would leave every block after the code uncounted.

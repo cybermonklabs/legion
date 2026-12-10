@@ -1,18 +1,24 @@
 import { expect, jest, test } from "bun:test";
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
+import {
+  IDEMPOTENCY_KEY_TTL_MS,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+} from "@legion/contracts/dispatch-api-constants";
 import { settle } from "../../__tests__/fake-clock";
 import { keyMinted } from "../../__tests__/kept-sends-harness";
-import { ApiError, NetworkError, type WriteMethod } from "../../api/client";
+import { ApiError, NetworkError, type WriteMethod, type WriteRequest } from "../../api/client";
 import {
   keyExpired,
   keySpent,
   MAX_BACKOFF_MS,
+  OneRequestPerWriteError,
   refusedByDispatch,
   retriesUnderItsKey,
   retryNote,
   SendExpiredError,
+  SendInterruptedError,
   SendStoppedError,
   stoppedWriteNote,
+  unkeyedStoppedError,
   writeUnderKey,
 } from "./keyed-write";
 
@@ -193,6 +199,81 @@ test("a refusal in a try after an earlier try sent under the key is no verdict t
   expect(await verdictAfter([lapsed(), lapsed()], "PUT")).toBe(false);
 });
 
+/** A save of a comment's body, held to the ETag its editor read, as `commentBodyRequest` builds
+ *  it: the request each attempt of one save tells as it goes out. */
+const bodySave = {
+  body: { body: "Beta" },
+  ifMatch: '"4"',
+  method: "PUT",
+  path: "/api/v2/comments/comment-1/body",
+} as const;
+
+/** What a write ends with whose attempts each tell `request` as it goes out and end with
+ *  `failures` in order, each after the page's wait. */
+async function endingOf(
+  failures: readonly Error[],
+  request: (attempt: number) => WriteRequest = () => bodySave
+): Promise<unknown> {
+  jest.useFakeTimers();
+  try {
+    let attempts = 0;
+    const ended = writeUnderKey(
+      (bounds) => {
+        bounds.sent?.(request(attempts));
+        const failure = failures[Math.min(attempts, failures.length - 1)];
+        attempts += 1;
+        return Promise.reject(failure);
+      },
+      keyMinted(Date.now()),
+      { carried: null }
+    ).catch((error: unknown) => error);
+    for (let wait = 1; wait < failures.length; wait += 1) {
+      await settle();
+      jest.advanceTimersByTime(MAX_BACKOFF_MS);
+    }
+    return await ended;
+  } finally {
+    jest.useRealTimers();
+  }
+}
+
+// The client asks a route no process serves again until none is left that does
+// (`NO_ROUTE_ROLLING_RELEASE_MESSAGE`), as on a rollback past the release that added the route. No
+// handler ran on that try, which says nothing of an earlier attempt with no answer: that one may
+// have landed on a process that does serve the route - a comment body's PUT held to its If-Match
+// among them - so the write ends not confirmed, in its method's words, never as refused. With no
+// such attempt, the no-route answer is the write's end, as it was given.
+test("a write whose route is gone after an attempt with no answer ends not confirmed, never refused", async () => {
+  const noRoute = () =>
+    new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
+  const lost = new NetworkError(bodySave.path, new TypeError("Failed to fetch"));
+  const afterLost = await endingOf([lost, noRoute()]);
+  const alone = noRoute();
+  const first = await endingOf([alone]);
+  expect({
+    afterLost: afterLost instanceof SendStoppedError ? afterLost.message : afterLost,
+    first: first === alone,
+    refused: refusedByDispatch(afterLost),
+  }).toEqual({ afterLost: unkeyedStoppedError().message, first: true, refused: false });
+});
+
+// Every attempt of a write makes the one request it was planned as, its precondition included: an
+// attempt of a body save that names another If-Match than the first did would save over a body
+// its editor never read, so it is refused at once as a page bug, never sent on.
+test("an attempt that names another If-Match than the write's first is refused at once", async () => {
+  const down = () => new ApiError(503, { code: "UNAVAILABLE", error: "down" });
+  const ended = await endingOf([down(), down()], (attempt) =>
+    attempt === 0 ? bodySave : { ...bodySave, ifMatch: '"5"' }
+  );
+  expect({
+    message: ended instanceof Error ? ended.message : ended,
+    refused: ended instanceof OneRequestPerWriteError,
+  }).toEqual({
+    message: `one write makes one request: ${bodySave.method} ${bodySave.path} If-Match "4", then ${bodySave.method} ${bodySave.path} If-Match "5"`,
+    refused: true,
+  });
+});
+
 // The key stops only the write that sends it. A `PUT` or a `DELETE` sends none, so Dispatch
 // keeps nothing under one for it and making it again is the same change: a tab that slept past
 // the key's lifetime still makes it. A key a `POST` went out under is the write the guard is
@@ -256,15 +337,26 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
       method: "PATCH",
       stopped: new SendExpiredError(),
     }),
+    "a POST interrupted before anything went out": stoppedWriteNote("your answer", "saved", {
+      method: "POST",
+      stopped: new SendInterruptedError(),
+    }),
+    "a closed question interrupted before anything went out": stoppedWriteNote(
+      "your answer",
+      "saved",
+      {
+        anew: "The question has closed, and the record above shows how.",
+        stopped: new SendInterruptedError(),
+      }
+    ),
   }).toEqual({
     "a control that is a press of its own":
       "Dispatch has not confirmed the new issue: it may have been made. Pressing Make a new " +
       "issue again sends it as a new create.",
     "a Retry of a POST":
-      "Dispatch has not confirmed your reply: it may have been posted. Retry asks again under " +
-      "the same key, so it is posted at most once if you retry within 24 hours of the first " +
-      "try. After that Dispatch no longer knows the key: a Retry is a new write and may be " +
-      "posted twice.",
+      "Dispatch has not confirmed your reply: it may have been posted. Retry sends it again. If " +
+      "you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, " +
+      "a Retry is a new write, and it can be posted twice.",
     "a Retry of a PUT":
       "Dispatch has not confirmed the snooze: it may have been saved. A Retry sends the same " +
       "change again, which is the same however often it is made.",
@@ -273,28 +365,33 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
       "change again, which is the same however often it is made.",
     "a named control":
       "Dispatch has not confirmed the upload: it may have been stored. Pressing Upload again " +
-      "retries it. Retry asks again under the same key, so it is stored at most once if you " +
-      "retry within 24 hours of the first try. After that Dispatch no longer knows the key: a " +
-      "Retry is a new write and may be stored twice.",
+      "retries it. Retry sends it again. If you retry within 24 hours of the first try, " +
+      "Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be " +
+      "stored twice.",
     "a Retry under a key that ran out":
-      "Dispatch has not confirmed the priority of CORE-1: it may have been saved. Its key is 24 " +
-      "hours old or more, so Dispatch no longer holds it: a Retry is a new write, which can be " +
-      "saved a second time if the first one was.",
+      "Dispatch has not confirmed the priority of CORE-1: it may have been saved. The first try " +
+      "is 24 hours old or more, so a Retry is a new write. It can be saved a second time if the " +
+      "first try was.",
+    "a POST interrupted before anything went out":
+      "Not sent: this page was closed before your answer went out. Retry sends it again. If you " +
+      "retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a " +
+      "Retry is a new write, and it can be saved twice.",
+    "a closed question interrupted before anything went out":
+      "Not sent: this page was closed before your answer went out. The question has closed, and " +
+      "the record above shows how.",
   });
-  // The shell's indicator ends a stopped write's line with the Retry's promise alone.
   expect({
     "a write under its key": retryNote(true, stopped, "posted"),
     "a write that sends no key": retryNote(false, stopped, "saved"),
     "a write whose key ran out": retryNote(true, new SendExpiredError(), "saved"),
   }).toEqual({
     "a write under its key":
-      "Retry asks again under the same key, so it is posted at most once if you retry within " +
-      "24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new " +
-      "write and may be posted twice.",
+      "Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it " +
+      "only once. After 24 hours, a Retry is a new write, and it can be posted twice.",
     "a write that sends no key":
       "A Retry sends the same change again, which is the same however often it is made.",
     "a write whose key ran out":
-      "Its key is 24 hours old or more, so Dispatch no longer holds it: a Retry is a new write, " +
-      "which can be saved a second time if the first one was.",
+      "The first try is 24 hours old or more, so a Retry is a new write. It can be saved a " +
+      "second time if the first try was.",
   });
 });

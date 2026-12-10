@@ -10,11 +10,15 @@
 // content whatever its type, JSON included, so it is never parsed. A 2xx whose body holds a
 // credential the command presented is not printed: it is refused (`DispatchCredentialEchoError`).
 // The contract's rule refused a path that could leave `/api/v1` (`apiPathProblem`), and a body
-// with no method (`apiCallProblem`), before this runs. The request goes once
-// (`DispatchClient.readRoute` and `sendRoute`), and once more only after Dispatch answers that
-// the token it presented is not live (Dispatch authenticated nothing, so nothing ran), with no
-// redirect followed and no `Idempotency-Key`. A refusal is thrown as the client throws it,
-// Dispatch's own error among them, which the command prints and exits 1 on.
+// with no method (`apiCallProblem`), before this runs. The request goes through
+// `DispatchClient.readRoute` or `sendRoute`, with no redirect followed and no `Idempotency-Key`,
+// and is sent again only after an answer that says sending it again repeats nothing: once more
+// after Dispatch answers that the token it presented is not live (Dispatch authenticated
+// nothing, so nothing ran), and, once the answer's `Retry-After` passes, after a
+// `429 OVERLOADED` or `429 EDIT_QUEUE_FULL` (Dispatch answers both before the request runs) or a
+// GET's `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`. It sends at most
+// three times and never waits past the client's deadline. The command prints a refusal and
+// exits 1. A write that may have taken effect throws `DispatchWriteUnsettledError`.
 //
 // A script and a job send it too: a broker token is bound to a key, so no script can send it as a
 // bearer. Where no host is found, as in a GitHub Actions job, the CLI reads Dispatch from the
@@ -58,9 +62,9 @@ export interface WriteRoute {
  * Each write route a `dispatch` command sends, with the commands that send it, which the refusal
  * of a gated session names, and the first of which `dispatch proxy`'s 405 for that write names
  * (dispatch-proxy.ts, `methodRefusal`). A route that writes nothing (`markdown/round-trip`,
- * `markdown/file-round-trip`, `related`, `results/dry-run`) names the command that sends it,
- * since the gate refuses it all the same. A write method of `DispatchClient` that no command calls
- * has no row, and neither has `sendRoute`, which sends the route its caller names:
+ * `markdown/file-round-trip`, `related`, `delivery-rank`, `results/dry-run`) names the command that
+ * sends it, since the gate refuses it all the same. A write method of `DispatchClient` that no
+ * command calls has no row, and neither has `sendRoute`, which sends the route its caller names:
  * `dispatch-api-routes.test.ts` names each in its `NO_COMMAND`, and holds the table to every write
  * `DispatchClient` sends.
  */
@@ -74,6 +78,7 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/artifacts/{id}/asks", commands: ["ask"] },
   { method: "PATCH", pattern: "/api/v1/asks/{id}", commands: ["edit-ask"] },
   { method: "POST", pattern: "/api/v1/asks/{id}/resolve", commands: ["resolve-ask"] },
+  { method: "POST", pattern: "/api/v1/asks/{id}/answer", commands: ["answer"] },
   { method: "PUT", pattern: "/api/v1/asks/{id}/followers/{session}", commands: ["follow"] },
   { method: "DELETE", pattern: "/api/v1/asks/{id}/followers/{session}", commands: ["unfollow"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/comments", commands: ["comment", "suggest"] },
@@ -119,6 +124,20 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
   { method: "POST", pattern: "/api/v1/deploys", commands: ["deploy"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/handoffs/{phase}", commands: ["handoff-write"] },
+  // The reasoning nodes: a lens, its findings and risks, a constraint, a node's pointers, its
+  // state and its settle, and a pre-mortem document's conversion into a lens.
+  { method: "POST", pattern: "/api/v1/issues/{key}/lenses", commands: ["lens"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/findings", commands: ["finding"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/risks", commands: ["risk"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/constraints", commands: ["constraint"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/pointers", commands: ["pointer"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/state", commands: ["state"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/settle", commands: ["settle"] },
+  {
+    method: "POST",
+    pattern: "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
+    commands: ["premortem-convert"],
+  },
   // The first two also carry the pictures of a comment, an ask or a message (`postWithPictures`,
   // command-context.ts).
   { method: "POST", pattern: "/api/v1/issues/{key}/artifacts", commands: ["artifact"] },
@@ -137,6 +156,7 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
     commands: ["project-update"],
   },
   { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
+  { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
   {
     method: "POST",
     pattern: "/api/v1/projects/{key}/architecture-sources/sync",
@@ -151,6 +171,28 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
     method: "POST",
     pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
     commands: ["architecture-sync"],
+  },
+  // `dispatch architecture-source --action add` saves a source and `--action remove` takes it off.
+  {
+    method: "PUT",
+    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+    commands: ["architecture-source"],
+  },
+  {
+    method: "DELETE",
+    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+    commands: ["architecture-source"],
+  },
+  // `dispatch spec-source --action add` names a spec source and `--action remove` takes it off.
+  {
+    method: "PUT",
+    pattern: "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
+    commands: ["spec-source"],
+  },
+  {
+    method: "DELETE",
+    pattern: "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
+    commands: ["spec-source"],
   },
 ];
 

@@ -87,7 +87,7 @@ func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 	// machine writes the claim before it decides anything else.
 	rig.awaitClaim(claim.RoleImplementer, "its round over the pod that went to end at the sweep that read the claims recording another pod",
 		func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	stored, err := rig.sup.Claims(rig.ctx)
+	stored, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatalf("read the claims the store holds: %v", err)
 	}
@@ -332,7 +332,7 @@ func (r *podUpdateRig) driftingIssue(key, pod string) claim.Token {
 		Session: "ses_" + key, SessionFile: "/sessions/" + key + ".jsonl",
 		Locator: podUpdateLocator(token, key, pod),
 	})
-	stored, err := r.sup.Claims(r.ctx)
+	stored, err := r.sup.IssueClaims(r.ctx, key)
 	if err != nil {
 		r.t.Fatalf("read the claims of %s: %v", key, err)
 	}
@@ -344,12 +344,12 @@ func (r *podUpdateRig) driftingIssue(key, pod string) claim.Token {
 		r.t.Fatalf("restore the claim of %s: %v", key, err)
 	}
 	r.conns.Register(token, fake.NewConn())
-	r.rt.ScriptPodDrift(token, podUpdateDrift)
+	r.rt.ScriptPodDrift(token, breaking(podUpdateDrift)...)
 	return token
 }
 
-// machineClaim is the claim of token as its machine holds it, for a claim of an issue the rig's
-// roles do not name (driftingIssue).
+// machineClaim is the claim of token as its machine holds it: claimOf by token, which also reads a
+// claim of an issue the rig's roles do not name (driftingIssue, secondIssue).
 func (r *podUpdateRig) machineClaim(token claim.Token) supervise.Claim {
 	r.t.Helper()
 	m, ok := r.sup.Machine(token)

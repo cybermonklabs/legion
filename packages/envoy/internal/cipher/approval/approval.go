@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -109,8 +110,10 @@ type Config struct {
 	// again (hold.Gate.Decide). Nil is a broker with no Dispatch to ask, which holds nobody.
 	Hold *hold.Gate
 	// Clock is what the sign-in spaces two failed reads of the provider's discovery document on
-	// (oidc.CodeFlow.SpaceFailuresOn); nil is the wall clock, as cmd/cipherd leaves it, and a test
-	// hands it a clocktest.Fake it moves past that wait.
+	// (oidc.CodeFlow.SpaceFailuresOn), and what the page bounds its read of whether the signed-in
+	// person may decide secret requests on (projectaccess.RelayedReadBound, in mayShowRecords and
+	// restrictedDecider); nil is the wall clock, as cmd/cipherd leaves it. A test hands it a
+	// clocktest.Fake it moves past that wait, or to that bound rather than waiting the bound out.
 	Clock clock.Clock
 }
 
@@ -149,6 +152,16 @@ func New(cfg Config) (*Page, error) {
 		cfg: cfg, origin: originOf(u), redirectURL: strings.TrimRight(cfg.PublicURL, "/") + "/signin/callback",
 		signIn: signIn,
 	}, nil
+}
+
+// pageClock is Config.Clock, or the wall clock when it is nil: what the page bounds its
+// member-kind read on (mayShowRecords, restrictedDecider). The sign-in takes Config.Clock in New,
+// and keeps the wall clock of its own when it is nil.
+func (p *Page) pageClock() clock.Clock {
+	if p.cfg.Clock == nil {
+		return clock.Real()
+	}
+	return p.cfg.Clock
 }
 
 // originOf is u's origin as a browser serializes it: lowercase scheme and host, and the port only
@@ -420,10 +433,17 @@ func ServeStylesheet(w http.ResponseWriter, _ *http.Request) {
 }
 
 // writeSignInUnavailable answers a sign-in whose provider could not be reached, the one failure
-// of a sign-in that is the broker's dependency rather than the person's credential. The page, which
-// any browser that starts a sign-in reads, and the log line name the issuer through redact.URL.
+// of a sign-in that is the broker's dependency rather than the person's credential: its discovery
+// document, its token endpoint, or at the callback the key set its ID token is checked against
+// (oidc.ErrIssuerUnavailable). It answers 503 with Retry-After: the wait err carries, the
+// FailureSpacing of the key set whose read failed, which reads the provider again no sooner; or,
+// for an err that carries none, oidc.DefaultKeysFailureSpacing, which is also how long a failed
+// discovery read stands (oidc.RetryAfterOrDefault). The wait is in whole seconds rounded up, at
+// least 1 (ratelimit.RetryAfterSeconds). The page, which any browser that starts a sign-in reads,
+// and the log line name the issuer through redact.URL.
 func (p *Page) writeSignInUnavailable(w http.ResponseWriter, err error) {
 	slog.Error("approval sign-in: reach the provider", "issuer", redact.URL(p.cfg.SignIn.Issuer), "error", err)
+	w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(oidc.RetryAfterOrDefault(err))))
 	writeMessage(w, http.StatusServiceUnavailable, "", say("Sign-in unavailable",
 		"The secrets broker could not reach its sign-in provider, "+redact.URL(p.cfg.SignIn.Issuer)+". Try again shortly."))
 }

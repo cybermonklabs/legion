@@ -1,0 +1,43 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "projectaccess",
+    srcs = [
+        "kept.go",
+        "person.go",
+        "projectaccess.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/projectaccess",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/dispatchread",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/metrics",
+    ],
+)
+
+go_test(
+    name = "projectaccess_test",
+    srcs = [
+        "export_test.go",
+        "kept_project_test.go",
+        "kept_test.go",
+        "person_test.go",
+        "projectaccess_test.go",
+        "slack_channels_test.go",
+    ],
+    embed = [":projectaccess"],
+    deps = [
+        "//packages/envoy/internal/cipher/dispatchread",
+        "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testwait",
+    ],
+)

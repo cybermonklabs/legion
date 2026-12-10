@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -153,9 +154,10 @@ func releaseBackstop(cfg config.Config) time.Duration {
 // role's unpushed work; and, for a stop that ends after its pause ended, only where no role of the
 // pod is live then (store.IssueHasLiveRoleTx, decision 6) — and its role's open resume closed
 // (store.CloseRoleOpenResumeTx); and either the launch it is owed — a held wake of the pause
-// (store.PodRecords.TakePodWake with pods.WakePause, which cancels the role's own backstop)
-// with its start row (workflow.PauseWakeRow) — or, owed none as the worker of the issue's open
-// phase, its backstop, where it gets one by the rule a release's backstop reads (getsBackstop,
+// (store.PodRecords.TakePodWake with pods.WakePause, which cancels the role's backstop where the woken claim is its worker, store.OwnsBackstop)
+// with its start row (workflow.PauseWakeRow) — or, owed none as the worker of one of the issue's
+// steps that take work (workflow.OpenWorkers), its backstop, where it gets one by the rule a
+// release's backstop reads (getsBackstop, handed the issue with its running steps,
 // dispatch://INFRA-2746 R1). That rule reads the run and the entry the worker serves from the
 // whole claim, as the owed answer reads them (supervise.Claim.ServingAt), so the stop reads no run
 // of its own and asks it whatever run the claim was left serving: a fresh claim whose first task
@@ -192,7 +194,7 @@ func releaseBackstop(cfg config.Config) time.Duration {
 // again with its next claim write. store.RecordPauseStopTx answers false for a stop already
 // recorded, and then nothing of the first run is written twice: no second hold, no second
 // backstop, and the role's open resume — the first run's held wake — is left open, so the held
-// wake taken again conflicts with it (one open resume per role) and queues no second start. A
+// wake taken again conflicts with it (one open resume per claim) and queues no second start. A
 // second resume by rule of a claim the first already launched finds it running and does nothing.
 // What the first run's commit owes once it lands — the lanes of the rows it queued or made due
 // woken, the released row's line and the owed spawn's resume (stopCommitted) — is that commit's
@@ -289,15 +291,25 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 			rec.HoldPod = !live
 		}
 		if issue, err = p.records.Issue(ctx, tx, c.Issue); err != nil {
-			return made, err
+			return made, pauseStopRefused(err)
 		}
-		if !owed && issue != nil && p.backstop > 0 && c.Role == workflow.OpenPhaseRole(issue.Phase) {
-			_, gets, err := getsBackstop(ctx, p.records, tx, issue.Phase, issue.Generation, c)
+		if !owed && issue != nil && p.backstop > 0 && slices.Contains(workflow.OpenWorkers(*issue), c.Role) {
+			// The role's one backstop belongs to the claim that works its step (store.OwnsBackstop,
+			// the one rule the release's arm and the backstop's cancel read too), so the stop arms it
+			// only for that worker: a second claim of the role takes the role's one row before the
+			// worker otherwise, and the worker waits with no backstop.
+			worker, err := record.ReadWorkerClaim(ctx, p.records, tx, p.token, c.Issue, c.Role)
 			if err != nil {
 				return made, err
 			}
-			if gets {
-				rec.Backstop = &store.PodWakeBackstop{Project: p.token, Issue: c.Issue, Role: c.Role, ArmedAt: at, DueAt: at.Add(p.backstop)}
+			if store.OwnsBackstop(c.Token, worker) {
+				_, gets, err := getsBackstop(ctx, p.records, tx, *issue, c)
+				if err != nil {
+					return made, err
+				}
+				if gets {
+					rec.Backstop = &store.PodWakeBackstop{Project: p.token, Issue: c.Issue, Role: c.Role, ArmedAt: at, DueAt: at.Add(p.backstop)}
+				}
 			}
 		}
 	}
@@ -312,7 +324,7 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 		return made, nil
 	}
 	if first {
-		if _, err := store.CloseRoleOpenResumeTx(ctx, tx, p.token, c.Issue, c.Role, at); err != nil {
+		if _, err := store.CloseRoleOpenResumeTx(ctx, tx, p.token, c.Issue, c.Token, at); err != nil {
 			return made, err
 		}
 	}
@@ -323,23 +335,49 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 	if !owed {
 		return made, nil
 	}
-	taken, err := p.pods.TakePodWake(ctx, tx, c.Issue, c.Role, pods.WakePause, at, held.ID)
+	taken, err := p.pods.TakePodWake(ctx, tx, c.Issue, c.Role, c.Token, pods.WakePause, at, held.ID)
 	if err != nil || !taken {
 		return made, err
 	}
-	row, err := record.NewOutboxRow(c.Issue, workflow.PauseWakeRow(*issue, c.Role, held.ID), at)
+	// The launch is owed to the claim the stop stopped, which the start names where it is not the
+	// role's own token: a start naming none would reach that token (record.SuperviseRequest.ClaimOf).
+	wake := workflow.PauseWakeRow(*issue, c.Role, held.ID)
+	if wake.Claim, err = record.SuperviseClaimNamed(p.token, c.Issue, c.Role, c.Token); err != nil {
+		return made, &supervise.RowRefusedError{Rule: supervise.RulePauseStop, Err: err}
+	}
+	// A merger stopped with its sign-off mark standing is stopped during the launch the sign-off's
+	// start raised, and this row carries that launch on, so it carries the mark too
+	// (record.SuperviseRequest.AfterSignOff); the outbox keeps it only while that start's work stands.
+	wake.AfterSignOff = c.Role == claim.RoleMerger && c.SignOffMarked()
+	row, err := record.NewOutboxRow(c.Issue, wake, at)
 	if err != nil {
-		return made, err
+		// A row the outbox refuses to build is the stop's own records refused in Go, which the
+		// same stop meets again: the claim write it ends reads it as refused (supervise's rule).
+		return made, &supervise.RowRefusedError{Rule: supervise.RulePauseStop, Err: err}
 	}
 	id, err := p.records.EnqueueID(ctx, tx, row)
 	if err != nil {
-		return made, err
+		return made, pauseStopRefused(err)
 	}
 	made.started = true
 	if held.Ended() && !later {
 		made.released = id
 	}
 	return made, nil
+}
+
+// pauseStopRefused types err as the stop's own records refused in Go (supervise.RulePauseStop)
+// where it is one of the two refusals a read or a write of the stop's transaction makes in Go and
+// meets again for as long as the rows hold what they hold: a stored issue record no daemon can act
+// on (record.ErrIssueUnreadable) and an outbox row keyed by another project's issue
+// (claim.ErrKeyOfAnotherProject). The claim write the stop ends then reads it as refused
+// (supervise's rule), and errors.Is still finds the sentinel through it. Every other error is
+// returned as it is, for the rule to read: a failure of the database is owed.
+func pauseStopRefused(err error) error {
+	if errors.Is(err, record.ErrIssueUnreadable) || errors.Is(err, claim.ErrKeyOfAnotherProject) {
+		return &supervise.RowRefusedError{Rule: supervise.RulePauseStop, Err: err}
+	}
+	return err
 }
 
 // wakeLetOut is supervise.Deps.WakeLetOut (decision 14): the moment a launch of the claim token
@@ -351,7 +389,7 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 // (writeResumeClock).
 func (p *projectPause) wakeLetOut(token claim.Token, issue string, role claim.Role, at time.Time) {
 	p.writeResumeClock(token, issue, role, "start the stuck clock of its resume", func(ctx context.Context) error {
-		_, err := p.store.SetResumeClock(ctx, p.token, issue, role, at)
+		_, err := p.store.SetResumeClock(ctx, p.token, issue, token, at)
 		return err
 	})
 }
@@ -363,7 +401,7 @@ func (p *projectPause) wakeLetOut(token claim.Token, issue string, role claim.Ro
 // (dispatch://INFRA-5682 R1).
 func (p *projectPause) wakeQueued(token claim.Token, issue string, role claim.Role) {
 	p.writeResumeClock(token, issue, role, "stop the stuck clock of its resume", func(ctx context.Context) error {
-		return p.store.SetResumeQueued(ctx, p.token, issue, role)
+		return p.store.SetResumeQueued(ctx, p.token, issue, token)
 	})
 }
 
@@ -561,13 +599,19 @@ func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause) {
 // endLiveHolds ends the hold of each pod of the project in which a role is live (decision 13): that
 // pod is already in the state a released pod's wake leaves it in. Each hold is ended in a short
 // transaction of its own under its issue's lock, and the live role is read under that lock, so a
-// stop transaction of a role of the same pod commits first and the read sees it. A hold whose pod
-// has no live role stays until a role of it is ready again or the pod is deleted. A failed end is
-// logged and the hold stays.
+// stop transaction of a role of the same pod commits first and the read sees it
+// (store.Store.EndLivePausePodHold). A hold whose pod has no live role — including one whose
+// pauses owe a launch only to roles the pod was built without — stays standing, and so does the
+// pod with its disk. That hold ends when a role of the pod becomes ready, or when something takes
+// the pod: an update round that replaces it, or, once nothing the pod can run needs it (store's
+// unusedPausePod, or only roles the pod lacks via store.PausePodHold.RolesOnly and
+// pods.IdleView.PauseRolesOnly), the release of an unused held pod (workflow.UnownedPodRelease),
+// which, for a pod-owned disk, takes the pod only after the launcher's all-heads read of its disk
+// (workspace.ReadAllWork) finds nothing that origin lacks. A failed end is logged and the hold stays.
 func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 	holds, err := p.store.OpenPausePodHolds(ctx, p.project)
 	if err != nil {
-		p.log.Error("pause: the resume could not read the pods a pause holds; their holds stay until a role of each is ready",
+		p.log.Error("pause: the resume could not read the held pods; each hold stays until a role of its pod becomes ready or something takes the pod",
 			"pause", ended.ID, "error", err)
 		return
 	}
@@ -575,11 +619,11 @@ func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 		released, err := p.store.EndLivePausePodHold(ctx, p.token, hold.Issue, store.PausePodHoldResumed, p.now().UTC())
 		switch {
 		case err != nil:
-			p.log.Error("pause: the resume could not end a pod's hold; it stays until a role of the pod is ready",
+			p.log.Error("pause: the resume could not end a pod's hold; it stays until a role of the pod becomes ready or something takes the pod",
 				"pause", ended.ID, "issue", hold.Issue, "held_by", hold.Pause, "error", err)
 		case released:
-			p.log.Info("pause: the resume ended a pod's hold; a role of the pod is live", "pause", ended.ID,
-				"issue", hold.Issue, "held_by", hold.Pause)
+			p.log.Info("pause: the resume ended a pod's hold; a role of the pod is live",
+				"pause", ended.ID, "issue", hold.Issue, "held_by", hold.Pause)
 		}
 	}
 }
@@ -667,14 +711,13 @@ func pauseStopClaimOf(c supervise.Claim) store.PauseStopClaim {
 //     transaction;
 //   - failed or retired, or no machine at all: the stop row ends `failed`.
 //
-// The claim is the one of the role on the row's issue, or, on a row keyed by the project, of the
-// issue its payload names (record.SuperviseRequest.Issue, pause.StopKey): a claim of another
-// project's issue. Each line the executor writes names the claim's issue.
+// The claim is the row's claim (record.SuperviseRequest.ClaimOf), on the claim's issue
+// (SuperviseRequest.ClaimIssue). Each line the executor writes names the claim's issue.
 func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	if r.trees == nil {
 		return errors.New("pause stop executor has no store")
 	}
-	issue := cmp.Or(payload.Issue, row.Issue)
+	issue := payload.ClaimIssue(row.Issue)
 	held, err := r.trees.PauseByID(ctx, payload.Pause)
 	if err != nil {
 		return err
@@ -683,7 +726,7 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 		r.pauseStopEnded(row, issue, payload.Role, held.ID)
 		return nil
 	}
-	token, err := claim.NewToken(r.project, issue, payload.Role)
+	token, err := payload.ClaimOf(r.project, issue)
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}

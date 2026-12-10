@@ -93,8 +93,12 @@ async function box(method: string, path: string, body?: unknown): Promise<Respon
 
 async function approveRoute(): Promise<ApproveRoute> {
   const route = await credential.approveRoute?.();
-  if (route === undefined)
-    fail("the credential has no approve route: no person is signed in on this box");
+  if (route === undefined) {
+    fail(
+      "the credential has no approve route: either no person is signed in on this box, or the person's sign-in holds approve. " +
+        "A sign-in made with `agent-secrets login --approve` and confirmed in Dispatch sends reviews straight to Dispatch without a proxy route."
+    );
+  }
   return route;
 }
 

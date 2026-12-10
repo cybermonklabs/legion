@@ -1,9 +1,10 @@
 // as_of_token_test.go holds Dispatch to the cut a read-only token carries (model.Credential.Cut,
 // decision 6 of INFRA-4620's plan). A row of kind answers answers such a token as of its cut,
 // whatever as_of the request sends, and names that cut in Dispatch-As-Of. GET /api/v1/whoami
-// answers it and names the cut. Every other read and GET /ws/live answer it 403
-// AS_OF_TOKEN_NOT_SERVED naming the cut, and never read its as_of. Every row outside the read
-// class answers it 403 READ_ONLY_TOKEN, as it answers every read-only token.
+// and GET /api/v2/me name the cut. Caller-introspection routes answer with no cut. Every other
+// read and GET /ws/live answer 403 AS_OF_TOKEN_NOT_SERVED naming the cut, and never read as_of.
+// Every other row outside the read class and the caller-introspection routes answers 403
+// READ_ONLY_TOKEN, as it answers every read-only token.
 package api
 
 import (
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -79,12 +81,6 @@ func cutTokenRefusalDifference(response *httptest.ResponseRecorder, cut asof.Cut
 	return ""
 }
 
-// databaseClock is the database's clock_timestamp(), read once.
-func databaseClock(t *testing.T, rig *brokerTokenRig) time.Time {
-	t.Helper()
-	return databaseCut(t, rig.database).Time()
-}
-
 // malformedAsOf is an as_of that is no time: a token with no cut is refused it 400 INVALID_AS_OF
 // on a row of kind answers, and a token that carries a cut never has it read.
 const malformedAsOf = "yesterday"
@@ -103,11 +99,12 @@ const malformedAsOf = "yesterday"
 // cut lost to its as_of, whose as_of was read at all, or that was answered the present, answers
 // otherwise.
 func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
+	t.Parallel()
 	rig := newAsOfRig(t)
-	world := seedAsOfWorld(t, rig.handler)
+	world := seedAsOfWorld(t, rig.handler, rig.database)
 	rig.settle(t)
 	cut := rig.cut(t)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, rig.database, cut.Time())
 	world.writeAfterTheCut(t, rig.handler)
 	rig.settle(t)
 	fillTextVersionsPast(t, rig.database, cut)
@@ -185,7 +182,8 @@ func answeredAsOfTheCut(read asOfRead, want asOfAnswer, cut asof.Cut) string {
 // cutTokenAnswerDifference says how got, the cut token's answer, differs from want, the same read
 // with as_of at the cut by the same token with no cut, and is empty when it is that answer: the
 // same status, the same Dispatch-As-Of and Dispatch-As-Of-Absent, and the same body but for
-// took_ms, the request's own time.
+// took_ms, the request's own time, and search_id, the id of a search's own record, which each
+// search makes afresh.
 func cutTokenAnswerDifference(want, got asOfAnswer) string {
 	if got.status != want.status {
 		return fmt.Sprintf("answered %d %s, and as_of at the cut answered %d", got.status, abbreviateAnswer(got.body), want.status)
@@ -203,8 +201,7 @@ func cutTokenAnswerDifference(want, got asOfAnswer) string {
 		}
 		return ""
 	}
-	dropMember(wantDoc, []string{"took_ms"})
-	dropMember(gotDoc, []string{"took_ms"})
+	dropFreshSearchMembers(wantDoc, gotDoc)
 	if difference, found := firstDifference("", wantDoc, gotDoc); found {
 		return difference
 	}
@@ -214,8 +211,8 @@ func cutTokenAnswerDifference(want, got asOfAnswer) string {
 // TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken builds every row's own chain as register
 // does (routeHandler), test hooks in, and sends each its probe body and a valid Idempotency-Key
 // under a read-only token cut an hour before the database's clock. The rows are read off the
-// table, not listed, and their kinds off their declarations (declared), not off the row
-// (apiRoute.Read). The walk runs four times: with no as_of, with an as_of half an hour after the
+// table, not listed, and their kinds off their declarations (declaredClass), not off the mounted
+// route. The walk runs four times: with no as_of, with an as_of half an hour after the
 // token's cut, with an as_of an hour after the database's clock, and with an as_of that is no
 // time (yesterday). A token with no cut is refused each of the last two 400 INVALID_AS_OF on a
 // row of kind answers. On every pass:
@@ -223,24 +220,29 @@ func cutTokenAnswerDifference(want, got asOfAnswer) string {
 //   - a row of kind answers runs its handler, replaced by a recorder, once under the token's cut,
 //     and its answer names that cut in Dispatch-As-Of;
 //   - GET /api/v1/whoami runs its own handler once, with no cut on the context, and answers 200
-//     naming the token's cut;
+//     naming the token's cut, and so does its /api/v2 successor GET /api/v2/me on the pass with
+//     no as_of; on a pass with as_of, GET /api/v2/me, whose query the decoder reads and declares no
+//     as_of since /api/v2 stands at main's freeze (dispatch://INFRA-4071/spec R2), answers 400
+//     QUERY_KEY_UNKNOWN, and its handler does not run;
+//   - a caller-introspection route runs its handler once with no cut and no Dispatch-As-Of
+//     header; an as_of is refused 400 QUERY_KEY_UNKNOWN before the handler runs;
 //   - every other read answers 403 AS_OF_TOKEN_NOT_SERVED naming the cut and the row, and never
 //     a 400, and its handler does not run;
-//   - every row outside the read class, every write among them, answers 403 READ_ONLY_TOKEN, and
-//     its handler does not run.
+//   - every other row outside the read class, every other write among them, answers 403
+//     READ_ONLY_TOKEN, without running its handler.
 //
 // A row is counted once its assertions have run, and the count is held to the rows the
 // registered server mounts, so a walk that skipped a row fails.
 func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
 	caller := newBrokerCaller(t)
-	clock := databaseClock(t, rig)
+	clock := databaseClock(t, rig.database)
 	cut := asof.CutAt(clock.Add(-time.Hour))
 	const token = "a-cut-token-walking-the-table"
 	credential := sayCutToken(t, rig, caller, token, cut)
 	table := readOnlyTable()
-	replays := rig.served.keyedReplays()
-	mounted := len(rig.served.routeIndex)
+	mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2)
 
 	for _, pass := range []struct{ name, asOf string }{
 		{name: "no as_of"},
@@ -253,25 +255,31 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 			if pass.asOf != "" {
 				query = "?" + url.Values{asOfParameter: {pass.asOf}}.Encode()
 			}
-			walked, answered, refused, readOnly, scopes := 0, 0, 0, 0, 0
+			walked, answered, present, refused, readOnly, scopes, undeclared := 0, 0, 0, 0, 0, 0, 0
 			for _, route := range table {
 				name := route.Method + " " + route.Pattern
-				entry := declared(name).Read
+				entry := declaredClass(route)
 				recorder := &cutRecorder{}
 				route.Handler = recorder.handler
-				if name == asOfCallerRow {
+				callerRow := name == asOfCallerRow || name == asOfCallerV2Row
+				if callerRow {
+					// The row's own handler, of the rig's server: whoami, or GET /api/v2/me's.
+					own := rig.served.whoami
+					if name == asOfCallerV2Row {
+						own = rig.served.getMeV2
+					}
 					route.Handler = func(w http.ResponseWriter, r *http.Request) {
 						recorder.runs = append(recorder.runs, "")
 						if seen, carried := asof.CutFrom(r.Context()); carried {
 							recorder.runs[len(recorder.runs)-1] = seen.String()
 						}
-						rig.served.whoami(w, r)
+						own(w, r)
 					}
 				}
 				request := caller.presenting(t, route.Method, readOnlyProbePath(route.Pattern)+query, token, json.RawMessage(routeProbeBody(route)))
 				request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
 				response := httptest.NewRecorder()
-				rig.served.routeHandler(route, replays[name]).ServeHTTP(response, request)
+				rig.served.routeHandler(route).ServeHTTP(response, request)
 
 				missingScope := ""
 				for _, scope := range route.OAuthScopes {
@@ -289,9 +297,9 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 					}
 					readOnly++
 				case entry.AsOf == asOfAnswers && missingScope != "":
-					if refusal := gateRefusalOf(response); len(recorder.runs) != 0 || response.Code != http.StatusForbidden || refusal.Code != codeScopeRequired {
+					if refusal := gateRefusalOf(response); len(recorder.runs) != 0 || response.Code != http.StatusForbidden || refusal.Code != readWalkScopeCode {
 						t.Errorf("%s ran its handler %d times and answered %d %s, want its scopes' 403 %s (%s) and no handler",
-							name, len(recorder.runs), response.Code, strings.TrimSpace(response.Body.String()), codeScopeRequired, missingScope)
+							name, len(recorder.runs), response.Code, strings.TrimSpace(response.Body.String()), readWalkScopeCode, missingScope)
 					}
 					scopes++
 				case entry.AsOf == asOfAnswers:
@@ -303,7 +311,22 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						t.Errorf("%s answers as_of, and its %s header is %q, want the token's cut %s", name, contracts.DispatchAsOfHeader, named, cut)
 					}
 					answered++
-				case name == asOfCallerRow:
+				case (route.CallerIntrospection || name == asOfCallerV2Row) && pass.asOf != "":
+					unknownKey := apicode.QueryKeyUnknown.Name()
+					if refusal := gateRefusalOf(response); len(recorder.runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
+						t.Errorf("%s declares no as_of, and answered %d %s with %d handler runs, want 400 %s and none",
+							name, response.Code, strings.TrimSpace(response.Body.String()), len(recorder.runs), unknownKey)
+					}
+					undeclared++
+				case route.CallerIntrospection:
+					if response.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{""}) ||
+						response.Header().Get(contracts.DispatchAsOfHeader) != "" {
+						t.Errorf("%s answered %d %s with its handler's runs seeing the cuts %q and %s header %q, want one run with no cut or header and 204",
+							name, response.Code, strings.TrimSpace(response.Body.String()), recorder.runs,
+							contracts.DispatchAsOfHeader, response.Header().Get(contracts.DispatchAsOfHeader))
+					}
+					present++
+				case callerRow:
 					var answer struct {
 						Cut *string `json:"cut"`
 					}
@@ -327,8 +350,8 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 			if walked == 0 || walked != mounted {
 				t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
 			}
-			t.Logf("walked the table's %d rows (test hooks in): %d answered at the token's cut %s or named it, %d refused %s, %d refused %s, %d refused by their scopes",
-				walked, answered, cut, refused, contracts.DispatchAsOfTokenNotServed, readOnly, contracts.DispatchReadOnlyToken, scopes)
+			t.Logf("walked the table's %d rows (test hooks in): %d answered at the token's cut %s or named it, %d answered with no cut, %d refused %s, %d refused %s, %d refused by their scopes, %d refused as_of as a key they do not declare",
+				walked, answered, cut, present, refused, contracts.DispatchAsOfTokenNotServed, readOnly, contracts.DispatchReadOnlyToken, scopes, undeclared)
 		})
 	}
 }
@@ -341,9 +364,10 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 // what a client is answered. The control is the same token with no cut, the machine login's read
 // token: the same chain answers it 403 READ_ONLY_TOKEN, so the cut decides the code.
 func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
-	cut := asof.CutAt(databaseClock(t, rig).Add(-time.Hour))
+	cut := asof.CutAt(databaseClock(t, rig.database).Add(-time.Hour))
 	const token = "a-cut-token-at-the-live-socket"
 	sayCutToken(t, rig, caller, token, cut)
 	opened := 0
@@ -379,5 +403,27 @@ func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 	}
 	if why := notTheGatesRefusal(response, contracts.DispatchReadOnlyToken, ""); why != "" {
 		t.Errorf("GET %s under the token with no cut %s, want 403 %s", liveSocketPattern, why, contracts.DispatchReadOnlyToken)
+	}
+}
+
+func TestPeopleDirectoryRefusesATimeCutToken(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	cut := asof.CutAt(databaseClock(t, rig.database).Add(-time.Hour))
+	const token = "cut-token-at-people-directory"
+	sayCutToken(t, rig, caller, token, cut)
+	response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/people", token, nil))
+	if why := cutTokenRefusalDifference(response, cut, "GET /api/v1/people"); why != "" {
+		t.Fatalf("people directory under a cut token %s", why)
+	}
+
+	const uncut = "present-token-at-people-directory"
+	control := ciphertokentest.NarrowedAnswers(t, caller.jkt, brokerTestSession, time.Now().Add(time.Hour).Unix())["machine-login"]
+	control.Person = brokerTestPerson
+	rig.broker.Says(uncut, control)
+	present := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/people", uncut, nil))
+	if present.Code != http.StatusOK {
+		t.Fatalf("people directory under a present token: %d %s", present.Code, present.Body.String())
 	}
 }

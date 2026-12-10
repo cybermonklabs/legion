@@ -31,13 +31,13 @@ const releasedPodUID = "pod-being-released"
 // answers no work for an issue nothing set), and the issue-level teardown that takes the pod down
 // — the release's (ReleaseIssue), and the close's (SuspendIssue), which a test reaches through the
 // same lane. It also answers what the daemon reads of the pod outside the transaction (issuePods):
-// whether it runs the configured image, and whether the runtime still holds the issue's Sandbox.
-// The rest of issuePods, which pod the Sandbox holds and whether the runtime keeps the issue's
-// volume, is the embedded fake's.
+// which image it runs, and whether the runtime still holds the issue's Sandbox. The rest of
+// issuePods, which pod the Sandbox holds and whether the runtime keeps the issue's volume, is the
+// embedded fake's.
 type releaseRuntime struct {
 	*fake.Runtime
 	mu        sync.Mutex
-	onImage   bool
+	image     runtime.PodImage
 	suspended int
 	refused   int
 	// teardowns are the issue-level teardowns the daemon asked for, by method and in order,
@@ -69,18 +69,38 @@ type releaseRuntime struct {
 	// before its answer reaches the daemon: a test replaces the issue's pod there, as a launch can
 	// while a read is in flight.
 	afterPodRead func()
+	// lacks, when set, names each role the issue's live pod was built without, with that pod's uid
+	// (runtime.IssuePodRoles).
+	lacks map[claim.Role]string
 }
 
-func (r *releaseRuntime) IssuePodRunsConfiguredImage(string) bool {
+func (r *releaseRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.onImage
+	var pod string
+	lack := runtime.PodLacks(func(name claim.Role) bool {
+		uid, lacks := r.lacks[name]
+		if lacks {
+			pod = uid
+		}
+		return lacks
+	}, slot, role)
+	if !lack.Any() {
+		return "", lack
+	}
+	return pod, lack
+}
+
+func (r *releaseRuntime) IssuePodImage(string) runtime.PodImage {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.image
 }
 
 // PodWorkspaceWork is the embedded fake's read through the pod's launcher, with afterPodRead run
 // between the read and its answer.
-func (r *releaseRuntime) PodWorkspaceWork(ctx context.Context, issue string) (runtime.WorkspaceWork, error) {
-	work, err := r.Runtime.PodWorkspaceWork(ctx, issue)
+func (r *releaseRuntime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	work, err := r.Runtime.PodWorkspaceWork(ctx, issue, allHeads, mergedHeads)
 	r.mu.Lock()
 	hook := r.afterPodRead
 	r.mu.Unlock()
@@ -168,11 +188,13 @@ func (r *releaseRuntime) teardownsAsked() []string {
 	return slices.Clone(r.teardowns)
 }
 
-// reads is the roles each workspace read of the issue was made through, in order, and how many pods
-// the runtime's teardown took down.
+// reads is the agents each workspace read of the issue was made through, in order, as each read's
+// claim token names its agent (a role's own token names its role), and how many pods the runtime's
+// teardown took down.
 func (r *releaseRuntime) reads() (read []claim.Role, suspended int) {
 	for _, call := range r.CallsOf("WorkspaceWork") {
-		read = append(read, call.Role)
+		agent, _ := call.Token.Slot()
+		read = append(read, claim.Role(agent))
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -249,7 +271,7 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 
 	// The workspace holds nothing that origin does not hold until a test scripts work into it
 	// (ScriptWorkspaceWork), so the release's check lets it go on.
-	rt := &releaseRuntime{Runtime: fake.NewRuntime(), onImage: true}
+	rt := &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = rt, st, api.DaemonAPIVersion()
 	// The teardown records the release through the supervisor's store, as the daemon's does.
@@ -457,32 +479,39 @@ func (r *idleRig) declined(t *testing.T) bool {
 }
 
 // releasedArchitect leaves the pod an architect claim an earlier release suspended and no wake
-// has brought back: suspended with the source `released`, as quiet as the rest of the pod, and
-// restored into the supervisor the way the daemon's boot restores it.
+// has brought back (releasedRole).
 func (r *idleRig) releasedArchitect(t *testing.T) *supervise.Machine {
 	t.Helper()
+	return r.releasedRole(t, claim.RoleArchitect)
+}
+
+// releasedRole leaves the pod a claim of role an earlier release suspended and no wake has brought
+// back: suspended with the source `released`, as quiet as the rest of the pod, and restored into
+// the supervisor the way the daemon's boot restores it.
+func (r *idleRig) releasedRole(t *testing.T, role claim.Role) *supervise.Machine {
+	t.Helper()
 	ctx := context.Background()
-	token := mustClaimToken(t, r.issue.Key, claim.RoleArchitect)
+	token := mustClaimToken(t, r.issue.Key, role)
 	stored := supervise.Claim{Token: token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key,
-		Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
+		Role: role, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
 		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
-		Session: "ses-architect", SessionFile: "/tmp/architect.jsonl", PluginContract: api.DaemonAPIVersion()}
+		Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl", PluginContract: api.DaemonAPIVersion()}
 	if err := r.st.PutClaim(ctx, stored); err != nil {
-		t.Fatalf("seed the architect an earlier release left released: %v", err)
+		t.Fatalf("seed the %s an earlier release left released: %v", role, err)
 	}
 	if _, err := r.sup.restore(ctx, []supervise.Claim{stored}); err != nil {
-		t.Fatalf("restore the released architect: %v", err)
+		t.Fatalf("restore the released %s: %v", role, err)
 	}
 	if _, err := r.pool.Exec(ctx, `update claims set updated_at = now() - interval '30 minutes'
 		where token = $1`, string(token)); err != nil {
-		t.Fatalf("backdate the released architect: %v", err)
+		t.Fatalf("backdate the released %s: %v", role, err)
 	}
 	machine, ok := r.sup.Machine(token)
 	if !ok {
 		t.Fatalf("no machine for %s", token)
 	}
 	if got := machine.Claim(); !got.Released() {
-		t.Fatalf("the restored architect = %s by %s, want it released", got.State, got.SuspendedBy)
+		t.Fatalf("the restored %s = %s by %s, want it released", role, got.State, got.SuspendedBy)
 	}
 	return machine
 }
@@ -512,7 +541,7 @@ func TestARecordedReleaseTellsAHeldWakeThatTheReleaseTookItsPod(t *testing.T) {
 
 	// The settlement's wake, as the workflow takes it while the project is paused (wakeReleased):
 	// a held wake of the pause, and its start in the pause's words.
-	if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, rig.token, pods.WakeChecks, time.Now().UTC(), 0); err != nil || !taken {
+	if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, rig.token, claim.RoleImplementer, pods.WakeChecks, time.Now().UTC(), 0); err != nil || !taken {
 		t.Fatalf("take the settlement's wake = %t, %v; want it taken", taken, err)
 	}
 	const detail = "head1 failed build"
@@ -546,7 +575,7 @@ func TestARecordedReleaseTellsAHeldWakeThatTheReleaseTookItsPod(t *testing.T) {
 		t.Fatalf("queued starts = %+v, want the held wake's one start of the implementer, of the %s wake held by pause %d, with the task %q: the release took the pod",
 			starts, pods.WakeChecks, pause, want)
 	}
-	if _, held, open, err := rig.st.OpenPodResume(ctx, "legion", rig.issue.Key, claim.RoleImplementer); err != nil || !open || held != pause {
+	if _, held, open, err := rig.st.OpenPodResume(ctx, "legion", rig.issue.Key, rig.token); err != nil || !open || held != pause {
 		t.Fatalf("the implementer's open resume = pause %d, open %t, %v; want the held wake, held by pause %d", held, open, err, pause)
 	}
 	if resumes := rig.records(t).Resumes; len(resumes) != 1 || resumes[0].Release != 0 || resumes[0].Pause != pause {
@@ -627,7 +656,7 @@ func TestAReleaseArmsNoBackstopForARoleAWakeIsBringingBack(t *testing.T) {
 					got.State, got.SuspendedBy, rig.marked(t))
 			}
 			if tc.woken {
-				if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, rig.token,
+				if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, rig.token, claim.RoleImplementer,
 					pods.WakeAgentMessage, time.Now().UTC(), 0); err != nil || !taken {
 					t.Fatalf("take the wake after the record = %t, %v; want it taken", taken, err)
 				}

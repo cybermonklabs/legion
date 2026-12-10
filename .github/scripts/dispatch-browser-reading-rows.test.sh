@@ -8,9 +8,9 @@
 # both succeeded, the cases cover a leg's blob or count absent, every leg's blob absent, a count
 # that holds no number, a merged report that is absent, not JSON, JSON whose stats jq cannot sum,
 # or stats that sum to no whole number, and a merged total equal to, under or over the legs'. One
-# case holds the script to its caller's jobs: a run of a pull request labelled full-ci runs the
-# full and the pull-request lanes, two of ci.yaml's three callers of dispatch-browser.yaml, and the
-# pull-request lane's reading must not read the full lane's legs as its own.
+# case holds the script to its caller's jobs. The run holds jobs that are not this caller's
+# (ci.yaml's own, an outer workflow's), so the fixture uses full and pull-request caller names to
+# prove the read does not confuse them or match just a caller's prefix.
 #
 # The case it was written for is run 44754426131, attempt 1. There the job's time limit
 # cancelled the merge job's `bun install`, both steps were skipped, and this reading said "no
@@ -51,14 +51,23 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# The merge job's call of the script, from the workflow's one `run:` line that names it.
-step_run=$(grep -m 1 -E '^ +run: \.github/scripts/dispatch-browser-reading-rows\.sh( |$)' "$workflow" |
-  sed -E 's/^ +run: //') || true
-if [ -z "$step_run" ]; then
-  echo "dispatch-browser-reading-rows.test.sh: $workflow holds no one-line" \
-    "'run: .github/scripts/dispatch-browser-reading-rows.sh …' step to drive" >&2
+# Every `run:` line of the workflow that calls the script (merge and merge-references): both must
+# match, so neither job's call can drift from what the cases below drive.
+mapfile -t step_runs < <(
+  grep -E '^ +run: \.github/scripts/dispatch-browser-reading-rows\.sh( |$)' "$workflow" |
+    sed -E 's/^ +run: //'
+)
+if [ "${#step_runs[@]}" -ne 2 ]; then
+  echo "dispatch-browser-reading-rows.test.sh: expected 2 'run: .github/scripts/dispatch-browser-reading-rows.sh …' steps in $workflow, found ${#step_runs[@]}" >&2
   exit 1
 fi
+step_run=${step_runs[0]}
+for other in "${step_runs[@]:1}"; do
+  if [ "$other" != "$step_run" ]; then
+    echo "dispatch-browser-reading-rows.test.sh: $workflow calls dispatch-browser-reading-rows.sh two ways: '$step_run' vs '$other'" >&2
+    exit 1
+  fi
+done
 
 # The id of the job that calls dispatch-browser.yaml, which the merge job's call passes as
 # `${{ inputs.job }}`: ci.yaml's full lane, dispatch-browser, unless a case says otherwise.
@@ -127,8 +136,6 @@ leg() {
   printf '%s\n' "$3" > "$1/temp/selected-blobs/rows/$2.txt"
 }
 
-# downloaded <root> <leg> <rows>: one leg's artifact as the download step leaves it, in a
-# directory named for the artifact under $RUNNER_TEMP/blobs, before any selection.
 downloaded() {
   local dir="$1/temp/blobs/$caller-blob-$2-1"
   mkdir -p "$dir/blob-report" "$dir/rows"
@@ -143,11 +150,10 @@ merged() {
     '{stats: {expected: $e, unexpected: $u, flaky: $f, skipped: $s}}' > "$1/temp/report.json"
 }
 
-# two_callers <root>: the jobs of a run that runs two of ci.yaml's three callers of
-# dispatch-browser.yaml, the full and the pull-request lanes, as one of a pull request labelled
-# full-ci does. dispatch-browser-pr, the pull-request lane, has the fixture's legs under its own
-# name, its alone leg skipped; the full lane's alone leg ran, so dispatch-browser's jobs owe its
-# blob report.
+# two_callers <root>: a fixture holding the full and pull-request caller names together, so a
+# shared prefix cannot make the read confuse their jobs. dispatch-browser-pr has the fixture's
+# legs under its own name, its alone leg skipped. The full caller's alone leg ran, so those
+# jobs owe its blob report.
 two_callers() {
   local scripts="$1/.github/scripts"
   jq 'map(.name |= sub("^dispatch-browser / "; "dispatch-browser-pr / "))' \
@@ -189,8 +195,6 @@ bun_calls() { cat "$1/bin/bun.calls" 2>/dev/null || true; }
 run_reads_calls() { cat "$1/.github/scripts/run-reads.calls" 2>/dev/null || true; }
 
 echo "case: the download step never ran, as in run 44754426131 attempt 1"
-# The job's time limit cancelled `bun install`, so the download and the selection were skipped
-# and the steps that read their directories found nothing: no blob, no count, no merged report.
 root=$(fixture skipped)
 run_rows "$root" skipped skipped
 check "fails the step" "$(is "$status" 1)"
@@ -245,9 +249,6 @@ check "and the selection step carries that id" \
 check "and the id of the job that calls the workflow" "$(contains "$step_run" '"${{ inputs.job }}"')"
 
 echo "case: the download step was cancelled with one leg's artifact already on the runner"
-# The limit reached the download itself. The selection after it was skipped, so shard 2's
-# artifact sits under blobs/ and no leg reached selected-blobs/. The table must not call it
-# missing: this job did not read it.
 root=$(fixture cancelled)
 downloaded "$root" shard-2 40
 run_rows "$root" cancelled skipped
@@ -342,8 +343,6 @@ check "and says nothing of blobs that did not arrive" \
   "$(is "$(contains "$(error_line)" 'no blob report arrived')" false)"
 
 echo "case: the download and the selection succeeded and one leg uploaded no blob"
-# The control for the cases above: where both steps ran and found no blob for a leg, the line
-# that names the leg as having sent none is the true one, and it stays.
 root=$(fixture success-one-missing)
 leg "$root" shard-1 30
 leg "$root" shard-2 40
@@ -436,11 +435,10 @@ check "and reads the shard legs' row lists once, from the selected rows, for the
   "$(is "$(bun_calls "$root")" "packages/dispatch/e2e/tools/leg-rows.ts $root/temp/selected-blobs/rows shard-1 shard-2 shard-3 shard-4")"
 
 echo "case: the pull-request lane reads its own legs and none of the full lane's"
-# ci.yaml's dispatch-browser and dispatch-browser-pr jobs both call dispatch-browser.yaml, and a
-# pull request labelled full-ci runs both in one run, whose jobs read lists both lanes' legs under
-# the same leg names. The script hands that read its caller's id, and the read keeps that
-# caller's jobs alone. Here the full lane's alone leg ran, so a reading handed the full lane's
-# jobs would name that leg as having sent no blob report to this lane, which never ran it.
+# The fixture holds full and pull-request legs under the same leg names to test caller
+# isolation. The script hands the jobs read its caller's id and keeps that caller's jobs alone.
+# Here the full lane's alone leg ran, so reading that other caller would name a leg as having
+# sent no blob to this lane, which never ran it.
 caller=dispatch-browser-pr
 root=$(fixture pr-caller)
 two_callers "$root"
@@ -575,7 +573,6 @@ check "the notice says this job has no merged report, with the legs' counts" \
   "$(contains "$(notice_line)" "rows::this job has no merged report to hold against the legs' counts: shard-1 30, shard-2 40, shard-3 50, shard-4 60$")"
 
 echo "case: every owed blob arrived, there is no merged report, and the shard legs' row lists disagree"
-# With no count to compare, the row lists still decide the step.
 root=$(fixture no-report-lists-disagree)
 leg "$root" shard-1 30
 leg "$root" shard-2 40

@@ -22,14 +22,14 @@ var anchorAttribute = regexp.MustCompile(`([a-zA-Z0-9_-]+)="([^"]*)"`)
 // parse. Front matter is read apart from it (parseFrontmatterBlock), so an unclosed opener is
 // ordinary markdown. Its list parser opens no empty item that would interrupt a paragraph
 // (emptyItemGuard). display marks the one reader whose parse is for display alone
-// (displayReader), which refuses nothing a reader must still be shown.
+// (displayReader), which refuses nothing a reader must still be shown. stored marks the reader of
+// a stored version's own bytes (storedVersionReader, parseStoredDirectiveOpen).
 type markdownReader struct {
 	md      goldmark.Markdown
 	display bool
+	stored  bool
 }
 
-// blockReader is the configuration every document is read with, its delimiter runs read by
-// editorRules.
 var blockReader = markdownReader{md: goldmark.New(
 	goldmark.WithParser(parser.NewParser(
 		parser.WithBlockParsers(blockParsers()...),
@@ -48,18 +48,6 @@ var blockReader = markdownReader{md: goldmark.New(
 	),
 )}
 
-// blockParsers is goldmark's default block parsers with its list parser held off an empty item
-// that would interrupt a paragraph (emptyItemGuard), its list and quote parsers opening no
-// container inside maxNesting blocks (nestingGuard), its list, list item, setext heading and
-// fenced code parsers reading a tab in a line's indentation as the columns it spans, its indented
-// code parser measuring a blank line's columns as a line of code's (codeColumns), its setext
-// heading parser opening no heading under a table (underlineAfterTable), its list, list item and
-// quote parsers recording where their containers' lines end (endsContainers), its list and quote
-// parsers opening nothing at the document's level after an unclosed front-matter opener
-// (frontmatterAttempt), its list parser closing a list once a write's markdown has passed the
-// element guard (elementListGuard), its HTML block parser opening a declaration block at any ASCII
-// letter (declarationBlockParser), and every one placing the block it opens where its text starts
-// (tabIndented).
 func blockParsers() []util.PrioritizedValue {
 	parsers := parser.DefaultBlockParsers()
 	listParser := reflect.TypeOf(parser.NewListParser())
@@ -93,8 +81,6 @@ func blockParsers() []util.PrioritizedValue {
 	return parsers
 }
 
-// Parse converts markdown into the closed Proof ProseMirror tree. Its tables' short rows are
-// padded only while they add at most maxTablePaddingCells cells, as a caller write's markdown.
 func Parse(markdown string) (*Node, error) {
 	return parseStamped(markdown, NewWriteBudget())
 }
@@ -112,7 +98,22 @@ func ParseWithBlockIDs(markdown string, mint func() string) (*Node, error) {
 // ParseRendering is Parse of markdown the renderer wrote, a read-back, whose short rows are the
 // tree's: its padding spends a budget of its own (readBackBudget), not a caller write's.
 func ParseRendering(markdown string) (*Node, error) {
-	return parseStamped(markdown, readBackBudget())
+	return parseRenderingWithBlockIDs(markdown, mintBlockID)
+}
+
+// parseRenderingWithBlockIDs keeps the read-back budget while the caller supplies the block IDs,
+// under the same mint contract as ParseWithBlockIDs.
+func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
+	return parseStampedAt(markdown, fromStart, readBackBudget(), mint)
+}
+
+// ParseRenderingWithBlockIDs is ParseRendering with mint, rather than the package-level generator
+// (SetBlockIDGenerator), minting the id of every block the rendering leaves without one, so a
+// reader whose ids come from the rendering itself (docs.VersionRenderingBlocks) stamps a read-back
+// from it without installing it for the whole process. mint must not be nil, and it must keep
+// returning ids that are new and not empty, as ParseWithBlockIDs' mint must.
+func ParseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
+	return parseStampedAt(markdown, fromStart, readBackBudget(), mint)
 }
 
 // ParseWithSourceStarts parses markdown as Parse does and also answers, for each of the tree's
@@ -125,7 +126,7 @@ func ParseRendering(markdown string) (*Node, error) {
 // blocks begin (itemblocks.Split).
 func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
 	var starts []int
-	doc, err := parseMarkdown(markdown, fromStart, true, NewWriteBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
+	doc, err := parseMarkdown(blockReader, markdown, fromStart, true, "", NewWriteBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), markdown)
 	})
 	if err != nil {
@@ -181,7 +182,7 @@ type OutlineTypedBlock struct {
 // outline.
 func RenderingOutline(markdown string) (Outline, error) {
 	var outline Outline
-	_, err := parseMarkdown(markdown, fromStart, true, readBackBudget(), func(_ *Node, root ast.Node, source []byte, rest int) {
+	_, err := parseMarkdown(blockReader, markdown, fromStart, true, "", readBackBudget(), func(_ *Node, root ast.Node, source []byte, rest int) {
 		outline = outlineOf(root, source, rest, markdown)
 	})
 	if err != nil {
@@ -228,7 +229,7 @@ func ParseForWrite(markdown string, live *Node) (*Node, error) {
 // for its blocks - shares this parse rather than making a second one of the same markdown. A
 // refused parse answers the zero read-back.
 func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
-	doc, err := parseForWrite(markdown, live, true, NewWriteBudget())
+	doc, err := parseForWrite(markdown, live, true, "", NewWriteBudget())
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
@@ -271,25 +272,61 @@ func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
 // as ParseForWrite parses a fragment: a leading `---` line is a horizontal rule, as it is anywhere
 // after a document's start. Written where the document begins (opensDocument), a closed
 // front-matter block opening the markdown is front matter, as Parse reads it. Its tables' short
-// rows are padded on budget, the caller write's, which its other fragments share.
+// rows are padded on budget, the caller write's, which its other fragments share. It judges the
+// markdown against no document, so an element this build cannot create yet is refused wherever
+// it is written: a write into a live document parses with ParseFragmentHolding.
 func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*Node, error) {
-	return parseForWrite(markdown, nil, opensDocument, budget)
+	return parseForWrite(markdown, nil, opensDocument, "", budget)
+}
+
+// ParseFragmentHolding is ParseFragment of markdown written into live - an insert, a replace's
+// `with`, an accepted suggestion - which carries none of live's block IDs into the fragment. An
+// element live already holds need not be creatable by this build, as an upload of the whole
+// document over live may keep it.
+func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {
+	return parseForWriteHolding(markdown, nil, live, opensDocument, "", budget)
+}
+
+// ParseFragmentInto parses markdown a caller writes inside a block of type parent of live, after
+// that block's last child, as ParseFragmentHolding parses one written between blocks: its blocks
+// are read as that block's children rather than a document's, so a block of a type whose parents
+// name parent - a reading in a decision or an ask (TypedContent) - is read where it is written, as
+// it is nowhere at a document's level. A block's children hold no front matter, so none is read.
+// It carries none of live's block IDs, and an element live already holds need not be creatable by
+// this build. The tree is a document holding those blocks, as ParseFragment's is; whether they may
+// close the block is InsertInto's to judge, against the children the block holds already.
+func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error) {
+	return parseForWriteHolding(markdown, nil, live, false, parent, budget)
 }
 
 // parseForWrite is the parse ParseForWrite and ParseFragment share. The markdown's tree is judged
 // for repeated ids (RepeatedBlockID) with only the ids it names, then takes the ids of the blocks
 // of live it leaves unchanged (carryBlockIDs), and only then is an id minted for each block still
 // without one (EnsureBlockIDs), so the refusal and the carry see only the ids the markdown named.
-func parseForWrite(markdown string, live *Node, readFrontmatter bool, budget *WriteBudget) (*Node, error) {
-	doc, err := parseUnstamped(LineFeeds(markdown), fromStart, readFrontmatter, budget)
+// The tree is held to the content rule of each block a live document keeps in any order
+// (writtenContentError), since a caller wrote it in one piece. within is the type of the block
+// whose children the markdown's blocks are, "" for a document's (validateWithin).
+func parseForWrite(markdown string, live *Node, readFrontmatter bool, within string, budget *WriteBudget) (*Node, error) {
+	return parseForWriteHolding(markdown, live, live, readFrontmatter, within, budget)
+}
+
+// parseForWriteHolding is parseForWrite whose markdown may keep an element held holds that this
+// build cannot create (refuseUncreatable), live being the tree whose block ids it carries:
+// ParseFragmentHolding and ParseFragmentInto carry none, and hold the live document they write
+// into.
+func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, budget *WriteBudget) (*Node, error) {
+	doc, err := parseMarkdown(blockReader, LineFeeds(markdown), fromStart, readFrontmatter, within, budget, nil)
 	if err != nil {
+		return nil, err
+	}
+	if err := writtenContentError(doc); err != nil {
 		return nil, err
 	}
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
 	// A write may keep an element live holds that this build cannot create, never add one.
-	if err := refuseUncreatable([]*Node{doc}, func() *Node { return live }); err != nil {
+	if err := refuseUncreatable([]*Node{doc}, func() *Node { return held }); err != nil {
 		return nil, err
 	}
 	carryBlockIDs(doc, live)
@@ -308,11 +345,8 @@ func LineFeeds(text string) string {
 	return lineEndings.Replace(text)
 }
 
-// lineEndings writes a CR LF, and then a lone carriage return, as a line feed.
 var lineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 
-// LineFeedAttrs is attrs with LineFeeds applied to every string value, alone or in a list: the
-// attributes a caller writes onto a typed block reach the document with line feeds alone too.
 func LineFeedAttrs(attrs map[string]any) map[string]any {
 	if attrs == nil {
 		return nil
@@ -349,14 +383,17 @@ func LineFeedAttrs(attrs map[string]any) map[string]any {
 // as the blocks its lines make. at is where markdown stands in what the caller wrote, which a
 // refusal's line number counts from.
 func parseUnstamped(markdown string, at origin, readFrontmatter bool, budget *WriteBudget) (*Node, error) {
-	return parseMarkdown(markdown, at, readFrontmatter, budget, nil)
+	return parseMarkdown(blockReader, markdown, at, readFrontmatter, "", budget, nil)
 }
 
-// parseMarkdown is parseUnstamped that, given read, also hands it what the parse read once the
-// tree is converted and valid: the tree, the goldmark tree root it was converted from, the source
-// root's offsets count, and rest, how many bytes of front matter the parse read ahead of that
-// source, 0 where it read none (a closed front-matter block is never empty). ParseWithSourceStarts
-// reads its starts there (sourceStarts) and RenderingOutline its outline (outlineOf).
+// parseMarkdown is parseUnstamped whose top-level children are those of a block of type within
+// where within names one (validateWithin), and that, given read, also hands it what the parse read
+// once the tree is converted and valid: the tree, the goldmark tree root it was converted from,
+// the source root's offsets count, and rest, how many bytes of front matter the parse read ahead
+// of that source, 0 where it read none (a closed front-matter block is never empty).
+// ParseWithSourceStarts reads its starts there (sourceStarts), RenderingOutline its outline
+// (outlineOf) and VersionSource its listing (sourceBlocks). reader is the goldmark configuration
+// the parse reads with: blockReader, but for VersionSource's storedVersionReader.
 //
 // Every U+0000 in markdown is read as U+FFFD (nulAsReplacement) before any parser sees a byte of
 // it, as CommonMark requires of a reader (§2.3 Insecure characters) and the browser editor's parser
@@ -370,7 +407,7 @@ func parseUnstamped(markdown string, at origin, readFrontmatter bool, budget *Wr
 // U+0000 and so keeps its length, and the offsets read hands on are offsets into source until
 // startsInMarkdown maps each of them back to the byte of markdown it stands at.
 func parseMarkdown(
-	markdown string, at origin, readFrontmatter bool, budget *WriteBudget,
+	reader markdownReader, markdown string, at origin, readFrontmatter bool, within string, budget *WriteBudget,
 	read func(doc *Node, root ast.Node, source []byte, rest int),
 ) (doc *Node, err error) {
 	defer recoverPanic(&doc, &err, "reading markdown")
@@ -384,7 +421,7 @@ func parseMarkdown(
 		at.server = max(0, at.server-rest)
 		source = source[rest:]
 	}
-	root, err := blockReader.parse(source, unclosedFrontmatter, budget, at)
+	root, err := reader.parse(source, unclosedFrontmatter, budget, at)
 	if nesting := (nestingError{}); errors.As(err, &nesting) {
 		nesting.line += at.line - 1
 		return nil, nesting
@@ -406,7 +443,7 @@ func parseMarkdown(
 		doc.Children = []*Node{{Type: "paragraph"}}
 	}
 	sortNodeMarks(doc)
-	if err := doc.Validate(); err != nil {
+	if err := validateWithin(doc, within); err != nil {
 		return nil, err
 	}
 	if read != nil {
@@ -440,25 +477,13 @@ func sourceStarts(doc *Node, root ast.Node, offset int) []int {
 	return starts
 }
 
-// outlineOf is the Outline of root, the goldmark tree of source, which rest bytes of front matter
-// stood ahead of in markdown's parse: each typed block root holds through typed blocks alone, and
-// each ATX heading those blocks hold, directly or inside a list, a quote or a footnote definition,
-// at offsets mapped back to markdown's bytes (startsInMarkdown).
 func outlineOf(root ast.Node, source []byte, rest int, markdown string) Outline {
 	var outline Outline
-	// addHeading adds the ATX heading that starts at start in source, which the typed block at
-	// index within of outline.TypedBlocks holds, or none where within is -1, and which a list, a
-	// quote or a footnote definition that ends at containerEnd, past rest, holds, or none where
-	// containerEnd is -1.
 	addHeading := func(start, within, containerEnd int) {
 		outline.Headings = append(outline.Headings, OutlineHeading{
 			LineStart: rest + lineStart(source, start), Start: rest + start, Within: within, ContainerEnd: containerEnd,
 		})
 	}
-	// held adds each ATX heading node holds, at any depth, which the typed block at index within
-	// of outline.TypedBlocks holds, or none where within is -1, and which a list, a quote or a
-	// footnote definition that ends at containerEnd holds. A block whose first child is no block
-	// holds text alone, so it is not read further.
 	var held func(node ast.Node, within, containerEnd int)
 	held = func(node ast.Node, within, containerEnd int) {
 		for child := node.FirstChild(); child != nil; child = child.NextSibling() {
@@ -471,11 +496,6 @@ func outlineOf(root ast.Node, source []byte, rest int, markdown string) Outline 
 			}
 		}
 	}
-	// walk reads parent's blocks, which the typed block at index within of outline.TypedBlocks
-	// holds, or none where within is -1. Parent's lines end where last starts: the line of its
-	// closing fence, or the source's end. A typed block ends where its closing line ends: the line
-	// of its own closing fence or, where no line of its own closes it, the line at last, which
-	// closes both.
 	var walk func(parent ast.Node, within, last int)
 	walk = func(parent ast.Node, within, last int) {
 		for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
@@ -489,16 +509,17 @@ func outlineOf(root ast.Node, source []byte, rest int, markdown string) Outline 
 					addHeading(start, within, -1)
 				}
 			case *typedDirective:
-				closer := last
-				if block.Closed {
-					closer = block.closer
+				closer, end := last, rest+len(source)
+				switch {
+				case block.Closed:
+					closer, end = block.closer, rest+block.end
+				case within >= 0:
+					// The closing line of the typed block holding it closes both.
+					end = outline.TypedBlocks[within].End
 				}
-				line, _, _ := bytes.Cut(source[closer:], []byte("\n"))
-				outline.TypedBlocks = append(outline.TypedBlocks, OutlineTypedBlock{Start: rest + lineStart(source, start), End: rest + closer + len(line), Within: within})
+				outline.TypedBlocks = append(outline.TypedBlocks, OutlineTypedBlock{Start: rest + lineStart(source, start), End: end, Within: within})
 				walk(block, len(outline.TypedBlocks)-1, closer)
 			case *ast.List, *ast.Blockquote, *extensionast.Footnote:
-				// Its lines run up to the line the next block starts on, or to the end of
-				// parent's lines, less the line feeds of the blank lines between.
 				containerEnd := last
 				for next := child.NextSibling(); next != nil; next = next.NextSibling() {
 					if at := sourceStart(next); at >= 0 {
@@ -562,12 +583,8 @@ func startsInMarkdown(starts []int, markdown string) []int {
 	return starts
 }
 
-// nulReplacements is where each U+0000 of a markdown stands in the source its parse reads, in
-// order (startsInMarkdown).
 type nulReplacements []int
 
-// replacementsIn is where each U+0000 of markdown stands in the source its parse reads: where the
-// U+0000 stood plus the two bytes each earlier replacement added.
 func replacementsIn(markdown string) nulReplacements {
 	var replacements nulReplacements
 	for index := range len(markdown) {
@@ -578,18 +595,13 @@ func replacementsIn(markdown string) nulReplacements {
 	return replacements
 }
 
-// inMarkdown maps *offset, an offset into the source parsed, in place to the byte of markdown it
-// stands at (startsInMarkdown). A negative offset, which names no position, stays as it is.
 func (replacements nulReplacements) inMarkdown(offset *int) {
 	if *offset >= 0 {
-		// The replacements before offset, which is where the first one at or past it stands.
 		earlier, _ := slices.BinarySearch(replacements, *offset)
 		*offset -= 2 * earlier
 	}
 }
 
-// sourceStart is startOf, or -1 for a block that records neither the position nor the line startOf
-// reads.
 func sourceStart(block ast.Node) int {
 	if (isParagraph(block) || block.Pos() < 0) && block.Lines().Len() == 0 {
 		return -1
@@ -646,12 +658,7 @@ func parseInlineWithDefinitions(markdown string, labels []string, reader inlineR
 		nodes, err = readInline(markdown, reader.run, context, nil)
 		return nodes, context.Get(flankingDivergenceKey) != nil, err
 	}
-	var full strings.Builder
-	full.WriteString(markdown)
-	for _, label := range labels {
-		full.WriteString("\n\n[^" + escapeFootnoteLabel(label) + "]: x")
-	}
-	source := []byte(full.String())
+	source := []byte(WithStandInDefinitions(markdown, labels))
 	root, err := parseSource(reader.withDefinitions, source, context)
 	diverged = context.Get(flankingDivergenceKey) != nil
 	if err != nil {
@@ -669,14 +676,13 @@ func parseInlineWithDefinitions(markdown string, labels []string, reader inlineR
 	return paragraph.Children, diverged, nil
 }
 
-// referencedLabels is the footnote labels nodes refer to, each once, in order.
 func referencedLabels(nodes []*Node) []string {
 	var labels []string
 	for _, node := range nodes {
 		if node.Type != "footnote_reference" {
 			continue
 		}
-		if label, ok := node.Attrs["label"].(string); ok && !slices.Contains(labels, label) {
+		if label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get(); ok && !slices.Contains(labels, label) {
 			labels = append(labels, label)
 		}
 	}
@@ -779,15 +785,12 @@ func ReadBackBlock(block *Node) BlockReadBack {
 	return BlockReadBack{}
 }
 
-// readsBackAs is a block's markdown reading back as blocks of another shape (ReadBackBlock's
-// Shape): a refusal, so it is ErrSchema, worded as what reads back.
 type readsBackAs string
 
 func (reason readsBackAs) Error() string { return string(reason) }
 
 func (readsBackAs) Unwrap() error { return ErrSchema }
 
-// endOf names where a block's children end, as a reader names it.
 func endOf(nodeType string) string {
 	if nodeType == "doc" {
 		return "the document's end"
@@ -804,7 +807,7 @@ func readAlone(block *Node) *Node {
 	case "frontmatter":
 		return &Node{Type: "doc", Children: []*Node{block}}
 	case "footnote_definition":
-		reference := &Node{Type: "footnote_reference", Attrs: Attrs{"label": block.Attrs["label"]}}
+		reference := &Node{Type: "footnote_reference", Attrs: Attrs{Core: attrsOf[FootnoteAttrs](block.Attrs.Core)}}
 		return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{reference}}, block}}
 	default:
 		lead := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Before."}}}
@@ -899,7 +902,6 @@ func syntheticTableHeader(width int) string {
 // cell's text to it, so the bare-row line check trims no more.
 const rowSpace = " \t\n\r"
 
-// tableRowCells splits a fragment line into cells, trimmed of rowSpace alone.
 func tableRowCells(line string) ([]string, bool) {
 	line = strings.Trim(line, rowSpace)
 	if line == "" {
@@ -1002,7 +1004,7 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 		if err != nil {
 			return nil, err
 		}
-		return &Node{Type: blockType(current), Attrs: Attrs{"level": current.Level, "id": ""}, Children: children}, nil
+		return &Node{Type: blockType(current), Attrs: Attrs{Core: HeadingAttrs{Level: Some(float64(current.Level)), ID: Some("")}}, Children: children}, nil
 	case *ast.Blockquote:
 		children, err := parseBlocks(current, source, footnotes, depth)
 		if err != nil {
@@ -1015,19 +1017,19 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 		return parseListItem(current, source, footnotes, depth)
 	case *ast.FencedCodeBlock:
 		language := string(current.Language(source))
-		var value any
+		value := Null[string]()
 		if language != "" {
-			value = language
+			value = Some(language)
 		}
 		return &Node{
 			Type:     blockType(current),
-			Attrs:    Attrs{"language": value},
+			Attrs:    Attrs{Core: CodeBlockAttrs{Language: value}},
 			Children: fencedCodeText(current, source),
 		}, nil
 	case *ast.CodeBlock:
 		return &Node{
 			Type:     blockType(current),
-			Attrs:    Attrs{"language": nil},
+			Attrs:    Attrs{Core: CodeBlockAttrs{Language: Null[string]()}},
 			Children: codeBlockText(current.Lines(), source),
 		}, nil
 	case *ast.ThematicBreak:
@@ -1037,19 +1039,15 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 		if err != nil {
 			return nil, err
 		}
-		return &Node{Type: blockType(current), Attrs: Attrs{"label": decodeMarkdownText(current.Ref)}, Children: emptyParagraphFirst(children, false)}, nil
+		return &Node{Type: blockType(current), Attrs: Attrs{Core: FootnoteAttrs{Label: Some(decodeMarkdownText(current.Ref))}}, Children: emptyParagraphFirst(children, false)}, nil
 	case *typedDirective:
 		return parseTypedDirective(current, source, footnotes, depth)
 	case *extensionast.Table:
 		return parseTable(current, source, footnotes)
 	case *displayText:
-		// Only the display read makes one, where it shows a block as the markdown it is written
-		// as (drawDisplayBlocks).
 		return &Node{Type: "paragraph", Children: displayLiteral(current.text)}, nil
 	case *displayHTML:
-		// Only the display read makes one, where it shows a block of HTML as the browser's
-		// engine draws it (drawDisplayBlocks).
-		return &Node{Type: "paragraph", Children: []*Node{{Type: "html", Attrs: Attrs{"value": current.value}}}}, nil
+		return &Node{Type: "paragraph", Children: []*Node{{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(current.value)}}}}}, nil
 	default:
 		// refuseBlocks refuses every block outside convertedBlocks before conversion starts.
 		panic(fmt.Sprintf("conversion reached a %s block, which refuseBlocks passed and parseBlock does not convert (convertedBlocks)", node.Kind()))
@@ -1114,12 +1112,15 @@ func parseTypedDirective(directive *typedDirective, source []byte, footnotes map
 	}
 	// A typed block whose schema content opens with a paragraph is read holding one ahead of what
 	// the markdown wrote (opensWithAParagraph), and the display read marks the blocks it keeps
-	// whose content rule wants one for the same reason (displayFillAttr, displayContentFit).
+	// whose content rule wants one for the same reason (displayFillAttr, displayContentFit). So is
+	// one whose markdown opens with a block it admits after its content (a decision holding its
+	// readings alone): ProseMirror fills the content its rule wants ahead of them with a paragraph.
 	_, fill := directive.Attribute(displayFillAttr)
+	opensAdmitted := len(children) > 0 && AdmitsAfterContent(directive.Name, children[0].Type)
 	return &Node{
 		Type:     directive.Name,
 		Attrs:    directive.values,
-		Children: emptyParagraphFirst(children, fill || opensWithAParagraph(directive.Name)),
+		Children: emptyParagraphFirst(children, fill || opensAdmitted || opensWithAParagraph(directive.Name)),
 	}, nil
 }
 
@@ -1137,17 +1138,11 @@ func opensWithAParagraph(name string) bool {
 	return typ.Content == BlockContentParagraphs || typ.Content == BlockContentParagraphsOptionalBulletList
 }
 
-// parseList reads a list's and its items' spread as browserListSpacing recorded them, or, where it
-// recorded none, from goldmark's looseness: a loose list's items holding more than one block are
-// spread, and the list is spread when none of them is.
 func parseList(list *ast.List, source []byte, footnotes map[int]string, depth int) (*Node, error) {
 	browserSpread, browser := list.Attribute(browserSpreadAttr)
-	attrs := Attrs{"spread": !list.IsTight}
+	spread := Some(!list.IsTight)
 	if browser {
-		attrs["spread"] = browserSpread
-	}
-	if list.IsOrdered() {
-		attrs["order"] = list.Start
+		spread = Some(browserSpread.(bool))
 	}
 	children := make([]*Node, 0, list.ChildCount())
 	for child := list.FirstChild(); child != nil; child = child.NextSibling() {
@@ -1160,29 +1155,36 @@ func parseList(list *ast.List, source []byte, footnotes map[int]string, depth in
 		if err != nil {
 			return nil, err
 		}
+		itemSpread := Some(!list.IsTight && item.ChildCount() > 1)
 		if browser {
-			parsed.Attrs["spread"], _ = item.Attribute(browserSpreadAttr)
-		} else {
-			parsed.Attrs["spread"] = !list.IsTight && item.ChildCount() > 1
-			if parsed.Attrs["spread"] == true {
-				attrs["spread"] = false
+			if value, ok := item.Attribute(browserSpreadAttr); ok {
+				itemSpread = Some(value.(bool))
+			} else {
+				itemSpread = Null[bool]()
 			}
+		} else if itemSpread.Value() {
+			spread = Some(false)
 		}
+		setListSpread(parsed, itemSpread)
 		children = append(children, parsed)
 	}
-	return &Node{Type: blockType(list), Attrs: attrs, Children: children}, nil
+	var core CoreAttrs = BulletListAttrs{Spread: spread}
+	if list.IsOrdered() {
+		core = OrderedListAttrs{Order: Some(float64(list.Start)), Spread: spread}
+	}
+	return &Node{Type: blockType(list), Attrs: Attrs{Core: core}, Children: children}, nil
 }
 
 func parseListItem(item *ast.ListItem, source []byte, footnotes map[int]string, depth int) (*Node, error) {
-	attrs := Attrs{"label": "•", "listType": "bullet", "checked": nil, "spread": false}
+	attrs := tightListItemCore
 	if checkbox := taskCheckbox(item); checkbox != nil {
-		attrs["checked"] = checkbox.IsChecked
+		attrs.Checked = Some(checkbox.IsChecked)
 	}
 	children, err := parseBlocks(item, source, footnotes, depth)
 	if err != nil {
 		return nil, err
 	}
-	return &Node{Type: blockType(item), Attrs: attrs, Children: emptyParagraphFirst(children, true)}, nil
+	return &Node{Type: blockType(item), Attrs: Attrs{Core: attrs}, Children: emptyParagraphFirst(children, true)}, nil
 }
 
 // emptyParagraphFirst is a container's blocks as the browser editor's parser reads them: a
@@ -1248,13 +1250,13 @@ func parseTableRow(row ast.Node, header bool, source []byte, footnotes map[int]s
 		// of its column, which reads back with the column's alignment. A column its delimiter row
 		// aligns nowhere (`---`) has no alignment, as the browser editor reads it; goldmark names
 		// that "none".
-		var alignment any
+		alignment := Null[string]()
 		if column := columns[index]; column != extensionast.AlignNone {
-			alignment = column.String()
+			alignment = Some(column.String())
 		}
 		children = append(children, &Node{
 			Type:  cellType,
-			Attrs: Attrs{"colspan": 1, "rowspan": 1, "colwidth": nil, "alignment": alignment},
+			Attrs: tableCellAttrs(alignment),
 			Children: []*Node{{
 				Type:     "paragraph",
 				Children: content,
@@ -1289,18 +1291,16 @@ func parseImage(image *ast.Image, source []byte, footnotes map[int]string) (*Nod
 		case "text":
 			text.WriteString(child.Text)
 		case "image":
-			nested, _ := child.Attrs["alt"].(string)
-			text.WriteString(nested)
+			text.WriteString(attrsOf[ImageAttrs](child.Attrs.Core).Alt.Value())
 		case "html":
-			value, _ := child.Attrs["value"].(string)
-			text.WriteString(value)
+			text.WriteString(attrsOf[HTMLAttrs](child.Attrs.Core).Value.Value())
 		}
 	}
-	return &Node{Type: "image", Attrs: Attrs{
-		"src":   decodeMarkdownText(image.Destination),
-		"alt":   text.String(),
-		"title": titleOrNil(image.Title),
-	}}, nil
+	return &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{
+		Src:   Some(decodeMarkdownText(image.Destination)),
+		Alt:   Some(text.String()),
+		Title: titleOrNil(image.Title),
+	}}}, nil
 }
 
 func parseInline(parent ast.Node, source []byte, initial []Mark, footnotes map[int]string) ([]*Node, error) {
@@ -1317,8 +1317,6 @@ func parseInline(parent ast.Node, source []byte, initial []Mark, footnotes map[i
 func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes map[int]string) (children []*Node, ended []Mark, err error) {
 	trimLineSuffixes(parent, source)
 	active := append([]Mark(nil), initial...)
-	// within reads a mark node's content under active and marks, then ends for the text after it
-	// each open mark that a close inside it ended, or that it opened again and so closed.
 	within := func(node ast.Node, marks ...Mark) ([]*Node, error) {
 		next := append([]Mark(nil), active...)
 		for _, mark := range marks {
@@ -1365,7 +1363,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			}
 			children = appendTextPiece(children, parseTextValue(current, raw, active), active)
 			if hard {
-				children = append(children, &Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}})
+				children = append(children, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}})
 			}
 			if soft {
 				// A soft break is a space, as CommonMark renders it; the browser editor's
@@ -1382,10 +1380,10 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 		case *ast.Emphasis:
 			var marks []Mark
 			if current.Level >= 2 {
-				marks = append(marks, Mark{Type: "strong", Attrs: Attrs{"marker": "*"}})
+				marks = append(marks, Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}})
 			}
 			if current.Level%2 == 1 {
-				marks = append(marks, Mark{Type: "emphasis", Attrs: Attrs{"marker": "*"}})
+				marks = append(marks, Mark{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}})
 			}
 			content, err := within(current, marks...)
 			if err != nil {
@@ -1406,7 +1404,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			// A destination's escapes and character references are decoded, as the browser editor's
 			// parser decodes them (escapeLinkDestination writes it back).
 			href := decodeMarkdownText(current.Destination)
-			content, err := within(current, Mark{Type: "link", Attrs: Attrs{"href": href, "title": titleOrNil(current.Title)}})
+			content, err := within(current, Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: titleOrNil(current.Title)}}})
 			if err != nil {
 				return nil, nil, err
 			}
@@ -1422,7 +1420,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			// comment. withoutMark filters in place, so it is given a copy and active is left as it
 			// is.
 			label, href := autolinkText(current, source)
-			link := Mark{Type: "link", Attrs: Attrs{"href": href, "title": nil}}
+			link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: Null[string]()}}}
 			children = appendTextPiece(children, label, append(withoutMark(slices.Clone(active), "link"), link))
 		case *extensionast.Strikethrough:
 			content, err := within(current, Mark{Type: "strike_through"})
@@ -1458,7 +1456,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			if definition := decodeMarkdownText([]byte(definitionLabel)); FootnoteLabelKey(decoded) != FootnoteLabelKey(definition) {
 				return nil, nil, fmt.Errorf("%w: footnote reference %q matches its definition %q only as written, before their character references are decoded, which the document's markdown cannot keep", ErrSchema, decoded, definition)
 			}
-			children = append(children, &Node{Type: "footnote_reference", Attrs: Attrs{"label": decoded}})
+			children = append(children, &Node{Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some(decoded)}}})
 		case *ast.RawHTML:
 			value := segmentsText(current.Segments, source)
 			// An anchor mark reaches nothing inside an image's label: the label is the alt text,
@@ -1482,7 +1480,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 					continue
 				}
 			}
-			children = append(children, &Node{Type: "html", Attrs: Attrs{"value": value}})
+			children = append(children, &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}})
 		default:
 			return nil, nil, fmt.Errorf("%w: unsupported markdown inline %s", ErrSchema, child.Kind())
 		}
@@ -1525,8 +1523,6 @@ func appendInline(target *[]*Node, nodes []*Node) {
 	}
 }
 
-// appendText adds value under marks to target, joined to target's last node where that is text
-// under the same marks.
 func appendText(target *[]*Node, value string, marks []Mark) {
 	node := textNode(value, marks)
 	if node == nil {
@@ -1542,8 +1538,6 @@ func appendText(target *[]*Node, value string, marks []Mark) {
 	*target = append(*target, node)
 }
 
-// appendTextPiece is nodes with value under marks as a text node after them, not yet joined to
-// the text before it (joinTexts).
 func appendTextPiece(nodes []*Node, value string, marks []Mark) []*Node {
 	if node := textNode(value, marks); node != nil {
 		return append(nodes, node)
@@ -1551,7 +1545,6 @@ func appendTextPiece(nodes []*Node, value string, marks []Mark) []*Node {
 	return nodes
 }
 
-// textNode is value as a text node under a sorted copy of marks, or nil for no text.
 func textNode(value string, marks []Mark) *Node {
 	if value == "" {
 		return nil
@@ -1568,13 +1561,16 @@ func joinTexts(nodes []*Node) []*Node {
 	out := nodes[:0]
 	for index := 0; index < len(nodes); {
 		node, end := nodes[index], index+1
+		size := len(node.Text)
 		if node.Type == "text" {
 			for end < len(nodes) && nodes[end].Type == "text" && marksEqual(nodes[end].Marks, node.Marks) {
+				size += len(nodes[end].Text)
 				end++
 			}
 		}
 		if end > index+1 {
 			var text strings.Builder
+			text.Grow(size)
 			for _, piece := range nodes[index:end] {
 				text.WriteString(piece.Text)
 			}
@@ -1586,11 +1582,11 @@ func joinTexts(nodes []*Node) []*Node {
 	return out
 }
 
-func titleOrNil(title []byte) any {
+func titleOrNil(title []byte) Attr[string] {
 	if len(title) == 0 {
-		return nil
+		return Null[string]()
 	}
-	return decodeMarkdownText(title)
+	return Some(decodeMarkdownText(title))
 }
 
 func parseAnchorMark(value string) (Mark, bool) {
@@ -1602,12 +1598,12 @@ func parseAnchorMark(value string) (Mark, bool) {
 		attrs[match[1]] = match[2]
 	}
 	if kind := attrs["data-proof"]; kind == "comment" {
-		return Mark{Type: "proofComment", Attrs: Attrs{"id": attrs["data-id"], "by": attrs["data-by"]}}, true
+		return Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(attrs["data-id"]), By: Some(attrs["data-by"])}}}, true
 	} else if kind == "suggestion" {
-		return Mark{Type: "proofSuggestion", Attrs: Attrs{"id": attrs["data-id"], "by": attrs["data-by"], "kind": attrs["data-kind"]}}, true
+		return Mark{Type: "proofSuggestion", Attrs: MarkAttrs{Core: SuggestionMarkAttrs{ID: Some(attrs["data-id"]), By: Some(attrs["data-by"]), Kind: Some(attrs["data-kind"])}}}, true
 	}
 	if attrs["data-dispatch"] == "ask" {
-		return Mark{Type: "dispatchAsk", Attrs: Attrs{"id": attrs["data-id"], "by": attrs["data-by"]}}, true
+		return Mark{Type: "dispatchAsk", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(attrs["data-id"]), By: Some(attrs["data-by"])}}}, true
 	}
 	return Mark{}, false
 }

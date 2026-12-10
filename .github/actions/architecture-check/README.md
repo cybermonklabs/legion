@@ -158,7 +158,7 @@ The job must have no `container:`, as [Runners](#runners) says.
 
 The build ignores the user environment file of the go command (`GOENV=off`).
 A caller that needs `GOPROXY`, `GOPRIVATE` or `GONOSUMDB` sets them as environment variables of the job.
-The build also sets `GOWORK=off`, because the root `go.work` of this repository is above the action.
+The build also sets `GOWORK=off`, so it reads `packages/envoy/go.mod` and `go.sum` alone, whatever `go.work` lies in or above `packages/envoy` and whatever `GOWORK` the caller's job sets.
 It sets `GOTOOLCHAIN=local` and an empty `GOFLAGS`, and it unsets `GOOS` and `GOARCH`.
 So a Go flag or a target platform of the caller's job does not change the build.
 The script `.github/scripts/build-envoy-command.sh` of this repository makes this build, and the build of the [spec-file check](../spec-check/README.md#the-go-toolchain) too, so the two actions build with the same settings.

@@ -43,6 +43,12 @@ import { fileURLToPath } from "node:url";
 import { issueClaimEventPayloadFields } from "@legion/contracts";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
+import {
+  pairField,
+  TREE_HOLDERS,
+  TREE_PAIR_KINDS,
+  TREE_PAIRS,
+} from "../../web/src/__tests__/tree-pairs";
 import { recordedOrigin } from "../stub/origin";
 import { bodyUnread, type Har } from "../stub/recording";
 import {
@@ -146,6 +152,11 @@ interface TreePair {
  *  each text has its own tree at its own index is the Go rows' to hold
  *  (`api/chosen_label_trees_test.go`): a schema cannot compare two lists' lengths.
  *
+ *  A pair whose tree its schema carries for some kinds of member alone (`TREE_PAIR_KINDS`, a
+ *  reference target's name) is demanded of a member of those kinds alone, and a member of any
+ *  other kind must carry no tree of it, so a kind the server starts or stops reading that tree
+ *  for fails every recording that holds a member of it.
+ *
  *  Every pair demanded is appended to `demanded`, named by the node that declared it, which for
  *  every pair this contract holds today is a schema of `components.schemas`. The canary below
  *  asserts that list, so what the rows validate against and what a reader is told they cover are
@@ -173,10 +184,15 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
     if (!one && !Object.hasOwn(properties, `${field}_trees`)) continue;
     demanded.push({ schema: name, field });
     const trees = one ? `${field}_tree` : `${field}_trees`;
+    const pair = `${name}.${field}`;
+    const kinds = Object.hasOwn(TREE_PAIR_KINDS, pair) ? TREE_PAIR_KINDS[pair] : undefined;
+    // The kinds are read where the member names one: a member that names no kind, or a schema
+    // that stopped declaring one, is demanded the tree as any other pair's member is.
     demands.push({
       if: {
         properties: {
           [field]: one ? { type: "string", minLength: 1 } : { type: "array", minItems: 1 },
+          ...(kinds === undefined ? {} : { kind: { enum: kinds } }),
         },
         required: [field],
       },
@@ -191,6 +207,13 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
         required: [trees],
       },
     });
+    if (kinds !== undefined) {
+      demands.push({
+        if: { properties: { kind: { not: { enum: kinds } } }, required: ["kind"] },
+        // biome-ignore lint/suspicious/noThenProperty: the JSON Schema keyword, as above
+        then: { not: { required: [trees] } },
+      });
+    }
   }
   if (demands.length === 0) return copied;
   const held = Array.isArray(copied.allOf) ? copied.allOf : [];
@@ -215,11 +238,16 @@ ajv.addSchema({ $id: "dispatch", ...document });
 interface ProxyContract {
   prefix: string;
   readable: string;
+  referenceGroup: string;
+  checkRunsGroup: string;
+  checkRunsQuery: string;
+  checkRunsQueries: Record<string, boolean>;
   workflowRunsGroup: string;
   workflowRunsQuery: string;
   workflowRunsCommit: string;
   workflowRunsQueries: Record<string, boolean>;
   errorCodes: string[];
+  checkRuns: Record<string, unknown>;
   workflowRuns: Record<string, unknown>;
 }
 const proxyContract = JSON.parse(
@@ -236,28 +264,46 @@ const proxyContract = JSON.parse(
 
 const githubPrefix = proxyContract.prefix;
 const githubReadable = new RegExp(proxyContract.readable);
+const checkRunsParameter = new RegExp(proxyContract.checkRunsQuery);
 const workflowRunsParameter = new RegExp(proxyContract.workflowRunsQuery);
 
-/** `workflowRunsOfOneCommit` of proxy.go, on the contract's pattern and commit parameter; the
+/** `queryHolds` of proxy.go: whether `query` carries only parameters `allowed` matches, each at
+ *  most once, and carries `required` unless it is empty. An empty query carries none. The
  *  contract carries the proxy's own verdicts on a set of queries, which this is held to below. */
-function workflowRunsOfOneCommit(query: string): boolean {
+function queryHolds(query: string, allowed: RegExp, required: string): boolean {
+  if (query === "") return required === "";
   const seen = new Set<string>();
   for (const parameter of query.split("&")) {
-    const match = workflowRunsParameter.exec(parameter);
+    const match = allowed.exec(parameter);
     if (match === null) return false;
     const name = match.slice(1).find((group) => group !== undefined) ?? "";
     if (seen.has(name)) return false;
     seen.add(name);
   }
-  return seen.has(proxyContract.workflowRunsCommit);
+  return required === "" || seen.has(required);
+}
+
+/** The proxy's rule for a workflow-runs read's query: one commit, by its full sha, and its page. */
+function workflowRunsOfOneCommit(query: string): boolean {
+  return queryHolds(query, workflowRunsParameter, proxyContract.workflowRunsCommit);
+}
+
+/** The proxy's rule for a check-runs read's query: its page alone. */
+function checkRunsByPage(query: string): boolean {
+  return queryHolds(query, checkRunsParameter, "");
 }
 
 /** A JSON schema of exactly the fields the contract lists: "integer" or "string" for a field, a
- *  one-entry list holding an element's fields for a list. */
+ *  one-entry list holding an element's fields for a list, and `{"$nullable": fields}` for a field
+ *  that is null when GitHub gives none. */
 function exactSchema(fields: unknown): Record<string, unknown> {
   if (typeof fields === "string") return { type: fields };
   if (Array.isArray(fields)) return { items: exactSchema(fields[0]), type: "array" };
   const entries = Object.entries(fields as Record<string, unknown>);
+  const [only] = entries;
+  if (entries.length === 1 && only !== undefined && only[0] === "$nullable") {
+    return { oneOf: [{ type: "null" }, exactSchema(only[1])] };
+  }
   return {
     additionalProperties: false,
     properties: Object.fromEntries(entries.map(([name, field]) => [name, exactSchema(field)])),
@@ -267,9 +313,11 @@ function exactSchema(fields: unknown): Record<string, unknown> {
 }
 
 /** What the dashboard reads of each answer the proxy forwards, as a schema of the members it
- *  reads: GitHub's answer passes through whole, so a member the dashboard does not read may be
- *  there or not. A workflow-runs answer is the one the proxy trims, to its `workflowRuns` struct,
- *  so that one is held to exactly the members the struct keeps. */
+ *  reads: a pull request's or issue's answer passes through whole, so a member the dashboard does
+ *  not read may be there or not. A check-runs or workflow-runs answer is held to exactly the
+ *  members the proxy's `checkRuns` or `workflowRuns` struct keeps, the members the dashboard
+ *  reads: the proxy trims both, and the workflow runs' trim also keeps a run's commit message and
+ *  author from the browser. */
 const githubShapes = {
   reference: {
     properties: {
@@ -282,37 +330,7 @@ const githubShapes = {
     required: ["state", "title"],
     type: "object",
   },
-  checkRuns: {
-    properties: {
-      check_runs: {
-        items: {
-          properties: {
-            app: {
-              oneOf: [
-                { type: "null" },
-                { properties: { id: { type: "integer" } }, required: ["id"], type: "object" },
-              ],
-            },
-            check_suite: {
-              oneOf: [
-                { type: "null" },
-                { properties: { id: { type: "integer" } }, required: ["id"], type: "object" },
-              ],
-            },
-            conclusion: { type: ["string", "null"] },
-            id: { type: "integer" },
-            name: { type: "string" },
-            status: { type: "string" },
-          },
-          required: ["id", "name", "status", "conclusion"],
-          type: "object",
-        },
-        type: "array",
-      },
-    },
-    required: ["check_runs"],
-    type: "object",
-  },
+  checkRuns: exactSchema(proxyContract.checkRuns),
   workflowRuns: exactSchema(proxyContract.workflowRuns),
   error: {
     oneOf: [
@@ -335,18 +353,30 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
   const match = githubReadable.exec(path);
   expect(match, `${where}: the GitHub proxy forwards no such path`).not.toBeNull();
   if (match === null) return;
+  const query = url.search.slice(1);
   const workflowRuns = match.groups?.[proxyContract.workflowRunsGroup] !== undefined;
+  const checkRuns = match.groups?.[proxyContract.checkRunsGroup] !== undefined;
   if (workflowRuns) {
     expect(
-      workflowRunsOfOneCommit(url.search.slice(1)),
+      workflowRunsOfOneCommit(query),
       `${where}: a workflow-runs read the proxy refuses - its query names no one commit`
     ).toBe(true);
+  } else if (checkRuns) {
+    expect(
+      checkRunsByPage(query),
+      `${where}: a check-runs read the proxy refuses - its query is not its page alone`
+    ).toBe(true);
+  } else {
+    expect(
+      query,
+      `${where}: a pull request or issue read the proxy refuses - it takes no query`
+    ).toBe("");
   }
   const status = entry.response.status;
   let shape: keyof typeof githubShapes;
   if (status !== 200) shape = "error";
   else if (workflowRuns) shape = "workflowRuns";
-  else if (path.endsWith("/check-runs")) shape = "checkRuns";
+  else if (checkRuns) shape = "checkRuns";
   else shape = "reference";
   expect(status === 200 || status >= 400, `${where}: the proxy answers 200 or an error`).toBe(true);
   const body = entry.response.content.text;
@@ -359,9 +389,20 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
   ).toBe(true);
 }
 
-/** Every member of a payload that can hold a stored text: the field of every pair the document
- *  declares. An event's trees stand in a map of their own, so the demand above reaches none of
- *  them and the rule below reads an event's payload with these names instead.
+/** Every member of a payload that can hold a stored text: the field of every pair (`TREE_PAIRS`,
+ *  which the row below holds to the pairs the document declares). An event's trees stand in a
+ *  map of their own, so the demand above reaches none of them and the rule below reads an event's
+ *  payload with these names instead.
+ *
+ *  The document declares no schema of a payload (`Event`'s `payload` is any value), so the rule
+ *  matches a member to a schema of its pair as the dashboard's test matches a read: a field that
+ *  values of another kind also hold (`TREE_HOLDERS`) only under a member whose type names a
+ *  schema of its pair - an ask option's `label` under `options` - and every other field by its
+ *  name alone. So an `issue.created`'s `title` and a `result.recorded`'s `verdict`, at the top of
+ *  a payload whose own schema (an issue's, a check result's) declares no tree of either, demand
+ *  none, and neither does an artifact event's `name` (`payload.name`, `payload.artifact.name`),
+ *  the artifact's file name, which the app writes into a line as a string
+ *  (`features/activity/activity-model.ts`) and the server reads no tree for.
  *
  *  The server reads a payload only for the fields the event's own type can hold - a body for the
  *  comment, message and suggestion families, an ask's own texts for the ask family, and nothing
@@ -378,9 +419,9 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
  *  tab's `was:` line draws, and not those of the current answer, whose options the payload's
  *  own option trees draw; the Go rows hold which (`api/chosen_label_trees_test.go`).
  *
- *  Two fields are read as words and not texts: an issue claim event's `reason`, while it holds
- *  one of the words `claimReasons` lists, and an artifact event's `name`. */
-const storedTextFields = new Set(demandedPairs.map(({ field }) => field));
+ *  One field is read as words and not a text: an issue claim event's `reason`, while it holds
+ *  one of the words `claimReasons` lists. */
+const storedTextFields = new Set(TREE_PAIRS.map(pairField));
 
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
 
@@ -390,20 +431,6 @@ function isClaimReason(event: RecordedEvent, at: string): boolean {
   const payload = event.payload;
   if (payload === null || typeof payload !== "object" || !("reason" in payload)) return false;
   return typeof payload.reason === "string" && claimReasons.has(payload.reason);
-}
-
-/** Whether `at` is an artifact event's name: `payload.name` (a version's) or
- *  `payload.artifact.name` (a created, renamed or removed one's), the artifact's file name, which
- *  the app writes into a line as a string (`features/activity/activity-model.ts`'s
- *  `added ${event.payload.artifact.name}` and `saved ${event.payload.name} v…`, and
- *  `features/issue/event-description.ts` likewise) and the server reads no tree for, since
- *  `eventPayloadTexts` reads the comment, message, suggestion and ask families alone. `name` is a
- *  stored text where a schema pairs it with a tree (a reference link's), so the field name alone
- *  demands one here; a recording whose issue holds a saved document has such events. */
-function isArtifactName(event: RecordedEvent, at: string): boolean {
-  return (
-    (at === "payload.name" || at === "payload.artifact.name") && event.type.startsWith("artifact.")
-  );
 }
 
 /** Whether this schema is an event's: one that declares a `payload` beside the `trees` map
@@ -443,18 +470,24 @@ interface RecordedEvent {
 
 /** Every stored text an event's payload holds, by the path its tree is keyed under: the field's
  *  own path rooted at the envelope, which is what the server keys the map by - `payload.body` for
- *  a comment's, `payload.options.0.label` for an ask option's. */
-function eventTextPaths(node: unknown, at: string, found: string[]): string[] {
+ *  a comment's, `payload.options.0.label` for an ask option's. `holder` is the member `node`
+ *  stands under, a list's own name for each of its items (`storedTextFields`). */
+function eventTextPaths(node: unknown, at: string, holder: string, found: string[]): string[] {
   if (node === null || typeof node !== "object") return found;
   if (Array.isArray(node)) {
-    for (const [index, held] of node.entries()) eventTextPaths(held, `${at}.${index}`, found);
+    for (const [index, held] of node.entries()) {
+      eventTextPaths(held, `${at}.${index}`, holder, found);
+    }
     return found;
   }
   for (const [key, held] of Object.entries(node)) {
-    if (storedTextFields.has(key) && typeof held === "string" && held !== "") {
+    const stored =
+      storedTextFields.has(key) &&
+      (!Object.hasOwn(TREE_HOLDERS, key) || TREE_HOLDERS[key].includes(holder));
+    if (stored && typeof held === "string" && held !== "") {
       found.push(`${at}.${key}`);
     }
-    eventTextPaths(held, `${at}.${key}`, found);
+    eventTextPaths(held, `${at}.${key}`, key, found);
   }
   return found;
 }
@@ -508,8 +541,8 @@ function checkTrees(file: string): number {
     // declares; what it answers beside them is whatever the recorded server sent.
     for (const event of answered as RecordedEvent[]) {
       events += 1;
-      for (const at of eventTextPaths(event.payload, "payload", [])) {
-        if (isClaimReason(event, at) || isArtifactName(event, at)) continue;
+      for (const at of eventTextPaths(event.payload, "payload", "payload", [])) {
+        if (isClaimReason(event, at)) continue;
         expect(
           holdsContent(event.trees?.[at]),
           `${where}: event ${event.id} (${event.type}) answers ${at} without a display tree ` +
@@ -545,24 +578,41 @@ describe("every committed recording answers what the generated contract declares
     ]) {
       expect(githubReadable.test(refused), refused).toBe(false);
     }
-    // The port of `workflowRunsOfOneCommit` gives each verdict the proxy's own gives, as the Go
-    // test wrote them into the contract.
-    const verdicts = Object.entries(proxyContract.workflowRunsQueries);
-    expect(verdicts.length).toBeGreaterThan(0);
-    expect(
-      verdicts.filter(([query, verdict]) => workflowRunsOfOneCommit(query) !== verdict)
-    ).toEqual([]);
-    expect(githubReadable.exec("repos/acme/web/actions/runs")?.groups).toEqual({
-      [proxyContract.workflowRunsGroup]: "actions/runs",
-    });
+    // The ports of the proxy's query rules give each verdict the proxy's own give, as the Go test
+    // wrote them into the contract.
+    for (const [rule, verdicts] of [
+      [workflowRunsOfOneCommit, proxyContract.workflowRunsQueries],
+      [checkRunsByPage, proxyContract.checkRunsQueries],
+    ] as const) {
+      const entries = Object.entries(verdicts);
+      expect(entries.length).toBeGreaterThan(0);
+      expect(entries.filter(([query, verdict]) => rule(query) !== verdict)).toEqual([]);
+    }
+    for (const [path, group] of [
+      ["repos/acme/web/pulls/7", proxyContract.referenceGroup],
+      ["repos/acme/web/commits/0123abc/check-runs", proxyContract.checkRunsGroup],
+      ["repos/acme/web/actions/runs", proxyContract.workflowRunsGroup],
+    ] as const) {
+      const groups = githubReadable.exec(path)?.groups ?? {};
+      expect(
+        Object.keys(groups).filter((name) => groups[name] !== undefined),
+        path
+      ).toEqual([group]);
+    }
     expect(githubValidators.reference({ state: "open", title: "Ship it" })).toBe(true);
     expect(githubValidators.reference({ state: "open" })).toBe(false);
-    expect(
-      githubValidators.checkRuns({
-        check_runs: [{ conclusion: null, id: 1, name: "ci", status: "queued" }],
-      })
-    ).toBe(true);
+    const checkRun = {
+      app: { id: 2 },
+      check_suite: null,
+      conclusion: null,
+      id: 1,
+      name: "ci",
+      status: "queued",
+    };
+    expect(githubValidators.checkRuns({ check_runs: [checkRun] })).toBe(true);
     expect(githubValidators.checkRuns({ check_runs: [{ id: 1, name: "ci" }] })).toBe(false);
+    expect(githubValidators.checkRuns({ check_runs: [{ ...checkRun, html_url: "" }] })).toBe(false);
+    expect(githubValidators.checkRuns({ check_runs: [], total_count: 0 })).toBe(false);
     const run = { check_suite_id: 6, event: "push", name: "CI" };
     expect(githubValidators.workflowRuns({ total_count: 1, workflow_runs: [run] })).toBe(true);
     expect(
@@ -661,50 +711,12 @@ describe("every committed recording answers the display tree of every stored tex
   // found none would make every row below pass over every recording. These are the pairs it
   // demanded, each named by the schema that declares the text and the text's own field, read
   // out of the walk itself rather than derived a second way so that what the rows validate
-  // against is what this list says. A commit that adds a tree adds its pair here, and one that
-  // takes a tree away has to say so here rather than leave the rows guarding nothing.
+  // against is what the list says (`TREE_PAIRS`, which the dashboard's test reads too and holds
+  // to the generated contract). A commit that adds a tree adds its pair there, and one that
+  // takes a tree away has to say so there rather than leave the rows guarding nothing.
   test("the contract declares which stored texts carry a tree", () => {
     expect(demandedPairs.map(({ schema, field }) => `${schema}.${field}`).sort()).toEqual([
-      "AcceptSuggestionResponse.body",
-      "ArchitectureComponentRead.prose",
-      "ArchitectureTreeNoneRead.reason",
-      "ArtifactApprovalWithTrees.reason",
-      "ArtifactReviewRead.reason",
-      "ArtifactText.markdown",
-      "ArtifactVersionText.markdown",
-      "AskAnswerWithTrees.selected",
-      "AskAnswerWithTrees.text",
-      "AskEditPreviousWithTrees.question",
-      "AskOptionWithTrees.description",
-      "AskOptionWithTrees.label",
-      "AskResolutionWithTrees.reason",
-      "AskThreadRow.question",
-      "AskWithTrees.question",
-      "BlockPinRead.text",
-      "BroadcastCreated.body",
-      "BroadcastRead.body",
-      "BroadcastSummary.body",
-      "CheckBlock.text",
-      "CheckResult.observed",
-      "CommentWithTrees.body",
-      "CommentWriteResponse.body",
-      "Decision.text",
-      "GraphExcerptWithTrees.text",
-      "GraphNodeRead.text",
-      "InboxRow.question",
-      "IssueAskRow.question",
-      "IssueOpenAsk.question",
-      "MessageReplyResult.body",
-      "MessageWithTrees.body",
-      "MyAnswerReply.body",
-      "MyAnswerRow.question",
-      "MyReplyRow.subject",
-      "Priority.description",
-      "PriorityRow.description",
-      "ReferenceLink.name",
-      "ReplyBlockWithTrees.text",
-      "RequirementCoverage.text",
-      "SearchResult.snippet",
+      ...TREE_PAIRS,
     ]);
   });
 

@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
@@ -7,7 +7,12 @@ import { MemoryRouter } from "react-router-dom";
 
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
-import { keptTab, keyMinted, memoryFiles } from "../../__tests__/kept-sends-harness";
+import {
+  keptTab,
+  keyMinted,
+  memoryFiles,
+  pressedLongAgo,
+} from "../../__tests__/kept-sends-harness";
 import { ApiError, api } from "../../api/client";
 import type {
   BroadcastCreated,
@@ -351,6 +356,70 @@ test("a broadcast whose key has run out says so, with Retry and Discard", async 
       }
     } finally {
       createBroadcast.mockRestore();
+    }
+  });
+});
+
+// A broadcast that ended without Dispatch's verdict may have been made, and its person can always
+// drop it. One a reload took up after its request went out, pressed longer ago than a page makes
+// one again on its own, says it was stopped and that Dispatch has not confirmed it - never that it
+// was not sent - and offers Discard beside Retry and Restore draft, as one stopped in the page
+// does.
+test("unknown outcome: a broadcast a reload took up after its request went out offers Discard beside Retry and Restore draft", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
+      bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+      return Promise.withResolvers<never>().promise;
+    });
+    const client = signedIn();
+    try {
+      enqueueBroadcast(
+        new Writes(signedIn(), tab.page(), memoryFiles()),
+        press("Ship it.", "key-1")
+      );
+      await settle();
+      expect(tab.kept("key-1")).toMatchObject({ carried: "POST", sent: true });
+      pressedLongAgo(tab, "key-1");
+
+      const after = new Writes(client, tab.page(), memoryFiles());
+      after.resume("alice");
+      await settle();
+      expect(createBroadcast).toHaveBeenCalledTimes(1);
+      const view = render(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(
+            MemoryRouter,
+            null,
+            createElement(BroadcastSends, {
+              onDiscard: () => {},
+              onRestore: () => {},
+              onRetry: () => {},
+              onStop: () => {},
+              restoreRefusal: null,
+              rows: broadcastRows(after.rows()),
+            })
+          )
+        )
+      );
+      try {
+        expect(screen.getByRole("status").textContent).toBe(
+          "Stopped sending to 1 agent: Dispatch has not confirmed your message: it may have been " +
+            "delivered. Retry sends it again. If you retry within 24 hours of the first try, " +
+            "Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be " +
+            "delivered twice."
+        );
+        for (const name of ["Retry", "Restore draft", "Discard"]) {
+          expect(screen.getByRole("button", { name })).toBeTruthy();
+        }
+      } finally {
+        view.unmount();
+      }
+    } finally {
+      createBroadcast.mockRestore();
+      tab.close();
     }
   });
 });

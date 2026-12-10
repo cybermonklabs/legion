@@ -3,7 +3,6 @@ package refs
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,10 +16,16 @@ import (
 )
 
 // A document's mentions are owed an excerpt until one is recorded at its latest version; once
-// recorded, the reconciliation's drift query finds nothing, and it reads refs only through the
-// partial index that holds the owed rows, never every document's mentions. A version a binary
-// predating the excerpts wrote leaves its mentions' excerpts behind, and MarkStaleExcerpts makes
-// them owed again without dropping the excerpt the route still serves.
+// recorded, the reconciliation's drift query finds nothing, and the document's freshness is that
+// version. A version written with no record - which no writer of either build writes, and a binary
+// predating the excerpts did - leaves the freshness behind the latest version, and
+// MarkStaleExcerpts makes the rows stamped below it owed again without dropping the excerpt the
+// route still serves, and leaves the freshness behind while they are owed, for the recorder of the
+// latest version; a second marking owes nothing. No backoff row stands, so the drift is read at the
+// database's now(), as the reconciliation reads it. That the query reads refs only through the
+// partial index that holds the owed rows and a probe of refs_pkey per document owed whole, never
+// every document's mentions, is TestTheDriftQueryAtAMomentReadsRefsThroughItsIndexesAlone's to
+// hold.
 func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -41,7 +46,7 @@ func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	drifted, err := DriftedExcerpts(ctx, database.Pool, 20)
+	drifted, err := DriftedExcerptsAt(ctx, database.Pool, 20, nil)
 	if err != nil || len(drifted) != 1 || drifted[0] != (ExcerptDrift{FromID: document, Version: 1}) {
 		t.Fatalf("drift before recording = %#v, %v; want the document at version 1", drifted, err)
 	}
@@ -55,7 +60,7 @@ func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 	if want := []Target{{Kind: "issue", ID: "CORE-1"}}; !slices.Equal(moved, want) {
 		t.Fatalf("moved by the first record = %#v, want %#v", moved, want)
 	}
-	if drifted, err := DriftedExcerpts(ctx, database.Pool, 20); err != nil || len(drifted) != 0 {
+	if drifted, err := DriftedExcerptsAt(ctx, database.Pool, 20, nil); err != nil || len(drifted) != 0 {
 		t.Fatalf("drift after recording = %#v, %v; want none", drifted, err)
 	}
 	if stored, err := StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", "CORE-1"); err != nil || stored[document] != excerpt {
@@ -64,51 +69,23 @@ func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 	if stored, _ := StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", "CORE-2"); len(stored) != 0 {
 		t.Fatalf("a mention in no block stored %#v; want none", stored)
 	}
-
-	// With sequential scans priced out, the drift query must still have a plan, and it must read
-	// refs through refs_excerpt_drift alone.
-	conn, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := conn.Exec(ctx, `set enable_seqscan = off`); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := conn.Query(ctx, "explain (costs off) "+strings.NewReplacer("$1", "20", "$2", "'{}'", "$3", "'{}'").Replace(driftedExcerptsQuery))
-	if err != nil {
-		t.Fatalf("explain drift query: %v", err)
-	}
-	var plan strings.Builder
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			t.Fatal(err)
-		}
-		plan.WriteString(line + "\n")
-	}
-	rows.Close()
-	if _, err := conn.Exec(ctx, `reset enable_seqscan`); err != nil {
-		t.Fatal(err)
-	}
-	conn.Release()
-	if text := plan.String(); strings.Count(text, " on refs") == 0 || strings.Count(text, " on refs") != strings.Count(text, "refs_excerpt_drift on refs") {
-		t.Fatalf("drift plan does not read refs through refs_excerpt_drift alone:\n%s", text)
-	}
+	requireFreshness(t, database.Pool, "the record of version 1", document, 1)
 
 	if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'v2', '[]')`, document); err != nil {
-		t.Fatalf("write version 2 as an older binary would: %v", err)
+		t.Fatalf("write version 2 with no record, as an older binary would: %v", err)
 	}
 	if marked, err := MarkStaleExcerpts(ctx, database.Pool); err != nil || marked != 2 {
 		t.Fatalf("marked stale = %d, %v; want both mentions", marked, err)
 	}
-	if drifted, err := DriftedExcerpts(ctx, database.Pool, 20); err != nil || len(drifted) != 1 || drifted[0].Version != 2 {
+	if drifted, err := DriftedExcerptsAt(ctx, database.Pool, 20, nil); err != nil || len(drifted) != 1 || drifted[0].Version != 2 {
 		t.Fatalf("drift after an older binary's version = %#v, %v; want the document at version 2", drifted, err)
 	}
 	if stored, _ := StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", "CORE-1"); len(stored) != 0 {
 		t.Fatalf("a mention owed an excerpt serves %#v; want no stored excerpt", stored)
 	}
+	requireFreshness(t, database.Pool, "the marking", document, 1)
 	if marked, err := MarkStaleExcerpts(ctx, database.Pool); err != nil || marked != 0 {
-		t.Fatalf("marking again = %d, %v; want none, owed rows are not stale", marked, err)
+		t.Fatalf("marking again = %d, %v; want none, owed rows being not stale", marked, err)
 	}
 }
 
@@ -137,15 +114,15 @@ func owedDocument(t *testing.T, database *store.Store, slug string) string {
 	return document
 }
 
-// backoffOf reads the document's backoff row: its version, its attempts, and how far after now
-// its next attempt falls.
-func backoffOf(t *testing.T, database *store.Store, document string) (version, attempts int, wait time.Duration) {
+// backoffOf reads the document's backoff row: its version, its attempts, and how far after at,
+// the moment it was deferred at, its next attempt falls.
+func backoffOf(t *testing.T, database *store.Store, document string, at time.Time) (version, attempts int, wait time.Duration) {
 	t.Helper()
 	var seconds float64
 	if err := database.Pool.QueryRow(context.Background(), `
-		select version, attempts, extract(epoch from next_attempt_at - now())::float8
+		select version, attempts, extract(epoch from next_attempt_at - $2::timestamptz)::float8
 		from reference_excerpt_backoff where artifact_id = $1::uuid
-	`, document).Scan(&version, &attempts, &seconds); err != nil {
+	`, document, at).Scan(&version, &attempts, &seconds); err != nil {
 		t.Fatalf("read the backoff of %s: %v", document, err)
 	}
 	return version, attempts, time.Duration(seconds * float64(time.Second))
@@ -156,65 +133,72 @@ func backoffOf(t *testing.T, database *store.Store, document string) (version, a
 // fifth again, up to the ceiling; the attempt count is held where the doubling would leave double
 // precision. The earliest due time is the reconciliation's next retry. A deferral at a version
 // the document has since replaced holds nothing back, and the next failure counts from one.
+//
+// Every statement is handed one fixed moment in place of the database's now(), so each wait is
+// read exactly from the moment it counts from and the test waits out no backoff. That moment is
+// months off the database's clock, so a statement that read now() in place of the moment it is
+// handed would hold the document back, list it, or measure its wait wrongly.
 func TestADeferredDocumentWaitsOutAGrowingBackoffKeyedByItsVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	document := owedDocument(t, database, "design")
+	at := time.Date(2026, 3, 2, 14, 0, 0, 0, time.UTC)
 	const base, ceiling = time.Hour, 6 * time.Hour
 	for attempt, want := range []time.Duration{base, 2 * base, 4 * base, ceiling} {
-		if err := DeferExcerpts(ctx, database.Pool, document, 1, base, ceiling); err != nil {
+		if err := DeferExcerptsAt(ctx, database.Pool, document, 1, base, ceiling, &at); err != nil {
 			t.Fatalf("defer %d: %v", attempt+1, err)
 		}
-		version, attempts, wait := backoffOf(t, database, document)
-		if version != 1 || attempts != attempt+1 || wait < want-time.Minute || wait > want+want/5 {
+		version, attempts, wait := backoffOf(t, database, document, at)
+		if version != 1 || attempts != attempt+1 || wait < want || wait > want+want/5 {
 			t.Fatalf("after failure %d: version %d, attempts %d, next in %v; want version 1, attempts %d, next in [%v, %v]",
 				attempt+1, version, attempts, wait, attempt+1, want, want+want/5)
 		}
-		if drifted, err := DriftedExcerpts(ctx, database.Pool, 20); err != nil || len(drifted) != 0 {
+		if drifted, err := DriftedExcerptsAt(ctx, database.Pool, 20, &at); err != nil || len(drifted) != 0 {
 			t.Fatalf("drift while deferred = %#v, %v; want none", drifted, err)
 		}
 	}
 	if _, err := database.Pool.Exec(ctx, `update reference_excerpt_backoff set attempts = 5000`); err != nil {
 		t.Fatal(err)
 	}
-	if err := DeferExcerpts(ctx, database.Pool, document, 1, base, ceiling); err != nil {
+	if err := DeferExcerptsAt(ctx, database.Pool, document, 1, base, ceiling, &at); err != nil {
 		t.Fatalf("defer after many failures: %v", err)
 	}
-	if _, attempts, wait := backoffOf(t, database, document); attempts != 5001 || wait < ceiling-time.Minute || wait > ceiling+ceiling/5 {
+	if _, attempts, wait := backoffOf(t, database, document, at); attempts != 5001 || wait < ceiling || wait > ceiling+ceiling/5 {
 		t.Fatalf("after many failures: attempts %d, next in %v; want 5001 and the ceiling", attempts, wait)
 	}
 	var due time.Time
 	if err := database.Pool.QueryRow(ctx, `select next_attempt_at from reference_excerpt_backoff`).Scan(&due); err != nil {
 		t.Fatal(err)
 	}
-	if next, err := NextExcerptRetry(ctx, database.Pool); err != nil || !next.Equal(due) {
-		t.Fatalf("next retry = %v, %v; want the deferred document's %v", next, err, due)
+	if wait, owed, err := NextExcerptRetryAt(ctx, database.Pool, &at); err != nil || !owed || wait != due.Sub(at) {
+		t.Fatalf("next retry from %v = %v (owed %t), %v; want owed, %v, the wait to the deferred document's %v",
+			at, wait, owed, err, due.Sub(at), due)
 	}
 
-	if _, err := database.Pool.Exec(ctx, `update reference_excerpt_backoff set next_attempt_at = now() - interval '1 second'`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `update reference_excerpt_backoff set next_attempt_at = $1::timestamptz - interval '1 second'`, at); err != nil {
 		t.Fatal(err)
 	}
-	if drifted, err := DriftedExcerpts(ctx, database.Pool, 20); err != nil || len(drifted) != 1 || drifted[0] != (ExcerptDrift{FromID: document, Version: 1, BackedOff: true}) {
+	if drifted, err := DriftedExcerptsAt(ctx, database.Pool, 20, &at); err != nil || len(drifted) != 1 || drifted[0] != (ExcerptDrift{FromID: document, Version: 1, BackedOff: true}) {
 		t.Fatalf("drift once due = %#v, %v; want the document, backed off", drifted, err)
 	}
 
-	if _, err := database.Pool.Exec(ctx, `update reference_excerpt_backoff set next_attempt_at = now() + interval '1 hour'`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `update reference_excerpt_backoff set next_attempt_at = $1::timestamptz + interval '1 hour'`, at); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'v2', '[]')`, document); err != nil {
 		t.Fatalf("write version 2: %v", err)
 	}
-	if drifted, err := DriftedExcerpts(ctx, database.Pool, 20); err != nil || len(drifted) != 1 || drifted[0] != (ExcerptDrift{FromID: document, Version: 2, BackedOff: true}) {
+	if drifted, err := DriftedExcerptsAt(ctx, database.Pool, 20, &at); err != nil || len(drifted) != 1 || drifted[0] != (ExcerptDrift{FromID: document, Version: 2, BackedOff: true}) {
 		t.Fatalf("drift after a new version = %#v, %v; want the document at version 2, its old row no hold", drifted, err)
 	}
-	if next, err := NextExcerptRetry(ctx, database.Pool); err != nil || !next.IsZero() {
-		t.Fatalf("next retry with only an older version's row = %v, %v; want none", next, err)
+	if wait, owed, err := NextExcerptRetryAt(ctx, database.Pool, &at); err != nil || owed || wait != 0 {
+		t.Fatalf("next retry with only an older version's row = %v (owed %t), %v; want none", wait, owed, err)
 	}
-	if err := DeferExcerpts(ctx, database.Pool, document, 2, base, ceiling); err != nil {
+	if err := DeferExcerptsAt(ctx, database.Pool, document, 2, base, ceiling, &at); err != nil {
 		t.Fatalf("defer version 2: %v", err)
 	}
-	if version, attempts, wait := backoffOf(t, database, document); version != 2 || attempts != 1 || wait > base+base/5 {
+	if version, attempts, wait := backoffOf(t, database, document, at); version != 2 || attempts != 1 || wait < base || wait > base+base/5 {
 		t.Fatalf("after version 2's first failure: version %d, attempts %d, next in %v; want version 2, attempts 1, the base", version, attempts, wait)
 	}
 	if err := ClearExcerptBackoff(ctx, database.Pool, document); err != nil {
@@ -234,7 +218,7 @@ func TestTheNextRetryDropsTheBackoffOfADocumentThatOwesNothing(t *testing.T) {
 	ctx := context.Background()
 	settled, owed := owedDocument(t, database, "settled"), owedDocument(t, database, "owed")
 	for _, document := range []string{settled, owed} {
-		if err := DeferExcerpts(ctx, database.Pool, document, 1, time.Hour, 6*time.Hour); err != nil {
+		if err := DeferExcerptsAt(ctx, database.Pool, document, 1, time.Hour, 6*time.Hour, nil); err != nil {
 			t.Fatalf("defer %s: %v", document, err)
 		}
 	}
@@ -269,6 +253,34 @@ func TestTheNextRetryDropsTheBackoffOfADocumentThatOwesNothing(t *testing.T) {
 	}
 	if next, err := NextExcerptRetry(ctx, database.Pool); err != nil || !next.IsZero() {
 		t.Fatalf("next retry with nothing owed = %v, %v; want none", next, err)
+	}
+}
+
+// NextExcerptRetry, the form the reconciliation reads in production (docs'
+// reconcileExcerptPass), counts no backoff row of a version older than the document's
+// latest: that document is listed now, so it sets no retry. NextExcerptRetryAt holds the same
+// rule in a copy of the query of its own, so each form is held to it. No clock decides the
+// verdict: the row is the document's own until version 2 is written, and an older version's after.
+func TestTheNextRetryCountsNoBackoffOfAnOlderVersion(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	document := owedDocument(t, database, "design")
+	if err := DeferExcerptsAt(ctx, database.Pool, document, 1, time.Hour, 6*time.Hour, nil); err != nil {
+		t.Fatalf("defer version 1: %v", err)
+	}
+	var due time.Time
+	if err := database.Pool.QueryRow(ctx, `select next_attempt_at from reference_excerpt_backoff where artifact_id = $1::uuid`, document).Scan(&due); err != nil {
+		t.Fatalf("read the deferral's next attempt: %v", err)
+	}
+	if next, err := NextExcerptRetry(ctx, database.Pool); err != nil || !next.Equal(due) {
+		t.Fatalf("next retry with version 1's own backoff = %v, %v; want its %v", next, err, due)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'v2', '[]')`, document); err != nil {
+		t.Fatalf("write version 2: %v", err)
+	}
+	if next, err := NextExcerptRetry(ctx, database.Pool); err != nil || !next.IsZero() {
+		t.Fatalf("next retry with only an older version's row = %v, %v; want none", next, err)
 	}
 }
 
@@ -355,7 +367,9 @@ func TestAMentionLeftOwedAnExcerptNotifies(t *testing.T) {
 
 // A version write names the targets whose excerpt it moved (RecordExcerpts): a version
 // that rewrites the block a kept mention sits in moves that mention's excerpt and no other's, and
-// one that writes the same excerpts again moves nothing.
+// one that writes the same excerpts again moves nothing. Each version is written before it is
+// recorded, as a version write records the latest version, and a row is written only where its
+// cut moved, so each keeps the stamp of the version that last moved it.
 func TestRecordExcerptsReportsTheMentionsWhoseExcerptMoved(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -375,6 +389,9 @@ func TestRecordExcerptsReportsTheMentionsWhoseExcerptMoved(t *testing.T) {
 	core1, core2 := Target{Kind: "issue", ID: "CORE-1"}, Target{Kind: "issue", ID: "CORE-2"}
 	record := func(version int, excerpts map[Target]model.GraphExcerpt) []Target {
 		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, $2, 'a version', '[]')`, document, version); err != nil {
+			t.Fatalf("write version %d: %v", version, err)
+		}
 		moved, err := RecordExcerpts(ctx, database.Pool, document, version, excerpts)
 		if err != nil {
 			t.Fatalf("record version %d: %v", version, err)
@@ -406,13 +423,25 @@ func TestRecordExcerptsReportsTheMentionsWhoseExcerptMoved(t *testing.T) {
 	if moved := record(4, reblocked); !slices.Equal(moved, []Target{core2}) {
 		t.Fatalf("moved by a mention's new block = %#v, want CORE-2 alone", moved)
 	}
+	rows := documentRows(t, database.Pool, document)
+	if got, want := rows["CORE-1"].excerpt, stamped(2, rewritten[core1]); got != want {
+		t.Errorf("after version 4 the mention of CORE-1 holds %+v; want version 2's cut, unchanged since, %+v", got, want)
+	}
+	if got, want := rows["CORE-2"].excerpt, stamped(4, reblocked[core2]); got != want {
+		t.Errorf("after version 4 the mention of CORE-2 holds %+v; want version 4's new block, %+v", got, want)
+	}
+	requireFreshness(t, database.Pool, "version 4", document, 4)
 }
 
-// A mention's excerpt is written when it is owed (excerpt_version null) or older than the version
-// recorded, and kept when it already holds that version's: a re-index of a version already
-// indexed - the block index of a document owed one, the forms drain - reads the same text, and the
-// excerpt that version's write stored was cut as the block's own row was, so a cut that moved
-// since never rewrites the mention's excerpt and leaves the block's as it was.
+// A mention's excerpt is written when it is owed (excerpt_version null), or stamped below the
+// version recorded with a cut that differs from the version's where the document's freshness is
+// behind that version, and kept otherwise: a row stamped below the version whose cut is unchanged
+// keeps its stamp, since it holds the version's cut already, and a row that already holds this
+// version's excerpt keeps it, since a re-index of a version already indexed - the block index of
+// a document owed one, the forms drain - reads the same text, and the excerpt that version's write
+// stored was cut as the block's own row was, so a cut that moved since never rewrites the
+// mention's excerpt and leaves the block's as it was. The record moves the freshness to the
+// version.
 func TestRecordExcerptsKeepsAnExcerptOfTheSameVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -425,10 +454,16 @@ func TestRecordExcerptsKeepsAnExcerptOfTheSameVersion(t *testing.T) {
 	createReferenceProject(t, tx, "CORE")
 	document, _ := createReferenceArtifact(t, tx, "", "CORE", "design")
 	if _, err := tx.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, 'v1', '[]'), ($1, 2, 'v2', '[]')
+	`, document); err != nil {
+		t.Fatalf("write the document's versions: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
 		insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version, excerpt_block_id, excerpt_text) values
 			('artifact', $1, 'issue', 'CORE-1', null, null, null),
 			('artifact', $1, 'issue', 'CORE-2', 1, 'b2', 'the cut of version 1'),
-			('artifact', $1, 'issue', 'CORE-3', 2, 'b3', 'the cut version 2 stored')
+			('artifact', $1, 'issue', 'CORE-3', 2, 'b3', 'the cut version 2 stored'),
+			('artifact', $1, 'issue', 'CORE-4', 1, 'b4', 'a cut version 2 keeps')
 	`, document); err != nil {
 		t.Fatalf("write the document's mentions: %v", err)
 	}
@@ -437,6 +472,7 @@ func TestRecordExcerptsKeepsAnExcerptOfTheSameVersion(t *testing.T) {
 		{Kind: "issue", ID: "CORE-1"}: {BlockID: "b1", Text: "a new cut"},
 		{Kind: "issue", ID: "CORE-2"}: {BlockID: "b2", Text: "a new cut"},
 		{Kind: "issue", ID: "CORE-3"}: {BlockID: "b3", Text: "a new cut"},
+		{Kind: "issue", ID: "CORE-4"}: {BlockID: "b4", Text: "a cut version 2 keeps"},
 	})
 	if err != nil {
 		t.Fatalf("record version 2: %v", err)
@@ -456,14 +492,16 @@ func TestRecordExcerptsKeepsAnExcerptOfTheSameVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("scan the excerpts: %v", err)
 	}
-	if want := []string{"CORE-1 v2 a new cut", "CORE-2 v2 a new cut", "CORE-3 v2 the cut version 2 stored"}; !slices.Equal(stored, want) {
+	if want := []string{"CORE-1 v2 a new cut", "CORE-2 v2 a new cut", "CORE-3 v2 the cut version 2 stored", "CORE-4 v1 a cut version 2 keeps"}; !slices.Equal(stored, want) {
 		t.Fatalf("the excerpts are %q, want %q", stored, want)
 	}
+	requireFreshness(t, tx, "the record of version 2", document, 2)
 }
 
-// The write phase's two halves of RecordExcerpts keep its guard: ExcerptsMoved names the owed
-// mention and the older one, and the update QueueRecordExcerpts queues writes those two and keeps
-// the one already holding this version's excerpt.
+// The write phase's two halves of RecordExcerpts keep its rule: ExcerptsMoved names the owed
+// mention and the older one whose cut changed, and the update QueueRecordExcerpts queues writes
+// those two, keeps the one already holding this version's excerpt, and keeps the older one whose
+// cut is unchanged at its stamp.
 func TestQueuedExcerptsKeepAnExcerptOfTheSameVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -476,18 +514,25 @@ func TestQueuedExcerptsKeepAnExcerptOfTheSameVersion(t *testing.T) {
 	createReferenceProject(t, tx, "CORE")
 	document, _ := createReferenceArtifact(t, tx, "", "CORE", "design")
 	if _, err := tx.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, 'v1', '[]'), ($1, 2, 'v2', '[]')
+	`, document); err != nil {
+		t.Fatalf("write the document's versions: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
 		insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version, excerpt_block_id, excerpt_text) values
 			('artifact', $1, 'issue', 'CORE-1', null, null, null),
 			('artifact', $1, 'issue', 'CORE-2', 1, 'b2', 'the cut of version 1'),
-			('artifact', $1, 'issue', 'CORE-3', 2, 'b3', 'the cut version 2 stored')
+			('artifact', $1, 'issue', 'CORE-3', 2, 'b3', 'the cut version 2 stored'),
+			('artifact', $1, 'issue', 'CORE-4', 1, 'b4', 'a cut version 2 keeps')
 	`, document); err != nil {
 		t.Fatalf("write the document's mentions: %v", err)
 	}
-	held := []Target{{Kind: "issue", ID: "CORE-1"}, {Kind: "issue", ID: "CORE-2"}, {Kind: "issue", ID: "CORE-3"}}
+	held := []Target{{Kind: "issue", ID: "CORE-1"}, {Kind: "issue", ID: "CORE-2"}, {Kind: "issue", ID: "CORE-3"}, {Kind: "issue", ID: "CORE-4"}}
 	excerpts := map[Target]model.GraphExcerpt{
 		held[0]: {BlockID: "b1", Text: "a new cut"},
 		held[1]: {BlockID: "b2", Text: "a new cut"},
 		held[2]: {BlockID: "b3", Text: "a new cut"},
+		held[3]: {BlockID: "b4", Text: "a cut version 2 keeps"},
 	}
 
 	moved, err := ExcerptsMoved(ctx, tx, document, 2, held, excerpts)
@@ -514,9 +559,10 @@ func TestQueuedExcerptsKeepAnExcerptOfTheSameVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("scan the excerpts: %v", err)
 	}
-	if want := []string{"CORE-1 v2 a new cut", "CORE-2 v2 a new cut", "CORE-3 v2 the cut version 2 stored"}; !slices.Equal(stored, want) {
+	if want := []string{"CORE-1 v2 a new cut", "CORE-2 v2 a new cut", "CORE-3 v2 the cut version 2 stored", "CORE-4 v1 a cut version 2 keeps"}; !slices.Equal(stored, want) {
 		t.Fatalf("the excerpts are %q, want %q", stored, want)
 	}
+	requireFreshness(t, tx, "the queued record of version 2", document, 2)
 }
 
 // clearExcerptsOnPool marks fromID's excerpts owed from a transaction of its own, as a caller

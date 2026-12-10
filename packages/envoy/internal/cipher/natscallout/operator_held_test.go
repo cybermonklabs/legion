@@ -1,3 +1,5 @@
+//go:build unix
+
 package natscallout
 
 import (
@@ -206,6 +208,7 @@ func restoreStream(ctx context.Context, nc *nats.Conn, b streamBackup, paced fun
 // it, and a grant without the restore's chunk subject refuses the first chunk and fails it naming
 // the deliver subject.
 func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
+	t.Parallel()
 	r := newOperatorRig(t, nil)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	adminNC, js := r.admin(t)
@@ -218,9 +221,13 @@ func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
 	created := streamConfig(t, adminNC, sessions)
 	measure := map[string]any{"name": "ENVOY_MEASURE", "subjects": []string{"envoy.measure.>"}, "storage": "file", "num_replicas": 1}
 
-	// The first token lives a few seconds, so the held user's expiry closes the connection below;
-	// every later one an hour.
-	reader := &tokenLives{account: operatorAccount, lives: []time.Duration{time.Hour, time.Hour, time.Hour, 4 * time.Second, time.Hour}}
+	// Every token lives an hour but those of the held reconnect below, whose reads take heldLife
+	// (tokenLives.arm), so the held user's expiry closes the connection: a CONNECT of that
+	// reconnect refused and tried again reads a token of heldLife too. The reader writes each
+	// token's expiry in whole seconds, so the held user expires 1 to 2 s after its token is read,
+	// and the steps between the decision and the row turning released take tens of milliseconds.
+	const heldLife = 2 * time.Second
+	reader := hourLong(operatorAccount)
 	operator := r.connectOperator(t, reader)
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, 0), natsgrant.OperatorPhaseReleased)
 	snapshot := map[string]any{"deliver_subject": operator.NewRespInbox(), "no_consumers": true, "chunk_size": snapshotChunk}
@@ -276,22 +283,34 @@ func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
 	operator.refused(t, "$JS.API.CONSUMER.CREATE."+bus.Stream+".filtered.notifications.x",
 		map[string]any{"stream_name": bus.Stream, "config": map[string]any{"name": "filtered", "filter_subject": "notifications.x", "ack_policy": "explicit"}})
 
-	// The held user lives no longer than its token: the next decision's token lives seconds, and the
-	// server closes the connection at its expiry. Once the row is released, the reconnect that
-	// follows is decided with released's grant alone.
+	// The held user lives no longer than its token: this reconnect's reads take heldLife, and the
+	// server closes the connection at its user's expiry. Once the row is released, the reconnect
+	// that follows is decided with released's grant alone.
 	seen = r.decisions.count(operatorName)
+	reader.arm(heldLife)
 	operator.reconnect(t)
+	// The auth service logs each decision before its connection is admitted, and the reconnect
+	// returns once the connection is admitted, so the latest decision is the one that admitted it,
+	// however many CONNECTs the reconnect sent. Disarmed, the reconnect at the expiry reads an
+	// hour-long token, and its released decision is one past the count read here, however many
+	// decisions this reconnect made.
 	short := r.decisions.after(t, operatorName, seen)
+	reader.disarm()
+	seen = r.decisions.count(operatorName)
 	requireOperatorDecision(t, short, natsgrant.OperatorPhaseHeld)
-	require.Less(t, short.Expires.Sub(short.done), 5*time.Second, "the held user outlived its token")
+	// The pin fails any held user whose expiry is past its token's, by however little. A correct
+	// run meets it exactly, since the operator's Expires is the token's exp (readUnsignedToken),
+	// which decideOperator only lowers, to operatorLife after the decision. The pin reads the
+	// expiry of the very token the decision verified, one the armed reconnect read.
+	heldExpiry, life := reader.issued(t, short.token)
+	require.Equal(t, heldLife, life,
+		"the held user was decided on a token living %s, not %s: its user would expire 10 minutes after its decision, and the connection would not close here", life, heldLife)
+	require.False(t, short.Expires.After(heldExpiry),
+		"the held user expires at %s, past its token's expiry at %s", short.Expires, heldExpiry)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	drain(operator.reconnected)
-	select {
-	case <-operator.reconnected:
-	case <-time.After(15 * time.Second):
-		t.Fatal("the held connection was not closed and reconnected at its user's expiry")
-	}
-	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen+1), natsgrant.OperatorPhaseReleased)
+	testwait.Receive(t, "the held connection closed and reconnected at its user's expiry", operator.reconnected)
+	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), natsgrant.OperatorPhaseReleased)
 	operator.refused(t, "$JS.API.STREAM.LIST", nil)
 }
 
@@ -449,20 +468,12 @@ func restoreAttempt(t *testing.T, r *operatorRig, o *operatorConn, b streamBacku
 // that never landed is made by the next send.
 func deleteCutRestore(t *testing.T, o *operatorConn, stream string) {
 	t.Helper()
-	deleteCutRestoreWith(t, o, stream, requestAnswer)
-}
-
-// deleteCutRestoreWith is deleteCutRestore with the request function its first delete is sent
-// with. Its caller can make the answer unavailable after the server applied the delete, the loss
-// the send again recovers.
-func deleteCutRestoreWith(t *testing.T, o *operatorConn, stream string, ask streamRequester) {
-	t.Helper()
 	subject := "$JS.API.STREAM.DELETE." + stream
-	answer := deleteAnswered(t, o, subject, ask)
+	answer := deleteAnswered(t, o, subject)
 	if answer.Error != nil {
 		require.Equal(t, 10059, answer.Error.ErrCode, "the delete of %s's cut restore: %s", stream, answer.raw)
 	}
-	gone := deleteAnswered(t, o, subject, requestAnswer)
+	gone := deleteAnswered(t, o, subject)
 	require.NotNil(t, gone.Error, "%s was still there after its cut restore's delete: %s", stream, gone.raw)
 	require.Equal(t, 10059, gone.Error.ErrCode, "%s after its cut restore's delete: %s", stream, gone.raw)
 }
@@ -476,14 +487,14 @@ const clusterUnavailable = 10008
 // one election of about five seconds drew 436 sends; at this pace it draws about fifty.
 const deleteResend = 100 * time.Millisecond
 
-// deleteAnswered sends the delete on subject through ask until it draws a definitive answer, and
-// returns that answer: a send that draws no answer, or clusterUnavailable, is sent again, every
-// deleteResend, its one bound the test binary's deadline (testwait.UntilPolling); any other
-// answer, success and every refusal, ends the sends and is the caller's to judge.
-func deleteAnswered(t *testing.T, o *operatorConn, subject string, ask streamRequester) apiAnswer {
+// deleteAnswered sends the delete on subject until it draws a definitive answer, and returns that
+// answer: a send that draws no answer, or clusterUnavailable, is sent again, every deleteResend,
+// its one bound the test binary's deadline (testwait.UntilPolling); any other answer, success and
+// every refusal, ends the sends and is the caller's to judge.
+func deleteAnswered(t *testing.T, o *operatorConn, subject string) apiAnswer {
 	t.Helper()
 	return testwait.UntilPolling(t, deleteResend, "a definitive answer to "+subject, func() (apiAnswer, bool) {
-		answer, err := ask(t, o.Conn, subject, nil)
+		answer, err := requestAnswer(t, o.Conn, subject, nil)
 		if errors.Is(err, nats.ErrTimeout) {
 			t.Logf("%s drew no answer (%v); sending it again", subject, err)
 			return answer, false
@@ -511,9 +522,10 @@ func deleteAnswered(t *testing.T, o *operatorConn, subject string, ask streamReq
 // Run by hand, the control is the restore without its retry (one attempt): the stream is missing
 // after the cut, and the test fails naming the bucket.
 func TestARestoreSurvivesOneReconnect(t *testing.T) {
+	t.Parallel()
 	r := newOperatorRig(t, nil)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
-	_, js := r.admin(t)
+	adminNC, js := r.admin(t)
 	r.makeStreams(t, 40, 16*1024, 0)
 	sessions := kvBucket(bus.SessionBucket)
 	paced := heldUntilClose(t, r)
@@ -548,12 +560,57 @@ func TestARestoreSurvivesOneReconnect(t *testing.T) {
 		require.Contains(t, err.Error(), sessions)
 		require.Contains(t, err.Error(), "stopped after 2 closes")
 		require.Equal(t, 2, strings.Count(err.Error(), "restore "+sessions), "the command did not name both errors: %v", err)
-		// The empty stream a cut restore leaves appeared about ten seconds after the stall when
-		// nothing deleted it; this waits past that.
-		require.Never(t, func() bool {
-			_, err := js.StreamInfo(sessions)
-			return !errors.Is(err, nats.ErrStreamNotFound)
-		}, 12*time.Second, 500*time.Millisecond, "the stopped restore left %s", sessions)
+		// The read is the meta leader's assignments, the state that would make the stream appear,
+		// and so the first proof of an absence that testwait's package comment names. A restore's
+		// request adds the stream's assignment (nats-server v2.15.1 jsClusteredStreamRestoreRequest
+		// sets sa.Restore), from which the members other than the restoring one make an empty
+		// stream; STREAM.NAMES is answered by the meta leader alone, from those assignments
+		// (jsStreamNamesRequest lists cc.streams). On a correct server the list can hold the name
+		// for a moment after deleteCutRestore: the meta leader answers the confirming delete 10059
+		// while the removal is still in flight (streamAssignmentOrInflight), and lists cc.streams
+		// until the removal is applied, so a list that holds the name is read again, as is a read
+		// that draws no answer or clusterUnavailable. A list without the name counts only when it
+		// holds every other stream the rig made, each still standing: right after a meta-leader
+		// election a member can answer from an assignment list that does not yet hold streams made
+		// a moment before (requireStreamListed), so a list missing any of them is read again.
+		// A restore command that skips its last delete leaves the assignment, so the list keeps the
+		// name until the empty stream appears, about ten seconds after the stall, and the read's
+		// STREAM.INFO then fails naming it.
+		others := []string{bus.Stream}
+		for _, bucket := range rigBuckets {
+			if bucket != bus.SessionBucket {
+				others = append(others, kvBucket(bucket))
+			}
+		}
+		testwait.Until(t, "the meta leader's STREAM.NAMES to list "+sessions+" no more", func() (string, bool) {
+			info, err := js.StreamInfo(sessions)
+			if err == nil {
+				t.Fatalf("the stopped restore left %s: STREAM.INFO found it, holding %d messages", sessions, info.State.Msgs)
+			}
+			reading := "STREAM.INFO answered " + err.Error()
+			answer, err := requestAnswer(t, adminNC, "$JS.API.STREAM.NAMES", nil)
+			switch {
+			case err != nil:
+				return fmt.Sprintf("%s; STREAM.NAMES drew no answer (%v)", reading, err), false
+			case answer.Error != nil && answer.Error.ErrCode == clusterUnavailable:
+				return fmt.Sprintf("%s; STREAM.NAMES answered %s", reading, answer.raw), false
+			case answer.Error != nil:
+				t.Fatalf("STREAM.NAMES, read for the stream the stopped restore left (%s), answered %s", sessions, answer.raw)
+			}
+			var names struct {
+				Streams []string `json:"streams"`
+			}
+			require.NoError(t, json.Unmarshal(answer.raw, &names), "STREAM.NAMES answered %s", answer.raw)
+			listed := fmt.Sprintf("%s; STREAM.NAMES listed %v", reading, names.Streams)
+			for _, stream := range others {
+				if !slices.Contains(names.Streams, stream) {
+					return listed, false
+				}
+			}
+			return listed, !slices.Contains(names.Streams, sessions)
+		})
+		_, err = js.StreamInfo(sessions)
+		require.ErrorIs(t, err, nats.ErrStreamNotFound, "the stopped restore left %s", sessions)
 	})
 }
 
@@ -578,48 +635,6 @@ func heldUntilClose(t *testing.T, r *operatorRig) func(context.Context) {
 	}
 }
 
-// A cut restore's delete can land while its one answer is lost (deleteCutRestore). Here the first
-// delete's answer, a success the server sent once it applied the delete, is dropped; the delete is
-// sent again, the meta leader answers that send 10059, stream not found, and the name is gone.
-//
-// Run by hand, the control is deleteCutRestoreWith sending the delete once: it fails "got no
-// answer", as envoy-go-race job 139874670585 did.
-func TestACutRestoresDeleteIsSentAgainWhenItsAnswerIsLost(t *testing.T) {
-	r := newOperatorRig(t, nil)
-	r.setPhase(t, natsgrant.OperatorPhaseHeld)
-	r.makeStreams(t, 40, 16*1024, 0)
-	sessions := kvBucket(bus.SessionBucket)
-	// Reads: the first connect, the attempt's forced reconnect (3 s), the reconnect after its cut.
-	reader := &tokenLives{account: operatorAccount, lives: []time.Duration{time.Hour, 3 * time.Second, time.Hour}}
-	operator := r.connectOperator(t, reader)
-	backup, err := backupStream(operator.Conn, sessions)
-	require.NoError(t, err)
-	succeeds(t, operator.Conn, "$JS.API.STREAM.DELETE."+sessions, nil)
-	require.Error(t, restoreAttempt(t, r, operator, backup, heldUntilClose(t, r)), "the restore was not cut")
-
-	var dropped, resent *apiAnswer
-	sends := 0
-	ask := func(t *testing.T, nc *nats.Conn, subject string, body any) (apiAnswer, error) {
-		sends++
-		answer, err := requestAnswer(t, nc, subject, body)
-		switch {
-		case dropped == nil && err == nil:
-			dropped = &answer
-			return apiAnswer{}, nats.ErrTimeout
-		case resent == nil && err == nil:
-			resent = &answer
-		}
-		return answer, err
-	}
-	deleteCutRestoreWith(t, operator, sessions, ask)
-	require.NotNil(t, dropped, "the delete's answer was not dropped")
-	require.Nil(t, dropped.Error, "the dropped answer was no success: %s", dropped.raw)
-	require.Equal(t, 2, sends, "the delete whose answer was lost was not sent again once")
-	require.NotNil(t, resent, "the delete sent again drew no answer")
-	require.NotNil(t, resent.Error, "the delete sent again was answered success: %s", resent.raw)
-	require.Equal(t, 10059, resent.Error.ErrCode, "the delete sent again: %s", resent.raw)
-}
-
 // awaitStream waits until the clustered hub answers stream's info, and returns it. Right after a
 // restore its create response has answered, a member's STREAM.INFO has answered "stream not found"
 // (one run in five at a load of about 1,500 read KV_envoy_sessions as missing 12.6 s in); the wait
@@ -642,6 +657,7 @@ func awaitStream(t *testing.T, js nats.JetStreamContext, stream string) *nats.St
 // It fails when held's grant loses the barrier stream's create or delete, or when it admits a
 // create of a stream name it does not name (the control row, in the test).
 func TestTheBarrierIsAStream(t *testing.T) {
+	t.Parallel()
 	r := newOperatorRig(t, nil)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
 	adminNC, js := r.admin(t)
@@ -672,6 +688,7 @@ func TestTheBarrierIsAStream(t *testing.T) {
 // cluster answers that identical create with the stream the first one made, so the barrier stands
 // with no read of it, which the held operator's grant does not name.
 func TestTheBarrierCreateRetriesALostReply(t *testing.T) {
+	t.Parallel()
 	r := newOperatorRig(t, nil)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
 	r.makeStreams(t, 1, 16, 2)

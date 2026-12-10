@@ -1,9 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { type Envelope, legacyDispatchIssueSubject } from "@legion/contracts";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { decode } from "@toon-format/toon";
-import { keyedLayer } from "../../test/keyed-layer";
+import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import {
   type DispatchDelivery,
@@ -13,6 +14,11 @@ import {
   replyWith,
   senderLabel,
 } from "../delivery";
+import {
+  DISPATCH_IN_PROCESS_DEADLINE_MS,
+  DispatchWriteUnsettledError,
+  writeStillRunning,
+} from "../dispatch-http";
 import { objectChainPastTheEncoder } from "./deep-json";
 
 const reader = "01a01111-2222-7333-4444-555555555555";
@@ -242,6 +248,179 @@ describe("renderInbound dispatch events", () => {
       question: apiQuestion,
       answer: "MCP",
       previous_answer: "JSON - Use JSON HTTP.",
+    });
+  });
+
+  // An answer reaches each agent and role its text names, beside whoever asked. The card of a
+  // session the answer named - by its own session, or by the role whose topic carried the frame -
+  // says so and gives the command that replies in the ask's thread. The asker's card is the card
+  // the same frame drew before the answer recorded whom it named: no such line and no command.
+  test("an answer's card says it named the reading session and gives the reply in the ask's thread", () => {
+    const roleHolder = "01a02222-3333-7444-5555-666666666666";
+    const asker = "01a03333-4444-7555-6666-777777777777";
+    const person = { kind: "user", id: "sami" };
+    const named = {
+      ...answeredAsk,
+      answer: {
+        ...answeredAsk.answer,
+        text: `Use JSON HTTP. [@Reader](dispatch://agent/${reader}) and [@Reviewer](dispatch://role/legion-reviewer) take it.`,
+      },
+    };
+    const frameOn = (topic: string, payload: object): string =>
+      JSON.stringify({ ...JSON.parse(dispatchEvent("ask.answered", payload, person)), topic });
+    const cardOf = (raw: string, session: string, subject: string) =>
+      decode(renderInbound(raw, session, subject).content) as {
+        envoy: { reply_with?: unknown; dispatch: Record<string, unknown> };
+      };
+    const withParties = { ...named, named_targets: [`session:${reader}`, "role:legion-reviewer"] };
+    const reply = { command: "dispatch comment --issue DSP-1 --body ... --reply-to-ask ask-1" };
+
+    const own = `notifications.agent.${reader}`;
+    const namedCard = cardOf(frameOn(own, withParties), reader, own);
+    expect(namedCard.envoy.dispatch.named).toBe(`the answer names you (session:${reader})`);
+    expect(namedCard.envoy.reply_with).toEqual(reply);
+    expect(JSON.stringify(namedCard)).not.toContain("named_targets");
+
+    // A payload the compact card refuses (no `opened_event_id`, which `AskEventPayloadSchema`
+    // requires) is printed whole, and the routes the answer named stay out of it too.
+    const { opened_event_id: _opened, ...uncompacted } = withParties;
+    const wholeCard = cardOf(frameOn(own, uncompacted), reader, own);
+    expect(wholeCard.envoy.dispatch.payload).toMatchObject({ id: "ask-1" });
+    expect(wholeCard.envoy.dispatch.payload).not.toHaveProperty("named_targets");
+
+    // A role's copy reaches its holder on the holder's own subject, its topic still the role's.
+    const roleCard = cardOf(
+      frameOn("notifications.role.legion-reviewer", withParties),
+      roleHolder,
+      `notifications.agent.${roleHolder}`
+    );
+    expect(roleCard.envoy.dispatch.named).toBe("the answer names you (role:legion-reviewer)");
+    expect(roleCard.envoy.reply_with).toEqual(reply);
+
+    const askers = `notifications.agent.${asker}`;
+    const askerCard = cardOf(frameOn(askers, withParties), asker, askers);
+    expect(askerCard.envoy.dispatch.named).toBeUndefined();
+    expect(askerCard.envoy.reply_with).toBeUndefined();
+    expect(askerCard).toEqual(cardOf(frameOn(askers, named), asker, askers));
+  });
+
+  test("renders each ask event with scope_artifact_id as it renders it without", () => {
+    const scope = "0b3c7f4e-6a51-4c55-9d8e-2f6a1d3b9c10";
+    const human = { kind: "user", id: "alice" };
+    const editedAsk = {
+      ...openAsk,
+      question: transportQuestion,
+      options: [{ label: "REST transport" }, { label: "gRPC transport" }],
+      multiple: true,
+      urgency: "high",
+      edited_at: "2026-09-11T03:26:00Z",
+      previous: {
+        question: apiQuestion,
+        options: [{ label: "JSON API" }, { label: "MCP API" }],
+        multiple: false,
+        urgency: "med",
+      },
+      edited_by: actor,
+    };
+    const follower = { ask_id: "ask-1", session_id: reader, by: human };
+    const { opened_event_id: _opened, ...uncompactedAnswered } = answeredAsk;
+    const cases: readonly {
+      name: string;
+      type: string;
+      payload: Record<string, unknown>;
+      actor?: { kind: string; id: string };
+    }[] = [
+      { name: "ask.opened", type: "ask.opened", payload: openAsk },
+      { name: "ask.edited", type: "ask.edited", payload: editedAsk },
+      { name: "ask.answered", type: "ask.answered", payload: answeredAsk },
+      { name: "ask.follower_added", type: "ask.follower_added", payload: follower, actor: human },
+      // An ask.answered that AskEventPayloadSchema refuses (no opened_event_id) falls back to the
+      // whole payload (dispatchPayloadForReader), so without scope_artifact_id in
+      // DISPATCH_BOOKKEEPING this frame prints the key and fails.
+      {
+        name: "unparsed ask.answered fallback",
+        type: "ask.answered",
+        payload: uncompactedAnswered,
+      },
+    ];
+    for (const c of cases) {
+      const withScope = renderInbound(
+        dispatchEvent(c.type, { ...c.payload, scope_artifact_id: scope }, c.actor),
+        reader
+      );
+      const withoutScope = renderInbound(dispatchEvent(c.type, c.payload, c.actor), reader);
+      expect(withScope.content, c.name).toBe(withoutScope.content);
+      expect(withScope.content, `${c.name} omits scope_artifact_id`).not.toContain(
+        "scope_artifact_id"
+      );
+    }
+  });
+
+  // The card of a party an answer named gives the command that replies in the ask's thread, on a
+  // project document's ask as on an issue's. The frame below is the frame that the server
+  // publishes to the named session for an answer to a project document's ask, with this file's
+  // ids: the event names the document by its project and its artifact id alone (no issue key, no
+  // anchor, no anchor document), and the session reads it on its own agent subject, which names
+  // no document either.
+  test("an answer to a project document's ask gives the session it named the command that replies in that ask's thread", () => {
+    const document = "9a112364-22f0-4963-80cd-d27bfe8ca7ce";
+    const own = `notifications.agent.${reader}`;
+    const text = `Yes, [@Reader](dispatch://agent/${reader}) keeps it.`;
+    const raw = JSON.stringify(
+      envelope({
+        event_id: "dispatch-4",
+        source: "dispatch",
+        source_event_id: "4",
+        topic: own,
+        dedupe_key: "dispatch-4",
+        payload_summary: `CORE/runbook ask answered: ${text}`,
+        urgency: "med",
+        in_reply_to: "ask-1",
+        payload: JSON.stringify({
+          id: 4,
+          issue_key: null,
+          artifact_id: document,
+          project: "CORE",
+          seq: 3,
+          type: "ask.answered",
+          actor: { kind: "user", id: "alice", proven: true },
+          notify: true,
+          created_at: "2026-11-29T18:46:33.544359Z",
+          payload: {
+            anchor: null,
+            answer: { at: "2026-11-29T18:46:33.544359Z", selected: [], text, user: "alice" },
+            artifact_id: document,
+            asked_of: null,
+            asked_of_at: null,
+            asked_of_by: null,
+            author: { id: "01a03333-4444-7555-6666-777777777777", kind: "session" },
+            block_id: null,
+            created_at: "2026-11-29T18:46:33.484519Z",
+            edited_at: null,
+            id: "ask-1",
+            issue_key: null,
+            kind: "question",
+            multiple: false,
+            named_targets: [`session:${reader}`],
+            opened_event_id: 3,
+            options: [],
+            question: "Keep it?",
+            state: "answered",
+            thread_logins: ["alice"],
+            urgency: "med",
+          },
+          quiet: false,
+        }),
+      })
+    );
+
+    const card = decode(renderInbound(raw, reader, own).content) as {
+      envoy: { reply_with?: unknown; dispatch: Record<string, unknown> };
+    };
+
+    expect(card.envoy.dispatch.named).toBe(`the answer names you (session:${reader})`);
+    expect(card.envoy.reply_with).toEqual({
+      command: `dispatch comment --project CORE --artifact ${document} --body ... --reply-to-ask ask-1`,
     });
   });
 
@@ -586,6 +765,65 @@ describe("renderInbound dispatch events", () => {
       server.stop(true);
     }
   });
+
+  // The listener's delivery path and an agent's turn wait on a reply, so it ends at its own minute
+  // even where Dispatch says it is still running it, rather than at the end of the run Dispatch may
+  // still be making of it. It ends as still running, under its one key; where only silence put it
+  // in that wait, Dispatch may not hold it at all, and the error says that it may be running.
+  test.each([false, true])(
+    "a delivery reply ends at its named minute, after silence alone: %s",
+    async (silent) => {
+      jest.useFakeTimers();
+      const otherFetch = globalThis.fetch;
+      const keys: string[] = [];
+      globalThis.fetch = Object.assign(
+        keyedLayer(async (_input: RequestInfo | URL, init?: RequestInit) => {
+          keys.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
+          return silent ? hang(init?.signal) : keyInFlight();
+        }),
+        { preconnect: otherFetch.preconnect }
+      ) as typeof fetch;
+      try {
+        const started = performance.now();
+        let ended: { at: number; error?: unknown } | undefined;
+        const reply = postDeliveryReply(
+          { url: "http://dispatch.test", credential: bearerCredential(REPLY_TOKEN) },
+          reader,
+          {
+            resource: "message",
+            id: "message-1",
+            attempt: 1,
+            mode: "btw",
+            replyPath: "/api/v1/messages/message-1/reply",
+            replyFields: {},
+            issueKey: null,
+            body: "status?",
+          },
+          { body: "green" }
+        ).then(
+          () => {
+            ended = { at: performance.now() - started };
+          },
+          (error: unknown) => {
+            ended = { at: performance.now() - started, error };
+          }
+        );
+        await turnsUntil(() => ended !== undefined, "the reply to end at its named minute", {
+          each: () => jest.advanceTimersByTime(1_000),
+        });
+        await reply;
+
+        expect(ended?.at).toBe(DISPATCH_IN_PROCESS_DEADLINE_MS);
+        expect(new Set(keys)).toEqual(new Set([keys[0] as string]));
+        expect(ended?.error).toBeInstanceOf(DispatchWriteUnsettledError);
+        expect(writeStillRunning(ended?.error)).toBe(true);
+        expect(ended?.error).toMatchObject({ key: keys[0], running: { told: !silent } });
+      } finally {
+        globalThis.fetch = otherFetch;
+        jest.useRealTimers();
+      }
+    }
+  );
 
   test("renders an issue-less targeted BTW with a reply address and an issue-less reply hint", () => {
     const frame = JSON.parse(targetedDispatchPayload) as {

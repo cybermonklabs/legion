@@ -1,0 +1,5 @@
+kind: Changed
+body: Legion implementers review results and pull request bodies against the gap rule before publishing either and before completing their step. Testers fail the step for violations of the gap rule in results or the pull request body. Reviewers request changes for violations in results or the pull request body. Before relying on a result, plan or spec, architects require a passing review of that version on another model family. A different model in the author's family can substitute only for a service or availability failure. The verdict post names any refusal. If the architect uses a substitute model, the same post names that model and says why.
+time: 2026-12-02T23:36:15.611746577Z
+custom:
+    Issue: pr6879

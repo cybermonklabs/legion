@@ -77,6 +77,12 @@ func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 	baselineDeps, heldDeps := corpus.server.deps, corpus.server.deps
 	baselineDeps.Store, heldDeps.Store = baselineStore, heldStore
 	baselineServer, heldServer := directServer(baselineDeps), directServer(heldDeps)
+	// Each server reads the fill of priority_members once and keeps the answer
+	// (priorityMembersFilled), so each reads it here, before the read that sets the baseline: every
+	// run held then sends the read's own statements over the stored membership, the corpus's fill
+	// having run (seedSpeedCorpus).
+	requirePriorityMembersRead(t, baselineServer, true, true, "the speed corpus, the baseline's connection")
+	requirePriorityMembersRead(t, heldServer, true, true, "the speed corpus, the held connection")
 
 	reads := []struct {
 		name    string
@@ -179,7 +185,7 @@ func readPriorityPlans(t *testing.T, served *server, plans *explainedStatements,
 	plans.take(t)
 	// The route reads with an empty list when the request names no project, never nil, which
 	// pgx would send as null.
-	body, err := served.readPriorities(context.Background(), []string{}, summary)
+	body, _, err := served.readPriorities(context.Background(), []string{}, summary)
 	if err != nil {
 		t.Fatalf("read the priorities (summary %t): %v", summary, err)
 	}

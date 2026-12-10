@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Each line ProjectComplete answers ends with its class's cure. Here an issue's node names neither
@@ -66,7 +67,7 @@ func TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode(t *test
 	if want := []string{differs}; !slices.Equal(incomplete, want) {
 		t.Errorf("after the backfill ProjectComplete answers %q, want %q: the unscoped node given its project, the differing one left", incomplete, want)
 	}
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindIssue, "CURE-1")
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindIssue, "CURE-1")
 	if err != nil || !held || node.Project != "CURE" {
 		t.Errorf("after the backfill the node of CURE-1 is %+v (held %t, %v), want it in project CURE", node, held, err)
 	}
@@ -132,12 +133,7 @@ func TestTheObjectBatchWaitsForARemovalOnTheIssueRowAndWritesNoNode(t *testing.T
 	if err := removal.Commit(ctx); err != nil {
 		t.Fatalf("commit the removal: %v", err)
 	}
-	var got answer
-	select {
-	case got = <-answered:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the batch did not answer within 30s of the removal's commit")
-	}
+	got := testwait.Receive(t, "the batch's answer once the removal committed", answered)
 	if got.err != nil || got.written.Nodes != 0 {
 		t.Errorf("the batch answered %+v, %v; want no node written for a row the removal took", got.written, got.err)
 	}
@@ -182,7 +178,7 @@ func TestTheBackfillSkipsARowBetweenARefusedPartyAndWritesTheRest(t *testing.T) 
 	if done := reportedKind(t, report, graphstore.KindArtifact); done.Skipped != 1 || done.Nodes != 1 {
 		t.Errorf("the backfill reports %+v for documents, want one node written and one row skipped", done)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, "IDEN-1/notes-md"); err != nil || !held || node.State != graphstore.StateLive {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "IDEN-1/notes-md"); err != nil || !held || node.State != graphstore.StateLive {
 		t.Errorf("the issue's document's node is %+v (held %t, %v), want live: one bad row stops nothing else", node, held, err)
 	}
 	incomplete, err := ProjectComplete(ctx, database.Pool)

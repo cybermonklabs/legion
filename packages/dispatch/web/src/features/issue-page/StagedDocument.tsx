@@ -11,6 +11,20 @@ import { DocumentStage } from "./document-stage";
 import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
 
 /**
+ * The history the row's editor undoes from: its own alone, never the room's, which is
+ * `ProofDocument`'s default. Two rows of one document share its one editor, and the row being
+ * edited holds every transaction of the editor's own to its node's block (`node-caret.ts`'s
+ * `holdEditsToBlock`). The editor's own Undo is such a transaction, so in one row it takes back no
+ * edit an earlier row made in that row's block. A shared Undo comes back from the room as the
+ * collaboration's change, which the hold lets through, so once the editor's own history has
+ * nothing left to undo or redo, Undo and Redo change nothing rather than go on to the room's: the
+ * editor answers each Undo and Redo key with its own history before any keymap sees it, even with
+ * nothing to do (`@legion/proof-editor`'s `withLocalUndoKeys`), and the room's Undo records
+ * nothing (`connectWithLocalUndo`).
+ */
+export const ROW_EDITOR_UNDO = "local";
+
+/**
  * One document's editor, on that document's own stage (`document-stage.tsx`).
  *
  * The body draws it, through `IssuePresetPanels.tsx`, as the page's one editor of the document
@@ -21,8 +35,8 @@ import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
  *
  * It draws the document's `ProofDocument` itself, as `ArtifactDocument` does for an address that
  * names no comment and no ask - the reader's read, then the document - since no address lands
- * here, and so it can hand the row the live editor (`onEditorHandle`), which the row holds every
- * edit of to its node's block (`useNodeEditing.ts`).
+ * here, and so it can hand the row the live editor (`onEditorConstructed`, `onEditorHandle`),
+ * which the row holds every edit of to its node's block (`useNodeEditing.ts`).
  *
  * It reports what the document's room admitted the page to (`document-admission.tsx`), so no row
  * of the outline of a document its room admitted read-only draws the cue that it takes typing.
@@ -43,6 +57,7 @@ export function StagedDocument({
   artifact,
   isClosed,
   issueKey,
+  onEditorConstructed,
   onEditorHandle,
   onToolbarChange,
   onVersionChange,
@@ -51,6 +66,9 @@ export function StagedDocument({
   artifact: Artifact;
   isClosed: boolean;
   issueKey: string;
+  /** Takes the document's editor as it is constructed, before its build draws a block
+   *  (`ProofDocument`'s `onEditorConstructed`). */
+  onEditorConstructed?: (editor: Pick<EditorHandle, "view">) => void;
   /** Takes the document's live editor as it is made, and `undefined` as it is torn down. */
   onEditorHandle?: (handle: EditorHandle | undefined) => void;
   onToolbarChange: (toolbar: DocumentToolbar | undefined) => void;
@@ -102,11 +120,13 @@ export function StagedDocument({
             highlightTerm={undefined}
             isClosed={isClosed}
             key={artifact.id}
+            onEditorConstructed={onEditorConstructed}
             onEditorHandle={takeEditor}
             onToolbarChange={onToolbarChange}
             onVersionChange={onVersionChange}
             owner={{ key: issueKey, kind: "issue" }}
             showDiff={showDiff}
+            undo={ROW_EDITOR_UNDO}
             user={user.data}
             version={undefined}
           />

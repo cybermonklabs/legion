@@ -227,12 +227,16 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		}
 	})
 
-	t.Run("a merged answer closes the issue and tells nobody", func(t *testing.T) {
+	// The merge GitHub reported is taken: the issue leaves merging for verifying, where its close
+	// waits for the read of its checks. Whether that read then closes it is not this case's
+	// business: the merge was taken, and its merger told nothing.
+	t.Run("a merged answer takes the merge and tells its merger nothing", func(t *testing.T) {
 		issue := merged
 		rig.github.answer(issue.number, dequeueMerged)
 		reads := rig.publish(t, issue, issue.head)
-		rig.await(t, "the issue to close on the merge GitHub reported", func() bool {
-			return rig.phase(t, issue.key) == phase.Done
+		rig.await(t, "the issue to leave merging on the merge GitHub reported", func() bool {
+			stands := rig.phase(t, issue.key)
+			return stands == phase.Verifying || stands == phase.Done
 		})
 		rig.await(t, "the read's row to finish", func() bool {
 			return outboxRowsOfKind(t, rig.pool, issue.key, record.OutboxKindMergeQueueRead) == 0
@@ -343,6 +347,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.nothingPublished(t, issue)
 		rig.recordChanges(t, issue)
 		approved := 2
+		rig.approvals.approve("spec-"+issue.key, approved, 2)
 		putOutboxGate(t, rig.pool, rig.records, record.DesignGate{Issue: issue.key, Step: record.DesignStepSpec, ArtifactID: "spec-" + issue.key,
 			LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true})
 		rig.await(t, "the merger woken for the message once the gate opened", func() bool {
@@ -387,7 +392,16 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 
 	t.Run("a read queued before the record holds another pull request for the issue reads nothing", func(t *testing.T) {
 		rig.queuedBeforeItLeft(t, renumbered, func(t *testing.T, issue dequeueIssue) {
-			rig.recordPullRequest(t, issue, func(pr *record.PullRequest) { pr.Number += 1000 })
+			// Each pull request is a row of its own (dispatch://INFRA-5910 D1), so the record holds
+			// another pull request for the issue once the earlier row is gone beside the new one.
+			var repo string
+			var number int
+			rig.recordPullRequest(t, issue, func(pr *record.PullRequest) { repo, number, pr.Number = pr.Repo, pr.Number, pr.Number+1000 })
+			if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return rig.records.DeletePullRequest(ctx, tx, repo, number)
+			}); err != nil {
+				t.Fatalf("delete %s's earlier pull request %s#%d: %v", issue.key, repo, number, err)
+			}
 		}, "the record holds pull request")
 	})
 
@@ -420,16 +434,18 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 // dequeueRig is the daemon this test drives and the stand-ins it reads back from: GitHub, Envoy's
 // listener, the runtime the claims launch in, and the daemon's own log.
 type dequeueRig struct {
-	cfg      config.Config
-	o        overrides
-	project  string
-	pool     *store.Pool
-	records  *record.Postgres
-	js       jetstream.JetStream
-	github   *dequeueGitHub
-	listener *dequeueListener
-	rt       *fake.Runtime
-	logs     *syncBuffer
+	// approvals is the approval of each spec the board shows, as the case's gate row stands.
+	approvals *shownApprovals
+	cfg       config.Config
+	o         overrides
+	project   string
+	pool      *store.Pool
+	records   *record.Postgres
+	js        jetstream.JetStream
+	github    *dequeueGitHub
+	listener  *dequeueListener
+	rt        *fake.Runtime
+	logs      *syncBuffer
 	// engine is the workflow engine the daemon runs, built as the daemon builds it, which applies
 	// the one fact a case applies of its own (startedAgainEngine).
 	engine *workflow.Engine
@@ -483,7 +499,8 @@ func newDequeueRig(t *testing.T) *dequeueRig {
 	pool := isolatedOutboxPool(t)
 	recordOutboxWrites(t, pool)
 	natsURL := workflowNATS(t)
-	cfg := workflowConfigOn(t, natsURL, startedAgainDispatch)
+	approvals := &shownApprovals{}
+	cfg := workflowConfigOn(t, natsURL, func(t *testing.T, project string) string { return startedAgainDispatchShowing(t, project, approvals) })
 	cfg.PostgresDSN = pool.Config().ConnString()
 	// Room for every case's tree, so the cap holds no issue of the record back.
 	cfg.AdmissionCap = 20
@@ -491,7 +508,7 @@ func newDequeueRig(t *testing.T) *dequeueRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig := &dequeueRig{cfg: cfg, project: project, pool: pool, records: record.NewStore(), js: workflowJetStream(t, natsURL),
+	rig := &dequeueRig{approvals: approvals, cfg: cfg, project: project, pool: pool, records: record.NewStore(), js: workflowJetStream(t, natsURL),
 		github: newDequeueGitHub(t), rt: fake.NewRuntime(), logs: &syncBuffer{}, engine: startedAgainEngine(cfg)}
 	rig.listener = newDequeueListener(t, &rig.cfg)
 	rig.rt.InPod = true
@@ -536,11 +553,12 @@ func (r *dequeueRig) seed(t *testing.T, stands phase.Phase, merger supervise.Cla
 			return nil
 		}
 		approved := 1
+		r.approvals.approve("spec-"+key, approved, 2)
 		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "spec-" + key,
 			LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true}); err != nil {
 			return err
 		}
-		return r.records.RaiseTold(ctx, tx, key, record.AudienceHolder, raisedTo(map[record.DesignStep]int{record.DesignStepSpec: approved}), time.Now().UTC())
+		return r.records.RaiseTold(ctx, tx, key, record.AudienceHolder, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: approved}), time.Now().UTC())
 	}); err != nil {
 		t.Fatalf("record the pull request of %s: %v", key, err)
 	}
@@ -626,11 +644,12 @@ func (r *dequeueRig) oweNews(t *testing.T, issue dequeueIssue) {
 	if err := store.Transact(context.Background(), r.pool, func(_ context.Context, tx pgx.Tx) error {
 		ctx := context.Background()
 		approved := 2
+		r.approvals.approve("spec-"+issue.key, approved, 2)
 		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: issue.key, Step: record.DesignStepSpec, ArtifactID: "spec-" + issue.key,
 			LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true}); err != nil {
 			return err
 		}
-		return r.records.RaiseTold(ctx, tx, issue.key, record.AudienceHolder, raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 1}), time.Now().UTC())
+		return r.records.RaiseTold(ctx, tx, issue.key, record.AudienceHolder, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 1}), time.Now().UTC())
 	}); err != nil {
 		t.Fatalf("record the news %s's merger is owed: %v", issue.key, err)
 	}

@@ -34,7 +34,8 @@ review_workers() {
   WORKERS=$((seats < REVIEW_WORKERS ? seats : REVIEW_WORKERS))
 }
 # review KUBECONFIG PRINCIPALS RIGHTS [FENCE]: one SubjectAccessReview for each principal of the
-# JSON array PRINCIPALS ({principal, user, groups}) and each right of the JSON array RIGHTS. The
+# records file PRINCIPALS (principal, user, groups joined by commas; principals_json makes them the
+# JSON array of {principal, user, groups}) and each right of the JSON array RIGHTS. The
 # principals are split into WORKERS chunks (review_workers: REVIEW_WORKERS, capped at the cluster's
 # seats), each asked by its own kubectl call as one List, so each call POSTs its share one at a time
 # and the calls run at once; the first chunk always holds the witness, whose reviews every
@@ -46,26 +47,25 @@ review_workers() {
 # broker's pod fence credited on this cluster (broker-fence.sh's FENCE_CREDITED), none on any other.
 # Returns 1 with REVIEW_ERROR when the API server refused any call, when a document of an answer is
 # not a SubjectAccessReview with a status, or when the answers do not hold each review asked once
-# (an empty body sent with exit 0 holds none). PRINCIPALS and RIGHTS reach jq through files
+# (an empty body sent with exit 0 holds none). The principals and RIGHTS reach jq through files
 # (--slurpfile), never its command line: a cluster's principals and rights are more than one
-# argument may hold. Each must be one JSON array (one_array), so an empty argument fails the
-# reviews' build.
+# argument may hold. Each must be one JSON array (one_array), so an empty RIGHTS fails the
+# reviews' build. The shell counts the principals, a record each, up to WORKERS, the most it uses.
 review() {
-  local chunks chunk refused="" pids=()
+  local chunks chunk refused="" pids=() principals=0 line
   REVIEW_ERROR=""
-  printf '%s' "$2" >"$WORK/review-principals.json"
+  principals_json "$2" >"$WORK/review-principals.json"
   printf '%s' "$3" >"$WORK/review-rights.json"
   review_workers "$1" || return 1
   # The chunks: at most WORKERS, each a share of the principals, the witness's in the first.
-  if ! chunks="$(jq -r --argjson workers "$WORKERS" '
-      (if length < $workers then length else $workers end) as $n
-      | if $n < 1 then 1 else $n end' "$WORK/review-principals.json" 2>"$WORK/review.err")"; then
-    REVIEW_ERROR="this script could not count the principals: $(first_line "$WORK/review.err")"
-    return 1
-  fi
+  while ((principals < WORKERS)) && { IFS= read -r line || [ -n "$line" ]; }; do
+    [ -z "$line" ] || principals=$((principals + 1))
+  done <"$2"
+  chunks=$((principals < WORKERS ? principals : WORKERS))
+  [ "$chunks" -ge 1 ] || chunks=1
   rm -f "$WORK"/review-in-*.json "$WORK"/review-out-*.json "$WORK"/review-err-*
   for ((chunk = 0; chunk < chunks; chunk++)); do
-    if ! jq -n --slurpfile principals "$WORK/review-principals.json" --slurpfile rights "$WORK/review-rights.json" \
+    if ! jq -n -c --slurpfile principals "$WORK/review-principals.json" --slurpfile rights "$WORK/review-rights.json" \
       --argjson chunk "$chunk" --argjson chunks "$chunks" -L "$LIB" \
       -f "$LIB/review-request.jq" >"$WORK/review-in-$chunk.json" 2>"$WORK/review.err"; then
       REVIEW_ERROR="this script could not build the reviews: $(first_line "$WORK/review.err")"
@@ -110,7 +110,7 @@ review() {
 # saying no to anyone else, so judge_reviews and each follow_becomes round end on it.
 witness_held() {
   WITNESS_ERROR=""
-  [ "$(awk -F"$US" '$1 == "witness" { print $3 }' "$WORK/review.rec" | sort -u)" = allowed ] && return 0
+  awk -F"$US" '$1 == "witness" { n++; if ($3 != "allowed") refused = 1 } END { exit !(n > 0 && !refused) }' "$WORK/review.rec" && return 0
   WITNESS_ERROR="the witness review, the cluster-admin binding's group system:masters, was not allowed, so a refusal from this API server proves nothing"
   return 1
 }
@@ -184,7 +184,7 @@ residual_sa() { keep_sa residual "$1" "$2"; }
 # (keep_least), so a chain's text does not hang on the order the parts were read in.
 declare -A CSR_CREATE_OF=() CSR_APPROVAL_OF=() CSR_SIGNERS_OF=() CSR_WHY_OF=()
 csr_reset() { CSR_CREATE_OF=() CSR_APPROVAL_OF=() CSR_SIGNERS_OF=() CSR_WHY_OF=(); }
-# csr_part PRINCIPAL LABEL REASON: when LABEL is a part of the chain (CSR_RIGHTS: create, an approval
+# csr_part PRINCIPAL LABEL REASON: when LABEL is a part of the chain ($csr: create, an approval
 # write, a signer's approve, each by name or not), records it for PRINCIPAL and returns 0; else 1.
 csr_part() {
   local label="$2" names
@@ -217,12 +217,13 @@ sorted_join() {
 # make its own request; a seed's chain only seeds FOUND_SAS. Then forgets the parts.
 csr_chains() {
   local principal chain
-  for principal in $(printf '%s\n' ${CSR_APPROVAL_OF[@]+"${!CSR_APPROVAL_OF[@]}"} | sort); do
+  sort_keys CSR_APPROVAL_OF
+  while IFS= read -r -u 3 principal && [ -n "$principal" ]; do
     [ -n "${CSR_SIGNERS_OF[$principal]:-}" ] || continue
     chain="${CSR_CREATE_OF[$principal]:+create certificatesigningrequests, }$(sorted_join ', ' "${CSR_APPROVAL_OF[$principal]}") and approve signers $(sorted_join ' and ' "${CSR_SIGNERS_OF[$principal]}") cluster-wide, so it can have the cluster sign it a client certificate for a user, group or node it names"
     found_sa "$principal" "$chain"
     [[ "$principal" == seed:* ]] || finding "$principal" "$chain$1" "$chain" "$2" "$chain" "${CSR_WHY_OF[$principal]:-}"
-  done
+  done 3<<<"$SORTED_KEYS"
   csr_reset
 }
 # judge_grant PRINCIPAL LABEL SUFFIX RESOURCE REASON POLICY RESIDUAL: the verdict on one grant a
@@ -349,23 +350,34 @@ follow_becomes() {
   local -A followed=() targets_of=() targets_why=()
   for ((round = 0; round < 5; round++)); do
     : >"$WORK/become.tsv"
-    while IFS= read -r sa; do
+    sort_keys FOUND_SAS
+    while IFS= read -r sa && [ -n "$sa" ]; do
       [ "${followed[$sa]:-}" != found ] || continue
       followed[$sa]=found
       printf '%s\t%s\t%s\n' "${sa%%:*}" "${sa#*:}" "${FOUND_SAS[$sa]}" >>"$WORK/become.tsv"
-    done < <(printf '%s\n' ${FOUND_SAS[@]+"${!FOUND_SAS[@]}"} | sed '/^$/d' | sort)
+    done <<<"$SORTED_KEYS"
     # keep_sa keeps a found account out of RESIDUAL_SAS, so each account here reaches the residual alone.
-    while IFS= read -r sa; do
+    sort_keys RESIDUAL_SAS
+    while IFS= read -r sa && [ -n "$sa" ]; do
       [ -z "${followed[$sa]:-}" ] || continue
       followed[$sa]=residual
       printf '%s\t%s\t%s\n' "${sa%%:*}" "${sa#*:}" "${RESIDUAL_SAS[$sa]}" >>"$WORK/become.tsv"
-    done < <(printf '%s\n' ${RESIDUAL_SAS[@]+"${!RESIDUAL_SAS[@]}"} | sed '/^$/d' | sort)
+    done <<<"$SORTED_KEYS"
     [ -s "$WORK/become.tsv" ] || return 0
     rights="$(jq -R -s -c -L "$LIB" --argjson table "$TABLE_JSON" --rawfile names "$WORK/api-resources" -f "$LIB/become-rights.jq" "$WORK/become.tsv")"
     targets_of=() targets_why=()
-    while IFS=$'\t' read -r label targets; do targets_of[$label]="$targets"; done < <(jq -r '.[] | [.label, (.targets | join(" "))] | @tsv' <<<"$rights")
-    while IFS=$'\t' read -r why targets; do targets_why[$why]="$targets"; done < <(jq -r '.[] | [.why, (.targets | join(" "))] | @tsv' <<<"$rights")
-    if ! review "$kube" "$(principals_json "$WORK/principals.rec")" "$rights" "$fence"; then
+    if { jq -r '(.[] | [.label, .why, (.targets | join(" "))] | @tsv), "DONE"' <<<"$rights" >"$WORK/become-tables.tsv"; } 2>/dev/null &&
+      [ -s "$WORK/become-tables.tsv" ]; then
+      while IFS=$'\t' read -r label why targets; do
+        [ "$label" != DONE ] || break
+        targets_of[$label]="$targets"
+        targets_why[$why]="$targets"
+      done <"$WORK/become-tables.tsv"
+    else
+      while IFS=$'\t' read -r label targets; do targets_of[$label]="$targets"; done < <(jq -r '.[] | [.label, (.targets | join(" "))] | @tsv' <<<"$rights")
+      while IFS=$'\t' read -r why targets; do targets_why[$why]="$targets"; done < <(jq -r '.[] | [.why, (.targets | join(" "))] | @tsv' <<<"$rights")
+    fi
+    if ! review "$kube" "$WORK/principals.rec" "$rights" "$fence"; then
       unknown "$step" "$REVIEW_ERROR"
       return 0
     fi
@@ -419,11 +431,12 @@ follow_becomes() {
 # for each other), which the UID map (uid_map) and a member by UID's scoped key name it by too.
 REMEMBERED=()
 remember_cluster() {
-  local n="${#REMEMBERED[@]}" file
-  cp "$WORK/principals.rec" "$WORK/remembered-$n.principals"
+  local n="${#REMEMBERED[@]}" file kept=("$WORK/principals.rec")
+  mkdir "$WORK/remembered-$n"
   for file in api-resources bindings.json roles.json; do
-    if [ -e "$WORK/$file" ]; then cp "$WORK/$file" "$WORK/remembered-$n.$file"; else : >"$WORK/remembered-$n.$file"; fi
+    if [ -e "$WORK/$file" ]; then kept+=("$WORK/$file"); else : >"$WORK/remembered-$n/$file"; fi
   done
+  cp "${kept[@]}" "$WORK/remembered-$n/"
   REMEMBERED+=("$1$US$2$US$3$US$4$US${ROLES_OK:-false}$US${5:-}")
 }
 # uid_map LIST RESOURCE: appends to the UID map, $WORK/uids.tsv, one line per ServiceAccount of LIST
@@ -432,10 +445,13 @@ remember_cluster() {
 # step-rbac.sh (the operator's cluster) and read_other_cluster (each other cluster of the pool)
 # write it before the cluster's reviews, so a cluster whose reviews fail is in it too, though
 # nothing is followed there, as it has no REMEMBERED entry. pool_member (step-live-iam.sh) reads it.
+# UID_MAP_JQ is its program, which those two also run inside their one jq over the list.
 : >"$WORK/uids.tsv"
+# shellcheck disable=SC2016 # a jq program, whose $r is jq's
+UID_MAP_JQ='.items[] | .metadata | select((.uid | type) == "string" and .uid != "")
+    | [.uid, $r, (.namespace // ""), (.name // "")] | @tsv'
 uid_map() {
-  jq -r --arg r "$2" '.items[] | .metadata | select((.uid | type) == "string" and .uid != "")
-    | [.uid, $r, (.namespace // ""), (.name // "")] | @tsv' "$1" >>"$WORK/uids.tsv"
+  jq -r --arg r "$2" "$UID_MAP_JQ" "$1" >>"$WORK/uids.tsv"
 }
 # follow_members FOUND RESIDUAL: on the clusters remember_cluster kept, who can become a
 # ServiceAccount of FOUND or of RESIDUAL (each a JSON object of a member key, pool_member's, to the
@@ -447,11 +463,10 @@ uid_map() {
 # member by UID's, only on the remembered cluster whose resource is <resource>, the one whose
 # ServiceAccount holds that UID.
 follow_members() {
-  local n kube step suffix resource fence member label file
+  local n kube step suffix resource fence member label
   for ((n = 0; n < ${#REMEMBERED[@]}; n++)); do
     IFS="$US" read -r kube step suffix resource ROLES_OK fence <<<"${REMEMBERED[$n]}"
-    cp "$WORK/remembered-$n.principals" "$WORK/principals.rec"
-    for file in api-resources bindings.json roles.json; do cp "$WORK/remembered-$n.$file" "$WORK/$file"; done
+    cp "$WORK/remembered-$n/"{principals.rec,api-resources,bindings.json,roles.json} "$WORK/"
     FOUND_SAS=() RESIDUAL_SAS=()
     while IFS=$'\t' read -r member label; do found_sa "system:serviceaccount:$member" "$label"; done < <(member_keys "$1" "$resource")
     while IFS=$'\t' read -r member label; do residual_sa "system:serviceaccount:$member" "$label"; done < <(member_keys "$2" "$resource")
@@ -464,7 +479,7 @@ member_keys() {
   jq -r --arg r "$2" 'to_entries[] | (.key | split("|")) as $k
     | if ($k | length) == 1 then [$k[0], .value] elif $k[0] == $r then [$k[1], .value] else empty end | @tsv' <<<"$1"
 }
-# custom_rights KUBECONFIG STYLE: sets CUSTOM_RIGHTS, the JSON array, as rights_json writes rights,
+# custom_rights KUBECONFIG STYLE: sets CUSTOM_RIGHTS, the JSON array, as RIGHTS_DB holds rights,
 # of create, update and patch on each custom resource the API server's discovery lists as namespaced
 # and creatable, in each guarded pair's namespace: a custom resource's controller may make a pod
 # from it (an agent sandbox does), so create on one there is the same path as create pods, and a
@@ -482,22 +497,22 @@ custom_rights() {
     CUSTOM_ERROR="the API server's discovery of namespaced resources could not be read whole, so create, update and patch of a custom resource it leaves out are not reviewed: $(first_line "$WORK/api-resources.err")"
   fi
   CUSTOM_RIGHTS='[]'
-  if built="$(printf '%s\n' "${GUARDED[@]}" | jq -R -s -c -L "$LIB" --rawfile names "$WORK/api-resources" --arg style "$2" \
-    -f "$LIB/custom-rights.jq" 2>"$WORK/custom-rights.err")" && is_rights "$built"; then
+  if jq -R -s -c -L "$LIB" --rawfile names "$WORK/api-resources" --arg style "$2" -f "$LIB/custom-rights.jq" \
+    <<<"$GUARDED_LINES" >"$WORK/custom-rights.json" 2>"$WORK/custom-rights.err" && read_rights "$WORK/custom-rights.json" built; then
     CUSTOM_RIGHTS="$built"
   else
     CUSTOM_ERROR="${CUSTOM_ERROR:+$CUSTOM_ERROR; and }the rights on the custom resources could not be built, so none is reviewed: $(first_line "$WORK/custom-rights.err")"
   fi
   [ -z "$CUSTOM_ERROR" ]
 }
-# admission_rights KUBECONFIG: sets ADMISSION_RIGHTS, the JSON array, as rights_json writes rights,
+# admission_rights KUBECONFIG: sets ADMISSION_RIGHTS, the JSON array, as RIGHTS_DB holds rights,
 # of create, update and patch, cluster-wide, of each resource of admissionregistration.k8s.io the
 # API server's discovery lists, and of ADMISSION_ALWAYS whatever it lists (rights.sh says why).
 # Returns 1 with ADMISSION_ERROR when the discovery could not be read, or lists either of
 # ADMISSION_ALWAYS short, and when no JSON array of rights was built, which sets ADMISSION_RIGHTS to
 # none ([]) rather than to what jq printed.
 admission_rights() {
-  local missing="" resource built line
+  local missing="" resource built line always
   local -A listed=()
   ADMISSION_ERROR=""
   if ! kubectl --kubeconfig "$1" api-resources --api-group=admissionregistration.k8s.io -o name >"$WORK/admission-resources" 2>"$WORK/admission-resources.err"; then
@@ -515,12 +530,13 @@ admission_rights() {
       ADMISSION_ERROR="the API server's discovery of admissionregistration.k8s.io lists no $missing, which every API server serves, so its list is not whole"
   fi
   ADMISSION_RIGHTS='[]'
-  if built="$({ cat "$WORK/admission-resources"; printf '%s.admissionregistration.k8s.io\n' "${ADMISSION_ALWAYS[@]}"; } | jq -R -s -c '
-    [split("\n")[] | select(endswith(".admissionregistration.k8s.io")) | rtrimstr(".admissionregistration.k8s.io")] | unique
+  printf -v always '%s.admissionregistration.k8s.io\n' "${ADMISSION_ALWAYS[@]}"
+  if jq -n -c --rawfile discovery "$WORK/admission-resources" --arg always "$always" '$discovery + $always
+    | [split("\n")[] | select(endswith(".admissionregistration.k8s.io")) | rtrimstr(".admissionregistration.k8s.io")] | unique
     | [.[] as $res | ("create", "update", "patch")
        | {verb: ., group: "admissionregistration.k8s.io", resource: $res, sub: "", ns: "", name: "",
           label: "\(.) \($res).admissionregistration.k8s.io cluster-wide"}
-       | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|"))}]' 2>"$WORK/admission-rights.err")" && is_rights "$built"; then
+       | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|"))}]' >"$WORK/admission-rights.json" 2>"$WORK/admission-rights.err" && read_rights "$WORK/admission-rights.json" built; then
     ADMISSION_RIGHTS="$built"
   else
     ADMISSION_ERROR="${ADMISSION_ERROR:+$ADMISSION_ERROR; and }the rights on the admission resources could not be built, so none is reviewed: $(first_line "$WORK/admission-rights.err")"
@@ -529,7 +545,7 @@ admission_rights() {
 }
 # named_grants RIGHTS OUT [FENCE]: code-rbac.jq's read of the cluster's live bindings and roles
 # ($WORK/bindings.json and $WORK/roles.json) for the rules that limit a right of RIGHTS (a JSON array,
-# as rights_json writes rights) by name alone, its records to OUT and its errors to OUT.err, each
+# as RIGHTS_DB holds rights) by name alone, its records to OUT and its errors to OUT.err, each
 # grant with the fence's verdict on its right under FENCE (the cluster's credited fence, as review
 # takes it). RIGHTS reaches jq through a file, never its command line, as review's do.
 named_grants() {
@@ -557,7 +573,7 @@ named_grants() {
 # roles,clusterroles` makes one list request for each kind, so a list without either is not whole,
 # and code-rbac.jq passes over a binding whose role the list lacks.
 live_named() {
-  local what id detail kind ns name policy residual witnesses
+  local what id detail kind ns name policy residual witnesses merged_st=0 witnesses_jq
   # ROLES_OK: whether $WORK/roles.json holds this cluster's roles, for follow_becomes's named read.
   ROLES_OK=false
   [ "$BINDINGS_OK" = true ] || return 0
@@ -565,17 +581,25 @@ live_named() {
     unknown "$2" "the API server refused the roles' list (it needs list on roles and clusterroles, container.roles.list and container.clusterRoles.list on GKE), so a right a role limits by name is not read: $(first_line "$WORK/roles.err")"
     return 0
   fi
-  if ! is_list "$WORK/roles.json" "$WORK/named.rec.err"; then
-    unknown "$2" "the API server's list of roles could not be read, so a right a role limits by name is not read: $(first_line "$WORK/named.rec.err")"
-    return 0
-  fi
-  # One jq reads both witnesses (#5685): "true true" when the list holds both. Each reads false
-  # where jq cannot read an item, as each read alone did, and a jq that fails reads neither.
-  witnesses="$(jq -r '[(try any(.items[]; .kind == "ClusterRole" and .metadata.name == "cluster-admin"
+  # One jq holds the list to is_list (IS_LIST_JQ) and reads both witnesses: "true true" when
+  # the list holds both. Each reads false where jq cannot read an item, as each read alone does, and
+  # a jq that fails reads neither. When it did not run whole, is_list and the witnesses' jq run alone.
+  witnesses_jq='[(try any(.items[]; .kind == "ClusterRole" and .metadata.name == "cluster-admin"
       and .metadata.labels["kubernetes.io/bootstrapping"] == "rbac-defaults") catch false),
     (try any(.items[]; .kind == "Role" and .metadata.namespace == "kube-system" and .metadata.name == "extension-apiserver-authentication-reader"
-      and .metadata.labels["kubernetes.io/bootstrapping"] == "rbac-defaults") catch false)] | map(tostring) | join(" ")' "$WORK/roles.json" 2>/dev/null)" ||
-    witnesses=""
+      and .metadata.labels["kubernetes.io/bootstrapping"] == "rbac-defaults") catch false)] | map(tostring) | join(" ")'
+  { jq -r -s "$LIST_JQ"'list_merged('"$witnesses_jq"$'\n'')' \
+    "$WORK/roles.json" >"$WORK/witnesses"; } 2>"$WORK/named.rec.err" || merged_st=$?
+  if [ "$merged_st" -eq "$MERGED_OK" ]; then
+    IFS= read -r witnesses <"$WORK/witnesses" || witnesses=""
+  else
+    if ! is_list "$WORK/roles.json" "$WORK/named.rec.err"; then
+      unknown "$2" "the API server's list of roles could not be read, so a right a role limits by name is not read: $(first_line "$WORK/named.rec.err")"
+      return 0
+    fi
+    jq -r "$witnesses_jq" "$WORK/roles.json" >"$WORK/witnesses" 2>/dev/null &&
+      IFS= read -r witnesses <"$WORK/witnesses" || witnesses=""
+  fi
   if [ "${witnesses% *}" != true ]; then
     unknown "$2" "the API server's list of roles holds no bootstrap ClusterRole cluster-admin (labelled kubernetes.io/bootstrapping=rbac-defaults), which every cluster has, so it is not whole and a right a role limits by name is not read"
     return 0
@@ -613,7 +637,7 @@ live_named() {
 # is not whole: without its RoleBindings, binding_rights would ask nothing outside the guarded
 # namespaces and live_named would read no RoleBinding. Its subjects are still added.
 bound_subjects() {
-  local kind ns name label admin_witness="" reader_witness=""
+  local kind ns name label admin_witness="" reader_witness="" merged_st=0 bound_jq
   # The two witnesses, as jq tests of the bindings' list.
   local admin_test='any(.items[]?; .kind == "ClusterRoleBinding" and .metadata.name == "cluster-admin" and .roleRef.kind == "ClusterRole"
       and .roleRef.name == "cluster-admin" and (.metadata.labels // {})["kubernetes.io/bootstrapping"] == "rbac-defaults")'
@@ -626,15 +650,20 @@ bound_subjects() {
     BOUND_ERROR="the API server refused the bindings' list (it needs list on clusterrolebindings and rolebindings, container.clusterRoleBindings.list and container.roleBindings.list on GKE): $(first_line "$WORK/bindings.err")"
     return 1
   fi
-  # One jq writes, first, a record of whether the list holds each witness (#5685), and then the
-  # subjects. A witness reads false where jq cannot read an item, and is read again alone below,
+  # One jq holds the list to is_list (IS_LIST_JQ) and writes, first, a record of whether the list
+  # holds each witness, and then the subjects; when it did not run whole, is_list and that
+  # jq run alone. A witness reads false where jq cannot read an item, and is read again alone below,
   # so jq's own error on that item reaches stderr.
-  if ! is_list "$WORK/bindings.json" "$WORK/bindings.err" || ! jq -r "$JQ_REC"'
+  # shellcheck disable=SC2016 # a jq program, whose $bns is jq's
+  bound_jq="$JQ_REC"'
       ([(try '"$admin_test"' catch false), (try '"$reader_test"' catch false)] | rec),
       ([.items[] | (.metadata.namespace // "") as $bns | .subjects[]?
       | select(.kind == "User" or .kind == "Group" or .kind == "ServiceAccount")
-      | [.kind, (if .kind == "ServiceAccount" then (.namespace // $bns) else "" end), .name]] | unique[] | rec)' \
-    "$WORK/bindings.json" >"$WORK/bindings.rec" 2>"$WORK/bindings.err"; then
+      | [.kind, (if .kind == "ServiceAccount" then (.namespace // $bns) else "" end), .name]] | unique[] | rec)'
+  { jq -r -s "$LIST_JQ"'list_merged('"$bound_jq"$'\n'')' \
+    "$WORK/bindings.json" >"$WORK/bindings.rec"; } 2>"$WORK/bindings.err" || merged_st=$?
+  if [ "$merged_st" -ne "$MERGED_OK" ] && { ! is_list "$WORK/bindings.json" "$WORK/bindings.err" ||
+    ! jq -r "$bound_jq" "$WORK/bindings.json" >"$WORK/bindings.rec" 2>"$WORK/bindings.err"; }; then
     BOUND_ERROR="the API server's list of bindings could not be read: $(first_line "$WORK/bindings.err")"
     return 1
   fi
@@ -692,20 +721,20 @@ bound_subjects() {
 # system namespaces, a bound one too (a system namespace's ServiceAccounts are seeds, reviewed with
 # that group). A binding to one reaches every member Kubernetes gives it, whatever Google Groups for
 # RBAC says. Sets GROUPS_ADDED. One awk reads the principals once for the groups they lack, which
-# sort -u puts in the order they are added.
+# sort -u writes, in the order they are added, to a file the loop reads, so no subshell starts.
 namespace_groups() {
   local group
   GROUPS_ADDED=0
-  while IFS= read -r group; do
-    printf 'group:%s\x1f\x1f%s\n' "$group" "$group" >>"$WORK/principals.rec"
-    GROUPS_ADDED=$((GROUPS_ADDED + 1))
-  done < <(awk -F"$US" '
-      { have[$1] = 1 }
+  awk -F"$US" '{ have[$1] = 1 }
       match($1, /^system:serviceaccount:[^:]*:/) { want["system:serviceaccounts:" substr($1, 23, RLENGTH - 23)] = 1 }
       END {
         want["system:authenticated"] = 1; want["system:serviceaccounts"] = 1
         for (group in want) if (!(("group:" group) in have)) print group
-      }' "$WORK/principals.rec" | sort -u)
+      }' "$WORK/principals.rec" | sort -u >"$WORK/namespace-groups" || true
+  while IFS= read -r group; do
+    printf 'group:%s\x1f\x1f%s\n' "$group" "$group" >>"$WORK/principals.rec"
+    GROUPS_ADDED=$((GROUPS_ADDED + 1))
+  done <"$WORK/namespace-groups"
 }
 # masters_bindings STEP SUFFIX RESOURCE: every binding of $WORK/bindings.json that names the group
 # system:masters is a finding, but the bootstrap cluster-admin ClusterRoleBinding (matched by its
@@ -790,17 +819,47 @@ binding_rights() {
   local built
   BINDING_RIGHTS='[]' BINDING_ERROR=""
   [ "$BINDINGS_OK" = true ] || return 0
-  if built="$(jq -n -c -L "$LIB" -f "$LIB/binding-rights.jq" "$WORK/bindings.json" 2>"$WORK/binding-rights.err")" && is_rights "$built"; then
+  if jq -n -c -L "$LIB" -f "$LIB/binding-rights.jq" "$WORK/bindings.json" >"$WORK/binding-rights.json" 2>"$WORK/binding-rights.err" && read_rights "$WORK/binding-rights.json" built; then
     BINDING_RIGHTS="$built"
   else
     BINDING_ERROR="the rights of the namespaces that hold a RoleBinding could not be built, so none is reviewed or read from the cluster's roles: $(first_line "$WORK/binding-rights.err")"
     return 1
   fi
 }
-# is_rights VALUE: whether VALUE is exactly one JSON array, as rights_json writes rights, by rec.jq's
-# is_one_array (through one_array), the one place that rule is written. An empty VALUE, which a jq
-# program that failed or printed nothing leaves, is none, so a step never reads it as no rights.
-is_rights() { printf '%s' "$1" | jq -s -L "$LIB" 'include "rec"; one_array(.; "rights") | empty' >/dev/null 2>&1; }
+# IS_LIST_JQ: is_list's test, of the slurped (-s) answer. A merged jq, one process for several reads
+# of one answer, holds the answer to it first and ends with halt_error(MERGED_OK) once it ran whole:
+# any other exit, 0 for an answer it read as no value included, makes the caller run is_list and
+# each read as its own command at its place, each printing its own error. LIST_JQ defines that jq's
+# test and end once: list_merged(f) is f on the list's one object, then halt_error(MERGED_OK).
+IS_LIST_JQ='length == 1 and (.[0] | type) == "object" and (.[0].items | type) == "array"'
+MERGED_OK=99
+LIST_JQ='def list_merged(f): if '"$IS_LIST_JQ"' then .[0] | f, ("" | halt_error('"$MERGED_OK"')) else empty end;'
+# PART_JQ: part(f) prints how many values f printed and then each, or `-` when f failed, so one
+# read that fails runs as its own command at its place while the others' parts are used. Each value
+# must print as one line (@tsv, rec, -c), as mapfile reads the parts.
+PART_JQ='def part(f): try ([f] | (length | tostring), .[]) catch "-";'
+# part_at PARTS N: whether part N (from 0) of the array PARTS, PART_JQ's lines, ran whole; sets
+# PART_AT, the index of its first line, and PART_N, its count of lines.
+part_at() {
+  local -n parts_of="$1"
+  local part=0 i=0 n="${#parts_of[@]}" count
+  while ((i < n)); do
+    count="${parts_of[i]}"
+    if [ "$part" -eq "$2" ]; then
+      [[ "$count" =~ ^[0-9]+$ ]] && ((i + 1 + count <= n)) || return 1
+      PART_AT=$((i + 1)) PART_N="$count"
+      return 0
+    fi
+    if [[ "$count" =~ ^[0-9]+$ ]]; then i=$((i + 1 + count)); else i=$((i + 1)); fi
+    part=$((part + 1))
+  done
+  return 1
+}
+# part_lines PARTS: prints the lines of the part part_at found, each as jq printed it.
+part_lines() {
+  local -n lines_of="$1"
+  ((PART_N == 0)) || printf '%s\n' "${lines_of[@]:PART_AT:PART_N}"
+}
 # is_list FILE ERR: whether FILE holds one JSON object whose items is an array, as kubectl get -o json
 # writes a list. jq reads an empty answer, which a proxy that drops a response's body sends with exit
 # 0, as no value: a program over it prints nothing and exits 0, so a read that checks only jq's exit
@@ -811,7 +870,7 @@ is_rights() { printf '%s' "$1" | jq -s -L "$LIB" 'include "rec"; one_array(.; "r
 # review, never a List, and review-answer.jq holds it to that. On failure ERR says why (jq's own
 # error for an answer that is not JSON), for the caller's UNKNOWN.
 is_list() {
-  jq -e -s 'length == 1 and (.[0] | type) == "object" and (.[0].items | type) == "array"' "$1" >/dev/null 2>"$2" && return 0
+  jq -e -s "$IS_LIST_JQ" "$1" >/dev/null 2>"$2" && return 0
   shape_error "$1" "$2" "one object with a list of items"
 }
 # is_object FILE ERR: whether FILE holds one JSON object, as kubectl get -o json writes one object;
@@ -828,22 +887,22 @@ shape_error() {
   return 1
 }
 # with_rights RIGHTS MORE: RIGHTS and MORE, two JSON arrays of rights, each right once by its key;
-# where both hold one, RIGHTS's label stays. One jq both judges and joins them, each read from a
-# file in $WORK named by the shell's own pid (#5685), so two concurrent joins never share one;
-# never on its command line. It refuses anything but two JSON arrays (rec.jq's is_one_array, the
-# rule is_rights holds), an empty argument or one that is not JSON included, printing why and
-# returning 1: a step assigns its result, so under errexit the run stops there, UNKNOWN, rather
-# than go on without the rights the argument owed. Every rights value a step joins goes through
-# it, about twenty times a run. custom_rights, admission_rights and binding_rights check what they
-# build with is_rights too, so a failed build reads as their own UNKNOWN, naming those rights,
-# rather than stopping the run.
+# where both hold one, RIGHTS's label stays, printed. It is join_rights' join of two (rights.sh),
+# which makes a join that refused again through it, two arrays at a time, so each refusal prints as
+# nested joins of two print it. One jq both judges and joins them, each read from a file in $WORK
+# named by the shell's own pid (#5685), so two concurrent joins never share one; never on its
+# command line. It refuses anything but two JSON arrays (rec.jq's is_one_array, the rule read_rights
+# holds jq -c's output to), an empty argument or one that is not JSON included, printing why and
+# returning 1; or it prints jq's own error and returns its status. custom_rights, admission_rights
+# and binding_rights hold what they build to one array with read_rights, so a failed build reads as
+# their own UNKNOWN, naming those rights, rather than stopping the run.
 with_rights() {
   local rights="$WORK/with-rights.$BASHPID.rights" more="$WORK/with-rights.$BASHPID.more" status=0
   printf '%s' "$1" >"$rights"
   printf '%s' "$2" >"$more"
   jq -n -c -L "$LIB" --slurpfile rights "$rights" --slurpfile more "$more" 'include "rec";
     if is_one_array($rights) and is_one_array($more) then
-      $rights[0] + $more[0] | reduce .[] as $r ([]; if any(.[]; .key == $r.key) then . else . + [$r] end)
+      $rights[0] + $more[0] | once_by_key
     else "" | halt_error(10) end' 2>"$rights.err" || status=$?
   case "$status" in
     0) return 0 ;;

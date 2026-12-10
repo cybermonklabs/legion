@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "containing_workflow_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "expected_containing_workflow_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kind": {
+      "enum": [
+        "reparent",
+        "detach"
+      ],
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

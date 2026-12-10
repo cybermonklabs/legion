@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/steprecord"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 // The two types of block a plan holds. Every other block of the document is its prose.
@@ -39,7 +41,8 @@ type Block struct {
 // `parent` whole, in ParentRef. A task block whose parent is an id that no block of blocks holds
 // stands at the top with that id in Task.MissingParent, which Validate refuses. A `needs` word
 // that names an element of document moves to Task.ElementNeeds (elementNeeds), and each other
-// need is the id of the task it names (resolveNeeds), so no plan holds a need of a task as a word.
+// need is the id of the task it names (resolveNeeds), so no plan holds a need of a task as a word;
+// a reference into another issue than document's names none and moves to Task.OutsideIssue.
 // A document with no task block is read as a plan with no task, which Validate refuses. It answers
 // an error only for a block it cannot read at all: a task or a role with no id, one id on two such
 // blocks, a task block whose id is outside Dispatch's task form (steprecord.TaskIDHolds), whose
@@ -115,11 +118,18 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 }
 
 // taskOf is one `plan_task` block as a task, before Places says where it stands. `needs` is its
-// words, each kept whole; `parent` is kept whole as ParentRef; `merges` is read by its presence,
-// and only the word false says the task does not merge.
+// words, each kept whole; `parent` and `issue` are kept whole as ParentRef and IssueRef;
+// `merges` is read by its presence, and only the word false says the task does not merge.
 func taskOf(block Block) (Task, error) {
 	attributes := block.Attributes
-	task := Task{ID: block.ID, Owner: attributes["owner"], ParentRef: strings.TrimSpace(attributes["parent"]), Text: block.Text}
+	issueRef, named := attributes["issue"]
+	task := Task{ID: block.ID, Owner: attributes["owner"], ParentRef: strings.TrimSpace(attributes["parent"]), IssueRef: issueRef, Text: block.Text}
+	if named {
+		issue := issueOf(task.IssueRef)
+		if issue == "" || task.IssueRef != "dispatch://"+issue {
+			return Task{}, fmt.Errorf("task %s: issue %s must be a canonical issue reference, dispatch://<KEY>", block.ID, quoted(task.IssueRef))
+		}
+	}
 	if needs := strings.Fields(attributes["needs"]); len(needs) > 0 {
 		task.Needs = needs
 	}
@@ -138,9 +148,10 @@ func taskOf(block Block) (Task, error) {
 
 // elementOf is task, read from block, as an element of a task (place): under, the block it stands
 // directly under, and each attribute it names that only a task carries out, read as taskOf reads
-// each one, `steps` with a step, `owner` with a role and `merges` by its presence.
+// each one, `steps` with a step, `owner` with a role, `merges` by its presence and `issue` with
+// its qualified source.
 func elementOf(block Block, task Task, place Place, under string) Element {
-	element := Element{ID: task.ID, Of: place.Task, Under: under}
+	element := Element{ID: task.ID, Of: place.Task, Under: under, IssueRef: task.IssueRef}
 	if task.NamesSteps() {
 		element.Names = append(element.Names, "steps")
 	}
@@ -149,6 +160,9 @@ func elementOf(block Block, task Task, place Place, under string) Element {
 	}
 	if _, merges := block.Attributes["merges"]; merges {
 		element.Names = append(element.Names, "merges")
+	}
+	if task.IssueRef != "" {
+		element.Names = append(element.Names, "issue")
 	}
 	return element
 }
@@ -194,17 +208,19 @@ func elementNeeds(p Plan, document string) Plan {
 // id (neededID), or the word itself where it holds no "#b-". So a reference to a block of another
 // document or another issue names no task of p, whatever its id, as elementNeeds reads it. The ids
 // keep the order the block writes the words in, and a task a block names twice is needed once. A
-// word that names no task of p stays in Task.Unresolved, once however often the block writes it,
-// and Validate refuses it. It reads the words elementNeeds left, so a word that names an element
-// is never one of them.
+// reference into an issue other than document's (issueOf) stays in Task.OutsideIssue, and any
+// other word that names no task of p in Task.Unresolved, each once however often the block writes
+// it, and Validate refuses both. It reads the words elementNeeds left, so a word that names an
+// element is never one of them.
 func resolveNeeds(p Plan, document string) Plan {
 	ids := make(map[string]bool, len(p.Tasks))
 	for _, task := range p.Tasks {
 		ids[task.ID] = true
 	}
+	issue := issueOf(document)
 	tasks := make([]Task, len(p.Tasks))
 	for i, task := range p.Tasks {
-		task.Needs, task.Unresolved = resolved(task.Needs, ids, document)
+		task.Needs, task.Unresolved, task.OutsideIssue = resolved(task.Needs, ids, document, issue)
 		tasks[i] = task
 	}
 	p.Tasks = tasks
@@ -224,18 +240,27 @@ func idInDocument(word, document string) string {
 }
 
 // resolved is one task's `needs` words as the ids of the tasks of ids they name, read against
-// document (idInDocument), and the words that name none, each kept once in the block's order. Each
-// word is looked up in a set of what is kept already, so the read takes time linear in the words,
-// where a scan of the kept list for each word would be quadratic in the words of one block, and
-// one `needs` attribute within Dispatch's document limit holds hundreds of thousands of words.
+// document (idInDocument), the words that name none, and the references into an issue other than
+// issue, document's own (issueOf), each kept once in the block's order. Each word is looked up in a
+// set of what is kept already, so the read takes time linear in the words, where a scan of the
+// kept list for each word would be quadratic in the words of one block, and one `needs` attribute
+// within Dispatch's document limit holds hundreds of thousands of words.
 // TestEachNeedOfAPlanIsReadInLinearTime holds the read to its thread's CPU time, since no count
-// kept here would see a scan.
-func resolved(words []string, ids map[string]bool, document string) (needs, unresolved []string) {
+// kept here would see a scan. A word is a reference into another issue or it is not, so one set
+// holds the words kept in either list.
+func resolved(words []string, ids map[string]bool, document, issue string) (needs, unresolved, outside []string) {
 	if len(words) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	needed, left := map[string]bool{}, map[string]bool{}
 	for _, word := range words {
+		if other := issueOf(word); other != "" && other != issue {
+			if !left[word] {
+				left[word] = true
+				outside = append(outside, word)
+			}
+			continue
+		}
 		id := idInDocument(word, document)
 		switch {
 		case !ids[id]:
@@ -248,7 +273,26 @@ func resolved(words []string, ids map[string]bool, document string) (needs, unre
 			needs = append(needs, id)
 		}
 	}
-	return needs, unresolved
+	return needs, unresolved, outside
+}
+
+// issueOf is the issue a `needs` word names when it is a `dispatch://` reference, as Dispatch reads
+// one (parseDispatch in packages/envoy/internal/dispatch/text): the key the reference starts with,
+// before its first `/` or `#`, when that key is an issue key. It is "" for a word with no
+// `dispatch://`, which names a task or a block of the plan's own document, and for a reference
+// that starts with a project's key, `agent` or anything else, which names no issue. It reads the
+// plan's document (FromBlocks's document) the same way, for the plan's issue.
+func issueOf(word string) string {
+	rest, ok := strings.CutPrefix(word, "dispatch://")
+	if !ok {
+		return ""
+	}
+	key, _, _ := strings.Cut(rest, "#")
+	key, _, _ = strings.Cut(key, "/")
+	if !claim.IsIssueKey(key) {
+		return ""
+	}
+	return key
 }
 
 // pin is the `@v<N>` that pins a reference to version N, as Dispatch reads one.
@@ -278,7 +322,7 @@ func neededID(word string) string {
 }
 
 // ChangedTasks is the ids of the tasks next changes against held, in the order of their ids: each
-// task whose block says anything else (its steps, its text, `needs`, `owner`, `merges`, the block
+// task whose block says anything else (its steps, its text, `needs`, `owner`, `issue`, `merges`, the block
 // its `parent` names, or the task it is a part of, which its `parent` gives), each task held has and
 // next does not, and each task next adds. A change of the prose outside the task blocks changes no
 // task, and neither does a change of `serves`, which says what a task is for and nothing Legion
@@ -390,17 +434,18 @@ func sameBlock(a, b Task) bool {
 }
 
 // sameBesideText says whether two tasks of one id say the same thing but for their text: the same
-// steps, `needs`, `owner` and `merges`, the same task they are a part of, and the same parent
-// (sameParent). It is the one rule of a change that is only text: the change a running task takes
+// steps, `needs`, `owner`, `issue` and `merges`, the same task they are a part of, and the same
+// parent (sameParent). It is the one rule of a change that is only text: the change a running task takes
 // (RunningChange). Every `needs` word is compared, each where FromBlocks put it: a task it names
-// (Needs), an element it names (ElementNeeds), and a word that names neither (Unresolved).
-// register_plan's Validate refuses a version that holds a word of the last two before the workflow
-// compares it, and a held plan, read from stored rows, holds neither, so in Legion the two compare
-// empty with empty; a caller of RunningChange on two versions FromBlocks read sees all three.
+// (Needs), an element it names (ElementNeeds), a reference into another issue (OutsideIssue), and
+// a word that names none of these (Unresolved). register_plan's Validate refuses a version that
+// holds a word of the last three before the workflow compares it, and a held plan, read from
+// stored rows, holds none, so in Legion the three compare empty with empty; a caller of
+// RunningChange on two versions FromBlocks read sees all four.
 func sameBesideText(a, b Task) bool {
-	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.Owner == b.Owner && a.Merges == b.Merges &&
+	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
-		slices.Equal(a.Unresolved, b.Unresolved) && slices.Equal(a.Steps, b.Steps)
+		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) && slices.Equal(a.Steps, b.Steps)
 }
 
 // sameParent says whether two parents, each a block's `parent` whole (Task.ParentRef), name one

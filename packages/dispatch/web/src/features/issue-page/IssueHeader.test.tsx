@@ -9,7 +9,7 @@ import {
   test,
 } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), a blur of the window and its focus as the reader comes back, and a key pressed during an IME composition or, as Safari sends it, just after one.
+// biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), and a blur of the window and its focus as the reader comes back.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
@@ -18,45 +18,54 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-rou
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
+import {
+  COMPOSING,
+  KEY_CODE_229,
+  pressAsInputMethod,
+  pressInputMethodKey,
+} from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { pickNamed } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
 import { installResizeObserver } from "../../__tests__/scroll-box";
-import { answerIssuePatches } from "../../__tests__/send-answers";
+import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type {
+  ApprovalGateLine,
   ArtifactReview,
   Ask,
   IssueCoverage,
   IssueDetails,
-  Project,
   StatusChangeAnswer,
   UserIssueState,
 } from "../../api/types";
 import { subsetRanges } from "../../fonts/inter/subset-script";
+import { decision } from "../decision-card/decision-fixture";
 import {
   answerStatusChanges,
   fixtureAnswer,
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildDispatchReference, DECISIONS_DOCUMENT_SLUG, parseIssuePath } from "../refs/routes";
+import { parseIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
+import { ShellNavigationContext } from "../shell/shell-navigation";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
+import { decisionsRead } from "./decisions-filter/decisions-fixtures";
 import { LABELS_MEASURE } from "./IssuePropertiesRow";
 import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { CONTROL_LABELS } from "./page-words";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
-import { ShellNavigationContext } from "./shell-navigation";
 import { HeaderSlot } from "./slots/header";
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
 
@@ -122,6 +131,7 @@ const issue = {
   route: null,
   repo: null,
   resolved_repo: null,
+  due_date: null,
   status: "todo",
   priority: null,
   priority_from: null,
@@ -177,9 +187,7 @@ function approvalAsk(): NonNullable<IssueDetails["open_asks"]>[number] {
  *  stubbed. */
 let stubbedIssue: IssueDetails = issue;
 
-/** Answers the header's reads through `api`: the issue, the reader's state of it, its comments
- *  (which the count reads a Change from) and the projects, whose gates only a root issue reads.
- *  A list without this issue's project gates nothing, which is the one chip these tests assert. */
+/** Answers the header's issue, user state and comments (which the count reads a Change from). */
 function stubHeader(
   nextIssue: IssueDetails,
   state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 }
@@ -344,44 +352,32 @@ test("the header hides whose turn when the server sent open asks without waiting
   }
 });
 
-// The count reads the reader's login, the decisions, the coverage, the comments and the decisions
-// document's blocks, under the keys the outline reads them by, and a root issue's header reads the
-// projects for its gated steps, under the key the shell's sidebar reads them by. The header mounts
-// again each time the reader comes back to the issue's page, and under the app's `staleTime` a
-// read is stale 30 s after it answered (`main.tsx`), each observer judging it by its own options:
-// read with the app's defaults, the header mounted again past that would send all six and the
-// projects read again, although the feed's events keep them fresh (decision 180).
+// The count reads Dashboard's reads (`useWaitingItems`): the reader's login, the decisions, the
+// coverage, the comments of each document a decision's block stands in, the open asks and the
+// reader's unread threads. The header draws its gated steps from the issue's own read, and reads
+// no projects. It mounts again each time the reader comes back to the issue's page, and under the
+// app's `staleTime` a read is stale 30 s after it answered (`main.tsx`), each observer judging it
+// by its own options: read with the app's defaults, the header mounted again past that would send
+// all six again, although the feed's events keep them fresh (decision 180).
 test("the header mounted again past 30 s sends none of its count's reads, nor the projects read, again", async () => {
-  const decisionsDocument = {
-    ...issue.artifacts[0],
-    id: "artifact-decisions",
-    name: "decisions.md",
-    primary: false,
-    ref_key: `CORE-1/${DECISIONS_DOCUMENT_SLUG}`,
-    slug: DECISIONS_DOCUMENT_SLUG,
-  };
-  const restore = stubHeader({ ...issue, artifacts: [...issue.artifacts, decisionsDocument] });
-  // The issue's own read keeps the app's 30 s, so the header mounted again reads it again: that is
-  // what says the mount came past the age the six and the projects read would go stale at.
+  const restore = stubHeader(issue);
+  // The issue's own read keeps the app's 30 s staleness, so the second mount sends it again.
   const getIssue = spyOn(api, "getIssue");
   // The count's reads are Dashboard's (`useWaitingItems`, dispatch://INFRA-5702/spec#b-r-header-count):
-  // the login and the decisions answered here, and the coverage, the decisions document's
-  // comments, the open asks and the reader's unread threads by what the file and the suite
-  // already answer them with. The decisions name the issue's decisions document, so its comments
-  // are read, and no blocks are.
+  // the login and the decisions answered here, and the coverage, the comments of the document the
+  // decision stands in (the spec), the open asks and the reader's unread threads by what the file
+  // and the suite already answer them with. No blocks are read.
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
-      document: buildDispatchReference({ key: "CORE-1", kind: "decisions" }),
-      open_questions: [],
-    }),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(
+      decisionsRead([decision("d1")], issue.artifacts[0])
+    ),
     spyOn(api, "getIssueCoverage"),
     spyOn(api, "listComments"),
     spyOn(api, "listIssueAsks"),
     spyOn(api, "listMyReplies"),
   ];
-  // The issue has no parent, so its header reads the projects, answered by `stubHeader`'s list.
+  // Approval steps come from the issue read; the header does not read the projects.
   const listProjects = spyOn(api, "listProjects");
   const sent = () => reads.map((read) => read.mock.calls.length);
   // The app's client's defaults (`main.tsx`), which a read that sets none of its own takes.
@@ -393,7 +389,7 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
   try {
     // The login is the one the shell already holds, and each other read is sent once.
     await waitFor(() => expect(sent()).toEqual([0, 1, 1, 1, 1, 1]));
-    await waitFor(() => expect(listProjects).toHaveBeenCalledTimes(1));
+    expect(listProjects).not.toHaveBeenCalled();
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     const issueReads = getIssue.mock.calls.length;
     view.unmount();
@@ -407,9 +403,7 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
     expect(sent(), "the header mounted again sent a read of its count's again").toEqual([
       0, 1, 1, 1, 1, 1,
     ]);
-    expect(listProjects.mock.calls.length, "the header mounted again read the projects again").toBe(
-      1
-    );
+    expect(listProjects, "the header read the projects").not.toHaveBeenCalled();
   } finally {
     view.unmount();
     setSystemTime();
@@ -452,6 +446,7 @@ function stubThreadAndStaleApproval(): () => void {
         approval: {
           at: "2026-09-10T00:00:00Z",
           by: { id: "alice", kind: "user" as const },
+          carries_version: null,
           latest_version: 3,
           state: "stale",
           version: 2,
@@ -599,7 +594,6 @@ test("the count draws no control where nothing waits", async () => {
     restore();
   }
 });
-
 test("the header keeps state actions available while approval awaits", async () => {
   // The request waits on the reader, so its chip carries Approve in the header.
   const restore = stubHeader({
@@ -607,7 +601,7 @@ test("the header keeps state actions available while approval awaits", async () 
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
       },
     ],
     open_asks: [approvalAsk()],
@@ -624,7 +618,7 @@ test("the header keeps state actions available while approval awaits", async () 
     const stateActions = screen.getByTestId("issue-state-actions");
     expect(within(stateActions).getByRole("combobox", { name: "Status" })).not.toBeNull();
     expect(
-      within(stateActions).getByRole("combobox", { name: "Priority of CORE-1" })
+      within(stateActions).getByRole("button", { name: pickNamed("Priority of CORE-1") })
     ).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
@@ -637,26 +631,25 @@ test("the header keeps state actions available while approval awaits", async () 
   }
 });
 
+const unwrittenSteps: ApprovalGateLine[] = [
+  { approval: null, artifact_id: null, step: "criteria" },
+];
+
 test("the header draws a gated root issue's steps where the header's one chip sat", async () => {
+  const spec = {
+    ...issue.artifacts[0],
+    approval: { carries_version: null, latest_version: 1, state: "awaiting" },
+  };
   const restore = stubHeader({
     ...issue,
-    artifacts: [
-      {
-        ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
-      },
+    approval_gate: [
+      ...unwrittenSteps,
+      { approval: spec.approval, artifact_id: spec.id, step: "spec" },
     ],
+    artifacts: [spec],
     open_asks: [approvalAsk()],
   });
-  const gated: Project = {
-    created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["decisions", "criteria", "spec"],
-    open_asks: 0,
-    key: "CORE",
-    name: "Core",
-    proven_sessions: false,
-  };
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
+  const listProjects = spyOn(api, "listProjects");
   const view = renderHeader("/issues/CORE-1/conversation");
 
   try {
@@ -668,18 +661,19 @@ test("the header draws a gated root issue's steps where the header's one chip sa
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria", "spec"]);
+    ).toEqual(["criteria", "spec"]);
     // The primary document keeps today's chip and its review actions, inside its own step.
     expect(within(steps).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(steps).getByRole("button", { name: "Approve" })).not.toBeNull();
-    // The two steps nobody has written say so, rather than borrowing the spec's state.
-    expect(within(steps).getAllByText("Not requested").length).toBe(2);
+    // The step nobody has written says so, rather than borrowing the spec's state.
+    expect(within(steps).getAllByText("Not requested").length).toBe(1);
     // The steps take the chip's place when one of them holds the primary document: the row
     // draws one approval area, not both, so it carries one pair of controls.
     expect(
       within(stateActions).queryAllByRole("button", { name: "Awaiting approval" }).length
     ).toBe(1);
     expect(within(stateActions).queryAllByRole("button", { name: "Approve" }).length).toBe(1);
+    expect(listProjects).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -688,18 +682,16 @@ test("the header draws a gated root issue's steps where the header's one chip sa
 });
 
 test("the header draws the steps of a root whose parent is in another project", async () => {
-  // CORE-1 under OTHR-6 is a root of CORE: a parent of another project passes nothing on, so the
-  // issue stands in CORE's gate and the header reads the projects to draw it.
-  const restore = stubHeader({ ...issue, parent: "OTHR-6" });
-  const gated: Project = {
-    created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["decisions", "criteria", "spec"],
-    open_asks: 0,
-    key: "CORE",
-    name: "Core",
-    proven_sessions: false,
-  };
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
+  // The issue read identifies CORE-1 as a root of CORE even under a parent in another project.
+  const restore = stubHeader({
+    ...issue,
+    approval_gate: [
+      ...unwrittenSteps,
+      { approval: null, artifact_id: issue.primary_artifact_id, step: "spec" },
+    ],
+    parent: "OTHR-6",
+  });
+  const listProjects = spyOn(api, "listProjects");
   const view = renderHeader("/issues/CORE-1/conversation");
 
   try {
@@ -710,7 +702,8 @@ test("the header draws the steps of a root whose parent is in another project", 
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria", "spec"]);
+    ).toEqual(["criteria", "spec"]);
+    expect(listProjects).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -721,25 +714,17 @@ test("the header draws the steps of a root whose parent is in another project", 
 test("the header keeps the primary document's chip when no gated step reviews it", async () => {
   const restore = stubHeader({
     ...issue,
+    // A deployment can gate Verification without gating the spec.
+    approval_gate: unwrittenSteps,
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
       },
     ],
     open_asks: [approvalAsk()],
   });
-  // A deployment may gate the decisions and the Verification document and not the spec; the
-  // spec still has an approval to answer, and only the header's own chip can answer it.
-  const gated: Project = {
-    created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["decisions", "criteria"],
-    open_asks: 0,
-    key: "CORE",
-    name: "Core",
-    proven_sessions: false,
-  };
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
+  const listProjects = spyOn(api, "listProjects");
   const view = renderHeader("/issues/CORE-1/conversation");
 
   try {
@@ -750,14 +735,15 @@ test("the header keeps the primary document's chip when no gated step reviews it
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria"]);
-    // Neither step holds the primary document, so neither carries its state or its actions.
-    expect(within(steps).getAllByText("Not requested").length).toBe(2);
+    ).toEqual(["criteria"]);
+    // The step holds no primary document, so it carries neither its state nor its actions.
+    expect(within(steps).getAllByText("Not requested").length).toBe(1);
     expect(within(steps).queryByRole("button", { name: "Awaiting approval" })).toBeNull();
     // The primary document's own chip stays in the state row, with both of its controls.
     expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Request changes" })).not.toBeNull();
+    expect(listProjects).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -780,7 +766,9 @@ test("the header draws no character the page's typeface lacks", async () => {
   const queryClient = headerClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(
-    <ShellNavigationContext.Provider value={{ onOpen: () => {}, open: false }}>
+    <ShellNavigationContext.Provider
+      value={{ hold: () => () => {}, onOpen: () => {}, open: false }}
+    >
       {headerTree("/issues/CORE-1/conversation", queryClient)}
     </ShellNavigationContext.Provider>
   );
@@ -996,7 +984,7 @@ test("the header keeps an unrequested draft approval passive", async () => {
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "draft" },
+        approval: { carries_version: null, latest_version: 1, state: "draft" },
       },
     ],
   });
@@ -1127,14 +1115,15 @@ test("the approval chip's keys press its own actions, and only while those take 
   const restore = stubHeader({
     ...issue,
     artifacts: [
-      { ...issue.artifacts[0], approval: { latest_version: 2, state: "stale", version: 1 } },
+      {
+        ...issue.artifacts[0],
+        approval: { carries_version: null, latest_version: 2, state: "stale", version: 1 },
+      },
     ],
     open_asks: [approvalAsk()],
   });
   const answered = Promise.withResolvers<ArtifactReview>();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-    () => answered.promise
-  );
+  const createArtifactReview = answerArtifactReviews().mockImplementation(() => answered.promise);
   const view = renderHeader();
   // Whether each of the two keys applies now, as the key card reads it (`appKeymap.describe`).
   const bothApply = () =>
@@ -1311,7 +1300,12 @@ const CHANGE_REASON = "Name the rollback path.";
 function awaitingApprovalIssue(): IssueDetails {
   return {
     ...issue,
-    artifacts: [{ ...issue.artifacts[0], approval: { latest_version: 1, state: "awaiting" } }],
+    artifacts: [
+      {
+        ...issue.artifacts[0],
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
+      },
+    ],
     open_asks: [approvalAsk()],
   };
 }
@@ -1321,7 +1315,12 @@ function awaitingApprovalIssue(): IssueDetails {
 function answeredApprovalIssue(state: "approved" | "changes_requested"): IssueDetails {
   return {
     ...issue,
-    artifacts: [{ ...issue.artifacts[0], approval: { latest_version: 1, state, version: 1 } }],
+    artifacts: [
+      {
+        ...issue.artifacts[0],
+        approval: { carries_version: null, latest_version: 1, state, version: 1 },
+      },
+    ],
     open_asks: [],
   };
 }
@@ -1331,6 +1330,7 @@ const changeRequest: ArtifactReview = {
   actor: { id: "alice", kind: "user" },
   artifact_id: "artifact-1",
   ask_id: "ask-approval",
+  carries_version: null,
   content_sha256: null,
   content_sha256_source: null,
   created_at: "2026-09-11T00:00:00Z",
@@ -1392,7 +1392,7 @@ function answerChangeRequest(landing: Promise<void> = Promise.resolve()): {
   let read = awaitingApprovalIssue();
   const restoreHeader = stubHeader(read);
   const getIssue = spyOn(api, "getIssue").mockImplementation(async () => read);
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(async () => {
+  const createArtifactReview = answerArtifactReviews().mockImplementation(async () => {
     await landing;
     read = answeredApprovalIssue("changes_requested");
     stubbedIssue = read;
@@ -3061,13 +3061,7 @@ test.each([
 
     try {
       const { editor, heading } = await editTitle(user, "Review the plan");
-      // user-event has no form for this: it cannot mark a key as an IME composition.
-      fireEvent.keyDown(
-        editor,
-        mark === "isComposing"
-          ? { isComposing: true, key }
-          : { isComposing: false, key, keyCode: 229 }
-      );
+      pressInputMethodKey(editor, key, mark === "isComposing" ? COMPOSING : KEY_CODE_229);
       expect(editor).toBeInTheDocument();
       expect(editor).toHaveValue("Review the plan");
       expect(editor).toHaveFocus();
@@ -3203,6 +3197,45 @@ test("the actions group closes once a focus moved by code goes to a control outs
     act(() => status.focus());
     expect(status).toHaveFocus();
     expect(group.contains(document.activeElement)).toBe(false);
+    await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+// Safari focuses no button a press lands on, so the group can be open with the focus on no
+// control, and a key then puts the focus in a field outside it without closing it: `e` opens the
+// title's editor. A reader typing Chinese, Japanese or Korean there drops a candidate with Escape:
+// that Escape is the input method's, marked `isComposing`, or sent unmarked with keyCode 229 after
+// the composition's end, as Safari sends it (WebKit bug 165004), and the group stays open with the
+// focus in the editor. A plain Escape after it closes the group.
+test("an input method's Escape in the title's editor leaves the actions group open, and a plain Escape closes it", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const view = renderHeader();
+
+  try {
+    const { control, first } = await openIssueActionsByKey(user);
+    // The focus falls to no control, as a press on the control leaves it in Safari.
+    act(() => first.blur());
+    expect(document.activeElement).toBe(document.body);
+    await user.keyboard("e");
+    const editor = await screen.findByRole("textbox", { name: "Issue title" });
+    await waitFor(() => expect(editor).toHaveFocus());
+    expect(control, "the title's editor closed the group").toHaveAttribute("aria-expanded", "true");
+
+    expect(
+      pressAsInputMethod(editor, "Escape", {
+        beforePlain: () => {
+          expect(control, "an input method's Escape closed the group").toHaveAttribute(
+            "aria-expanded",
+            "true"
+          );
+          expect(editor, "an input method's Escape took the focus from the editor").toHaveFocus();
+        },
+      })
+    ).toEqual({ composing: true, plain: false, safari: true });
     await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
   } finally {
     view.unmount();
@@ -3367,7 +3400,7 @@ test("the header links the issue's pull request by its number and its state", as
       expect(link).toHaveAttribute("href", url);
       expect(link).toHaveTextContent(`#5545`);
       expect(link).toHaveTextContent(word);
-      const assignee = within(line).getByRole("combobox", { name: "Assignee of CORE-1" });
+      const assignee = within(line).getByRole("button", { name: pickNamed("Assignee of CORE-1") });
       const progress = within(line).getByTestId("issue-progress-children");
       const count = within(line).getByTestId("issue-whose-turn");
       expect(
@@ -3410,7 +3443,7 @@ const LOWER_LINE = "shadow-[0_1px_0_var(--color-page-line)]";
 
 /** The class the title block draws that line and the soft shadow under it with. */
 const LINE_AND_SOFT_SHADOW =
-  "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_rgba(28,25,23,0.06)]";
+  "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]";
 
 /** Leaves the page `y` pixels down, as a scroll leaves `window.scrollY`. */
 function placePage(y: number): void {
@@ -3880,7 +3913,21 @@ function labelGridLine(room: number, box: HTMLElement, narrowWhenDrawn: number):
 
 type LabelGridDrive = "stub" | "depth";
 
+/**
+ * One state of the grid: the header drawn with `labels` at `before` px of room, read, then the
+ * room changed to `after` and the frames after it read. Every drive renders under `client`, which
+ * the row's drives share and which each drive empties as it ends. A client of its own for each
+ * drive gave the row a write store for each of its thousands of drives (`writesOf`), and the
+ * preload clears every store after the row (`setup.ts`), each clear an IndexedDB transaction of
+ * its own (`Writes.clear`'s `keepOnly`). fake-indexeddb runs those one after another, a turn of
+ * the event loop or more each, and until the last has ended every connection that closed queues
+ * its close again on each turn, reading every transaction the database has run: thousands of
+ * turns, each slower than the one before, after the row. Under `--rerun-each` the next run's
+ * drives waited out their frames behind them, and the database keeps every transaction, so each
+ * run's wait was longer than the last.
+ */
 async function driveLabelGrid(
+  client: QueryClient,
   drive: LabelGridDrive,
   labels: readonly string[],
   before: number,
@@ -3894,7 +3941,6 @@ async function driveLabelGrid(
   const layout = layOutLabels(room);
   const nextIssue = { ...issue, labels: [...labels] };
   const restore = stubHeader(nextIssue);
-  const client = headerClient();
   client.setQueryData(["issue", "CORE-1"], nextIssue);
   const view = renderHeader("/issues/CORE-1", client);
   try {
@@ -3953,6 +3999,7 @@ function labelGridBrief(line: LabelGridLine): string {
 }
 
 async function labelGrid(
+  client: QueryClient,
   drive: LabelGridDrive,
   sets: Record<string, readonly string[]>,
   narrowWhenDrawn = 0
@@ -3973,7 +4020,7 @@ async function labelGrid(
     for (const room of rooms) {
       freshFits.set(
         room,
-        (await driveLabelGrid(drive, labels, room, room, true, narrowWhenDrawn)).settled
+        (await driveLabelGrid(client, drive, labels, room, room, true, narrowWhenDrawn)).settled
       );
     }
     for (const before of rooms) {
@@ -3982,7 +4029,7 @@ async function labelGrid(
         for (const ownMove of ownMoves) {
           states += 1;
           const { read, changed, between, settled, breaksRule, afterReading, settledAt, final } =
-            await driveLabelGrid(drive, labels, before, after, ownMove, narrowWhenDrawn);
+            await driveLabelGrid(client, drive, labels, before, after, ownMove, narrowWhenDrawn);
           const fail = (kind: string) => {
             kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
             const variant = ownMove ? "" : " (no own-move notification)";
@@ -4025,15 +4072,15 @@ async function labelGrid(
   return { states, failures, kinds };
 }
 
-async function expectLabelGrid() {
+async function expectLabelGrid(client: QueryClient) {
   const sets = { one: ["api"], three: ["api", "web", "docs"], twenty: TWENTY_LABELS };
   const wide = { wide: WIDE_FIRST_LABELS };
   const failures: string[] = [];
   for (const drive of ["stub", "depth"] as const) {
     const grids = [
-      await labelGrid(drive, sets),
-      await labelGrid(drive, wide),
-      await labelGrid(drive, { ...sets, ...wide }, 40),
+      await labelGrid(client, drive, sets),
+      await labelGrid(client, drive, wide),
+      await labelGrid(client, drive, { ...sets, ...wide }, 40),
     ];
     let states = 0;
     let failureCount = 0;
@@ -4056,9 +4103,10 @@ async function expectLabelGrid() {
   ).toBe(0);
 }
 
-async function expectWideMovedBox() {
+async function expectWideMovedBox(client: QueryClient) {
   for (const width of [30, 45, 60]) {
     const { read, settled, afterReading, final } = await driveLabelGrid(
+      client,
       "depth",
       WIDE_FIRST_LABELS,
       width,
@@ -4308,8 +4356,11 @@ async function expectLabelsFitAfterInFrameChange() {
     sizes.restore();
     performance.clearMeasures(LABELS_MEASURE);
   }
-  await expectWideMovedBox();
-  await expectLabelGrid();
+  // One client for every drive of the grid, which each drive empties as it ends
+  // (`driveLabelGrid` says why).
+  const gridClient = headerClient();
+  await expectWideMovedBox(gridClient);
+  await expectLabelGrid(gridClient);
 }
 
 test(

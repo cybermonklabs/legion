@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,6 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -26,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -89,9 +93,45 @@ type testSupervisor struct {
 	// stepErr is what the step read answers instead of the store's record, for a test about a
 	// refused read (refuseStep); nil while the store answers.
 	stepErr error
+	// read is each claims read a route made of the store, in order, as `<read>(<arguments>)`: what
+	// a test holds a route to, beside the answer it gives (claimsReads).
+	read []string
+	// beforeCreate and beforeMachine, when set, run once, before the next Create and the next
+	// Machine lookup: a test about a route whose read of the record a fact overtakes commits that
+	// fact there, between the route's read and the claim it acts on.
+	beforeCreate, beforeMachine func()
+}
+
+// noteRead records one claims read a route made (testSupervisor.read).
+func (s *testSupervisor) noteRead(format string, args ...any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.read = append(s.read, fmt.Sprintf(format, args...))
+}
+
+// claimsReads is every claims read the routes made of the store since the last call, and forgets
+// them.
+func (s *testSupervisor) claimsReads() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	read := s.read
+	s.read = nil
+	return read
+}
+
+// once takes the hook *at, clearing it, under the supervisor's lock, so it runs on one call alone.
+func (s *testSupervisor) once(at *func()) func() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	hook := *at
+	*at = nil
+	return hook
 }
 
 func (s *testSupervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
+	if hook := s.once(&s.beforeMachine); hook != nil {
+		hook()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m, ok := s.machines[token]
@@ -99,6 +139,9 @@ func (s *testSupervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 }
 
 func (s *testSupervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error) {
+	if hook := s.once(&s.beforeCreate); hook != nil {
+		hook()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m, ok := s.machines[c.Token]; ok {
@@ -122,29 +165,59 @@ func (s *testSupervisor) Create(ctx context.Context, c supervise.Claim, roleProm
 // everything the machine held only in memory is gone.
 func (s *testSupervisor) restart(t *testing.T, token claim.Token) *supervise.Machine {
 	t.Helper()
-	claims, err := s.store.Claims(s.ctx)
+	c, found, err := s.store.ClaimOfProject(s.ctx, testProject, token)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}
-	for _, c := range claims {
-		if c.Token != token {
-			continue
-		}
-		m, err := supervise.NewMachine(s.ctx, s.deps, c)
-		if err != nil {
-			t.Fatalf("rebuild the machine: %v", err)
-		}
-		s.mu.Lock()
-		s.machines[token] = m
-		s.mu.Unlock()
-		return m
+	if !found {
+		t.Fatalf("no stored claim for %s", token)
 	}
-	t.Fatalf("no stored claim for %s", token)
-	return nil
+	m, err := supervise.NewMachine(s.ctx, s.deps, c)
+	if err != nil {
+		t.Fatalf("rebuild the machine: %v", err)
+	}
+	s.mu.Lock()
+	s.machines[token] = m
+	s.mu.Unlock()
+	return m
 }
 
-func (s *testSupervisor) Claims(ctx context.Context) ([]supervise.Claim, error) {
-	return s.store.Claims(ctx)
+// The claims reads, each the store's own with the harness's project in SQL, as the daemon's
+// supervisor reads them (internal/daemon's supervisor), and each recorded (noteRead).
+
+func (s *testSupervisor) EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error) {
+	s.noteRead("EveryClaimOfProject()")
+	return s.store.EveryClaimOfProject(ctx, testProject)
+}
+
+func (s *testSupervisor) ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+	s.noteRead("ClaimsPage(%s, %d)", after, limit)
+	return s.store.ClaimsPage(ctx, testProject, after, limit)
+}
+
+func (s *testSupervisor) ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	s.noteRead("ClaimOfProject(%s)", token)
+	return s.store.ClaimOfProject(ctx, testProject, token)
+}
+
+func (s *testSupervisor) IssueClaims(ctx context.Context, issue string) ([]supervise.Claim, error) {
+	s.noteRead("IssueClaims(%s)", issue)
+	return s.store.IssueClaims(ctx, testProject, issue)
+}
+
+func (s *testSupervisor) TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error) {
+	s.noteRead("TreeLiveClaims(%s)", tree)
+	return s.store.TreeLiveClaims(ctx, testProject, tree)
+}
+
+func (s *testSupervisor) GrantClaim(ctx context.Context, issue, tree, session string) (supervise.Claim, bool, error) {
+	s.noteRead("GrantClaim(%s, %s, %s)", issue, tree, session)
+	return s.store.GrantClaim(ctx, testProject, issue, tree, session)
+}
+
+func (s *testSupervisor) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	s.noteRead("ReadClaim(%s)", token)
+	return s.store.ReadClaim(ctx, token)
 }
 
 // Step is the narrow read behind every operator answer about one claim, the store's own
@@ -177,6 +250,8 @@ type harness struct {
 	tokens     *BootTokens
 	supervisor *testSupervisor
 	handler    http.Handler
+	// rankHandlers is the server's handler chain used to answer rank asks after a request.
+	rankHandlers []intake.Handler
 	// readied is each claim ClaimReady was told of, in order.
 	readied *[]supervise.Claim
 	// reported is each capability report CapabilityReported was told of, in order, and
@@ -238,6 +313,13 @@ func newHarnessUnrelaunchable(t *testing.T) *harness {
 // (DaemonAPIVersion): the stale-plugin trigger lives in internal/supervise, exercised by its own
 // tests.
 func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
+	return newHarnessIn(t, relaunchable, plan.Deployment{})
+}
+
+// newHarnessIn is newHarnessDeps for a deployment that defines the roles of deployment beside
+// Legion's own (Options.Deployment); the zero deployment is Legion's own roles alone, as
+// newHarness has it.
+func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *harness {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -293,10 +375,10 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 		Supervisor: sup, BootTokens: tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: st,
 		Log:  slog.New(slog.NewTextHandler(serverLog, nil)),
 		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st, ReleaseRecords: st, ClaimActivity: st,
-		PluginRelaunchable: relaunchable,
-		ClaimReady:         func(c supervise.Claim) { *readied = append(*readied, c) },
-		PromptAgents:       testPromptAgents,
-		PodUpdateRounds:    func() PodUpdateRounds { return *rounds },
+		PluginRelaunchable: relaunchable, Deployment: deployment,
+		ClaimReady:      func(c supervise.Claim) { *readied = append(*readied, c) },
+		PromptAgents:    testPromptAgents,
+		PodUpdateRounds: func() PodUpdateRounds { return *rounds },
 		CapabilityReported: func(ctx context.Context, _ supervise.Claim, report capabilities.Report) {
 			*reported = append(*reported, report)
 			*reportedContextErr = append(*reportedContextErr, ctx.Err())
@@ -310,8 +392,15 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 	return h
 }
 
+// serveWith installs a server whose rank asks the harness also answers.
+func (h *harness) serveWith(options Options) {
+	h.rankHandlers = options.Handlers
+	h.handler = NewServer("127.0.0.1", 8437, options).Handler
+}
+
 // request sends one request through the server's own handler. A nil body sends none; a string is
 // sent as it is, anything else as its JSON.
+// After the server answers, the harness drains the configured handler chain's rank asks.
 func (h *harness) request(method, target string, body any, header http.Header) *httptest.ResponseRecorder {
 	h.t.Helper()
 	var reader io.Reader
@@ -332,6 +421,7 @@ func (h *harness) request(method, target string, body any, header http.Header) *
 	}
 	recorder := httptest.NewRecorder()
 	h.handler.ServeHTTP(recorder, req)
+	testrank.Drain(h.t, h.store.Pool(), h.rankHandlers...)
 	return recorder
 }
 
@@ -368,6 +458,13 @@ func (h *harness) launchIn(tree, issue string, role claim.Role) (claim.Token, st
 	if err != nil {
 		h.t.Fatalf("token: %v", err)
 	}
+	return h.launchAs(tree, issue, role, token)
+}
+
+// launchAs is launchIn of the claim token of role on issue, which may be another agent's of the
+// role than the role's own, such as a numbered agent's (claim.AgentToken).
+func (h *harness) launchAs(tree, issue string, role claim.Role, token claim.Token) (claim.Token, string) {
+	h.t.Helper()
 	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, tree, treelifecycle.AuthorityWorkflow); err != nil {
 		h.t.Fatalf("open the lifecycle of %s: %v", tree, err)
 	}
@@ -411,19 +508,17 @@ func (h *harness) relaunch(token claim.Token) string {
 	return h.bootToken(token)
 }
 
+// stored is token's claim as the store holds it, whatever claim project it is written under.
 func (h *harness) stored(token claim.Token) supervise.Claim {
 	h.t.Helper()
-	claims, err := h.store.Claims(h.ctx)
+	c, found, err := h.store.ReadClaim(h.ctx, token)
 	if err != nil {
-		h.t.Fatalf("read the claims: %v", err)
+		h.t.Fatalf("read claim %s: %v", token, err)
 	}
-	for _, c := range claims {
-		if c.Token == token {
-			return c
-		}
+	if !found {
+		h.t.Fatalf("the store holds no claim %s", token)
 	}
-	h.t.Fatalf("the store holds no claim %s", token)
-	return supervise.Claim{}
+	return c
 }
 
 // recordIssue writes a workflow issue, as admission would have.

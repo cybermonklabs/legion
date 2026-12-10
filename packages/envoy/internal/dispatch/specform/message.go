@@ -5,7 +5,6 @@ import (
 	"strings"
 )
 
-// Act is what a refusal of the form answers.
 type Act string
 
 const (
@@ -14,7 +13,6 @@ const (
 	ActRestore  Act = "restore"  // a reopen or the repair pass, which leaves the request resolved
 )
 
-// listedFindings is how many findings a refusal lists before it counts the rest.
 const listedFindings = 20
 
 const (
@@ -31,8 +29,6 @@ type Words struct {
 	NextStep string
 }
 
-// String is the whole refusal, as a client that prints it shows it: Refusal, then NextStep on a
-// line of its own.
 func (w Words) String() string {
 	return w.Refusal + "\n" + w.NextStep
 }
@@ -55,9 +51,6 @@ func ChangesReason(findings []Finding, total int, more string, notes ...string) 
 	return refusal("Dispatch refused my approval", findings, total, more, notes, fixAndRequest).String()
 }
 
-// UnreadLine is the line that says that a judgment compared no text with version of document, the
-// latest approved version of a document of issue under the root, because Dispatch cannot read
-// that version: the list of terms can lack the terms of that version. It ends with the way out.
 func UnreadLine(document string, version int, issue string) string {
 	return fmt.Sprintf("Dispatch cannot read %s version %d of %s, an approved document under the root, so no rule compared its texts. "+
 		"The list of terms can lack the terms of that version. "+
@@ -142,13 +135,10 @@ func Listing(document string, version int, refuses bool, findings []Finding, tot
 	return lines
 }
 
-// findingLine is the line of one finding: its kind, its node, its place, and its detail.
 func findingLine(finding Finding) string {
 	return fmt.Sprintf("- %s %s in %s: %s.", finding.Kind, finding.Node, finding.Where, finding.Detail)
 }
 
-// textsBreak says that texts texts break the form: "1 text breaks", "2 texts break", and with
-// more, "1 text or more breaks" and "2 texts or more break".
 func textsBreak(texts int, more bool) string {
 	or := ""
 	if more {

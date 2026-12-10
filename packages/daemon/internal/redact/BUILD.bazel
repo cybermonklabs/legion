@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "redact",
+    srcs = [
+        "cut.go",
+        "redact.go",
+        "words.go",
+        "writer.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/redact",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/envoy/natsurl"],
+)
+
+go_test(
+    name = "redact_test",
+    srcs = [
+        "cut_test.go",
+        "redact_test.go",
+        "url_test.go",
+        "words_test.go",
+        "writer_test.go",
+    ],
+    embed = [":redact"],
+)

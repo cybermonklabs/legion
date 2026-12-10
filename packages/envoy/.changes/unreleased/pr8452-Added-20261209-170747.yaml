@@ -1,0 +1,27 @@
+kind: Added
+body: |-
+    Dispatch records canonical work: an original work unit with its bindings, reservations, selections, dispositions and operation receipts, in migration `20261210030531_canonical_work_records`; the type migration `20261209063000_graph_supertags_canonical_work` declares their graph types `canonical_work` and `canonical_work_operation`.
+    Six routes serve it on `/api/v2` alone: the reads `GET /api/v2/work-capability`, `GET /api/v2/issues/{key}/work` and `GET /api/v2/work-operations/{operation}`, and the keyed writes `POST /api/v2/work-selections`, `POST /api/v2/work/{id}/reservations` and `POST /api/v2/work/{id}/transitions`.
+    The writes are refused with 409 `CANONICAL_WORKFLOWS_DISABLED` unless `DISPATCH_CANONICAL_WORKFLOWS_ENABLED=true`, which is off by default; the reads answer either way.
+    The migration also stores a work's merge inclusions, and `GET /api/v2/issues/{key}/work` serves them; this release adds no writer of them.
+    A binding's view must be an issue whose newest plan the caller wrote, or whose project the caller serves as Legion daemon when no plan exists.
+    Writing an original from an older generation of that issue grants no view authority.
+    Any other view is refused 403 `WORK_UNAUTHORIZED` before consent is recorded.
+    Each agreed-verification entry names its `issue`, `check` block id and `version`.
+    Unknown members, a blank issue or check, a version below 1, `null` and a value that is not a list are refused 400 `WORK_INPUT`.
+    The issue read and every operation answer omit the selection's agreed checks and dispositions that the reader cannot see.
+    A transition changes only what its body names, each change from the value the body names as current: a handover changes the manager alone, `parent_change` reparents or detaches the work, and `allocation_change` replaces its assigned allocation.
+    A body that leaves out the manager, `parent_change` or `allocation_change` keeps the stored value, so no omission releases a manager or detaches a work, and a change whose current value is not the stored one is refused 409 `WORK_REVISION_CONFLICT`.
+    A transition waits, 202, for each distinct manager whose work or workflow it changes.
+    These consents include the work's manager, the receiving manager and the managers of the workflows the work leaves and joins.
+    A transfer or cancel also needs the manager of the workflow the work leaves, on both the selection and transition routes.
+    The request must name that workflow in `expected_management_revisions`, or Dispatch refuses it with 409 `WORK_REVISION_CONFLICT`.
+    A manager who holds two of these consents gives one.
+    A disposition is a transition of its own.
+    A disposition that also names a manager, `parent_change` or `allocation_change` is refused 400 `WORK_INPUT`.
+
+    Before canonical activation, roll back the image alone: the seven tables, the two supertag nodes with their tuples and both migration records stay, and the release before boots with them.
+    After canonical activation, use a compatible fix-forward release; the header of `20261210030531_canonical_work_records` gives the way back.
+time: 2026-12-09T17:07:47Z
+custom:
+    Issue: pr8452

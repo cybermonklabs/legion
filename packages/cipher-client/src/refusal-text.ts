@@ -43,6 +43,13 @@ const REPOSITORY = "[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}";
 const WORKFLOW_PATH = "[A-Za-z0-9_./-]{1,200}";
 const GIT_REF = "refs/[A-Za-z0-9_./-]{1,200}";
 const WORKFLOW_REF = "[A-Za-z0-9_./@-]{1,400}";
+/** A ref pattern a result entry lists its workflow under (`refs/heads/*`), and a list of them as
+ *  the policy joins them, with ", ". */
+const REF_PATTERN = "refs/[A-Za-z0-9_./*?\\[\\]-]{1,200}";
+const REF_PATTERN_LIST = `${REF_PATTERN}(?:, ${REF_PATTERN}){0,31}`;
+/** The forms a CI run's claims must have (Go's `ciRunClaims`, each claim's `form`). */
+const CLAIM_FORM =
+  "(?:40 lowercase hex digits|a positive decimal number a signed 64-bit integer holds)";
 const IDENTITY = `(?:${K8S_ACCOUNT}|${REPOSITORY}/${WORKFLOW_PATH}|${EMAIL})`;
 const FIXED_SESSION = "[A-Za-z0-9._:@/+-]{1,200}";
 const PROJECT_LIST = `${PROJECT_SLOT}(?: ${PROJECT_SLOT}){0,31}`;
@@ -55,21 +62,33 @@ const INSTANCE_PATTERN = "[A-Za-z0-9*?._\\[\\]-]{1,100}";
 const NUMBER = "[0-9]{1,6}";
 const CLAIM = "[A-Za-z0-9_.:-]{1,64}";
 const URI = "[A-Za-z0-9:/._-]{1,200}";
+/** An issuer's name in `BROKER_K8S_OIDC_ISSUER` (Go's `issuerNamePattern`), as `%q` writes it and
+ *  the broker's OAuth library hands it on: its `RFC6749Error.GetDescription` writes each double
+ *  quote of a description as a single one. */
+const ISSUER_NAME = "'[a-z0-9-]{1,64}'";
+/** A list of issuer names, as `%q` writes a Go `[]string` and the library hands it on:
+ *  `['home' 'other']`. */
+const ISSUER_LIST = `\\[${ISSUER_NAME}(?: ${ISSUER_NAME}){0,31}\\]`;
 /** A Dispatch scope word as a device login's request names one, and a list of them as the broker
  *  joins them (`oauthwire.ConsentableScopes`). */
 const SCOPE_WORD = "[a-z][a-z0-9_-]{0,63}";
 const SCOPE_LIST = `${SCOPE_WORD}(?:, ${SCOPE_WORD}){0,7}`;
-/** The exchange policy's one sentence of what a session name may be (Go's `sessionRule`). */
+/** The exchange policy's one sentence of what a session name may be (Go's `exchange.SessionRule`). */
 const SESSION_RULE =
   "a session name is printable, carries no whitespace, '\\*' or '>', and is at most [0-9]{1,4} bytes";
+/** The exchange policy's sentence refusing a session that only a Legion daemon's own entry fixes
+ *  (Go's `exchange.DaemonSessionRule`). */
+const DAEMON_SESSION_RULE =
+  "that opens legion-daemon:, which only a Legion daemon's own entry fixes, so no request names one for itself";
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** A Go format's literal words, escaped, with each `%s` or `%d` replaced by its slot in order. */
+/** A Go format's literal words, escaped, with each `%s`, `%d` or `%q` replaced by its slot in
+ *  order; a `%q` slot's pattern carries the quotes the description holds. */
 function formatPattern(format: string, slots: readonly string[]): string {
-  const words = format.split(/%[sd]/);
+  const words = format.split(/%[sdq]/);
   if (words.length !== slots.length + 1) {
     throw new Error(`the format ${JSON.stringify(format)} takes ${words.length - 1} slots`);
   }
@@ -80,6 +99,7 @@ function formatPattern(format: string, slots: readonly string[]): string {
  *  each wraps, as the broker hands them on: `The subject token was refused: <sentinel>: <detail>.` */
 const POLICY_SENTINELS = {
   noEntry: "exchange: no entry lists this identity",
+  issuerNotNamed: "exchange: the identity's entry does not name the issuer of its token",
   noPodBinding: "exchange: the subject token is bound to no pod",
   sessionMismatch: "exchange: the request names a session the entry does not fix",
   sessionRequired: "exchange: the request names no session and the entry fixes none",
@@ -93,7 +113,10 @@ const POLICY_SENTINELS = {
   sessionFixed: "exchange: the entry fixes the session name its tokens carry",
   projectsFixed: "exchange: the request names projects other than the one its entry gives",
   projectsNoPerson: "exchange: a token that names no person names no project",
+  twoEntries: "exchange: two entries list this identity",
   restrictedOneProject: "exchange: a restricted member's machine login names exactly one project",
+  approverKindUnknown:
+    "exchange: the machine login's approver is of no member kind the decision was told",
   restrictedSignIn: "exchange: a restricted member's Dispatch sign-in is given no token",
 } as const;
 
@@ -115,6 +138,13 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
   ),
   policy("noEntry", "no entry lists the service account %s", K8S_ACCOUNT),
   policy(
+    "issuerNotNamed",
+    "the entry of %s names the issuers %q, and its token is of %q",
+    K8S_ACCOUNT,
+    ISSUER_LIST,
+    ISSUER_NAME
+  ),
+  policy(
     "sessionFixed",
     "%s's tokens all name the session %s, which every pod of it may use, so its pods are registered for no name",
     K8S_ACCOUNT,
@@ -126,6 +156,12 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     K8S_ACCOUNT,
     NUMBER,
     SESSION_RULE
+  ),
+  policy(
+    "sessionInvalid",
+    "the registration of %s names a session %s",
+    K8S_ACCOUNT,
+    DAEMON_SESSION_RULE
   ),
   policy(
     "noEntry",
@@ -146,6 +182,33 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     "no entry lists the workflow %s of %s on %s",
     WORKFLOW_PATH,
     REPOSITORY,
+    GIT_REF
+  ),
+  // A job written in a result entry's workflow at a ref other than the one the entry takes it at,
+  // such as the copy on the run's own branch, and a run of one repository whose job is another
+  // repository's result entry's workflow (`exchange.Set.resultRun`).
+  policy(
+    "noEntry",
+    "a run of %s on %s ran a job written in %s, and the result entry of that workflow takes it at %s: a copy at any other ref, the branch's own among them, is not the entry's workflow, since a push to that ref can change it",
+    REPOSITORY,
+    GIT_REF,
+    WORKFLOW_REF,
+    GIT_REF
+  ),
+  policy(
+    "noEntry",
+    "a run of %s on %s ran a job written in %s, the workflow of a result entry of %s, and a result entry takes the runs of its own repository alone",
+    REPOSITORY,
+    GIT_REF,
+    WORKFLOW_REF,
+    REPOSITORY
+  ),
+  policy(
+    "twoEntries",
+    "the result entries of the workflow %s of %s under the ref patterns %s all match %s; list the workflow under patterns no ref matches two of",
+    WORKFLOW_PATH,
+    REPOSITORY,
+    REF_PATTERN_LIST,
     GIT_REF
   ),
   policy(
@@ -230,8 +293,10 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     IDENTITY
   ),
   policy("sessionInvalid", "%s named a session of %d bytes; %s", IDENTITY, NUMBER, SESSION_RULE),
+  policy("sessionInvalid", "%s named a session %s", IDENTITY, DAEMON_SESSION_RULE),
   policy("claimMissing", "the subject token carries no %s claim", CLAIM),
   policy("claimMissing", "the subject token's %s claim is not a non-empty string", CLAIM),
+  policy("claimMissing", "the subject token's %s claim is not %s", CLAIM, CLAIM_FORM),
   policy(
     "projectsFixed",
     "%s's entry names no project, and the request named %s",
@@ -257,6 +322,15 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
   policy(
     "restrictedOneProject",
     "%s is a restricted member, who sees only the projects that name them, and the trade asked for %d; set AGENT_SECRETS_PROJECTS to the one project this session works on",
+    PERSON_SLOT,
+    NUMBER
+  ),
+  // A machine login decided with no word on what kind of member its approver is
+  // (`exchange.ApproverUnknown`), which no caller of the policy means to ask for: the broker
+  // asks Dispatch before it decides, so this says the broker asked nothing.
+  policy(
+    "approverKindUnknown",
+    "%s's machine login was decided with member kind %d",
     PERSON_SLOT,
     NUMBER
   ),
@@ -292,6 +366,9 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   `The subject token was refused: its entry names the project ${PROJECT_SLOT}, which its person ${PERSON_SLOT} cannot see\\.`,
   `The subject token was refused: its entry names no project, and its person ${PERSON_SLOT} is a restricted member, who sees only the projects that name them\\.`,
   "Dispatch could not be asked whether the token's person sees the projects it names; try again\\.",
+  // The exchange's answer to a subject token whose `iss` names no issuer it takes
+  // (`oauth/exchange.go`, `issuerNotTakenRefusal`).
+  "Claim 'iss' from token names no issuer this broker's exchange takes\\.",
   "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again\\.",
   `The session name '${SESSION_SLOT}' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last [0-9]{1,4} days\\. Ask under a name of your own\\.`,
   `No registration says this pod may write under the session name '${SESSION_SLOT}'\\. A pod writes under a session name its deployment registered for it\\.`,

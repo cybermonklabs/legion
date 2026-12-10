@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The admission: an edge listener admits a broker token alone, and only one whose projects are
@@ -467,7 +468,6 @@ func TestEdgeRefusesToStartBesideSharedCredentials(t *testing.T) {
 		{extra: []string{"ENVOY_WEBHOOKS=github"}, names: "ENVOY_WEBHOOKS"},
 		{extra: []string{"ENVOY_GITHUB_WEBHOOK_SECRET=s"}, names: "ENVOY_GITHUB_WEBHOOK_SECRET"},
 		{extra: []string{"ENVOY_SLACK_SIGNING_SECRET=s"}, names: "ENVOY_SLACK_SIGNING_SECRET"},
-		{extra: []string{"ENVOY_GHOSTWISPR_SIGNING_SECRET=s"}, names: "ENVOY_GHOSTWISPR_SIGNING_SECRET"},
 		{drop: "ENVOY_AGENT_SECRETS_URL", names: "ENVOY_AGENT_SECRETS_URL"},
 		{drop: "ENVOY_PUBLIC_URL", names: "ENVOY_PUBLIC_URL"},
 	} {
@@ -542,7 +542,9 @@ func TestAnEdgeRefusalNamesOnlyTheRefusedTopics(t *testing.T) {
 func TestEdgeListenerLinksNoDispatchStore(t *testing.T) {
 	t.Parallel()
 	const self = "github.com/sjawhar/envoy/cmd/listener"
-	out, err := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", ".").Output()
+	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", ".")
+	list.Dir = testcheckout.Dir(t)
+	out, err := list.Output()
 	if err != nil {
 		t.Fatalf("go list -deps: %v", err)
 	}

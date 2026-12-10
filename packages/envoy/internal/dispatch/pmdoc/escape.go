@@ -23,9 +23,7 @@ import (
 // HTML block the browser editor's engine opens where the parser reads a paragraph to the engine's
 // start conditions (htmlBlockStart).
 
-// escapeContext is what one character's escape depends on beyond the text itself.
 type escapeContext struct {
-	// scan remembers where this text's closers were last found (forwardScan).
 	scan *forwardScan
 	// footnoteLabels is every footnote label the document defines (footnoteLabelSet).
 	footnoteLabels footnoteLabelSet
@@ -62,6 +60,8 @@ type escapeContext struct {
 	delimiters delimiterEscapes
 	// heading reports whether the text is a heading's.
 	heading bool
+	// paragraph reports whether the text is a paragraph's (inlineContext.paragraph).
+	paragraph bool
 	// marked reports whether the text is written inside a mark's syntax, where the parser keeps
 	// whitespace at its edges.
 	marked bool
@@ -219,8 +219,6 @@ func delimitersInText(nodes []*Node) (held, lastHeld delimiterEscapes) {
 	return delimitersPairing(stars, underscores), delimitersPairing(stars+codeStars, underscores)
 }
 
-// delimitersPairing is delimitersAll where two of the free delimiter runs counted could pair, and
-// delimitersAsRuled where none can.
 func delimitersPairing(stars, underscores int) delimiterEscapes {
 	if stars >= 2 || underscores >= 2 {
 		return delimitersAll
@@ -260,25 +258,22 @@ func isLineWhitespace(value byte) bool {
 	return value == ' ' || value == '\t' || value == '\n'
 }
 
-// inlineSignature describes inline nodes as the reader sees them: each run of text with the marks
-// it renders, merged across nodes that carry the same marks, and every other node by its type and
-// what it writes.
 func inlineSignature(nodes []*Node) []string {
 	var signature []string
 	lastMarks := ""
 	for _, node := range nodes {
 		if node.Type != "text" {
-			value, _ := node.Attrs["value"].(string)
-			src, _ := node.Attrs["src"].(string)
-			label, _ := node.Attrs["label"].(string)
+			value := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value()
+			src := attrsOf[ImageAttrs](node.Attrs.Core).Src.Value()
+			label := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
 			signature = append(signature, node.Type+"|"+value+"|"+src+"|"+label)
 			lastMarks = "\x00"
 			continue
 		}
 		var marks []string
 		for _, mark := range visibleMarks(node.Marks) {
-			href, _ := mark.Attrs["href"].(string)
-			title, _ := mark.Attrs["title"].(string)
+			link := attrsOf[LinkAttrs](mark.Attrs.Core)
+			href, title := link.Href.Value(), link.Title.Value()
 			marks = append(marks, mark.Type+"|"+href+"|"+title)
 		}
 		key := strings.Join(marks, ",")
@@ -292,11 +287,11 @@ func inlineSignature(nodes []*Node) []string {
 	return signature
 }
 
-// lineStartVerdict is what the writer does with a character at the start of a line of its own.
 type lineStartVerdict int
 
 const (
-	// lineStartUndecided: the character is indentation the parser skips, and a later one decides.
+	// lineStartUndecided: the character is indentation the parser skips, or whitespace the browser
+	// editor's reading of a paragraph line trims, and a later one decides.
 	lineStartUndecided lineStartVerdict = iota
 	// lineStartAsIs: the line's text begins with a character no line-wide block form begins with,
 	// or one the rules that read the text alone already escape.
@@ -308,14 +303,22 @@ const (
 	lineStartHeld
 )
 
-// lineStartOf decides the character at offset, on a line of its own whose text begins at
-// lineStart; escape is what the rules that read the text alone decided for it.
-func lineStartOf(value string, lineStart, offset int, char rune, escape bool) lineStartVerdict {
+// lineStartOf decides char, at offset in value, while every character of value from lineStart
+// on is undecided. paragraph reports whether the text is a paragraph's, whose lines the browser
+// editor's reading refuses where they read as a directive (endLine). That reading trims the
+// whitespace a line opens with, a no-break space among it, which no block form takes as
+// indentation: in a paragraph every undecided character is such whitespace, so a colon after
+// them is held as a colon opening the line is.
+func lineStartOf(value string, lineStart, offset int, char rune, escape, paragraph bool) lineStartVerdict {
 	switch {
 	case offset == lineStart && (char == ' ' || char == '\t') && indentedCodeRun(value, offset):
 		if escape {
 			return lineStartEscaped
 		}
+		return lineStartHeld
+	case paragraph && char != '\n' && jsWhitespace(char):
+		return lineStartUndecided
+	case paragraph && char == ':' && !escape:
 		return lineStartHeld
 	case char != ' ' && char != '\t' && blockStart(value, lineStart, offset):
 		if !escape && lineStartMarker(value, offset, char) {
@@ -348,9 +351,11 @@ func taskCheckboxText(value string, offset int) bool {
 
 // closesTypedBlock reports whether line, written at prefix within the reach of the typed block
 // around it (typedFenceReach), is the lone `:::` that closes the block, which the line read on its
-// own cannot show.
+// own cannot show. It uses the fence parser's whitespace rule (fenceColons): only ASCII spaces,
+// tabs and line feeds around the colons. Other whitespace, a no-break space among it, leaves
+// the line as text.
 func closesTypedBlock(line, prefix string) bool {
-	return strings.TrimSpace(strings.TrimPrefix(line, prefix)) == ":::"
+	return fenceColons(strings.TrimPrefix(line, prefix)) == 3
 }
 
 // typedFenceReach reports whether a line written at prefix starts less than four columns past a
@@ -362,11 +367,12 @@ func typedFenceReach(typed, prefix string) bool {
 }
 
 // lineReadsAsText reports whether a written line reads the same with its text's first character
-// escaped as without it, so that the character needs no escape. before is the line before when
-// the line continues the same textblock, where a setext underline or a table delimiter row reads
-// differently, and empty otherwise: a line of another block, read without the lines above it, can
-// make a block of its own - a previous list item's `---` or `<br>` - that is no reason to escape
-// anything here. The lines are read as the content of the blockquotes their prefix opens, without
+// escaped as without it, so that the character needs no escape. When the line continues the same
+// textblock, before is the line above it, and otherwise it is empty; a line right after inline
+// HTML that needs the paragraph above it is read apart (endLine). A setext underline or a table delimiter
+// row reads differently after a paragraph line. A line of another block, read without the lines
+// above it, can make a block of its own - a previous list item's `---` or `<br>` - that is no reason
+// to escape anything here. The lines are read as the content of the blockquotes their prefix opens, without
 // the list indentation they share up to the indentation of that prefix, so a deeply nested item
 // is not read as indented code while text that is itself indented still is. footnote is the
 // label, as written, of the footnote definition the read begins with, or empty: its opener stands
@@ -389,11 +395,8 @@ func lineReadsAsText(before, line, rewrittenLine, prefix, footnote string) bool 
 	return slices.Equal(blockKinds(written), blockKinds(rewritten))
 }
 
-// definitionIndent is the indentation a footnote definition's later lines are written with.
 const definitionIndent = "    "
 
-// splitPrefix splits a textblock's line prefix into the blockquote markers it opens with - up to
-// its last `>` and the one space after it - and the indentation of the list items inside them.
 func splitPrefix(prefix string) (quote string, indentation int) {
 	if last := strings.LastIndexByte(prefix, '>'); last >= 0 {
 		quote, prefix = prefix[:last+1], prefix[last+1:]
@@ -423,8 +426,6 @@ func unquote(lines, quote string) string {
 	return strings.Join(parts, "\n")
 }
 
-// quotedBy reports whether line opens with quote, or with a list marker's characters in the
-// columns quote holds spaces.
 func quotedBy(line, quote string) bool {
 	if len(line) < len(quote) {
 		return false
@@ -437,7 +438,6 @@ func quotedBy(line, quote string) bool {
 	return true
 }
 
-// blockKinds is the kinds of the blocks the parser reads markdown as, in document order.
 func blockKinds(markdown string) []ast.NodeKind {
 	source := []byte(markdown)
 	root, err := blockReader.parse(source, false, readBackBudget(), fromStart)
@@ -455,7 +455,6 @@ func blockKinds(markdown string) []ast.NodeKind {
 	return kinds
 }
 
-// dedent drops the leading spaces every non-blank line of lines shares, up to limit.
 func dedent(lines string, limit int) string {
 	shared := limit
 	parts := strings.Split(lines, "\n")
@@ -480,10 +479,6 @@ func dedent(lines string, limit int) string {
 	return strings.Join(parts, "\n")
 }
 
-// blockStart reports whether offset opens its own line: everything back to lineStart is
-// indentation the parser skips, up to three spaces or a run of tabs. A marker one space in is
-// still the marker, and a line that began in an earlier text node (lineStart < 0) is never a block
-// start here.
 func blockStart(value string, lineStart, offset int) bool {
 	if lineStart < 0 || lineStart > offset {
 		return false
@@ -501,8 +496,6 @@ func blockStart(value string, lineStart, offset int) bool {
 	return spaces <= 3
 }
 
-// markerTerminator reports whether offset ends a list marker: the parser opens an item on a
-// marker followed by a space, a tab, or the end of the line.
 func markerTerminator(value string, offset int) bool {
 	return offset >= len(value) || value[offset] == ' ' || value[offset] == '\t' || value[offset] == '\n'
 }
@@ -526,7 +519,6 @@ func closingSequence(value string, offset int) bool {
 	return strings.Trim(value[offset+markerRun(value, offset):], " \t") == ""
 }
 
-// markerRun is how many times the character at offset repeats from there.
 func markerRun(value string, offset int) int {
 	marker := value[offset]
 	end := offset
@@ -642,11 +634,13 @@ func (s *forwardScan) indexFrom(offset int, b byte) int {
 	}
 	if !slot.seen || offset < slot.asked || offset > slot.next {
 		slot.seen, slot.asked = true, offset
-		if found := strings.IndexByte(s.value[offset:], b); found < 0 {
+		found := strings.IndexByte(s.value[offset:], b)
+		if found < 0 {
 			slot.next = len(s.value)
 		} else {
 			slot.next = offset + found
 		}
+		renderWork.Add(indexByteWork(len(s.value)-offset, found))
 	}
 	if slot.next == len(s.value) {
 		return -1
@@ -680,11 +674,9 @@ func linkCloser(value string, offset int) bool {
 	return offset+1 < len(value) && (value[offset+1] == '(' || value[offset+1] == ':')
 }
 
-// labelBrackets is how a link label's brackets are written, decided once for the whole label.
 type labelBrackets int
 
 const (
-	// labelBracketsNone: the text is not a link's label.
 	labelBracketsNone labelBrackets = iota
 	// labelBracketsWritten: they balance and nest as written, so none is escaped - not even a `[`
 	// the paragraph rule would take, whose escape would leave its partner closing the label early.
@@ -692,10 +684,7 @@ const (
 	// paragraph rule, and `[x]:` cannot open a reference definition behind the label's own `[`,
 	// since a definition's label holds no bracket.
 	labelBracketsWritten
-	// labelBracketsParagraph: they balance once the paragraph rule has escaped its `[`, which is
-	// how they were always written, so they are written that way still.
 	labelBracketsParagraph
-	// labelBracketsEscaped: they balance neither way, so every bracket is escaped.
 	labelBracketsEscaped
 )
 
@@ -712,9 +701,6 @@ func linkLabelBrackets(label string) labelBrackets {
 	return labelBracketsEscaped
 }
 
-// bracketsBalance reports whether a label's brackets balance and nest, counting a `[` the
-// paragraph rule escapes (marked paragraphEscapedBracket by linkLabel) as a bracket only when
-// that rule is not applied.
 func bracketsBalance(value string, paragraphRule bool) bool {
 	depth := 0
 	for offset := 0; offset < len(value); offset++ {
@@ -749,7 +735,7 @@ func linkLabel(nodes []*Node, index int, link Mark) string {
 			break
 		}
 		marks := visibleMarks(node.Marks)
-		if len(marks) == 0 || marks[0].Type != "link" || !attrsEqual(marks[0].Attrs, link.Attrs) {
+		if len(marks) == 0 || !sameMark(marks[0], link) {
 			break
 		}
 		if HasMark(node, "inlineCode") {
@@ -794,13 +780,11 @@ func entityReference(value string, offset int) bool {
 	return end < len(value) && value[end] == ';'
 }
 
-// urlSchemeColon reports whether the colon at offset ends `http` or `https`, in any case.
 func urlSchemeColon(value string, offset int) bool {
 	return offset >= len("http") && strings.EqualFold(value[offset-len("http"):offset], "http") ||
 		offset >= len("https") && strings.EqualFold(value[offset-len("https"):offset], "https")
 }
 
-// wwwDot reports whether the dot at offset ends `www`, in any case.
 func wwwDot(value string, offset int) bool {
 	return offset >= len("www") && strings.EqualFold(value[offset-len("www"):offset], "www")
 }
@@ -813,8 +797,6 @@ func isASCIIPunctuation(value byte) bool {
 	return value >= '!' && value <= '/' || value >= ':' && value <= '@' || value >= '[' && value <= '`' || value >= '{' && value <= '~'
 }
 
-// orderedListMarkerPunctuation reports whether the `.` or `)` at offset closes an ordered-list
-// marker: digits back to the start of an indented line, and a marker terminator after it.
 func orderedListMarkerPunctuation(value string, offset int, lineStart int) bool {
 	if !markerTerminator(value, offset+1) {
 		return false
@@ -862,7 +844,6 @@ func imageAlt(alt string, context inlineContext) string {
 		case isASCIIPunctuation(alt[index]) && (alt[index] != '|' || !context.tableCell):
 			out.WriteString(escaped(rune(alt[index])))
 		default:
-			// A pipe in a table cell is escaped with the others below.
 			out.WriteByte(alt[index])
 		}
 	}
@@ -873,10 +854,6 @@ func imageAlt(alt string, context inlineContext) string {
 	return written
 }
 
-// plainAlt reports whether alt is written as it stands, which imageAlt's doc comment reasons out:
-// it holds no ASCII punctuation, so neither the `]` the written form escapes nor the `|` a table
-// cell's escape looks for, and no line ending. Every byte above ASCII passes, as the escaping
-// loop passes it.
 func plainAlt(alt string) bool {
 	for index := range len(alt) {
 		if isASCIIPunctuation(alt[index]) || alt[index] == '\n' || alt[index] == '\r' {
@@ -930,12 +907,11 @@ func altReadsBack(written, alt string, context inlineContext) int {
 	return 1
 }
 
-// isAlt reports whether nodes are only an image whose alt text is alt.
 func isAlt(nodes []*Node, alt string) bool {
 	if len(nodes) != 1 || nodes[0].Type != "image" {
 		return false
 	}
-	got, _ := nodes[0].Attrs["alt"].(string)
+	got := attrsOf[ImageAttrs](nodes[0].Attrs.Core).Alt.Value()
 	return got == alt
 }
 

@@ -1,3 +1,5 @@
+//go:build unix
+
 package natscallout
 
 import (
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
@@ -28,6 +31,7 @@ import (
 // Run by hand, the control is the rule that refused the operator with hold_unknown too: the
 // operator's connect fails, and the test fails naming it.
 func TestTheOperatorIsAdmittedWhenTheHoldCannotBeRead(t *testing.T) {
+	t.Parallel()
 	r := newOperatorRig(t, nil)
 	r.hold.set(holdAnswer{err: fmt.Errorf("natshold: read the hold row: %w", context.DeadlineExceeded)})
 	operator := r.connectOperator(t, hourLong(operatorAccount))
@@ -49,6 +53,7 @@ func TestTheOperatorIsAdmittedWhenTheHoldCannotBeRead(t *testing.T) {
 // Run by hand, the control decides every service entry as the operator: the listener's delete is
 // answered, and the test fails naming its account.
 func TestNoOneButTheOperatorGetsTheOperatorGrant(t *testing.T) {
+	t.Parallel()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	r := newOperatorRig(t, nil, a)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
@@ -73,6 +78,7 @@ func TestNoOneButTheOperatorGetsTheOperatorGrant(t *testing.T) {
 // Run by hand, the control is a view that keeps its last reading for a minute: the listener is
 // admitted, and the test fails naming it.
 func TestAFailedReadRefusesOrdinaryClientsAtOnce(t *testing.T) {
+	t.Parallel()
 	r := newOperatorRig(t, nil)
 	r.setPhase(t, natsgrant.OperatorPhasePrepare)
 	listener := connectService(t, r.cluster.URL(), hourLong(listenerAccount), "")
@@ -108,6 +114,9 @@ func tE3Rows(t *testing.T, now time.Time, a *session) []tE3Row {
 		{"a daemon", serviceRequest("daemon-token"), Decision{Name: "daemon/" + daemonAccount, Grant: natsgrant.Daemon(), Expires: now.Add(30 * time.Minute)}, ""},
 		{"measure", serviceRequest("measure-token"), Decision{Name: "measure/" + measureAccount, Grant: natsgrant.Measure(), Expires: now.Add(time.Hour)}, ""},
 		{"jsread", serviceRequest("jsread-token"), Decision{Name: "jsread/" + jsreadAccount, Grant: natsgrant.JSRead(), Expires: now.Add(time.Hour)}, ""},
+		{"stepdown", stepDownRequest("stepdown-token"), Decision{Name: "stepdown/" + stepdownAccount, Grant: natsgrant.StepDown(), Expires: now.Add(time.Hour)}, ""},
+		{"ossv-find", serviceRequest("ossv-find-token"), Decision{Name: "ossv-find/" + ossvFindAccount, Grant: natsgrant.OSSVFind(), Expires: now.Add(time.Hour)}, ""},
+		{"ossv-find-consumers", serviceRequest("ossv-find-consumers-token"), Decision{Name: "ossv-find-consumers/" + ossvFindConsumersAccount, Grant: natsgrant.OSSVFindConsumers(), Expires: now.Add(time.Hour)}, ""},
 		{"no credential", Request{UserNkey: "UUSER", ServerID: "NSERVER"}, Decision{}, labelNoCredential},
 		{"an unlisted service", serviceRequest("unlisted-token"), Decision{}, labelServiceNotListed},
 		{"a two-hour token", serviceRequest("two-hours-token"), Decision{}, labelTokenTooLong},
@@ -118,14 +127,17 @@ func tE3Rows(t *testing.T, now time.Time, a *session) []tE3Row {
 // tE3Deps are the decision tests' broker answers, for the services tE3Rows names.
 func tE3Deps(now time.Time, a *session) Deps {
 	return Deps{Introspect: introspector(a), ServiceToken: serviceTokens(map[string]platformToken{
-		"dispatch-token":  {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
-		"listener-token":  {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
-		"daemon-token":    {account: daemonAccount, issued: now, expiry: now.Add(30 * time.Minute)},
-		"measure-token":   {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
-		"jsread-token":    {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
-		"unlisted-token":  {account: "system:serviceaccount:example-ns:stranger", issued: now, expiry: now.Add(time.Hour)},
-		"two-hours-token": {account: daemonAccount, issued: now, expiry: now.Add(2 * time.Hour)},
-		"held-token":      {account: "system:serviceaccount:example-ns:held-daemon", issued: now, expiry: now.Add(time.Hour)},
+		"dispatch-token":            {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
+		"listener-token":            {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"daemon-token":              {account: daemonAccount, issued: now, expiry: now.Add(30 * time.Minute)},
+		"measure-token":             {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
+		"jsread-token":              {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
+		"stepdown-token":            {account: stepdownAccount, issued: now, expiry: now.Add(time.Hour)},
+		"ossv-find-token":           {account: ossvFindAccount, issued: now, expiry: now.Add(time.Hour)},
+		"ossv-find-consumers-token": {account: ossvFindConsumersAccount, issued: now, expiry: now.Add(time.Hour)},
+		"unlisted-token":            {account: "system:serviceaccount:example-ns:stranger", issued: now, expiry: now.Add(time.Hour)},
+		"two-hours-token":           {account: daemonAccount, issued: now, expiry: now.Add(2 * time.Hour)},
+		"held-token":                {account: "system:serviceaccount:example-ns:held-daemon", issued: now, expiry: now.Add(time.Hour)},
 	})}
 }
 
@@ -155,6 +167,7 @@ func requireAsBefore(t *testing.T, deps Deps, services []config.NATSService, row
 // Run by hand, the control is the rule active without its setting, a broker that reads no row as
 // unknown: a listener is refused hold_unknown, and the test fails naming it.
 func TestTheHoldRuleIsInertWithoutItsSetting(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	deps := tE3Deps(now, a)
@@ -175,6 +188,7 @@ func TestTheHoldRuleIsInertWithoutItsSetting(t *testing.T) {
 // Run by hand, the control is a decision path that decides a listed daemon entry as the operator:
 // the daemon row fails, naming it.
 func TestWithNoOperatorEntryNothingChanges(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	rows := tE3Rows(t, now, a)
@@ -195,21 +209,45 @@ type outcomes struct {
 // Postgres stopped refuses every client but the operator, and only while it is down. During a
 // storm of listener and session connections, the hold's Postgres goes away: every client that
 // connects while it is down is refused hold_unknown, the operator is admitted with released's
-// grant, its user expiring at most 10 minutes after the decision, and once Postgres answers again
-// every client is admitted from the first decision that reads it.
+// grant, its user expiring at most 10 minutes after the decision, and once the hold's own pool
+// reaches Postgres again every client is admitted.
 //
 // Run by hand, the control is a view that answers the last phase on an error: a listener is
 // admitted during the outage, and the test fails naming it.
 func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
+	t.Parallel()
 	pool, direct, proxy, schema := proxiedHoldPool(t)
 	table := holdTable{pool: direct, signer: newHoldSigner(t)}
 	a := newSession(t, "ses_a", time.Hour)
-	read := func(ctx context.Context) (natshold.Reading, bool, error) { return natshold.Read(ctx, pool, schema) }
+	var phase atomic.Int32 // 0 before the outage, 1 during it, 2 after it, 3 while no phase is counted
+	// stamped is err as a per-phase record keeps it: its time, then its text.
+	stamped := func(err error) string { return time.Now().UTC().Format(time.RFC3339Nano) + " " + err.Error() }
+	// lastFailedRead is, for each of phases 0 to 2, the last error the view's read returned there,
+	// with its time: the cause of a hold_unknown refusal, which the refusal never carries. A read
+	// that starts in one phase and ends in another is kept for neither.
+	var lastFailedRead [3]atomic.Value
+	read := func(ctx context.Context) (natshold.Reading, bool, error) {
+		started := phase.Load()
+		reading, found, err := natshold.Read(ctx, pool, schema)
+		if ended := phase.Load(); err != nil && ended == started && ended <= 2 {
+			lastFailedRead[ended].Store(stamped(err))
+		}
+		return reading, found, err
+	}
 	r := newOperatorRigSigned(t, read, table.signer, a)
 	table.write(t, 1, natsgrant.OperatorPhaseReleased, "hold-1")
+	testwait.Eventually(t, "the hold's pool reaching Postgres before the storm", func() bool {
+		return holdPoolAnswers(pool, schema)
+	})
 
-	var phase atomic.Int32 // 0 before the outage, 1 during it, 2 after it
 	var before, during, after outcomes
+	// lastRefused is, for each phase, the last error a worker counted refused there, with its time.
+	var lastRefused [3]atomic.Value
+	refusal := func(phase int) string {
+		last, _ := lastRefused[phase].Load().(string)
+		failed, _ := lastFailedRead[phase].Load().(string)
+		return fmt.Sprintf("the last refusal: %q; the last failed read: %q; the replica counted: %s", last, failed, decisionCounts(t, r.registry))
+	}
 	stop := make(chan struct{})
 	var storm sync.WaitGroup
 	for worker := range 4 {
@@ -252,6 +290,7 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 					counted.admitted.Add(1)
 				} else {
 					counted.refused.Add(1)
+					lastRefused[ended].Store(stamped(err))
 				}
 			}
 		}()
@@ -259,16 +298,16 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	defer func() { close(stop); storm.Wait() }()
 
 	// The storm runs on a real NATS cluster and a real Postgres, so the test waits on the fact, not
-	// on a clock: both kinds of client admitted before the outage, within a ceiling a loaded
-	// machine does not reach.
-	testwait.WithinPolling(t, 30*time.Second, 50*time.Millisecond, "connections admitted before the outage", func() bool {
+	// on a clock: both kinds of client admitted before the outage, up to Eventually's minute, a
+	// ceiling a loaded machine does not reach.
+	testwait.Eventually(t, "connections admitted before the outage", func() bool {
 		return before.admitted.Load() >= 4
 	})
-	require.Zero(t, before.refused.Load(), "a client was refused before the outage (%d admitted)", before.admitted.Load())
+	require.Zero(t, before.refused.Load(), "a client was refused before the outage (%d admitted); %s", before.admitted.Load(), refusal(0))
 	proxy.Cut()
 	// The outage is marked by Postgres's own answer through the relay, not by the view's gauge: a
 	// view that hid the outage would hide it from the gauge too.
-	testwait.WithinPolling(t, 10*time.Second, 50*time.Millisecond, "Postgres unreachable through the cut relay", func() bool {
+	testwait.Eventually(t, "Postgres unreachable through the cut relay", func() bool {
 		return postgresAnswers(proxy.URL()) != nil
 	})
 	phase.Store(1)
@@ -276,24 +315,30 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	operator := r.connectOperator(t, hourLong(operatorAccount))
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), natsgrant.OperatorPhaseReleased)
 	operator.Close()
-	testwait.WithinPolling(t, 15*time.Second, 50*time.Millisecond, "connections during the outage", func() bool {
+	testwait.Eventually(t, "connections during the outage", func() bool {
 		return during.refused.Load()+during.admitted.Load() >= 8
 	})
 	phase.Store(3)
-	require.Zero(t, during.admitted.Load(), "a listener or a session was admitted while the hold's Postgres was down (%d refused)", during.refused.Load())
-	require.Positive(t, refusedFor(t, r.registry, labelHoldUnknown), "no refusal was counted hold_unknown")
+	require.Zero(t, during.admitted.Load(), "a listener or a session was admitted while the hold's Postgres was down (%d refused); the replica counted: %s", during.refused.Load(), decisionCounts(t, r.registry))
+	// The replica counts a refusal after it sends it (callout.go), so the count is waited for.
+	testwait.Until(t, "a refusal counted hold_unknown", func() (int, bool) {
+		refused := refusedFor(t, r.registry, labelHoldUnknown)
+		return refused, refused > 0
+	})
 	require.Equal(t, "1", holdUnknownGauge(t, r.registry), "broker_nats_callout_hold_unknown during the outage")
 
 	proxy.Restore()
-	testwait.WithinPolling(t, 10*time.Second, 50*time.Millisecond, "Postgres answering through the restored relay", func() bool {
-		return postgresAnswers(proxy.URL()) == nil
+	// The outage's end is marked by the hold's own pool, which the outage emptied, not by a
+	// connection of the test's own: the replica reads through that pool alone.
+	testwait.Eventually(t, "the hold's pool reaching Postgres through the restored relay", func() bool {
+		return holdPoolAnswers(pool, schema)
 	})
 	phase.Store(2)
-	testwait.WithinPolling(t, 15*time.Second, 50*time.Millisecond, "connections admitted after the outage", func() bool {
+	testwait.Eventually(t, "connections admitted after the outage", func() bool {
 		return after.admitted.Load() >= 8
 	})
 	phase.Store(3)
-	require.Zero(t, after.refused.Load(), "a client was refused after the hold's Postgres answered again (%d admitted)", after.admitted.Load())
+	require.Zero(t, after.refused.Load(), "a client was refused after the hold's Postgres answered again (%d admitted); %s", after.admitted.Load(), refusal(2))
 	require.Equal(t, "0", holdUnknownGauge(t, r.registry), "broker_nats_callout_hold_unknown after the outage")
 }
 
@@ -307,6 +352,43 @@ func postgresAnswers(dsn string) error {
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
 	return conn.Ping(ctx)
+}
+
+// holdPoolAnswers reports whether pool, the hold's own, reaches Postgres, within a second: it
+// acquires every connection the pool may hold, keeping each while it takes the next so the pool
+// must open each one, pings each, releases them all, and then reads schema's hold row with
+// natshold.Read, the view's own read, which must find the row. The view's pool opens a connection
+// only when a read needs one, inside that read's natshold.ReadDeadline, so a connection of the
+// caller's own that reaches Postgres does not show that the pool does. Every connection it
+// acquired is released before it answers, so a false holds back no connection from the pool's
+// other readers.
+func holdPoolAnswers(pool *pgxpool.Pool, schema string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	size := pool.Config().MaxConns
+	conns := make([]*pgxpool.Conn, 0, size)
+	release := func() {
+		for _, conn := range conns {
+			conn.Release()
+		}
+		conns = nil
+	}
+	defer release()
+	for range size {
+		conn, err := pool.Acquire(ctx)
+		if err != nil {
+			return false
+		}
+		conns = append(conns, conn)
+	}
+	for _, conn := range conns {
+		if conn.Ping(ctx) != nil {
+			return false
+		}
+	}
+	release()
+	_, found, err := natshold.Read(ctx, pool, schema)
+	return err == nil && found
 }
 
 // connectSessionOnce connects to url as s with no reconnect, outside a test's goroutine.
@@ -328,6 +410,7 @@ func connectSessionOnce(url string, s *session) (*nats.Conn, error) {
 // Run by hand, the control reads a missing row as released: the listener is admitted after the
 // delete, and the test fails naming it.
 func TestAMissingHoldRowFailsClosed(t *testing.T) {
+	t.Parallel()
 	pool, schema := holdPool(t)
 	table := holdTable{pool: pool, signer: newHoldSigner(t)}
 	read := func(ctx context.Context) (natshold.Reading, bool, error) { return natshold.Read(ctx, pool, schema) }
@@ -336,11 +419,17 @@ func TestAMissingHoldRowFailsClosed(t *testing.T) {
 	table.write(t, 2, natsgrant.OperatorPhasePrepare, "hold-1")
 	table.write(t, 3, natsgrant.OperatorPhaseHeld, "hold-1")
 	listen := r.listen
-	require.NoError(t, listen(), "a listener was refused under held, which refuses no other client in this task")
+	require.NoError(t, listen(), "a listener was refused under held, which refuses no other client in this task; the replica counted: %s", decisionCounts(t, r.registry))
 
 	table.admin(t, `delete from nats_hold`)
 	require.ErrorIs(t, listen(), nats.ErrAuthorization, "the listener %s was admitted after the row was deleted", listenerAccount)
-	require.Equal(t, 1, refusedFor(t, r.registry, labelHoldUnknown))
+	// The replica sends its answer before it counts it (callout.go), so the count can come after
+	// the refused connect has returned.
+	refused := testwait.Until(t, "the listener's refusal counted hold_unknown", func() (int, bool) {
+		count := refusedFor(t, r.registry, labelHoldUnknown)
+		return count, count >= 1
+	})
+	require.Equal(t, 1, refused, "the replica counted: %s", decisionCounts(t, r.registry))
 	seen := r.decisions.count(operatorName)
 	operator := r.connectOperator(t, hourLong(operatorAccount))
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), natsgrant.OperatorPhaseReleased)
@@ -351,6 +440,6 @@ func TestAMissingHoldRowFailsClosed(t *testing.T) {
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), natsgrant.OperatorPhaseHeld)
 
 	table.write(t, 5, natsgrant.OperatorPhaseReleased, "hold-1")
-	require.NoError(t, listen(), "the listener was refused after the operator wrote released")
-	require.Equal(t, 1, refusedFor(t, r.registry, labelHoldUnknown))
+	require.NoError(t, listen(), "the listener was refused after the operator wrote released; the replica counted: %s", decisionCounts(t, r.registry))
+	require.Equal(t, 1, refusedFor(t, r.registry, labelHoldUnknown), "the replica counted: %s", decisionCounts(t, r.registry))
 }

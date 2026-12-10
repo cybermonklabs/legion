@@ -15,9 +15,10 @@
 # build again; and prints the gate. outside-agent-acceptance.md, beside this file, says what each
 # row reads and what the gate holds.
 #
-# It sources three support files from beside it: outside-agent-lib.sh (what both legs share),
-# outside-agent-peer.sh (the peer of P4 and the session outside the project of P6) and
-# outside-agent-sweep.sh (the read sweep's full-member half and its controls).
+# It sources five support files from beside it: outside-agent-lib.sh (what both legs share),
+# outside-agent-peer.sh (the peer of P4 and the session outside the project of P6),
+# outside-agent-sweep.sh (the read sweep's full-member half and its controls),
+# outside-agent-pins.sh (the deployed builds) and outside-agent-grants.sh (the existing holder).
 #
 # OUTSIDE_GATE chooses the gate: `all` (the default), both legs as above, or `browser`, the browser
 # leg alone, which runs while nothing of the agents' path serves (no edge listener, no broker route
@@ -35,8 +36,8 @@
 # outside-edge-t5; and, in place of P1-P10, prints the rows of the workflow's own checks from their
 # artifacts: refusals and reach (each check's exit, its `.code`), and the driver's sign-in,
 # projects and limits (outside-edge.tsv); and the row grants, the driver's probe of other sessions'
-# credential grants (outside-edge-grants), held to a full member's list read with
-# OUTSIDE_SWEEP_FULL_TOKEN_FILE seconds before the run starts and again after it ends. Its row
+# credential grants (outside-edge-grants), held to the same safe existing service holder's self
+# metadata, read with OUTSIDE_GRANTS_SELF_COMMAND before the run and again after it ends. Its row
 # public is the run's conclusion. Its sweep's GitHub proxy reads use OUTSIDE_FULL_COOKIE_FILE, a
 # full member's browser session, where it is given, and else the full member's token
 # (OUTSIDE_SWEEP_FULL_TOKEN_FILE), which a Dispatch build that reads the proxy as a browser's person
@@ -61,7 +62,7 @@
 #                                member's machine login enrolls nothing), which the broker's
 #                                build must hold.
 #   OUTSIDE_DISPATCH_COMMITS     the merge commits, blank-separated, that Dispatch's build must
-#                                hold: the change that gives no broker token the approve scope,
+#                                hold: the change that added the approve scope gate,
 #                                and the change that refuses a restricted member an issue's
 #                                repository.
 #   OUTSIDE_TAILNET_BROKER_URL   the broker's origin on the private network.
@@ -83,8 +84,7 @@
 #                                also passes to the workflow as `sweep_project`, a file holding a
 #                                full member's personal token of the person scope for Dispatch's
 #                                private origin (the sweep's reads, its writer's comment and direct
-#                                message, and the agent view, and the browser gate's grants
-#                                control: its list of credential grants and its whoami), the
+#                                message, and the agent view), the
 #                                conversation file of a session that worked in that project alone,
 #                                and a scratch issue of it the writer comments on every 15 s while
 #                                the public leg runs.
@@ -95,6 +95,13 @@
 #                                (as SWEEP_FULL_COOKIE), and the full member's token where it is
 #                                not; and the browser gate's owner acts are made with it where
 #                                their commands are unset.
+#   OUTSIDE_GRANTS_SELF_COMMAND  the browser grants control's trusted read-only adapter, whitespace-
+#                                split argv with globbing disabled, no eval or implicit bash -c.
+#                                In an existing enrolled service pod it verifies
+#                                `agent-secrets identity --source` starts with `key-dir:` and prints
+#                                only `agent-secrets self --json`. No enrollment, renewal, secret
+#                                request or grant change. Bun parses both reads; see the wrapper
+#                                example in outside-agent-acceptance.md.
 #   OUTSIDE_WORKFLOW_REPO        owner/name of the repository whose workflow runs the public leg;
 #                                OUTSIDE_WORKFLOW names the workflow (outside-edge-e2e.yaml), and
 #                                OUTSIDE_WORKFLOW_INPUTS holds its other inputs, one name=value a
@@ -388,8 +395,8 @@ $pins_text
 EOF
 checkout=${OUTSIDE_LEGION_CHECKOUT:-$here}
 # The broker's build must hold the enrollment refusal (T2), and Dispatch's build each commit
-# OUTSIDE_DISPATCH_COMMITS names: the change that gives no broker token the approve scope, which
-# P7's refusal and its control rest on, and the change that refuses a restricted member an issue's
+# OUTSIDE_DISPATCH_COMMITS names: the approve scope gate, which P7's refusal and its control test,
+# and the change that refuses a restricted member an issue's
 # repository, which decides the repositories P5 and the sweep's GitHub proxy rows read. Dispatch's
 # build is the one its /healthz says it serves, which must be its pin's and every process's: a
 # deployment that serves another build than its pin, or is half rolled out, holds the gate.
@@ -585,8 +592,9 @@ EOF
 fi
 
 # --- The full member's browser session (OUTSIDE_FULL_COOKIE_FILE) at Dispatch's private origin.
-# No broker token a machine holds approves, so the positive controls of T3 and P7 read with it; the
-# browser gate's owner acts are made with it where their commands are unset; and the sweep's GitHub
+# A machine's broker token holds approve only where its person confirmed approve for that sign-in.
+# The harness uses no such token, so the positive controls of T3 and P7 use the browser session. The
+# browser gate's owner acts use it where their commands are unset. The sweep's GitHub
 # proxy reads use it where it is given and the full member's token (below) where it is not, which a
 # build of Dispatch that reads the proxy as a browser's person alone refuses. The cookie reaches curl
 # in a
@@ -630,9 +638,8 @@ if [ -z "$browser_problem" ]; then
 fi
 
 # --- The full member's personal token (OUTSIDE_SWEEP_FULL_TOKEN_FILE, the person scope) at
-# Dispatch's private origin: the sweep's proxy control where no browser session is given, and the
-# browser gate's grants control. It reaches curl in a header file of mode 0600 alone, never on a
-# command line. ---
+# Dispatch's private origin: the sweep's proxy control where no browser session is given.
+# It reaches curl in a header file of mode 0600 alone, never on a command line. ---
 token_header="$work/full-token.h"
 token_problem=$(token_setup)
 
@@ -719,9 +726,9 @@ owner_by_browser() {
       return
       ;;
     *)
-      # Dispatch's refusal names its code, or, where its body holds none (the router's own, such as
-      # 403 `invalid request origin` for a cookie write whose Origin is not the origin called), its
-      # words, which hold no link.
+      # Dispatch's refusal names its code (403 ORIGIN_REFUSED for a cookie write whose Origin is not
+      # the origin called), or, where a body holds none (a proxy's, or a Dispatch from before the
+      # router named its codes), its words, which hold no link.
       each=$(json_field code "$answer")
       [ -n "$each" ] || each=$(json_field error "$words" | tr -cd 'A-Za-z0-9_ ')
       printf '%s %s\n' "$status" "$each" >"$out"
@@ -853,18 +860,13 @@ if [ "$outside_gate" = browser ]; then
   fi
 fi
 
-# --- The browser gate's grants control (row grants, outside-agent-grants.sh): the full member's own
-# list of credential grants, read with OUTSIDE_SWEEP_FULL_TOKEN_FILE seconds before the run starts
-# (grants_read_before, which picks the probe grant) and again once it has ended. A grant every
-# signed-in person is listed that both reads hold was live while the runner read the test person's
-# own list, which must hold no such grant; the row passes only where there is one. The driver reads
-# its own list again just before its revoke, and sends none where that list shows the probe grant
-# naming an approver or an operator. `bash outside-agent-grants.sh` alone is the same read, the
-# preflight a person runs before asking for a live gate. ---
+# --- The browser gate's grants control (outside-agent-grants.sh): self metadata from an existing
+# service holder before and after the workflow. The same enrollment and safe live grant must be
+# present in both reads. The driver's own guard still prevents a revoke where its list names an
+# approver or operator. The standalone preflight performs the same first read. ---
 grants_problem=''
 grants_probe=''
-grants_before=''
-[ "$outside_gate" != browser ] || grants_problem=$token_problem
+grants_enrollment=''
 
 # --- The public leg: the workflow on a runner on the public internet, or a local command. The
 # browser gate starts the workflow alone, and only with the owner's link for the test person. ---
@@ -1074,11 +1076,10 @@ else
   esac
 fi
 
-# --- The full member's helper, the positive control of T3 and of P7. No broker token a machine
-# holds approves, the full member's own included, so the 403 OAUTH_SCOPE_REQUIRED that P7 reads for
-# the agent's token says something about that token only where a browser session is answered on
-# the same routes. The full member's browser mints a personal agent token (201), revoked again at
-# once, and approves a
+# --- The full member's helper, the positive control of T3 and of P7. The harness holds no broker
+# token confirmed for approve, so P7 reads the agent token's 403 OAUTH_SCOPE_REQUIRED as evidence
+# about that token only if a browser session succeeds on the same routes.
+# The full member's browser mints a personal agent token (201), revoked again at once, and approves a
 # machine login (200) of a scratch helper whose operator is that member and whose broker is
 # OUTSIDE_TAILNET_BROKER_URL, the broker T2's scratch helper enrolls at. T3 enrolls through that
 # helper, and then its login is revoked and the helper stopped. T3 needs the helper alone
@@ -1657,50 +1658,45 @@ limits_row() {
     row limits "$1" "$read_ok" PASS
   fi
 }
-# grants_row: row grants, from the driver's rows grants-list and grants-revoke (outside-edge-grants.tsv)
-# and the full member's two reads. A FAIL of either driver row is evidence by itself and stands
-# without the control; a PASS needs both rows PASS, a probe grant given, and at least one grant
-# every signed-in person is listed in both reads.
+# grants_row: both driver PASS rows need two valid reads of the same safe service-holder grant.
+# The second read is made only where the first retained a safe holder and probe, since no other
+# read can show the same holder. Either driver FAIL stands even with no holder evidence or a public
+# leg that did not run or end.
 grants_row() {
   local tsv="$results/outside-edge-grants.tsv" list_read revoke_read list_verdict revoke_verdict
-  local want got control after_problem after='' before_count=0 after_count=0 both=0 id
-  want="the test person's own credential-grants list holds no grant of another session (the driver's grants-list PASS), and their revoke of a grant no person may end, picked from a full member's list, is refused by Dispatch itself, 403 RESTRICTED_MEMBER (grants-revoke PASS); the control: a grant every signed-in person is listed, in the full member's list both before and after the run"
-  if [ -n "$public_problem" ]; then
-    row grants "$want" "$public_problem" UNKNOWN
-    return
-  fi
+  local want got control after_problem
+  want="the test person's own credential-grants list holds no grant of another session (grants-list PASS), and their revoke of a grant no person may end is refused by Dispatch itself, 403 RESTRICTED_MEMBER (grants-revoke PASS); the control: the same safe existing service holder and live grant in self metadata before and after the run"
   list_read=$(tsv_part "$tsv" grants-list)
   revoke_read=$(tsv_part "$tsv" grants-revoke)
   list_verdict=${list_read%%"$tab"*}
   revoke_verdict=${revoke_read%%"$tab"*}
   got="grants-list ${list_verdict:-absent}${list_read:+: ${list_read#*"$tab"}}; grants-revoke ${revoke_verdict:-absent}${revoke_read:+: ${revoke_read#*"$tab"}}"
   [ -f "$tsv" ] || got="the run left no outside-edge-grants.tsv"
+  if [ -n "$public_problem" ]; then
+    case " $list_verdict $revoke_verdict " in
+      *' FAIL '*) row grants "$want" "$got; $public_problem" FAIL ;;
+      *) row grants "$want" "$public_problem" UNKNOWN ;;
+    esac
+    return
+  fi
+  after_problem=''
   if [ -n "$grants_problem" ]; then
     control="no control: $grants_problem"
   else
-    after_problem=$(grants_read after)
-    [ -n "$after_problem" ] || after=$(everyone_grants "$work/grants-after.rows")
-    while IFS= read -r id; do
-      [ -n "$id" ] || continue
-      before_count=$((before_count + 1))
-      case "$newline$after$newline" in *"$newline$id$newline"*) both=$((both + 1)) ;; esac
-    done <<EOF
-$grants_before
-EOF
-    while IFS= read -r id; do [ -z "$id" ] || after_count=$((after_count + 1)); done <<EOF
-$after
-EOF
-    control="the full member's list held $before_count grants every signed-in person is listed before the run and $after_count after, $both in both"
-    [ -z "$after_problem" ] || control="$control; $after_problem"
-    [ -n "$grants_probe" ] || control="$control; no grant of the list before the run had no approver and no operator, so no probe grant was given"
+    after_problem=$(grants_read after "$grants_enrollment" "$grants_probe")
+    if [ -n "$after_problem" ]; then
+      control="no control: $after_problem"
+    else
+      control="the same service holder $grants_enrollment held safe grant $grants_probe before and after the run"
+    fi
   fi
   case " $list_verdict $revoke_verdict " in
     *' FAIL '*) row grants "$want" "$got; $control" FAIL ;;
     ' PASS PASS ')
-      if [ "$both" -gt 0 ] && [ -n "$grants_probe" ]; then
+      if [ -z "$grants_problem" ] && [ -z "$after_problem" ] && [ -n "$grants_probe" ] && [ -n "$grants_enrollment" ]; then
         row grants "$want" "$got; $control" PASS
       else
-        row grants "$want" "$got; $control, so an empty list proves nothing" UNKNOWN
+        row grants "$want" "$got; $control" UNKNOWN
       fi
       ;;
     *) row grants "$want" "$got; $control" UNKNOWN ;;

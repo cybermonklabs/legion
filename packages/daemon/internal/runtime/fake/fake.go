@@ -13,11 +13,13 @@ package fake
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var (
@@ -47,6 +49,9 @@ type Call struct {
 	Known    []runtime.Known
 	Grace    time.Duration
 	Identity runtime.GitIdentity
+	// Branch is AdoptWorkingCopy's branch: the task's whose working copy it adopts, "" for the
+	// issue's own.
+	Branch string
 	// Tree is CleanupTree's tree.
 	Tree string
 	// Issue is IssuePod's, WorkspaceWork's and ReplaceIssuePod's issue.
@@ -54,8 +59,15 @@ type Call struct {
 	// PodUID is ReplaceIssuePod's pod, and the pod a launch replaced as its round's own
 	// replacement (ReplaceRoundPodAtLaunch, whose Spec is the launch's).
 	PodUID string
-	// Role is WorkspaceWork's role.
-	Role claim.Role
+	// Token is WorkspaceWork's claim.
+	Token claim.Token
+	// AllHeads is the scope requested of the pod's launcher.
+	AllHeads bool
+	// MergedHeads are the merged heads WorkspaceWork's and PodWorkspaceWork's read was sent, which
+	// the read leaves out with their ancestors: what the daemon read from the issue's record.
+	MergedHeads []string
+	// StartAt is StartAtBranch's bookmark, base, and merged head.
+	StartAt runtime.StartAt
 }
 
 // SpawnResult is one scripted answer to Spawn or Resume.
@@ -121,13 +133,15 @@ type Runtime struct {
 	resumes      []SpawnResult
 	probes       []ProbeResult
 	failures     map[string]error
-	drift        map[claim.Token][]string
+	drift        map[claim.Token]runtime.DriftReasons
+	issueDrift   map[string]runtime.DriftReasons
 	repository   map[claim.Token]string
 	gone         map[claim.Token]bool
 	issuePods    map[string]string
 	keptVolumes  map[string]time.Time
 	sessions     map[claim.Token]string
 	work         map[string]runtime.WorkspaceWork
+	startedAt    runtime.StartedAt
 	holdReplace  func()
 	replaceNoPod bool
 	holdIssue    func()
@@ -180,7 +194,8 @@ func NewRuntime() *Runtime {
 	fake := &Runtime{
 		Now:         time.Now,
 		failures:    map[string]error{},
-		drift:       map[claim.Token][]string{},
+		drift:       map[claim.Token]runtime.DriftReasons{},
+		issueDrift:  map[string]runtime.DriftReasons{},
 		repository:  map[claim.Token]string{},
 		gone:        map[claim.Token]bool{},
 		probesOf:    map[claim.Token][]ProbeResult{},
@@ -264,14 +279,26 @@ func (r *Runtime) FailReconcileOrphans(err error) { r.fail("ReconcileOrphans", e
 // FailAdoptWorkingCopy makes every later AdoptWorkingCopy return err.
 func (r *Runtime) FailAdoptWorkingCopy(err error) { r.fail("AdoptWorkingCopy", err) }
 
+// FailStartAtBranch makes every later StartAtBranch return err; nil clears it.
+func (r *Runtime) FailStartAtBranch(err error) { r.fail("StartAtBranch", err) }
+
+// ScriptStartAtBranch makes every later StartAtBranch that does not fail answer started. Until a
+// test sets it, the answer is the zero StartedAt: nothing moved.
+func (r *Runtime) ScriptStartAtBranch(started runtime.StartedAt) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.startedAt = started
+}
+
 // FailCleanupTree makes every later CleanupTree return err; nil clears it.
 func (r *Runtime) FailCleanupTree(err error) { r.fail("CleanupTree", err) }
 
 // ScriptPodDrift makes every later PodDrift of token's claim answer reasons, as the Sandbox
 // runtime answers a pod built from a configuration the runtime has since moved on from, until a
 // round's own replacement takes the claim's recorded pod (roundTook, PodDrift). A claim no call
-// named has drifted from nothing, which is the uninteresting case; nil clears this claim's answer.
-func (r *Runtime) ScriptPodDrift(token claim.Token, reasons ...string) {
+// named has drifted from nothing, which is the uninteresting case, and carries no floor kind; nil
+// clears this claim's answer.
+func (r *Runtime) ScriptPodDrift(token claim.Token, reasons ...runtime.DriftReason) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if reasons == nil {
@@ -279,6 +306,19 @@ func (r *Runtime) ScriptPodDrift(token claim.Token, reasons ...string) {
 		return
 	}
 	r.drift[token] = reasons
+}
+
+// ScriptIssuePodDrift makes every later IssuePodDrift of issue answer reasons for the pod
+// ScriptIssuePod set, as the Sandbox runtime answers the pod of an issue's Sandbox read by the
+// issue alone. An issue no call named has drifted from nothing; nil clears its answer.
+func (r *Runtime) ScriptIssuePodDrift(issue string, reasons ...runtime.DriftReason) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if reasons == nil {
+		delete(r.issueDrift, issue)
+		return
+	}
+	r.issueDrift[issue] = reasons
 }
 
 // ScriptPodGone makes every later PodDrift of token's claim answer runtime.ErrPodGone, as a
@@ -381,13 +421,14 @@ func (r *Runtime) ScriptWorkspaceWork(issue string, work runtime.WorkspaceWork) 
 // launcher refused. nil clears it, and the issue's scripted reading answers again.
 func (r *Runtime) FailWorkspaceWork(issue string, err error) { r.fail("WorkspaceWork:"+issue, err) }
 
-// WorkspaceWork records its call and answers what FailWorkspaceWork set for the issue, else what
-// ScriptWorkspaceWork set, else no work.
-func (r *Runtime) WorkspaceWork(_ context.Context, issue string, role claim.Role) (runtime.WorkspaceWork, error) {
+// WorkspaceWork records its call, the claim it reads through and the merged heads it was sent among
+// it, and answers what FailWorkspaceWork set for the issue, else what ScriptWorkspaceWork set, else
+// no work.
+func (r *Runtime) WorkspaceWork(_ context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.reading()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "WorkspaceWork", Issue: issue, Role: role})
+	r.calls = append(r.calls, Call{Method: "WorkspaceWork", Issue: issue, Token: token, MergedHeads: slices.Clone(mergedHeads)})
 	return r.workspaceWork(issue)
 }
 
@@ -411,15 +452,15 @@ func (r *Runtime) reading() {
 }
 
 // PodWorkspaceWork is the read the Sandbox runtime has the issue pod's launcher make: it records
-// its call, with no role, and answers as WorkspaceWork does, naming the pod the issue's Sandbox
+// its call, with no claim, and answers as WorkspaceWork does, naming the pod the issue's Sandbox
 // holds at the call (ScriptIssuePod, followed through the replacements the fake made), as the
 // Sandbox runtime names the pod its launcher read, error or not. An issue no ScriptIssuePod named
 // names no pod.
-func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.reading()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "PodWorkspaceWork", Issue: issue})
+	r.calls = append(r.calls, Call{Method: "PodWorkspaceWork", Issue: issue, AllHeads: allHeads, MergedHeads: slices.Clone(mergedHeads)})
 	pod := ""
 	if scripted, ok := r.issuePods[issue]; ok && scripted != "" {
 		if now, live := r.podNow(scripted); live {
@@ -775,11 +816,31 @@ func copyKnown(k runtime.Known) runtime.Known {
 	return k
 }
 
-func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id runtime.GitIdentity) error {
+func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "AdoptWorkingCopy", Locator: loc, Identity: id})
+	r.calls = append(r.calls, Call{Method: "AdoptWorkingCopy", Locator: loc, Identity: id, Branch: branch})
 	return r.failures["AdoptWorkingCopy"]
+}
+
+// StartAtBranch records the start of the working copy at the branch the daemon asked for, and
+// answers what ScriptStartAtBranch scripted, or FailStartAtBranch's error. The fake runs no shim
+// and no jj: the start itself is the shim's, which its own tests run (internal/shim). It first holds
+// the start to the rule the wire holds the frame the daemon would send to
+// (shimwire.StartAtBranch.Validate): a malformed start, an empty merged head or one that is no
+// commit id among them, is a bug the fake names rather than a start it records, as the wire would.
+func (r *Runtime) StartAtBranch(_ context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
+	frame := shimwire.StartAtBranch{ID: "fake", Bookmark: at.Bookmark, Base: at.Base, MergedHead: at.MergedHead, TimeoutMs: int(runtime.StartAtBranchTimeout.Milliseconds())}
+	if err := frame.Validate(); err != nil {
+		return runtime.StartedAt{}, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, Call{Method: "StartAtBranch", Locator: loc, StartAt: at})
+	if err := r.failures["StartAtBranch"]; err != nil {
+		return runtime.StartedAt{}, err
+	}
+	return r.startedAt, nil
 }
 
 func (r *Runtime) ProvisionsWorkspaces() bool {

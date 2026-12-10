@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,6 +30,22 @@ func excerptVersionOf(t *testing.T, database *store.Store, document string) *int
 		t.Fatalf("read the excerpt version of %s: %v", document, err)
 	}
 	return version
+}
+
+// excerptFreshnessOf is the version recorded in reference_excerpt_freshness for document, or nil
+// when it has no row.
+func excerptFreshnessOf(t *testing.T, database *store.Store, document string) *int {
+	t.Helper()
+	var version int
+	err := database.Pool.QueryRow(context.Background(),
+		`select version from reference_excerpt_freshness where artifact_id = $1::uuid`, document).Scan(&version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("read the excerpt freshness of %s: %v", document, err)
+	}
+	return &version
 }
 
 // Two builds serve one database during a release, and the build holding the reference-excerpts
@@ -77,31 +95,51 @@ func TestTheExcerptLeaseHolderPassesOverDocumentsHoldingNewerContent(t *testing.
 }
 
 // A version a build that stores no excerpt wrote leaves its mentions' excerpts behind, and the
-// first pass each process runs marks them owed and cuts them again: two builds serve one database
-// during every release, and the build that stores none is the one the deploy replaces.
+// first pass each process runs marks them owed and cuts them again - both for a document with no
+// freshness row and for one whose freshness row is behind its latest version: two builds serve one
+// database during every release, and the build that stores none is the one the deploy replaces.
 func TestAStaleExcerptLeftByABuildThatStoresNoneIsMarkedAndCutAgain(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	document := createProjectDocument(t, database, "# Document\n\nSee dispatch://CORE-1 here.\n")
-	if _, err := database.Pool.Exec(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version) values ('artifact', $1, 'issue', 'CORE-1', 1)
-	`, document); err != nil {
-		t.Fatalf("index the document's mention at version 1: %v", err)
+	withoutFreshness := createProjectDocument(t, database, "# Document\n\nSee dispatch://CORE-1 here.\n")
+	freshnessBehind := createProjectDocument(t, database, "# Document\n\nSee dispatch://CORE-2 here.\n")
+	for target, document := range map[string]string{
+		"CORE-1": withoutFreshness,
+		"CORE-2": freshnessBehind,
+	} {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version) values ('artifact', $1, 'issue', $2, 1)
+		`, document, target); err != nil {
+			t.Fatalf("index %s's mention at version 1: %v", document, err)
+		}
+		if _, err := database.Pool.Exec(ctx, `
+			insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, $2, '[]')
+		`, document, fmt.Sprintf("# Document\n\nSee dispatch://%s again.\n", target)); err != nil {
+			t.Fatalf("write version 2 of %s as a build that stores no excerpt: %v", document, err)
+		}
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, '# Document\n\nSee dispatch://CORE-1 again.\n', '[]')
-	`, document); err != nil {
-		t.Fatalf("write version 2 as a build that stores no excerpt: %v", err)
+		insert into reference_excerpt_freshness (artifact_id, version) values ($1::uuid, 1)
+	`, freshnessBehind); err != nil {
+		t.Fatalf("seed freshness behind latest version: %v", err)
 	}
 	service := newExcerptService(t, database, nil)
 	leases := excerptLeases(t, database)
 	runExcerpts(t, func(ctx context.Context) { service.RunReferenceExcerptReconciliation(ctx, leases, nil) })
 
-	waitFor(t, 20*time.Second, "the excerpt version 1 left behind to be marked owed and cut again at version 2", func() bool {
-		version := excerptVersionOf(t, database, document)
-		return version != nil && *version == 2
-	})
+	for name, document := range map[string]string{
+		"no freshness row": withoutFreshness,
+		"freshness behind": freshnessBehind,
+	} {
+		waitFor(t, 20*time.Second, name+": the excerpt version 1 left behind to be marked owed and cut again at version 2", func() bool {
+			version := excerptVersionOf(t, database, document)
+			return version != nil && *version == 2
+		})
+		if freshness := excerptFreshnessOf(t, database, document); freshness == nil || *freshness != 2 {
+			t.Fatalf("%s: freshness = %v; want 2", name, freshness)
+		}
+	}
 }
 
 // unreadableDocumentStore fails every read of the documents in unreadable with an error that is
@@ -334,6 +372,17 @@ func TestADocumentTheExcerptReconciliationCannotRecordIsDeferredAndStaysOwed(t *
 	}
 	if owed := owedMentions(t, database); len(owed) != 1 || owed[0] != refused {
 		t.Fatalf("owed mentions = %v; want only the refused document %q's", owed, refused)
+	}
+	if freshness := excerptFreshnessOf(t, database, refused); freshness != nil {
+		t.Fatalf("refused document %q recorded freshness %d; want no freshness row", refused, *freshness)
+	}
+	for _, document := range documents {
+		if document == refused {
+			continue
+		}
+		if freshness := excerptFreshnessOf(t, database, document); freshness == nil || *freshness != 1 {
+			t.Fatalf("recorded document %q freshness = %v; want 1", document, freshness)
+		}
 	}
 	if version, attempts := backoffAttempts(t, database, refused); version != 1 || attempts != 1 {
 		t.Fatalf("the refused document's backoff = version %d, %d attempts; want version 1, 1 attempt", version, attempts)

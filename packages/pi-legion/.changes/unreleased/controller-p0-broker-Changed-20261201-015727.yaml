@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A Legion controller uses its own broker credential to make work P0 in its project. The
+  backlog stewardship skill still requires the project owner's words on the issue. If Dispatch
+  refuses the write for lack of P0 authority, the controller tells the owner to use the browser.
+time: 2026-12-01T01:57:27Z
+custom:
+    Issue: controller-p0-broker

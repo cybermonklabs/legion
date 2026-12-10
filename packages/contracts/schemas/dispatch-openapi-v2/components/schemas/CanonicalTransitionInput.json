@@ -1,0 +1,71 @@
+{
+  "properties": {
+    "allocation_change": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/CanonicalAllocationChange"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "composition_issue": {
+      "type": "string"
+    },
+    "disposition": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/CanonicalDispositionInput"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "expected_composition_revision": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "expected_management_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "expected_management_revisions": {
+      "additionalProperties": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "manager_claim": {
+      "type": "string"
+    },
+    "manager_claim_issue": {
+      "type": "string"
+    },
+    "manager_session": {
+      "type": "string"
+    },
+    "operation_id": {
+      "type": "string"
+    },
+    "parent_change": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/CanonicalParentChange"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "prepared_state": {}
+  },
+  "type": "object"
+}

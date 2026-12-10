@@ -6,12 +6,15 @@ sidebar:
 ---
 
 An agent secret is a secret in the broker's own store - AWS Secrets Manager or GCP Secret
-Manager, whichever the broker's deployment uses - under the broker's namespace, encrypted with
-its key, and tagged with owner, tier, optional type and optional max grant
-([Concepts](/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret)).
-`agent-secrets secret` manages them. It reads and writes the store itself, under whatever cloud
-credential its environment gives it, so that cloud's own IAM decides what it may do; the broker
-never writes a secret. After every write the CLI asks the broker to reread that one secret, and the
+Manager, whichever the broker's deployment uses, or the memory store's file on a local stack
+([Run locally](/legion/broker/guides/run-locally/#write-a-secret-and-see-it-served)) - under the
+broker's namespace and tagged with owner, tier, optional type and optional max grant
+([Concepts](/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret)). On AWS and GCP
+the secret is encrypted with the broker's key, and `agent-secrets secret` reads and writes the
+store under whatever cloud credential its environment gives it, so that cloud's own IAM decides
+what it may do. The memory store is a plaintext JSON file that the file system's permissions
+alone guard, with no key and no sign-in, for a local stack only. The broker never writes a secret.
+After every write the CLI asks the broker to reread that one secret, and the
 broker that answers tells
 every other broker process serving the same database to reread it too, so the change is served
 across the whole deployment within seconds rather than at each process's next read of the
@@ -153,9 +156,17 @@ name in another store.
 Every form below runs under the same credential, on GCP as on AWS, and a write the store's IAM
 refuses names the identity it refused ([Which sign-in may do what](#which-sign-in-may-do-what)).
 
-- **The name** is the one agents ask for, and the environment variable their command gets it in:
-  uppercase letters, digits and single underscores, starting with a letter. In Secrets Manager it
-  is `<namespace>demo-deploy-token`. Any other name is refused at once (exit 2).
+- **The name** is the name agents ask for and the key their command gets in its environment.
+  Use a dotted name such as `typesafe.alice` or an uppercase name such as `DEMO_DEPLOY_TOKEN`.
+  A dotted name has two or more labels and at most 200 characters. Each label starts with a
+  lowercase letter and uses lowercase letters, digits and single hyphens between groups.
+  An uppercase name starts with a letter and uses uppercase letters, digits and single
+  underscores between groups. An invalid name is refused before the write (exit 2).
+  In Secrets Manager the IDs are `<prefix>typesafe_alice` and `<prefix>demo-deploy-token`.
+  The broker checks a dotted name's first label against its `proxy` tag, if set, and its second
+  label against the owner when the namespace is undeclared.
+  See [Concepts](/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret) for the
+  namespace rules and the setting that turns off uppercase names.
 - **`--owner me`** writes the email of the person your credential names, in lowercase: your
   Identity Center session name (AWS) or the email Google's userinfo endpoint answers for the token
   the command runs under (GCP). Where the credential names no person - a machine's role, a service
@@ -906,7 +917,8 @@ which says to store no key or login in NAME until the retag it names, run where 
 broker identity, prints `broker: serving NAME from … (type <type>)`. It exits 0.
 
 `<store>` is the store the broker's settings name: `AWS Secrets Manager account <id> in <region>`,
-or `GCP Secret Manager project <number>`. The command exits 0 when the answer is what the write
+`GCP Secret Manager project <number>`, or, on a local stack, `memory file <path>`. The
+command exits 0 when the answer is what the write
 meant. It exits 1 when the answer contradicts the write, and says so on standard error: `the
 broker at <host> refuses NAME after the write to <store> (reason=…)` after a create, set, retag or
 restore, or `the broker at <host> still serves NAME after its delete in <store>`. The write itself
@@ -965,6 +977,28 @@ curl -s -X POST "$AGENT_SECRETS_URL/v1/secrets/DEMO_DEPLOY_TOKEN/reread"
 curl -s -X POST -H "Proof: $(agent-secrets sign --method POST --url "$AGENT_SECRETS_URL/v1/secrets/DEMO_DEPLOY_TOKEN/reread")" \
   "$AGENT_SECRETS_URL/v1/secrets/DEMO_DEPLOY_TOKEN/reread"
 ```
+
+After a write whose outcome is open, where the broker could not be asked, the CLI prints the first
+of these in a form of its own:
+`u=${AGENT_SECRETS_URL:?…} && curl -sSf -o /dev/null -X POST "${u%"${u##*[!/]}"}/v1/secrets/NAME/reread"`.
+It strips the slashes an address typed by hand may end in, so the path is the broker's own whatever
+curl does with a doubled slash. It prints nothing of the broker's `202`, whose `reason` says the
+write stands, and it exits non-zero on a refusal.
+
+A write can also end with an error that is no refusal: a service fault, an outage, a lost
+connection, or an AWS call one of whose attempts ended another way before the SDK retried it.
+Such an error may follow a write the store carried out, so the form says
+`the store's answer leaves open whether this write landed`, exits 1, and prints the broker's
+answer to the reread without judging it, since the store may hold the write or not. It says what
+to do next: after a `set`, run it again, since `secret show` reads no value; after a `delete`,
+`restore` or `retag`, read the secret with the `secret show` it names.
+
+On a local stack, a `set`, `delete`, `restore` or `retag` replaces the memory store's file whole,
+then syncs the file's directory and reads the file back. When that sync or that read fails, the
+file may already hold the write, so the form answers it as above: it says
+`the store's answer leaves open whether this write landed`, exits 1, asks the broker to reread
+the secret and says what to do next. A write that fails before it replaces the file wrote
+nothing, and its error does not say that the outcome is open.
 
 [Troubleshooting](/legion/broker/guides/troubleshooting/#managing-a-secret) lists the messages the
 `secret` forms print and what to do about each.

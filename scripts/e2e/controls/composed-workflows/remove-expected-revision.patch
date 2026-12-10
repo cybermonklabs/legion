@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/workgraph/operations.go
++++ b/packages/envoy/internal/dispatch/workgraph/operations.go
+@@ -75,9 +75,6 @@
+ 	}
+ 	revision, err := compositionRevision(ctx, tx, in.CompositionIssue)
+ 	if err != nil {
+-		return WorkOperationReceipt{}, err
+-	}
+-	if err := checkRevision(in.ExpectedCompositionRevision, revision); err != nil {
+ 		return WorkOperationReceipt{}, err
+ 	}
+ 	for id := range works {

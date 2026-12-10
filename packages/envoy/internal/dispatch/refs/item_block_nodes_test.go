@@ -175,14 +175,15 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 		t.Errorf("this build resolves the kinds %v; want %v", got, want)
 	}
 	previous := maps.Clone(nodeRegistry)
-	for kind := range previous {
+	for kind, entry := range previous {
 		if slices.Contains(previousReleaseNodeKinds, kind) {
 			continue
 		}
 		// That release resolves no node of the kind. Its key stays, and with it the predicate
 		// VisibleKind binds: the registry answered for every kind then as it does now, and only
 		// the loader is the newer build's.
-		previous[kind] = nil
+		entry.load = nil
+		previous[kind] = entry
 	}
 	older, err := resolveNodesWith(ctx, tx, model.Actor{}, false, ends, previous)
 	if err != nil {
@@ -299,7 +300,7 @@ func TestAnItemBlocksLinkReachesItsItem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read closure: %v", err)
 	}
-	if want := []Member{{RefKey: handbook, Depth: 1, Via: model.ReferenceVia{Kind: "comment", ID: comment}}}; !reflect.DeepEqual(references.Members, want) {
+	if want := []Member{documentMember(t, tx, handbook, model.ReferenceVia{Kind: "comment", ID: comment})}; !reflect.DeepEqual(references.Members, want) {
 		t.Errorf("closure = %#v; want %#v", references.Members, want)
 	}
 	citers, err := ReferencedBy(ctx, tx, model.Actor{}, handbook, text.Origins{})
@@ -343,7 +344,7 @@ func TestAnAskOptionsLinkJoinsItsIssuesClosure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read closure: %v", err)
 	}
-	if want := []Member{{RefKey: handbook, Depth: 1, Via: model.ReferenceVia{Kind: "ask", ID: ask.ID}}}; !reflect.DeepEqual(references.Members, want) {
+	if want := []Member{documentMember(t, tx, handbook, model.ReferenceVia{Kind: "ask", ID: ask.ID})}; !reflect.DeepEqual(references.Members, want) {
 		t.Errorf("closure = %#v; want %#v", references.Members, want)
 	}
 }
@@ -357,7 +358,8 @@ func TestAnAskOptionsLinkJoinsItsIssuesClosure(t *testing.T) {
 // edit reworded one, of an ask whose edit reworded an option, and of a message, one of them past
 // its stored excerpt, it holds an entry for every block, and each is the text the one-item read
 // gives: the reworded blocks' later text, which their first is recorded beside, so a copy that
-// read the oldest text, or a message block's excerpt, fails here.
+// read the oldest text, or a message block's excerpt, fails here. It places each block of the
+// document, and no other, at the document's id and the block's own id.
 func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -373,12 +375,12 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 	artifact, document := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
 	parts := []part{{"intro", "heading", "# Rollout"}, {"plan", "paragraph", "Ship it on Monday."}}
 	markdown, blocks := documentOf(parts)
-	if _, _, _, err := IndexBlocks(ctx, tx, artifact, 1, time.Now(), markdown, blocks, nil, nil, text.Origins{}); err != nil {
+	if _, _, _, err := IndexBlocks(ctx, tx, artifact, 1, time.Now(), markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
 		t.Fatalf("index version 1 of the document: %v", err)
 	}
 	parts[1].text = "Ship it on Tuesday, after the freeze."
 	markdown, blocks = documentOf(parts)
-	if _, _, _, err := IndexBlocks(ctx, tx, artifact, 2, time.Now(), markdown, blocks, nil, nil, text.Origins{}); err != nil {
+	if _, _, _, err := IndexBlocks(ctx, tx, artifact, 2, time.Now(), markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
 		t.Fatalf("index version 2 of the document: %v", err)
 	}
 
@@ -452,9 +454,16 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 	for i, read := range reads {
 		targets[i] = read.target
 	}
-	texts, err := BlockTexts(ctx, tx, targets)
+	texts, documents, err := BlockTexts(ctx, tx, model.Actor{Kind: "user", ID: "alice"}, targets)
 	if err != nil {
 		t.Fatalf("read the blocks' texts in one batch: %v", err)
+	}
+	placed := map[Target]DocumentBlock{
+		reads[0].target: {ArtifactID: artifact, BlockID: "intro"},
+		reads[1].target: {ArtifactID: artifact, BlockID: "plan"},
+	}
+	if !maps.Equal(documents, placed) {
+		t.Errorf("BlockTexts places the document's blocks at %v; want %v", documents, placed)
 	}
 	for _, read := range reads {
 		one, err := read.alone()

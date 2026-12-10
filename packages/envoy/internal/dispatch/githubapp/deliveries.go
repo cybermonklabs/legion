@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
@@ -55,7 +56,7 @@ func (c *Client) Deliveries(ctx context.Context, since time.Time, before func() 
 		if err != nil {
 			return nil, err
 		}
-		body, status, header, err := c.request(ctx, AppScope, http.MethodGet, target, "Bearer "+jwt, mediaTypeJSON, "", nil, responseLimit)
+		body, status, header, err := c.request(ctx, c.appScope, http.MethodGet, target, "Bearer "+jwt, mediaTypeJSON, "", nil, responseLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -101,7 +102,7 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 		return err
 	}
 	target := c.base + "/app/hook/deliveries/" + strconv.FormatInt(deliveryID, 10) + "/attempts"
-	body, status, header, err := c.request(ctx, AppScope, http.MethodPost, target, "Bearer "+jwt, mediaTypeJSON, "", nil, responseLimit)
+	body, status, header, err := c.request(ctx, c.appScope, http.MethodPost, target, "Bearer "+jwt, mediaTypeJSON, "", nil, responseLimit)
 	if err != nil {
 		return err
 	}
@@ -223,9 +224,9 @@ func answeredLimit(status int, header http.Header, body []byte, now time.Time) *
 
 // GraphQLRateLimit reads a rate-limited answer to a GraphQL query, which GitHub spells several
 // ways and none of them the way it spells a rate-limited REST call, and says which of GitHub's
-// two limits it is. A query past the App's primary GraphQL budget is answered HTTP 200 with an
-// `errors` entry of type RATE_LIMITED and a null `data`, so a caller reading the status alone
-// sees a good answer and a caller reading `data` alone sees an empty one. The request that
+// two limits it is. A query past its installation's primary GraphQL budget is answered HTTP 200
+// with an `errors` entry of type RATE_LIMITED and a null `data`, so a caller reading the status
+// alone sees a good answer and a caller reading `data` alone sees an empty one. The request that
 // spends the last point is answered with its data and `x-ratelimit-remaining: 0`. A secondary
 // limit -- too many points a minute, too many queries at once -- is answered either 200 or 403,
 // with a `retry-after` header, or with GitHub's wording about a secondary rate limit and no
@@ -256,12 +257,12 @@ func answeredLimit(status int, header http.Header, body []byte, now time.Time) *
 // with, and the response headers, and those are the whole of what is read.
 //
 // secondary tells the two limits apart, which the caller records under different scopes
-// (Client.GraphQL): GitHub budgets the App's GraphQL points apart from its REST calls, while the
-// secondary limits are shared between the two. GitHub's own wording decides it wherever the
-// answer carries it, since GitHub writes that sentence for nothing else; then the two statements
-// that the primary budget is spent, the RATE_LIMITED entry and no requests remaining; and a
-// `retry-after`, or the 429 GitHub answers too many requests with, where neither of those says
-// the budget is spent.
+// (Client.GraphQL): GitHub budgets each installation's GraphQL points apart from its REST calls,
+// while the secondary limits are shared between the two. GitHub's own wording decides it wherever
+// the answer carries it, since GitHub writes that sentence for nothing else; then the two
+// statements that the primary budget is spent, the RATE_LIMITED entry and no requests remaining;
+// and a `retry-after`, or the 429 GitHub answers too many requests with, where neither of those
+// says the budget is spent.
 func GraphQLRateLimit(status int, header http.Header, body []byte) (limited *RateLimitError, secondary bool) {
 	return graphQLRateLimitAt(status, header, body, time.Now())
 }
@@ -289,14 +290,14 @@ func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Ti
 }
 
 // graphQLLimitErrors reads a GraphQL answer for the two things GitHub says a rate limit with in
-// its own envelope: an entry of `errors` whose type is RATE_LIMITED, which is the App's GraphQL
-// budget spent, and GitHub's secondary-limit wording, "You have exceeded a secondary rate
+// its own envelope: an entry of `errors` whose type is RATE_LIMITED, which is the installation's
+// GraphQL budget spent, and GitHub's secondary-limit wording, "You have exceeded a secondary rate
 // limit", which is all a secondary limit gives when it comes with no header and no error type.
 // The wording is read from an entry's message and from the body's own top-level `message`,
 // because GitHub answers a secondary limit at 403 with the REST-shaped body that carries it
 // there and no `errors` at all, and a reader of the entries alone takes such an answer for the
-// App's spent GraphQL budget and records it under the wrong scope. It is matched on the phrase
-// alone, since GitHub has worded the rest of the sentence more than one way.
+// installation's spent GraphQL budget and records it under the wrong scope. It is matched on the
+// phrase alone, since GitHub has worded the rest of the sentence more than one way.
 //
 // `data` is a repository's own, and is read for neither: a body that is not the envelope at all
 // -- which cannot be a 200 from GitHub's GraphQL endpoint -- holds no such entry and no such
@@ -338,7 +339,8 @@ type limitEntry struct {
 	Message string `json:"message"`
 }
 
-// spent is whether the entry says the App's GraphQL budget is spent: its type is RATE_LIMITED.
+// spent is whether the entry says the installation's GraphQL budget is spent: its type is
+// RATE_LIMITED.
 func (e limitEntry) spent() bool { return e.Type == "RATE_LIMITED" }
 
 // secondaryWording is whether message, an entry's or the envelope's own, holds GitHub's wording of
@@ -640,17 +642,18 @@ func (e *shownError) Error() string { return e.text }
 
 func (e *shownError) Unwrap() error { return e.err }
 
-// Timeout is what the first error in err's chain that has a Timeout method answers, and false
-// where no error in the chain has one. So a cut error answers net.Error's Timeout as err does. A
-// url.Error whose Err is a cut error also answers it: url.Error's Timeout asks only its Err, by a
-// type assertion, and does not read the chain.
+// Timeout is whether any error in err's chain has a Timeout method that answers true
+// (nettimeout.InChain), in either shape net/http gives a read that timed out. So a cut error
+// answers net.Error's Timeout even where a *url.Error sits above a read-loop-wrapped timeout, and
+// a url.Error whose Err is a cut error also answers it (url.Error's Timeout asks only its Err, by
+// a type assertion, and does not read the chain).
 func (e *shownError) Timeout() bool {
-	var timeout interface{ Timeout() bool }
-	return errors.As(e.err, &timeout) && timeout.Timeout()
+	return nettimeout.InChain(e.err)
 }
 
 // Temporary is what the first error in err's chain that has a Temporary method answers, and false
-// where no error in the chain has one, for the same reason as Timeout.
+// where no error in the chain has one, so a url.Error whose Err is a cut error still answers
+// Temporary.
 func (e *shownError) Temporary() bool {
 	var temporary interface{ Temporary() bool }
 	return errors.As(e.err, &temporary) && temporary.Temporary()
@@ -718,34 +721,37 @@ const nextLinkMaxBytes = 2048
 // nextLinkMaxBytes. Each refusal names the link as ShownBody shows it, and the error of a link
 // that url.Parse cannot parse as ShownErr shows it, since that error quotes the link again.
 func nextLink(header, base string) (string, error) {
-	for _, part := range strings.Split(header, ",") {
-		segments := strings.Split(part, ";")
-		if len(segments) < 2 {
-			continue
-		}
-		isNext := false
-		for _, param := range segments[1:] {
-			if strings.TrimSpace(param) == `rel="next"` {
-				isNext = true
+	return pageLink(header, base, "next")
+}
+
+func pageLink(header, base, relation string) (string, error) {
+	rel := `rel="` + relation + `"`
+	for part := range strings.SplitSeq(header, ",") {
+		link, params, _ := strings.Cut(part, ";")
+		matches := false
+		for param := range strings.SplitSeq(params, ";") {
+			if strings.TrimSpace(param) == rel {
+				matches = true
+				break
 			}
 		}
-		if !isNext {
+		if !matches {
 			continue
 		}
-		target := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(segments[0]), "<"), ">")
+		target := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(link), "<"), ">")
 		if len(target) > nextLinkMaxBytes {
-			return "", fmt.Errorf("next page link %q is longer than %d bytes", ShownBody(target), nextLinkMaxBytes)
+			return "", fmt.Errorf("%s page link %q is longer than %d bytes", relation, ShownBody(target), nextLinkMaxBytes)
 		}
 		parsed, err := url.Parse(target)
 		if err != nil {
-			return "", fmt.Errorf("parse next page link %q: %w", ShownBody(target), ShownErr(err))
+			return "", fmt.Errorf("parse %s page link %q: %w", relation, ShownBody(target), ShownErr(err))
 		}
 		origin, err := url.Parse(base)
 		if err != nil {
 			return "", fmt.Errorf("parse API base %q: %w", base, err)
 		}
 		if parsed.Scheme != origin.Scheme || parsed.Host != origin.Host {
-			return "", fmt.Errorf("next page link %q leaves the API origin %s", ShownBody(target), base)
+			return "", fmt.Errorf("%s page link %q leaves the API origin %s", relation, ShownBody(target), base)
 		}
 		return target, nil
 	}

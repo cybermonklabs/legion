@@ -41,6 +41,10 @@
       "types": "./src/host-tools.ts",
       "bun": "./src/host-tools.ts"
     },
+    "./row-clock": {
+      "types": "./src/row-clock.ts",
+      "bun": "./src/row-clock.ts"
+    },
     "./loopback-host": {
       "types": "./src/loopback-host.ts",
       "bun": "./src/loopback-host.ts"
@@ -73,6 +77,11 @@
       "types": "./src/row-deadline.ts",
       "bun": "./src/row-deadline.ts"
     },
+    "./socket-root": {
+      "types": "./src/socket-root.ts",
+      "bun": "./src/socket-root.ts",
+      "default": "./src/socket-root.ts"
+    },
     "./standin-body": {
       "types": "./src/standin-body.ts",
       "bun": "./src/standin-body.ts"
@@ -101,14 +110,15 @@
       "types": "./src/version-control-environment.ts",
       "bun": "./src/version-control-environment.ts"
     },
+    "./version-control-tools": {
+      "types": "./src/version-control-tools.ts",
+      "bun": "./src/version-control-tools.ts"
+    },
     "./wait": {
       "types": "./src/wait.ts",
       "bun": "./src/wait.ts"
     }
   },
-  "//": [
-    "test: --timeout 30000 is at least twice the slowest row of this package, read in a build-cluster pod (7 CPUs, gVisor) on 2026-11-23: row-deadline.test.ts's rows whose child spends a 4500 ms span and then waits out its 7000 ms deadline (a file's afterEach that follows a row, a describe's beforeAll that follows a row, a later file's beforeAll) took 11,511.81 to 11,512.89 ms in three runs of this command; 30000 holds that 2.61 times. Most of each such row is its child's own wait to that deadline, a span and a deadline the row sets; with each child stalled 1500 ms before each span, the whole file still passed, in 84 s."
-  ],
   "scripts": {
     "typecheck": "bunx tsc --noEmit",
     "test": "bun test --timeout 30000 --preload @legion/test-fixtures/row-deadline",

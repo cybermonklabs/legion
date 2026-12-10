@@ -159,10 +159,10 @@ func ParseItemBlockNode(nodeID string) (kind ItemKind, itemID, blockID string, o
 	return kind, itemID, blockID, true
 }
 
-// CarriedEdit is the block ids an edit of a comment carries (PATCH /api/v1/comments/{id}'s
-// `blocks` and `base_revision`): the comment's revision the editor read its blocks at, and each
-// carried block's id with its From in UTF-16 code units into the body the edit writes, in body
-// order.
+// CarriedEdit is the block ids an edit of a comment carries (PATCH /api/v1/comments/{id}'s and
+// PATCH /api/v2/comments/{id}'s `blocks` and `base_revision`): the comment's revision the editor
+// read its blocks at, and each carried block's id with its From in UTF-16 code units into the body
+// the edit writes, in body order.
 type CarriedEdit struct {
 	BaseRevision int
 	Blocks       []itemblocks.Carried
@@ -359,7 +359,7 @@ type itemBlockLink struct {
 // block mention - the index writes them in the transaction that marks the state indexed, and a
 // state row goes only with its item - and so does one whose row q does not hold yet, the item
 // whose insert the calling transaction has queued.
-func ReadItemIndex(ctx context.Context, q Queryer, kind ItemKind, itemID string) (ItemIndex, error) {
+func ReadItemIndex(ctx context.Context, q store.Queryer, kind ItemKind, itemID string) (ItemIndex, error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return ItemIndex{}, err
@@ -455,11 +455,12 @@ func PlanItemIndex(
 
 // NewItemPlan is the index of a body planned for an item that does not exist yet, so carries no
 // id and no time: the blocks the body splits into, their ids, their sums and excerpts, and the
-// links located's mentions write. For binds it to each new item it indexes. It is for a write that
-// makes many items of one body, a broadcast's copies, to plan that body once, before its
-// transaction takes a transaction id, rather than once an item after each insert: a write holds
-// its transaction id only for its database statements (INFRA-636). Its caller is the api piece's
-// broadcast, which today still calls IndexItem once a message (api/broadcasts.go).
+// links located's mentions write. For binds it to each new item it indexes. It lets a write plan
+// that body before its transaction takes a transaction id, rather than read and index the item
+// after its insert (IndexItem): a write holds its transaction id only for its database
+// statements. Its caller is the api piece's createStoredMessage (api/messages.go), which plans
+// the body of a direct message that has a fresh id and answers no message, and binds the plan to
+// the message's id and created_at in its write's batch.
 type NewItemPlan struct {
 	indexing ItemIndexing
 }
@@ -694,13 +695,14 @@ func (i ItemIndexing) BlockText(blockID string) (text string, found bool) {
 	return "", false
 }
 
-// SettlingForms is the index settling what the forms queue holds for the item (RefsFormsOwed)
-// in the statement that records it indexed (queueRecordIndexed), so the settle costs the write no
-// statement of its own. A writer asks for it where this index is the last of the writes that index
-// the item's whole text, queued after the reconciliation of the item's own references: an ask's
-// parts after its question's (Replacement.SettlingForms is the other order). That statement is
-// the index's last, so the settle follows every delete of its block edges and the references'
-// delete before it, each of which owes that queue the item (migrations
+// SettlingForms is the index settling what the forms queues hold for the item (RefsFormsOwed, and
+// RefsStoreFormsOwed and RefsDecisionsFormsOwed, which a delete from it relays into) in the
+// statement that records it indexed (queueRecordIndexed) and the one after it, so the settle costs
+// the write one statement beyond its own. A writer asks for it where this index is the last of the
+// writes that index the item's whole text, queued after the reconciliation of the item's own
+// references: an ask's parts after its question's (Replacement.SettlingForms is the other order).
+// That statement is the index's last, so the settle follows every delete of its block edges and
+// the references' delete before it, each of which owes the first queue the item (migrations
 // 20261117025906-20261117025910).
 func (i ItemIndexing) SettlingForms() ItemIndexing {
 	i.settleForms = true
@@ -725,7 +727,10 @@ func (i ItemIndexing) Queue(b *store.WriteBatch) {
 // revisions, clears the block index's marker and leaves the window arm's standing. With
 // settleForms it also deletes the item's row of refs_forms_owed, in the same statement
 // (SettlingForms): the statement is the index's last, so the delete follows every delete of its
-// block edges.
+// block edges. The item's rows of refs_store_forms_owed and refs_decisions_forms_owed, which that
+// delete relays (migrations 20261206140100 and 20261126040100) at the end of its statement, and
+// its row of the Decisions page's bootstrap queue are deleted by a statement after it
+// (settleRelayedFormsStatement), never by the one that relays them.
 //
 // The windows of these blocks are not written by this index. The block-index tick's window arm
 // writes them in a transaction of its own (docs.windowItem, WriteItemWindows), so a write holds
@@ -745,7 +750,7 @@ func (i ItemIndexing) Queue(b *store.WriteBatch) {
 // leaves the item owed its windows rather than silently windowless.
 //
 // An item indexed to no block is marked like any other, and the arm lists it: a comment whose
-// body is empty holds none (api's createCommentFor takes such a comment when it carries a
+// body is empty holds none (api's writeComment takes such a comment when it carries a
 // suggestion), and so does one whose last block an edit removed, which still holds the windows
 // of the text it had. The sum written here is what the arm finds it by, since it has no current
 // block row to be found by (ItemsOwedWindows, INFRA-988).
@@ -779,6 +784,12 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 		statement = fmt.Sprintf(`with settled as (delete from refs_forms_owed where kind = $%d and id = $1::uuid) `, len(args)) + statement
 	}
 	b.Queue(what, statement, args...)
+	// kept for one release: decisions-ref-repair
+	// kept for one release: store-forms-ref-repair
+	if i.settleForms {
+		b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", i.kind, i.itemID),
+			settleRelayedFormsStatement, string(i.kind), i.itemID)
+	}
 }
 
 // itemWindowBlocks is the item's blocks as the windows that embed them hold them: each block's
@@ -835,7 +846,7 @@ type itemState struct {
 // reconciliation included, excludes every other writer of the item until then (IndexItem). An
 // item with no state row, one no block-aware build indexed, and one whose insert the calling
 // transaction has queued, read as never indexed.
-func readItemState(ctx context.Context, q Queryer, kind ItemKind, tables itemTables, itemID string) (itemState, error) {
+func readItemState(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (itemState, error) {
 	state := itemState{nextBlock: 1}
 	var sum *string
 	var err error
@@ -873,7 +884,7 @@ func readItemState(ctx context.Context, q Queryer, kind ItemKind, tables itemTab
 // HeldTargets reads them by (refs, read true): a write of an ask's parts alone reconciles its
 // question's references after them (PlanAskParts), and plans that against these rows rather than
 // a read of its own (ItemIndex.HeldRefs).
-func heldItemBlockLinks(ctx context.Context, q Queryer, kind ItemKind, tables itemTables, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
+func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
 	query, args := `
 		select block_id, kind, to_kind, to_id from `+tables.refs+` where `+tables.item+` = $1::uuid
 	`, []any{itemID}
@@ -925,7 +936,7 @@ func (i ItemIndexing) queueStateLock(b *store.WriteBatch) {
 // storedItemBlocks is every block the item ever held, current ones first in body order, then
 // removed ones, the most recently removed first, so Align's first untaken match prefers the block
 // in place and, among removed blocks of equal text, the last removed.
-func storedItemBlocks(ctx context.Context, q Queryer, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Stored, map[string]string, error) {
+func storedItemBlocks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Stored, map[string]string, error) {
 	rows, err := q.Query(ctx, `
 		select block_id, type, text_sha256, coalesce(position, -1), excerpt from `+tables.blocks+`
 		where `+tables.item+` = $1::uuid
@@ -1014,8 +1025,9 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) {
 		} else {
 			// A message records no revisions, so a block it writes takes the time of the write
 			// as its made_at and its changed_at: the moment the message was sent, or the edit
-			// that added it (PATCH /api/v1/messages/{id}, indexed at edited_at). A block an edit
-			// rewrote keeps the made_at it was written with and takes the edit as its changed_at;
+			// that added it (PATCH /api/v1/messages/{id} or PATCH /api/v2/messages/{id}, indexed at
+			// edited_at). A block an edit rewrote keeps the made_at it was written with and takes
+			// the edit as its changed_at;
 			// a reindex under another parser moves only those of new text. A message stored
 			// before blocks existed and edited before its first index was never indexed at the
 			// moment it was sent, so every block of that first index is made at the edit, the
@@ -1133,7 +1145,7 @@ type OwedItemBlock struct {
 
 // OwedItemBlocks lists at most limit comments, messages and asks owed a block index, oldest
 // owed_at first, and locks nothing. Each table's read goes through its partial index on owed_at.
-func OwedItemBlocks(ctx context.Context, q Queryer, limit int) ([]OwedItemBlock, error) {
+func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItemBlock, error) {
 	rows, err := q.Query(ctx, `
 		select kind, id from (
 			(select 'comment' as kind, comment_id::text as id, owed_at from comment_block_state
@@ -1166,8 +1178,9 @@ func OwedItemBlocks(ctx context.Context, q Queryer, limit int) ([]OwedItemBlock,
 // every writer of the item takes, and reads the item in the statement after it, so a write
 // committed while it waited is seen; a direct message, whose conversation is no owner, has no
 // such lock and needs none, since nothing ever rewrites a direct message's body: only an issue
-// message is edited or deleted (PATCH and DELETE /api/v1/messages/{id}). It takes no item row: a
-// row lock would assign the transaction a transaction id to hold through everything it reads and
+// message is edited or deleted (PATCH and DELETE /api/v1/messages/{id} and
+// /api/v2/messages/{id}). It takes no item row: a row lock would assign the transaction a
+// transaction id to hold through everything it reads and
 // plans, and what it would exclude beyond the owner lock is a writer of the item row that takes
 // no owner lock, which no writer a server runs is: api's lock table holds behind a held owner
 // lock the serving writers of these rows that open their own transaction
@@ -1178,9 +1191,9 @@ func OwedItemBlocks(ctx context.Context, q Queryer, limit int) ([]OwedItemBlock,
 // Reading and planning come first and its writes follow back to back (IndexItemIfOwed). A new
 // block and a new mention take the time the item's text was written, read the same way for all
 // three kinds: the row's coalesce(edited_at, created_at), a message's edited_at among them since
-// PATCH /api/v1/messages/{id}. An item a write site indexed since it was listed is no longer owed
-// and is left alone; one deleted since, before the lock or while it waited, took its state row
-// with it (on delete cascade), so nothing is owed.
+// an issue message could be edited. An item a write site indexed since it was listed is no
+// longer owed and is left alone; one deleted since, before the lock or while it waited, took its
+// state row with it (on delete cascade), so nothing is owed.
 //
 // It runs from the block-index reconciliation (docs.(*Service).ReconcileBlockIndex) and indexes
 // through IndexItemIfOwed, which indexes nothing unless the item's index is owed, so every
@@ -1457,7 +1470,7 @@ func markItemBlocksOwed(ctx context.Context, tx pgx.Tx, kind ItemKind, tables it
 // does (documentsOwedWindowsQuery): an item the block index has reached - its state row
 // carries the sum of the text it was indexed from - and an item holding a current block, which
 // an index older than that sum left behind. An item indexed to no block at all is the first
-// kind and not the second: a comment whose body is empty, which api's createCommentFor takes
+// kind and not the second: a comment whose body is empty, which api's writeComment takes
 // when the comment carries a suggestion, and an item whose last block an edit removed, whose
 // block rows all read `position is null`. The arm windows such an item to no window, which
 // deletes the windows its old text left and clears the marker in the one statement
@@ -1470,7 +1483,7 @@ func markItemBlocksOwed(ctx context.Context, tx pgx.Tx, kind ItemKind, tables it
 // no block-aware build and holding no block yet - is not this arm's: windows under no block
 // are not its to write, the block arm indexes it whole, windows included, and that index marks
 // it here again.
-func ItemsOwedWindows(ctx context.Context, q Queryer, kind ItemKind, after string, limit int) ([]string, error) {
+func ItemsOwedWindows(ctx context.Context, q store.Queryer, kind ItemKind, after string, limit int) ([]string, error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return nil, err

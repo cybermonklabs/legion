@@ -9,6 +9,10 @@
 // refused REST call can cost nothing, so subtracting the own counts does not measure the use of
 // every other holder.
 //
+// Native cost receipts retain sent attempts, answered REST request units and received GraphQL
+// primary points independently of those legacy counts. ReadNativeCost checks their stream and
+// independent process membership against a prospectively registered interval and native budgets.
+//
 // It is a package of its own, outside internal/, because the daemon (packages/daemon, module
 // github.com/sjawhar/legion/daemon) is a Go module of its own, and Go's internal rule bars it from
 // this module's internal packages. It holds standard library code only.
@@ -40,14 +44,15 @@ const (
 	BeforeReset = 45 * time.Second
 )
 
-// resetDrift separates a new hourly window from clock drift in GitHub's reset headers. Live
-// answers for one installation named resets a second apart within the same window, so any later
-// reset is not enough to start counting again. Five minutes leaves room for that drift without
-// joining the resets of two hours.
+// resetDrift bounds every accepted reset against the first reset of its still-live window.
+// A different window can begin only after the established window expires.
 const resetDrift = 5 * time.Minute
 
 // Msg is the message of the reading line, the name a log query filters on.
 const Msg = "github_rate_reading"
+
+// ConflictMsg is a diagnostic line, separate from a successful rate reading.
+const ConflictMsg = "github_rate_conflict"
 
 // Other is the caller kind of a call whose context no caller tagged (CallerOf).
 const Other = "other"
@@ -98,12 +103,16 @@ type Counter struct {
 	tokens    map[[sha256.Size]byte]registration
 	counts    map[window]*counted
 	secondary map[string]time.Time
+	receipts  *ReceiptStream
 }
 
-// registration is the installation a token was minted on, and when the Counter was told.
+// registration names a token's installation or marks an App JWT, and records when it was registered.
 type registration struct {
 	installation string
 	at           time.Time
+
+	// app marks an App JWT: native receipts identify it, but legacy own-call counts exclude it.
+	app bool
 }
 
 // window is one counter of one installation.
@@ -111,16 +120,23 @@ type window struct {
 	installation, counter string
 }
 
-// counted is one window's counts by caller kind, and the reset GitHub named for them.
+// counted is one window's first reset, bounded expiry, calls and largest observed used count.
 type counted struct {
-	reset  time.Time
-	byKind map[string]int
+	first, reset time.Time
+	used, limit  int
+	byKind       map[string]int
 }
 
 // NewCounter makes an empty Counter.
 func NewCounter() *Counter {
+	return NewCounterWithClock(time.Now)
+}
+
+// NewCounterWithClock makes an empty Counter whose windows and token lifetimes use now.
+// A reader using a different clock must give the Counter that same clock.
+func NewCounterWithClock(now func() time.Time) *Counter {
 	return &Counter{
-		now: time.Now, tokens: map[[sha256.Size]byte]registration{}, counts: map[window]*counted{},
+		now: now, tokens: map[[sha256.Size]byte]registration{}, counts: map[window]*counted{},
 		secondary: map[string]time.Time{},
 	}
 }
@@ -136,23 +152,30 @@ func (c *Counter) Register(token, installation string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
+	c.register(hash, registration{installation: installation, at: now})
+}
+
+// register prunes both installation tokens and short-lived App JWT registrations.
+// The caller holds c.mu.
+func (c *Counter) register(hash [sha256.Size]byte, fresh registration) {
 	for held, registered := range c.tokens {
-		if now.Sub(registered.at) > tokenLife {
+		if fresh.at.Sub(registered.at) > tokenLife {
 			delete(c.tokens, held)
 		}
 	}
-	c.tokens[hash] = registration{installation: installation, at: now}
+	c.tokens[hash] = fresh
 }
 
 // Transport is base, or http.DefaultTransport when base is nil, counting each answer to a request
 // whose Authorization header carries a registered token, under the counter the answer's
 // X-RateLimit-Resource names, core or graphql and no other, and the caller kind of the request's
-// context (CallerOf). A reset more than resetDrift later starts the counts again; an answer from
-// an earlier window is ignored, so concurrent requests that finish out of order do not mix hours.
-// A request with no registered token, the App's JWT among them, is never counted; neither is
-// GitHub's GET /rate_limit endpoint (rateLimitPaths), which costs nothing, nor an answer of 304 Not
-// Modified, which GitHub charges an authenticated request nothing for. It also notes each
-// secondary limit GitHub answers a registered token with (SecondaryUntil).
+// context (CallerOf). A different reset starts a new window only after the held window expires;
+// conflicting non-idle answers are ignored. Idle answers count in a live window but move none.
+// A request with no registered installation token is never included in legacy counts, including
+// a registered App JWT; neither is GitHub's GET /rate_limit endpoint (rateLimitPaths), which costs
+// nothing, nor an answer of 304 Not Modified, which GitHub charges an authenticated request nothing
+// for. It also notes each secondary limit GitHub answers a registered installation token with
+// (SecondaryUntil). When a receipt stream is installed, every attempt is recorded separately.
 func (c *Counter) Transport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
@@ -166,7 +189,12 @@ type countingTransport struct {
 }
 
 func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	attempt, startErr := t.counter.beginNative(request)
+	if startErr != nil {
+		return nil, startErr
+	}
 	response, err := t.base.RoundTrip(request)
+	attempt.answered(request, response, err)
 	if err != nil {
 		return response, err
 	}
@@ -214,7 +242,7 @@ func (c *Counter) noteSecondary(request *http.Request, response *http.Response) 
 	held, registered := c.tokens[hash]
 	at := c.now()
 	c.mu.Unlock()
-	if !registered || at.Sub(held.at) > tokenLife {
+	if !registered || held.app || at.Sub(held.at) > tokenLife {
 		return
 	}
 	message := strings.ToLower(peekBody(response))
@@ -290,30 +318,107 @@ func (c *Counter) count(request *http.Request, headers http.Header) {
 	}
 	// Zero when the answer names no reset, which starts no window and keeps the one held.
 	reset, _ := epoch(headers.Get("X-RateLimit-Reset"))
+	used, err := strconv.Atoi(headers.Get("X-RateLimit-Used"))
+	if err != nil {
+		used = -1 // An absent used header does not identify GitHub's explicit idle answer.
+	}
+	limit, _ := strconv.Atoi(headers.Get("X-RateLimit-Limit"))
 	kind := CallerOf(request.Context())
 	// Hashed before the lock, so a count holds it for the map reads alone.
 	hash := sha256.Sum256([]byte(token))
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	held, ok := c.tokens[hash]
-	if !ok || c.now().Sub(held.at) > tokenLife {
+	now := c.now()
+	if !ok || held.app || now.Sub(held.at) > tokenLife {
 		return
 	}
-	key := window{installation: held.installation, counter: resource}
-	counts := c.counts[key]
-	if counts == nil || (!reset.IsZero() && reset.Sub(counts.reset) > resetDrift) {
-		// A new window: GitHub named a reset more than resetDrift past the one held.
-		counts = &counted{reset: reset, byKind: map[string]int{}}
-		c.counts[key] = counts
-	} else if !reset.IsZero() {
-		if counts.reset.Sub(reset) > resetDrift {
-			return
-		}
-		if reset.After(counts.reset) {
-			counts.reset = reset
-		}
+	counts, accepted := c.observe(held.installation, resource, Bucket{Used: used, Limit: limit, Reset: reset}, now)
+	if !accepted || counts == nil {
+		return
 	}
 	counts.byKind[kind]++
+}
+
+// observe holds one installation's counter to its established hour until that hour ends.
+// The caller holds c.mu. Missing resets retain the held window, as headers without one do.
+func (c *Counter) observe(installation, resource string, bucket Bucket, now time.Time) (*counted, bool) {
+	key := window{installation: installation, counter: resource}
+	counts := c.counts[key]
+	if bucket.Used == 0 {
+		if counts != nil && now.Before(counts.reset) {
+			return counts, true
+		}
+		return nil, true
+	}
+	if counts != nil && !counts.reset.IsZero() {
+		if now.Before(counts.reset) {
+			if !bucket.Reset.IsZero() && (bucket.Reset.Sub(counts.first) > resetDrift || counts.first.Sub(bucket.Reset) > resetDrift) {
+				return counts, false
+			}
+		} else {
+			if !bucket.Reset.After(now) {
+				return counts, false
+			}
+			counts = nil
+		}
+	}
+	if counts == nil {
+		counts = &counted{byKind: map[string]int{}}
+		c.counts[key] = counts
+	}
+	if counts.first.IsZero() {
+		counts.first = bucket.Reset
+	}
+	if bucket.Reset.After(counts.reset) {
+		counts.reset = bucket.Reset
+	}
+	counts.used = max(counts.used, bucket.Used)
+	if bucket.Limit > 0 {
+		counts.limit = bucket.Limit
+	}
+	return counts, true
+}
+
+// Observe returns the largest used count in the accepted answer's window, with that answer's
+// reset so its last-minute reading is scheduled there. An idle answer moves no window and
+// returns the held counter when live, else itself. A non-idle conflict returns the held
+// counter and a diagnostic, which a reader logs separately from its normal reading.
+func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	counts, accepted := c.observe(installation, resource, bucket, c.now())
+	if counts == nil {
+		return bucket, nil
+	}
+	held := Bucket{Used: counts.used, Limit: counts.limit, Reset: counts.reset}
+	if !accepted {
+		return held, fmt.Errorf("conflicting %s rate reading: reset %s does not match established reset %s",
+			resource, bucket.Reset.UTC().Format(time.RFC3339), counts.reset.UTC().Format(time.RFC3339))
+	}
+	if bucket.Used > 0 && !bucket.Reset.IsZero() {
+		held.Reset = bucket.Reset
+	}
+	return held, nil
+}
+
+// WriteConflict logs the reading's conflicting answer and identity, without marking the normal
+// reading as failed. The raw counter values remain evidence even when the held window is lower.
+func WriteConflict(log *slog.Logger, reading *Reading, resource string, answer *Bucket, conflict error) {
+	if conflict == nil {
+		return
+	}
+	log.LogAttrs(context.Background(), slog.LevelWarn, ConflictMsg,
+		slog.String("program", reading.Program),
+		slog.String("process", reading.Process),
+		slog.String("app_id", reading.AppID),
+		slog.String("owner", reading.Owner),
+		slog.String("installation_id", reading.InstallationID),
+		slog.String("counter", resource),
+		slog.Int(resource+"_used", answer.Used),
+		slog.Int(resource+"_limit", answer.Limit),
+		slog.String(resource+"_reset", answer.Reset.UTC().Format(time.RFC3339)),
+		slog.String("conflict", conflict.Error()))
 }
 
 // bearer is the token an Authorization header carries under the two schemes GitHub reads an
@@ -335,9 +440,9 @@ func epoch(value string) (time.Time, bool) {
 	return time.Unix(seconds, 0).UTC(), true
 }
 
-// Own is installation's own counts on each counter by caller kind, since the counter's last reset
-// as GitHub's last counted answer named it: empty, never nil, for a counter with no call counted,
-// and for one whose reset has passed with no call counted since.
+// Own is installation's own counts on each counter by caller kind in its established window:
+// empty, never nil, for a counter with no call counted, and for one whose reset has passed with
+// no call counted since.
 func (c *Counter) Own(installation string) (core, graphql map[string]int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -488,17 +593,23 @@ func bucketAttrs(counter string, b Bucket) []slog.Attr {
 	}
 }
 
-// Next is when the next reading is due after one at now. resets are the resets its caller has read
+// Next is NextWithin with the default BeforeReset lead.
+func Next(now time.Time, resets []time.Time) (at time.Time, beforeReset bool) {
+	return NextWithin(now, resets, BeforeReset)
+}
+
+// NextWithin is when the next reading is due after one at now, leading each reset by lead, which is
+// positive and at most LastMinute. resets are the resets its caller has read
 // and not yet read in their last minute (InLastMinute at the read that named each); the caller
 // passes no other. A reset in the future and within LastMinute of now is due at once: at is now and
 // beforeReset true, so a pass that ended inside a counter's last minute it began outside of still
-// reads that counter there. Otherwise the earliest reset less BeforeReset, when that comes before
+// reads that counter there. Otherwise the earliest reset less lead, when that comes before
 // now+Interval, is due with beforeReset true, and otherwise the next reading is now+Interval. A
 // caller that passed a reset it had already read in its last minute would be told to read it again
 // at once, so it passes only those it has not; that also keeps a reset whose header drifts a second
 // later from asking for a second reading. A zero reset, a failed reading's, is none, and so is one
 // that is not in the future.
-func Next(now time.Time, resets []time.Time) (at time.Time, beforeReset bool) {
+func NextWithin(now time.Time, resets []time.Time, lead time.Duration) (at time.Time, beforeReset bool) {
 	at = now.Add(Interval)
 	for _, reset := range resets {
 		until := reset.Sub(now)
@@ -508,7 +619,7 @@ func Next(now time.Time, resets []time.Time) (at time.Time, beforeReset bool) {
 		if until <= LastMinute {
 			return now, true
 		}
-		if last := reset.Add(-BeforeReset); !last.After(at) {
+		if last := reset.Add(-lead); !last.After(at) {
 			at, beforeReset = last, true
 		}
 	}

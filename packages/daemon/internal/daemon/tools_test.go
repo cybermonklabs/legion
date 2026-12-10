@@ -36,7 +36,7 @@ func binary(t *testing.T, dir, name string) string {
 }
 
 // currentJJ is what the worker image's jj prints for `jj --version`.
-const currentJJ = "jj 0.46.0-sami.20261127-111037-13d6540c23ece8c970fef2f8978f939ebf7dede9"
+const currentJJ = "jj 0.46.0-sami.20261209-063922-c3e850bd1a43e06b73f9117ab4041de5d3b81b46"
 
 // fakeJJ is an executable jj in dir whose `jj --version` prints version.
 func fakeJJ(t *testing.T, dir, version string) string {
@@ -63,7 +63,7 @@ func fakeJJ(t *testing.T, dir, version string) string {
 // runs the jj .github/ci-tools.yaml pins for this machine (fixturegit.PinnedJJ), the binary whose
 // sha256 is that row's digest, which on CI is the one the install-jj action installs at ARG
 // JJ_TOOL of packages/daemon/docker/worker.Dockerfile; a machine without it fails the test by name.
-func TestPinnedJJKeepsWhatEverySideOfAMergeHolds(t *testing.T) {
+func TestPinnedJJKeepsWhatEverySideOfAMergeCarries(t *testing.T) {
 	t.Parallel()
 	jj := fixturegit.PinnedJJ(t)
 	git := fixturegit.CompiledGit(t)

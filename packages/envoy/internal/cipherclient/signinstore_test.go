@@ -49,6 +49,7 @@ func signedIn(t *testing.T, person string) SignInRecord {
 // and refresh token, and a second sign-in as the same person replaces that person's record
 // alone.
 func TestASecondPersonSignsInBesideTheFirst(t *testing.T) {
+	t.Parallel()
 	store := storeFor(t)
 	ada, grace := signedIn(t, "ada@example.com"), signedIn(t, "grace@example.com")
 	for _, record := range []SignInRecord{ada, grace} {
@@ -88,6 +89,7 @@ func TestASecondPersonSignsInBesideTheFirst(t *testing.T) {
 // TestOneSignInIsUsedWithoutBeingNamed: the common machine, where the person who signed in is
 // the person every session of theirs acts as.
 func TestOneSignInIsUsedWithoutBeingNamed(t *testing.T) {
+	t.Parallel()
 	store := storeFor(t)
 	if err := store.Write(signedIn(t, "ada@example.com")); err != nil {
 		t.Fatalf("Write: %v", err)
@@ -107,6 +109,7 @@ func TestOneSignInIsUsedWithoutBeingNamed(t *testing.T) {
 // TestMoreThanOneSignInIsRefusedUntilToldWhich: the rule that stops a session reading one
 // colleague's secrets under another's name, and the refusal that names them both.
 func TestMoreThanOneSignInIsRefusedUntilToldWhich(t *testing.T) {
+	t.Parallel()
 	store := storeFor(t)
 	for _, person := range []string{"ada@example.com", "grace@example.com"} {
 		if err := store.Write(signedIn(t, person)); err != nil {
@@ -137,6 +140,7 @@ func TestMoreThanOneSignInIsRefusedUntilToldWhich(t *testing.T) {
 
 // TestNobodySignedInNamesTheCommandThatSignsOneIn.
 func TestNobodySignedInNamesTheCommandThatSignsOneIn(t *testing.T) {
+	t.Parallel()
 	store := storeFor(t)
 	records, err := store.List()
 	if err != nil || records != nil {
@@ -150,6 +154,7 @@ func TestNobodySignedInNamesTheCommandThatSignsOneIn(t *testing.T) {
 // TestASignInIsReadableByItsOwnUserAlone: the record holds a key and a Google refresh token, so
 // the directory is 0700 and the file 0600.
 func TestASignInIsReadableByItsOwnUserAlone(t *testing.T) {
+	t.Parallel()
 	store := storeFor(t)
 	record := signedIn(t, "ada@example.com")
 	if err := store.Write(record); err != nil {

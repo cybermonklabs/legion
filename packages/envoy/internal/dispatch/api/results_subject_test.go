@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // subjectChecks is a Verification document whose checks name what they read: k5 reads production
@@ -34,6 +35,7 @@ const subjectChecks = ":::check{#k5 when=\"after_merge\" subject=\"production\" 
 //
 // It stays serial: the manifest is the package's, and every other test reads it.
 func TestACheckBlockServesItsSubjectAndProgram(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "RESSP", "Subject and program", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
@@ -78,7 +80,7 @@ func useTheNextReleasesManifest(t *testing.T) (restore func()) {
 	if err != nil {
 		t.Fatalf("install the manifest of version %d: %v", int(version)+1, err)
 	}
-	t.Cleanup(restore)
+	testcleanup.Add(t, restore)
 	return restore
 }
 

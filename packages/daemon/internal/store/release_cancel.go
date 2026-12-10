@@ -51,12 +51,30 @@ type DroppedWake struct {
 }
 
 // ReleaseWokenRow builds the outbox row that brings one claim a cancelled release suspended back,
-// at the generation the cancel read of the issue, told what the cancel dropped of the role's wake
-// and the marks of a retro after a close the resume carries (DroppedWake). It is the caller's
-// because the payload is record's to encode, as every row of a release is (IdleReleaseRow), and
+// by its token and with its stored role, from the issue's record as the cancel read it (IssueRun),
+// told what the cancel dropped of the claim's wake and the marks of a retro after a close the
+// resume carries (DroppedWake). It is the caller's because the payload, and the generation a start
+// of the role serves, are record's to say, as every row of a release is (IdleReleaseRow), and
 // because what of the dropped wake the resume's own task carries is the workflow's rule
 // (workflow.CancelledWakeTask).
-type ReleaseWokenRow func(role claim.Role, generation uint64, wake DroppedWake) (IdleReleaseRow, error)
+type ReleaseWokenRow func(token claim.Token, role claim.Role, run IssueRun, wake DroppedWake) (IdleReleaseRow, error)
+
+// IssueRun is what a cancel reads of its issue's record for the resumes it queues: the issue's
+// tree, its own generation, and its tree's run (issues.tree_generation), from which the row's
+// builder takes the generation each role's start serves (record.Issue.GenerationOf), and the
+// cancel the one it looks for among the starts already queued (StartOf).
+type IssueRun struct {
+	Tree           string
+	Generation     uint64
+	TreeGeneration uint64
+}
+
+// StartOf is the generation a start of role serves on issue in this run: the tree's run for the
+// tree's architect, the issue's own generation for every other role (claim.StartGeneration, the
+// rule record.Issue.GenerationOf reads too).
+func (r IssueRun) StartOf(issue string, role claim.Role) uint64 {
+	return claim.StartGeneration(role, issue, r.Tree, r.Generation, r.TreeGeneration)
+}
 
 // CancelIssueRelease ends a release that did not finish, in one transaction: the resume of each
 // claim this release suspended and still holds is queued, and the mark goes with it. The two are
@@ -111,8 +129,10 @@ type ReleaseWokenRow func(role claim.Role, generation uint64, wake DroppedWake) 
 // suspension (ReleaseSuspendedClaim), and that record can fail, or the daemon can stop before it.
 // A wake of such a role reads as a wake of a role outside the set, which cancels the release
 // (releaseOvertaken), and its start is the role's one start, in the pod that stayed: the cancel
-// queues no resume of a role whose start is queued for the issue's generation (startQueued, as a
-// wake reads it before it takes anything). A role of this kind with no start queued, as where no
+// queues no resume of a role whose start is queued at the generation that role's start serves
+// (startQueued over IssueRun.StartOf: the tree's run for a root's architect, the issue's own for
+// every other role, as a wake reads it before it takes anything). A role of this kind with no
+// start queued, as where no
 // wake of it was taken, is resumed as a role of the set is, or recorded stopped by the pause while
 // the project is paused (below): nothing else brings it back, since its stop's row, run again,
 // reads the release over, and a pod that stayed arms no backstop. While the claim is still
@@ -202,7 +222,8 @@ func (s *Store) CancelIssueRelease(ctx context.Context, project, issue string, w
 // cancel found the release's mark: a check of a release that is over records nothing and tells
 // nobody, so a check its lane runs again after the decline committed writes no second row and no
 // second message. ReleaseCancelled.Declined says whether it was written, and Told whether its
-// message was queued.
+// message was queued, or, for a pod no path can read, whether the observation's two notices were
+// (IdleReleaseDecline.NoReader, recordNoReader).
 func (s *Store) DeclineIssueRelease(ctx context.Context, project, issue string, decline IdleReleaseDecline, woken ReleaseWokenRow,
 	outOfWorkflow func(status string) bool, paused ReleaseCancelPause) (ReleaseCancelled, error) {
 	if err := decline.check(issue); err != nil {
@@ -269,35 +290,35 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 			}
 			cancelled.Declined = true
 		}
-		roles, err := stillReleasedRoles(ctx, tx, project, issue, suspended)
+		claims, err := stillReleasedClaims(ctx, tx, project, issue, suspended)
 		if err != nil {
 			return err
 		}
-		stillReleased := releasedRoleNames(roles)
-		// The roles this release stopped whose wake's start, where a wake of them was taken, is the
-		// role's one start: the roles whose stop the mark does not record, and the roles of the set
-		// that another path took over. paired are the roles whose stop the mark does not record and
-		// whose claim is still `released`; the cancel resumes one of them only where no start of it
-		// is queued (below). takenOver are the roles of either set whose claim is not suspended as
-		// `released`: another path took it over, or the role's stop has not run yet. The reads
+		stillReleased := releasedTokens(claims)
+		// The claims this release stopped whose wake's start, where a wake of them was taken, is the
+		// claim's one start: the claims whose stop the mark does not record, and the claims of the
+		// set that another path took over. paired are the claims whose stop the mark does not record
+		// and that are still `released`; the cancel resumes one of them only where no start of it
+		// is queued (below). takenOver are the claims of either set that are not suspended as
+		// `released`: another path took it over, or the claim's stop has not run yet. The reads
 		// write nothing, so they come before the locks below.
 		unrecorded, err := unrecordedStops(ctx, tx, issue, first, last, suspended)
 		if err != nil {
 			return err
 		}
-		unrecordedReleased, err := stillReleasedRoles(ctx, tx, project, issue, unrecorded)
+		unrecordedReleased, err := stillReleasedClaims(ctx, tx, project, issue, unrecorded)
 		if err != nil {
 			return err
 		}
-		paired := releasedRoleNames(unrecordedReleased)
+		paired := releasedTokens(unrecordedReleased)
 		var takenOver []string
-		for _, role := range slices.Concat(suspended, unrecorded) {
-			if !slices.Contains(stillReleased, role) && !slices.Contains(paired, role) {
-				takenOver = append(takenOver, role)
+		for _, token := range slices.Concat(suspended, unrecorded) {
+			if !slices.Contains(stillReleased, token) && !slices.Contains(paired, token) {
+				takenOver = append(takenOver, token)
 			}
 		}
 		var standing issueStanding
-		if len(roles) > 0 || len(unrecordedReleased) > 0 {
+		if len(claims) > 0 || len(unrecordedReleased) > 0 {
 			if standing, err = resumeStanding(ctx, tx, issue, outOfWorkflow); err != nil {
 				return err
 			}
@@ -314,22 +335,22 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 				return err
 			}
 		}
-		// A paired role with a start queued for the issue's generation, its wake's, keeps that
-		// start as its one start. One with none, as where no wake of it was taken, joins roles: the
-		// cancel resumes it, or records it stopped by the pause while the project is paused, as it
-		// does a role of the set.
+		// A paired claim with a start queued at the generation its role's start serves, its wake's,
+		// keeps that start as its one start. One with none, as where no wake of it was taken, joins
+		// claims: the cancel resumes it, or records it stopped by the pause while the project is
+		// paused, as it does a claim of the set.
 		for _, r := range unrecordedReleased {
-			queued, err := startQueued(ctx, tx, issue, r.role, standing.generation)
+			queued, err := startQueued(ctx, tx, issue, r.token, standing.run.StartOf(issue, r.role))
 			if err != nil {
 				return err
 			}
 			if !queued {
-				roles = append(roles, r)
+				claims = append(claims, r)
 			}
 		}
-		// Each of those roles is told in the words of a release that did not finish. The retell
+		// Each of those claims is told in the words of a release that did not finish. The retell
 		// comes before dropTakenOverWakes deletes the resume that the retell reads as the wake
-		// taken under the mark. The resume of a paired role stays, and it pairs with release 0
+		// taken under the mark. The resume of a paired claim stays, and it pairs with release 0
 		// from here on, whether the project runs or is paused (pairUnrecordedWakesWithNoRelease).
 		if err := retellWakesOf(ctx, tx, project, issue, slices.Concat(takenOver, paired), wake, last, paused.TakenOverWakeTask); err != nil {
 			return err
@@ -340,8 +361,8 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 		if err := dropTakenOverWakes(ctx, tx, project, issue, takenOver, wake); err != nil {
 			return err
 		}
-		if len(roles) > 0 && open && standing.live {
-			if err := stopReleasedForPause(ctx, tx, project, issue, held, roles, standing, paused); err != nil {
+		if len(claims) > 0 && open && standing.live {
+			if err := stopReleasedForPause(ctx, tx, project, issue, held, claims, standing, paused); err != nil {
 				return err
 			}
 			if err := holdWakesUnderPause(ctx, tx, project, issue, stillReleased, wake, held.ID); err != nil {
@@ -351,7 +372,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 				return err
 			}
 			cancelled.Pause = held.ID
-			for _, r := range roles {
+			for _, r := range claims {
 				cancelled.Stopped = append(cancelled.Stopped, r.role)
 			}
 			return deleteIssueRelease(ctx, tx, project, issue)
@@ -361,10 +382,10 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 			return err
 		}
 		if !standing.live {
-			roles = nil
+			claims = nil
 		}
-		for _, r := range roles {
-			row, err := woken(r.role, standing.generation, standing.retroMarks(r, dropped[r.role]))
+		for _, r := range claims {
+			row, err := woken(r.token, r.role, standing.run, standing.retroMarks(r, dropped[r.token]))
 			if err != nil {
 				return err
 			}
@@ -384,19 +405,22 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 // ReleaseCancelPause is what a cancel made while the project is paused needs beside the store
 // (decision 12 of dispatch://INFRA-3759): the moment the stops it records, the pod's hold and a
 // backstop's due time are stamped with (At, the caller's clock), the backstop the stop of the
-// issue's open phase's worker arms (the idle release's backstop_minutes; zero arms none, as
-// where the deployment releases no pod), which role works an issue's open phase
-// (workflow.OpenPhaseRole), and whether such a worker gets a backstop (GetsBackstop), neither of
-// which the store restates. At is required of every cancel, since whether the project is paused
-// is read inside the cancel's own transaction; a cancel made while the project runs reads nothing
-// else of it. For the same reason a cancel whose Backstop is above zero needs both rules,
-// OpenPhaseRole and GetsBackstop, and one that lacks either is refused, naming the rule it lacks,
-// before it reads or writes anything (checkBackstopRules): the release stays marked and no stop,
-// hold or backstop is recorded. Such a cancel would otherwise arm no backstop for a worker that
-// gets one, in silence.
+// issue's open steps' workers arms (the idle release's backstop_minutes; zero arms none, as
+// where the deployment releases no pod), the claim of the worker of each of an issue's steps that
+// take work, read in the cancel's transaction (OpenWorkers: the role of each such step, the
+// workflow's workflow.OpenWorkers, and the claim the record gives that role's step,
+// record.WorkerClaim), and whether such a worker gets a backstop (GetsBackstop), neither of which
+// the store restates.
+// At is required of every cancel, since whether the project is paused is read inside the cancel's
+// own transaction; a cancel made while the project runs reads nothing else of it. For the same
+// reason a cancel whose Backstop is above zero needs both rules, OpenWorkers and GetsBackstop, and
+// one that lacks either is refused, naming the rule it lacks, before it reads or writes anything
+// (checkBackstopRules): the release stays marked and no stop, hold or backstop is recorded. Such a
+// cancel would otherwise arm no backstop for a worker that gets one, in silence.
 //
-// GetsBackstop answers, through tx, whether c, a released claim of the worker of the phase at that
-// its issue stands at, gets a backstop: the rule a release's backstop reads (internal/daemon's
+// GetsBackstop answers, through tx, whether c, a released claim of the worker of one of its issue's
+// steps that take work, gets a backstop while the issue stands at at: the rule a release's backstop
+// reads (internal/daemon's
 // getsBackstop, record.PhaseOwed), which reads the workflow's record of the claim's role and which
 // this package cannot import (IdleRecords says why). That rule reads the run and the entry c
 // serves from the whole claim, as the owed answer reads them (supervise.Claim.ServingAt), so the
@@ -421,22 +445,22 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 type ReleaseCancelPause struct {
 	At                time.Time
 	Backstop          time.Duration
-	OpenPhaseRole     func(phase.Phase) claim.Role
+	OpenWorkers       func(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error)
 	GetsBackstop      func(ctx context.Context, tx pgx.Tx, at phase.Phase, generation uint64, c supervise.Claim) (bool, error)
 	WakeTask          func(kind, detail, task string) string
 	TakenOverWakeTask func(kind, detail, task string) string
 }
 
 // checkBackstopRules refuses a cancel that carries a backstop with no rule of who arms it: a
-// Backstop above zero with OpenPhaseRole or GetsBackstop nil. The error names each rule that is
+// Backstop above zero with OpenWorkers or GetsBackstop nil. The error names each rule that is
 // missing. A cancel with no backstop reads neither rule, and needs neither.
 func (p ReleaseCancelPause) checkBackstopRules() error {
 	if p.Backstop <= 0 {
 		return nil
 	}
 	var missing []string
-	if p.OpenPhaseRole == nil {
-		missing = append(missing, "ReleaseCancelPause.OpenPhaseRole, the workflow's rule of which role works an issue's open phase")
+	if p.OpenWorkers == nil {
+		missing = append(missing, "ReleaseCancelPause.OpenWorkers, the workflow's rule of which claims work an issue's open steps")
 	}
 	if p.GetsBackstop == nil {
 		missing = append(missing, "ReleaseCancelPause.GetsBackstop, the rule of whether that worker gets a backstop")
@@ -471,30 +495,42 @@ type ReleaseCancelled struct {
 // owes it one (openPodResume); on the first record of its stop, the pod's hold, whatever the
 // pod's other roles do, as the stop transaction holds it while its pause stands: an update round
 // past its bound or an idle rule would otherwise take a pod that holds the stopped roles'
-// unpushed work; and, for the worker of the issue's open phase that gets one
+// unpushed work; and, for the worker of each of the issue's steps that take work that gets one
 // (ReleaseCancelPause.GetsBackstop, of its whole claim, ClaimTx, since the run and the entry it
-// serves, supervise.Claim.ServingAt's, and the task it holds are read from what releasedRole does
-// not carry), its backstop, which the record arms only where the stop owes no launch. A paused
-// cancel with a backstop always carries both rules, OpenPhaseRole and GetsBackstop: the cancel
-// refused one that lacks either before its transaction (checkBackstopRules). A wake taken since is
-// left open: it is the launch the role is owed, and its start row runs at the resume. The caller
-// holds the issue's lock and held's row for share.
-func stopReleasedForPause(ctx context.Context, tx pgx.Tx, project, issue string, held Pause, roles []releasedRole,
+// serves, supervise.Claim.ServingAt's, and the task it holds are read from what releasedClaimRow
+// does not carry), its backstop, which the record arms only where the stop owes no launch. The
+// cancel asks that rule at the generation the worker's own start serves (IssueRun.StartOf, the
+// tree's run for a root's architect). A paused cancel with a backstop always carries both rules,
+// OpenWorkers and GetsBackstop: the cancel refused one that lacks either before its transaction
+// (checkBackstopRules). Those workers are claims (ReleaseCancelPause.OpenWorkers), read once for
+// the cancel, and a released claim is one of them by its token: two claims of one issue can hold
+// one role (record.WorkerClaim: a numbered agent `<role>-<n>` of it beside the role's own claim),
+// and only one of them works the step. A wake taken since is left open: it is the launch the role
+// is owed, and its start row runs at the resume. The caller holds the issue's lock and held's row
+// for share.
+func stopReleasedForPause(ctx context.Context, tx pgx.Tx, project, issue string, held Pause, claims []releasedClaimRow,
 	standing issueStanding, paused ReleaseCancelPause) error {
 	at := paused.At.UTC()
-	for _, r := range roles {
-		_, _, owed, err := openPodResume(ctx, tx, project, issue, r.role)
+	var workers []claim.Token
+	if paused.Backstop > 0 {
+		var err error
+		if workers, err = paused.OpenWorkers(ctx, tx, issue); err != nil {
+			return fmt.Errorf("read the workers of %s's open steps: %w", issue, err)
+		}
+	}
+	for _, r := range claims {
+		_, _, owed, err := openPodResume(ctx, tx, project, issue, r.token)
 		if err != nil {
 			return err
 		}
 		rec := PauseStopRecord{Pause: held, Stop: PauseStopClaim{Claim: r.token, Tree: r.tree, Issue: issue,
 			Role: r.role, Generation: r.generation}, At: at, LaunchOwed: owed, HoldPod: true}
-		if !owed && paused.Backstop > 0 && r.role == paused.OpenPhaseRole(standing.phase) {
+		if !owed && slices.Contains(workers, r.token) {
 			c, err := ClaimTx(ctx, tx, r.token)
 			if err != nil {
 				return err
 			}
-			gets, err := paused.GetsBackstop(ctx, tx, standing.phase, standing.generation, c)
+			gets, err := paused.GetsBackstop(ctx, tx, standing.phase, standing.run.StartOf(issue, r.role), c)
 			if err != nil {
 				return err
 			}
@@ -510,7 +546,7 @@ func stopReleasedForPause(ctx context.Context, tx pgx.Tx, project, issue string,
 }
 
 // holdWakesUnderPause makes each wake that a paused cancel keeps a held wake of pause
-// (CancelIssueRelease): each resume of one of roles above wake, the mark's wake_row, that no pause
+// (CancelIssueRelease): each resume of one of claims above wake, the mark's wake_row, that no pause
 // holds. Such a wake was taken while the project ran. Its resume names the newest release
 // recorded before the wake (LatestPodRelease), and that release is not the release the wake
 // waited for, so the records would count a pod's return for a release that did not take that
@@ -518,85 +554,84 @@ func stopReleasedForPause(ctx context.Context, tx pgx.Tx, project, issue string,
 // names the pause and release 0, as every held wake's resume does
 // (pod_resumes_held_wake_pairs_with_no_release, decision 15 of dispatch://INFRA-3759). Its kind,
 // its times and its seen release stay. These are the resumes that dropWakesUnderRelease deletes
-// while the project runs. roles are the names of the claims of the mark's set that are still
-// suspended as `released` (stillReleasedRoles). The cancel reads those names once and gives the
+// while the project runs. claims are the tokens of the mark's set that are still
+// suspended as `released` (stillReleasedClaims). The cancel reads those names once and gives the
 // same names to each of its acts on them.
-func holdWakesUnderPause(ctx context.Context, tx pgx.Tx, project, issue string, roles []string, wake, pause int64) error {
-	if len(roles) == 0 {
+func holdWakesUnderPause(ctx context.Context, tx pgx.Tx, project, issue string, claims []string, wake, pause int64) error {
+	if len(claims) == 0 {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `update pod_resumes set pause_id = $5, release_id = 0
-		where project = $1 and issue = $2 and id > $3 and role = any($4) and pause_id is null`,
-		project, issue, wake, roles, pause); err != nil {
+		where project = $1 and issue = $2 and id > $3 and claim = any($4) and pause_id is null`,
+		project, issue, wake, claims, pause); err != nil {
 		return fmt.Errorf("make the wakes taken while the release of %s stood held wakes of pause %d: %w", issue, pause, err)
 	}
 	return nil
 }
 
-// unrecordedStops are the roles of the stops of the release whose rows run from first to last
-// (issue_releases.first_row and last_row) that are still in the outbox, less the roles the mark
-// records (suspended): the roles this release stopped, or is still to stop, that its mark does
-// not name. A stop's row leaves the outbox only once its stop has recorded its role on the mark
-// (ReleaseSuspendedClaim), since that record is the row's last act and its error fails the row.
-// So a role whose stop suspended its claim as `released` and whose record failed, or did not run
-// before the daemon stopped, is here, and so is a role whose stop has not run yet, whose claim is
-// live and has no wake to tell again. A role an earlier release left `released` is not: this
-// release queued no stop for a claim that was not live.
+// unrecordedStops are the tokens of the claims the stops of the release whose rows run from first
+// to last (issue_releases.first_row and last_row) are still in the outbox for, less the claims the
+// mark records (suspended): the claims this release stopped, or is still to stop, that its mark
+// does not name. A stop's row leaves the outbox only once its stop has recorded its claim on the
+// mark (ReleaseSuspendedClaim), since that record is the row's last act and its error fails the
+// row. So a claim whose stop suspended it as `released` and whose record failed, or did not run
+// before the daemon stopped, is here, and so is a claim whose stop has not run yet, that is still
+// live and has no wake to tell again. A `release` row that names no claim is one stop of the
+// role's own claim (record.SuperviseRequest.ClaimOf), read as the role's own token (ownTokenSQL),
+// not as every claim the role holds: a second claim an earlier release left `released` is no stop
+// of this release's, and this release queued no stop for a claim that was not live.
 func unrecordedStops(ctx context.Context, tx pgx.Tx, issue string, first, last int64, suspended []string) ([]string, error) {
-	rows, err := tx.Query(ctx, `select distinct payload->>'role' from outbox where issue = $1 and id between $2 and $3
-		and kind = 'supervise' and payload->>'op' = 'release' and not (payload->>'role' = any(coalesce($4::text[], '{}')))
+	rows, err := tx.Query(ctx, `select distinct t.token from outbox o
+		cross join lateral (select o.payload->>'claim' as token where coalesce(o.payload->>'claim', '') <> ''
+			union all select `+ownTokenSQL(`lower(split_part(o.issue, '-', 1))`, "o.issue", `coalesce(o.payload->>'role', '')`)+` where coalesce(o.payload->>'claim', '') = '') t
+		where o.issue = $1 and o.id between $2 and $3 and o.kind = 'supervise' and o.payload->>'op' = 'release'
+			and not (t.token = any(coalesce($4::text[], '{}')))
 		order by 1`, issue, first, last, suspended)
 	if err != nil {
 		return nil, fmt.Errorf("read the stops of the release of %s that its mark does not record: %w", issue, err)
 	}
 	defer rows.Close()
-	var roles []string
-	for rows.Next() {
-		var role string
-		if err := rows.Scan(&role); err != nil {
-			return nil, fmt.Errorf("read the stops of the release of %s that its mark does not record: %w", issue, err)
-		}
-		roles = append(roles, role)
-	}
-	if err := rows.Err(); err != nil {
+	tokens, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
 		return nil, fmt.Errorf("read the stops of the release of %s that its mark does not record: %w", issue, err)
 	}
-	return roles, nil
+	return tokens, nil
 }
 
-// retellWakesOf rewrites the task of each start of one of roles above last, the release's last
-// row, that has a wake's own shape (wakeStartRow) and whose role has a resume above wake, the
+// retellWakesOf rewrites the task of each start of one of claims above last, the release's last
+// row, that has a wake's own shape (wakeStartRow) and whose claim has a resume above wake, the
 // mark's wake_row. It renders the task again from the wake kind and the detail the start carries
 // (record.SuperviseRequest.WakeKind and WakeDetail), which are what its task was rendered with,
-// and from the task the start carries now. The role's resume shows only that a wake of the role
+// and from the task the start carries now. The claim's resume shows only that a wake of the claim
 // was taken under the mark: its newest resume can be another wake's, of another kind. A start of
-// a role with no such resume is no wake's, and keeps its task. A root architect's entry start and
+// a claim with no such resume is no wake's, and keeps its task. A root architect's entry start and
 // a production check's look are no wake's start, and keep their task too. It is the statement of
 // both retells of a cancel (CancelIssueRelease): a paused cancel's, of the wakes it keeps for the
-// roles of the set still released (ReleaseCancelPause.WakeTask), and every cancel's, of the roles
+// claims of the set still released (ReleaseCancelPause.WakeTask), and every cancel's, of the claims
 // this release stopped that no cancel resumes (ReleaseCancelPause.TakenOverWakeTask).
 // retellStarts writes the new tasks, and a nil retell writes nothing.
-func retellWakesOf(ctx context.Context, tx pgx.Tx, project, issue string, roles []string, wake, last int64,
+func retellWakesOf(ctx context.Context, tx pgx.Tx, project, issue string, claims []string, wake, last int64,
 	retell func(kind, detail, task string) string) error {
-	if retell == nil || len(roles) == 0 {
+	if retell == nil || len(claims) == 0 {
 		return nil
 	}
 	return retellStarts(ctx, tx, issue, retell, `join lateral (select 1 from pod_resumes r where r.project = $1 and r.issue = $2 and r.id > $3
-			and r.role = outbox.payload->>'role' limit 1) woken on true
-		where outbox.issue = $2 and outbox.id > $5 and `+wakeStartRow+` and outbox.payload->>'role' = any($4)`,
-		project, issue, wake, roles, last)
+			and `+startNamesClaim("r.claim")+` limit 1) woken on true
+		where outbox.issue = $2 and outbox.id > $5 and `+wakeStartRow+` and `+startNamesClaimIn("$4::text[]"),
+		project, issue, wake, claims, last)
 }
 
 // issueStanding is what a cancel reads of its issue before it queues a resume (resumeStanding):
-// the generation the resume names, the phase whose worker a paused cancel may arm a backstop for
-// (ReleaseCancelPause.GetsBackstop decides), whether the issue and its tree root are both still
-// the workflow's to run (pods.InWorkflowNotLingering), and what of a retro after a close its
-// resumes carry (retroMarks). retroOnly is whether the pod is live only because such a retro holds
-// it (retroHoldsPod), the issue or its root having left the workflow or lingering. retroRun and
+// the record the resume is built from (IssueRun), the phase whose worker a paused cancel may arm
+// a backstop for (ReleaseCancelPause.GetsBackstop decides, at the generation that worker's start
+// serves), whether the issue and its tree root are both still the workflow's to run
+// (pods.InWorkflowNotLingering), and what of a retro after a close its resumes carry
+// (retroMarks). retroOnly is whether the pod is live only because such a retro holds it
+// (retroHoldsPod), the issue or its root having left the workflow or lingering. retroRun and
 // retroAgent are the run of the issue's open retro after its close and the claim of that retro's
 // agent, 0 and "" where none is open.
 type issueStanding struct {
-	generation uint64
+	run        IssueRun
 	phase      phase.Phase
 	live       bool
 	retroOnly  bool
@@ -610,18 +645,20 @@ type issueStanding struct {
 // resume of that retro's agent takes its run from (retroMarks): an issue holds one at most, and
 // were there two, the newest run's is the one read, as record.Postgres.OpenRetroOfIssue reads it.
 func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow func(status string) bool) (issueStanding, error) {
-	var generation, retroRun int64
+	var tree string
+	var generation, treeGeneration, retroRun int64
 	var issuePhase, status, rootPhase, rootStatus, retroAgent string
 	var lingering, rootLingering, retroHolds bool
-	err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, i.linger_until is not null,
-		root.phase, root.status, root.linger_until is not null, `+retroHoldsPod+`,
+	err := tx.QueryRow(ctx, `select i.tree, i.generation, i.tree_generation, i.phase, i.status, i.linger_until is not null,
+		root.phase, root.status, root.linger_until is not null, `+string(retroHoldsPod)+`,
 		coalesce(open_retro.generation, 0), coalesce(open_retro.agent, '')
 		from issues i join issues root on root.key = i.tree
 		left join lateral (select generation, agent from run_retros
 			where issue = i.key and opened_at is not null and ended_at is null
 			order by generation desc limit 1) open_retro on true
 		where i.key = $1`, issue).Scan(
-		&generation, &issuePhase, &status, &lingering, &rootPhase, &rootStatus, &rootLingering, &retroHolds, &retroRun, &retroAgent)
+		&tree, &generation, &treeGeneration, &issuePhase, &status, &lingering, &rootPhase, &rootStatus, &rootLingering,
+		&retroHolds, &retroRun, &retroAgent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueStanding{}, nil
 	}
@@ -633,7 +670,8 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 	ordinary := pods.InWorkflowNotLingering(own, root, outOfWorkflow)
 	own.RetroHolds = retroHolds
 	live := pods.InWorkflowNotLingering(own, root, outOfWorkflow)
-	return issueStanding{generation: uint64(generation), phase: phase.Phase(issuePhase), live: live, retroOnly: live && !ordinary,
+	run := IssueRun{Tree: tree, Generation: uint64(generation), TreeGeneration: uint64(treeGeneration)}
+	return issueStanding{run: run, phase: phase.Phase(issuePhase), live: live, retroOnly: live && !ordinary,
 		retroRun: uint64(retroRun), retroAgent: claim.Token(retroAgent)}, nil
 }
 
@@ -644,7 +682,7 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 // the resume of the tree root's architect keeps the dropped start's mark of a retro's wake. Where
 // the pod is live by the ordinary rule, as for an issue a todo took into its next run, which ended
 // its retro, no resume carries a mark.
-func (s issueStanding) retroMarks(r releasedRole, wake DroppedWake) DroppedWake {
+func (s issueStanding) retroMarks(r releasedClaimRow, wake DroppedWake) DroppedWake {
 	if !s.retroOnly {
 		wake.RetroWake = false
 		return wake
@@ -655,57 +693,60 @@ func (s issueStanding) retroMarks(r releasedRole, wake DroppedWake) DroppedWake 
 	return wake
 }
 
-// releasedRole is one claim a release suspended that is still suspended as `released`: the role
-// a cancel resumes, or records stopped by the pause, with what that record names of the claim.
-type releasedRole struct {
+// releasedClaimRow is one claim a release suspended that is still suspended as `released`: the claim
+// a cancel resumes, or records stopped by the pause, with what that record names of it.
+type releasedClaimRow struct {
 	token      claim.Token
 	tree       string
 	role       claim.Role
 	generation uint64
 }
 
-// stillReleasedRoles are the claims among suspended that are still suspended as `released`, in
-// role order.
-func stillReleasedRoles(ctx context.Context, tx pgx.Tx, project, issue string, suspended []string) ([]releasedRole, error) {
+// stillReleasedClaims are the claims among suspended, the tokens of the claims a release's own
+// stops suspended (issue_releases.suspended), or of the claims its stops that the mark does not
+// record stopped (unrecordedStops), that are still suspended as `released`, in token order. Two
+// claims of one issue can hold one role (record.WorkerClaim), and only the ones the release
+// suspended are its to resume: another claim of the role an earlier release left released is not.
+func stillReleasedClaims(ctx context.Context, tx pgx.Tx, project, issue string, suspended []string) ([]releasedClaimRow, error) {
 	if len(suspended) == 0 {
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, `select token, tree, role, generation from claims where project = $1 and issue = $2
-		and role = any($3) and state = 'suspended' and suspended_by = 'released' order by role`,
+		and token = any($3) and state = 'suspended' and suspended_by = 'released' order by token`,
 		project, issue, suspended)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var roles []releasedRole
+	var claims []releasedClaimRow
 	for rows.Next() {
-		var r releasedRole
+		var r releasedClaimRow
 		var token, role string
 		var generation int64
 		if err := rows.Scan(&token, &r.tree, &role, &generation); err != nil {
 			return nil, err
 		}
 		r.token, r.role, r.generation = claim.Token(token), claim.Role(role), uint64(generation)
-		roles = append(roles, r)
+		claims = append(claims, r)
 	}
-	return roles, rows.Err()
+	return claims, rows.Err()
 }
 
-// releasedRoleNames is the role of each of roles, as the claim and pod tables hold it.
-func releasedRoleNames(roles []releasedRole) []string {
-	names := make([]string, 0, len(roles))
-	for _, r := range roles {
-		names = append(names, string(r.role))
+// releasedTokens is the token of each of claims, as the claim and pod tables hold it.
+func releasedTokens(claims []releasedClaimRow) []string {
+	tokens := make([]string, 0, len(claims))
+	for _, r := range claims {
+		tokens = append(tokens, string(r.token))
 	}
-	return names
+	return tokens
 }
 
 // dropTakenOverWakes deletes the resumes of the wakes taken under the mark (above wake, the mark's
-// wake_row) of each of takenOver: the roles this release stopped whose claim is not suspended as
-// `released` (CancelIssueRelease). One rule holds for the roles of the mark's suspended set and
-// for the roles whose stop the mark does not record (unrecordedStops). A close, a linger or an
-// operator took such a claim over after the wake. A role whose stop has not run yet is among them
-// too, but its claim is live, so no wake of it was taken and the delete finds nothing of it. The
+// wake_row) of each of takenOver: the claims this release stopped whose claim is not suspended as
+// `released` (CancelIssueRelease). One rule holds for the claims of the mark's suspended set and
+// for the claims whose stop the mark does not record (unrecordedStops). A close, a linger or an
+// operator took such a claim over after the wake. A claim whose stop has not run yet is among them
+// too, but it is live, so no wake of it was taken and the delete finds nothing of it. The
 // release did not finish, so no pod of it went away, and such a resume is no pod's return. Left
 // behind, it would pair with the newest release recorded before the wake, and the records would
 // count a pod return for a release that did not take that pod. With no first turn it would also be
@@ -725,17 +766,17 @@ func dropTakenOverWakes(ctx context.Context, tx pgx.Tx, project, issue string, t
 	if len(takenOver) == 0 {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `delete from pod_resumes where project = $1 and issue = $2 and id > $3 and role = any($4)
+	if _, err := tx.Exec(ctx, `delete from pod_resumes where project = $1 and issue = $2 and id > $3 and claim = any($4)
 		and kind <> $5`, project, issue, wake, takenOver, pods.WakePause); err != nil {
-		return fmt.Errorf("delete the wakes taken while the release of %s stood of roles another path took over: %w", issue, err)
+		return fmt.Errorf("delete the wakes taken while the release of %s stood of claims another path took over: %w", issue, err)
 	}
 	return nil
 }
 
 // pairUnrecordedWakesWithNoRelease makes each resume of one of paired above wake, the mark's
-// wake_row, that no pause holds pair with release 0. paired are the roles of this release's stops
+// wake_row, that no pause holds pair with release 0. paired are the claims of this release's stops
 // that its mark does not record (unrecordedStops) and whose claim is still suspended as
-// `released` (CancelIssueRelease). A wake of such a role was taken while the release stood, so
+// `released` (CancelIssueRelease). A wake of such a claim was taken while the release stood, so
 // its resume names the newest release recorded before the wake (LatestPodRelease). This release
 // took no pod, so the wake is no release's return. Left as it is, the records would count a pod
 // return for a release that did not take that pod. Unlike dropTakenOverWakes, this keeps the
@@ -747,73 +788,73 @@ func dropTakenOverWakes(ctx context.Context, tx pgx.Tx, project, issue string, t
 // it out (UnfinishedPodResumesTx). A held wake already pairs with release 0, and this leaves it as
 // it is. A cancel calls this whether the project runs or is paused (CancelIssueRelease).
 //
-// A role whose stop the mark does not record and whose claim a close, a linger or an operator
-// took over is not one of paired. Its wake's start finishes without acting, or waits for an
-// operator's resume, so the role takes no first turn from it. A kept resume would then be warned
-// and recorded stuck, and it would refuse the role's next wake. The cancel deletes that resume
+// A claim whose stop the mark does not record and that a close, a linger or an operator took over
+// is not one of paired. Its wake's start finishes without acting, or waits for an
+// operator's resume, so the claim takes no first turn from it. A kept resume would then be warned
+// and recorded stuck, and it would refuse the claim's next wake. The cancel deletes that resume
 // instead (dropTakenOverWakes).
 func pairUnrecordedWakesWithNoRelease(ctx context.Context, tx pgx.Tx, project, issue string, paired []string, wake int64) error {
 	if len(paired) == 0 {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `update pod_resumes set release_id = 0
-		where project = $1 and issue = $2 and id > $3 and role = any($4) and pause_id is null`,
+		where project = $1 and issue = $2 and id > $3 and claim = any($4) and pause_id is null`,
 		project, issue, wake, paired); err != nil {
-		return fmt.Errorf("pair the wakes taken while the release of %s stood of roles its mark does not record with no release: %w", issue, err)
+		return fmt.Errorf("pair the wakes taken while the release of %s stood of claims its mark does not record with no release: %w", issue, err)
 	}
 	return nil
 }
 
-// dropWakesUnderRelease deletes what a wake of each of roles left while the release stood: the
-// role's resumes above wake, the mark's wake_row, and the starts of that role above last, the
+// dropWakesUnderRelease deletes what a wake of each of claims left while the release stood: the
+// claim's resumes above wake, the mark's wake_row, and the starts of that claim above last, the
 // release's last row, that have a wake's own shape (wakeStartRow). A root architect's entry start
 // and a production check's look are no wake's start: they stay, and their tasks are not the
-// wake's. A role with no such resume keeps every start it has, since no wake of it was taken
-// under the mark. A cancel calls it before it queues its own resumes (CancelIssueRelease). roles
-// are the names of the claims of the mark's set that are still suspended as `released`, as for
+// wake's. A claim with no such resume keeps every start it has, since no wake of it was taken
+// under the mark. A cancel calls it before it queues its own resumes (CancelIssueRelease). claims
+// are the tokens of the claims of the mark's set that are still suspended as `released`, as for
 // holdWakesUnderPause.
 //
-// It answers, for each role whose wake it dropped, the wake kind, the detail and the task of the
+// It answers, for each claim whose wake it dropped, the wake kind, the detail and the task of the
 // start it deleted, the newest of each, with that start's mark of a retro's wake of the tree
 // root's architect (record.SuperviseRequest.RetroWake), which the cancel hands its builder
 // (DroppedWake) where that retro alone holds the pod (issueStanding.retroMarks). The kind is the
 // start's own (record.SuperviseRequest.WakeKind), the kind its task was rendered with: the builder
 // renders that task again (workflow.CancelledWakeTask), and the deleted resume can be another
-// wake's, of another kind. A role it dropped nothing of is not in the answer, and reads as the zero
-// DroppedWake. So does a role whose resume it deleted with no start, and a role whose deleted
+// wake's, of another kind. A claim it dropped nothing of is not in the answer, and reads as the
+// zero DroppedWake. So does a claim whose resume it deleted with no start, and a claim whose deleted
 // start an earlier daemon queued, which carries a task and no detail (retellStarts says why): its
 // resume then carries no task of the wake. The transaction logs why once it commits, and the line
 // carries the deleted task, since the row is gone (logStartWithoutDetail).
-func dropWakesUnderRelease(ctx context.Context, tx pgx.Tx, project, issue string, roles []string, wake, last int64) (map[claim.Role]DroppedWake, error) {
-	if len(roles) == 0 {
+func dropWakesUnderRelease(ctx context.Context, tx pgx.Tx, project, issue string, claims []string, wake, last int64) (map[claim.Token]DroppedWake, error) {
+	if len(claims) == 0 {
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, `with woken as (
-			delete from pod_resumes where project = $1 and issue = $2 and id > $3 and role = any($4) returning id, role),
+			delete from pod_resumes where project = $1 and issue = $2 and id > $3 and claim = any($4) returning id, claim, role),
 		started as (
-			delete from outbox where issue = $2 and id > $5 and `+wakeStartRow+`
-				and outbox.payload->>'role' in (select role from woken)
-			returning outbox.id, outbox.payload->>'role' as role, outbox.payload->>'wakeKind' as kind,
+			delete from outbox using woken w where outbox.issue = $2 and outbox.id > $5 and `+wakeStartRow+`
+				and `+startNamesClaim("w.claim")+`
+			returning outbox.id, w.claim as claim, outbox.payload->>'wakeKind' as kind,
 				coalesce(outbox.payload->>'task', '') as task, outbox.payload->>'wakeDetail' as detail,
 				coalesce((outbox.payload->>'retroWake')::boolean, false) as retro_wake)
-		select w.role, coalesce(s.kind, ''), coalesce(s.id, 0), coalesce(s.task, ''), s.detail, coalesce(s.retro_wake, false)
-		from woken w left join started s on s.role = w.role
+		select w.claim, w.role, coalesce(s.kind, ''), coalesce(s.id, 0), coalesce(s.task, ''), s.detail, coalesce(s.retro_wake, false)
+		from woken w left join started s on s.claim = w.claim
 		order by w.id desc, s.id desc`,
-		project, issue, wake, roles, last)
+		project, issue, wake, claims, last)
 	if err != nil {
 		return nil, fmt.Errorf("delete the wakes taken while the release of %s stood: %w", issue, err)
 	}
 	defer rows.Close()
-	dropped := map[claim.Role]DroppedWake{}
+	dropped := map[claim.Token]DroppedWake{}
 	for rows.Next() {
-		var role string
+		var token, role string
 		var start int64
 		var detail *string
 		var got DroppedWake
-		if err := rows.Scan(&role, &got.Kind, &start, &got.Task, &detail, &got.RetroWake); err != nil {
+		if err := rows.Scan(&token, &role, &got.Kind, &start, &got.Task, &detail, &got.RetroWake); err != nil {
 			return nil, fmt.Errorf("delete the wakes taken while the release of %s stood: %w", issue, err)
 		}
-		if _, seen := dropped[claim.Role(role)]; seen {
+		if _, seen := dropped[claim.Token(token)]; seen {
 			continue
 		}
 		switch {
@@ -823,7 +864,7 @@ func dropWakesUnderRelease(ctx context.Context, tx pgx.Tx, project, issue string
 		case detail != nil:
 			got.Detail = *detail
 		}
-		dropped[claim.Role(role)] = got
+		dropped[claim.Token(token)] = got
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("delete the wakes taken while the release of %s stood: %w", issue, err)

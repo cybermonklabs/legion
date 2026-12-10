@@ -1,0 +1,28 @@
+{
+  "properties": {
+    "block": {
+      "type": "string"
+    },
+    "definition_document": {
+      "type": "string"
+    },
+    "definition_version": {
+      "type": "integer"
+    },
+    "generation": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "workflow",
+        "task"
+      ],
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

@@ -44,6 +44,14 @@ func TestTheTakeoverCopysBoundsHoldTogether(t *testing.T) {
 		t.Errorf("the fence %s, the role lane's forward wait %s and the claim's budget %s come to %s, at or past a takeover record's life, %s",
 			roles.ForwardFenceAge, roleForwardTimeout, sendRequestBudget, sum, takeoverRecordLife)
 	}
+	// A publish-route forward the stream stored in time by the stream's own clock
+	// (answeredLateForward, lateFrameAge) is never withdrawn, so a record's passes must read it:
+	// that bound, the claim route's budget inside which the claim lands, and the allowance between
+	// the stream's clock and a listener's must fit inside the record's life too.
+	if sum := lateFrameAge + sendRequestBudget + streamClockAllowance; sum >= takeoverRecordLife {
+		t.Errorf("the publish route's late bound %s, the claim's budget %s and the clock allowance %s come to %s, at or past a takeover record's life, %s",
+			lateFrameAge, sendRequestBudget, streamClockAllowance, sum, takeoverRecordLife)
+	}
 	if now := time.Unix(1_800_000_000, 0); roles.ResolutionTooOld(time.Time{}, now) ||
 		roles.ResolutionTooOld(now.Add(-roles.ForwardFenceAge+time.Second), now) ||
 		!roles.ResolutionTooOld(now.Add(-roles.ForwardFenceAge), now) {

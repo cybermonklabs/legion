@@ -15,14 +15,15 @@ import {
   useState,
 } from "react";
 
+import { isNotOfferedYet } from "../../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
-import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/classes";
+import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
 import { useAgentText } from "../../refs/AgentName";
+import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
-import { buildIssuePath } from "../../refs/routes";
 import { agentRoleWord } from "../agent-role";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
@@ -35,7 +36,6 @@ import { mergeThreads, type ThreadPage } from "./thread-merge";
 import {
   askThreadsQuery,
   commentThreadsQuery,
-  isOlderBuild,
   messageThreadsQuery,
   THREADS_PAGE,
   threadEventsQuery,
@@ -114,7 +114,7 @@ export interface ChoiceView {
   /** The reads that failed, in the order the choice gives its reads. */
   readonly failed: readonly FailedRead[];
   /** Whether a build from before the thread pages answered a route's bare list
-   *  (`isOlderBuild`), which is not read again. */
+   *  (`isNotOfferedYet`), which is not read again. */
   readonly olderBuild: boolean;
 }
 
@@ -163,7 +163,7 @@ function routeRead<P extends ThreadPage>(
  *  after a write (R14), asks the route again from its start, a failed next page asks that page
  *  again, and an older build's answer draws no such line. */
 function failedRoute(route: RouteRead): FailedRead[] {
-  if (route.error === null || isOlderBuild(route.error)) return [];
+  if (route.error === null || isNotOfferedYet(route.error)) return [];
   if (route.pages === undefined || route.refetchFailed) {
     return [
       { failure: route.failure, id: route.id, retry: route.refetch, retrying: route.fetching },
@@ -207,7 +207,7 @@ function useMergedChoice({
     busy: merged.refill.length > 0,
     failed: on ? routes.flatMap(failedRoute) : [],
     left: drawn ? merged.left : 0,
-    olderBuild: on && routes.some((route) => isOlderBuild(route.error)),
+    olderBuild: on && routes.some((route) => isNotOfferedYet(route.error)),
     rows: drawn ? merged.rows : undefined,
   };
 }

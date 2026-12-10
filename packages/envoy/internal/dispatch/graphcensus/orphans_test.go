@@ -14,19 +14,23 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // orphanIssue is the issue seedOrphan writes its document on.
 const orphanIssue = "ORPH-1"
 
 // seedOrphan writes project ORPH, issue ORPH-1 with its node, and a document of the issue at
-// ORPH-1/<slug> with its node, as this build's create writes them, and then removes the document's
-// row as the release before this one does: the row goes, a removal event is appended, and nothing
-// states the node gone. It answers the document's address and the removal event.
-func seedOrphan(t *testing.T, database *store.Store, slug string) (string, int64) {
+// ORPH-1/<slug> with its node, as this build's create writes them, and each of lenses, a lens of
+// alice's on the document, whose write records the document's row (graphstore.AttributeArtifactID).
+// It then removes the document's row as the release before this one does: the row goes, a removal
+// event is appended, and nothing states the node or a lens gone, so each lens is stale. It answers
+// the document's address and the removal event.
+func seedOrphan(t *testing.T, database *store.Store, slug string, lenses ...string) (string, int64) {
 	t.Helper()
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -45,11 +49,27 @@ func seedOrphan(t *testing.T, database *store.Store, slug string) (string, int64
 		}, nil); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 			values ('ORPH-1', 'ORPH', $1, $1, 'doc', '{"kind":"user","id":"alice"}')
-		`, slug)
-		return err
+		`, slug); err != nil {
+			return err
+		}
+		at := time.Now().UTC()
+		var placed []graphstore.Node
+		var placements []graphstore.Tuple
+		for _, lens := range lenses {
+			placed = append(placed, graphstore.Node{Kind: graphstore.KindLens, ID: lens, Supertag: graphstore.KindLens,
+				Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "ORPH",
+				MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent})
+			placements = append(placements, graphstore.Tuple{FromKind: graphstore.KindLens, FromID: lens,
+				Kind: graphstore.TuplePartOf, ToKind: graphstore.KindArtifact, ToID: ref,
+				At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true})
+		}
+		if len(placed) == 0 {
+			return nil
+		}
+		return graphstore.Write(ctx, tx, placed, placements)
 	}); err != nil {
 		t.Fatalf("seed the document %s: %v", ref, err)
 	}
@@ -73,6 +93,37 @@ func seedOrphan(t *testing.T, database *store.Store, slug string) (string, int64
 		t.Fatalf("remove the document %s as the release before does: %v", ref, err)
 	}
 	return ref, removal
+}
+
+// seedBeneath writes what stands under the lens lens of seedOrphan's document as the reasoning
+// write stores it: a finding of the lens, a block node whose id names the lens
+// (graphstore.FindingID), and the risk risk, each live in project ORPH at the sentinel with its
+// part_of the lens. A risk stands only under a pre-mortem, so it gives the lens that kind first
+// (its has_kind tuple). It answers the finding's id.
+func seedBeneath(t *testing.T, database *store.Store, lens, risk string) string {
+	t.Helper()
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	at := time.Now().UTC()
+	finding := graphstore.FindingID(lens, "first")
+	var nodes []graphstore.Node
+	tuples := []graphstore.Tuple{{FromKind: graphstore.KindLens, FromID: lens,
+		Kind: graphstore.TupleHasKind, ToKind: graphstore.KindLensKind, ToID: graphstore.LensKindPreMortem,
+		At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true}}
+	for _, beneath := range []struct{ kind, id string }{{refs.BlockNodeKind, finding}, {graphstore.KindRisk, risk}} {
+		nodes = append(nodes, graphstore.Node{Kind: beneath.kind, ID: beneath.id, Supertag: beneath.kind,
+			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "ORPH",
+			MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent})
+		tuples = append(tuples, graphstore.Tuple{FromKind: beneath.kind, FromID: beneath.id,
+			Kind: graphstore.TuplePartOf, ToKind: graphstore.KindLens, ToID: lens,
+			At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true})
+	}
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		return graphstore.Write(ctx, tx, nodes, tuples)
+	}); err != nil {
+		t.Fatalf("seed a finding and a risk under lens %s: %v", lens, err)
+	}
+	return finding
 }
 
 // A document the release before this one removed, after this build wrote its node, leaves the node
@@ -99,8 +150,8 @@ func TestAnOrphanedDocumentNodeIsStatedGoneUnderItsRemoval(t *testing.T) {
 		t.Fatalf("the state history of %s is %+v (%v), want live then gone", ref, history, err)
 	}
 	gone := history[1]
-	if gone.ToID != graphstore.StateGone || gone.SourceEvent != removal || gone.Who != sweepActor {
-		t.Errorf("the gone statement of %s is %+v, want gone, caused by the removal event %d, stated by %+v", ref, gone, removal, sweepActor)
+	if gone.ToID != graphstore.StateGone || gone.SourceEvent != removal || gone.Who != SweepActor {
+		t.Errorf("the gone statement of %s is %+v, want gone, caused by the removal event %d, stated by %+v", ref, gone, removal, SweepActor)
 	}
 	requireComplete(t, ctx, database, "after the orphan was stated gone")
 	if orphaned, _ := OrphanedDocumentNodes(ctx, database.Pool, 10); len(orphaned) != 0 {
@@ -153,15 +204,10 @@ func TestTheOrphanSweepLosesNothingOfACreateItRacesWith(t *testing.T) {
 		t.Fatalf("commit the create: %v", err)
 	}
 	create.Release()
-	select {
-	case err := <-swept:
-		if !errors.Is(err, ErrNotOrphaned) {
-			t.Errorf("the sweep queued behind the create answered %v, want ErrNotOrphaned", err)
-		}
-	case <-time.After(lockstep.Wait):
-		t.Fatalf("the sweep did not answer within %s of the create's commit", lockstep.Wait)
+	if err := testwait.Receive(t, "the sweep's answer once the create committed", swept); !errors.Is(err, ErrNotOrphaned) {
+		t.Errorf("the sweep queued behind the create answered %v, want ErrNotOrphaned", err)
 	}
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, ref)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, ref)
 	if err != nil || !held || node.State != graphstore.StateLive {
 		t.Errorf("after the create and the sweep the node of %s is %+v (held %t, %v), want it live", ref, node, held, err)
 	}
@@ -196,7 +242,7 @@ func TestTheOrphanSweepTakesTheStoreLockOrder(t *testing.T) {
 	if err := graphstore.Write(ctx, state.Tx, nil, []graphstore.Tuple{{
 		FromKind: graphstore.KindArtifact, FromID: ref, Kind: graphstore.AttributeState,
 		ToKind: graphstore.KindValue, ToID: graphstore.StateGone,
-		At: time.Now().UTC(), Who: sweepActor, SourceEvent: removal, Asserted: true,
+		At: time.Now().UTC(), Who: SweepActor, SourceEvent: removal, Asserted: true,
 	}}); err != nil {
 		t.Fatalf("hold %s: %v", state.Name, err)
 	}
@@ -205,9 +251,92 @@ func TestTheOrphanSweepTakesTheStoreLockOrder(t *testing.T) {
 	swept := make(chan error, 1)
 	go func() { swept <- StateOrphanedGone(ctx, sweeper, ref) }()
 	lockstep.Follow(t, database, "the orphan sweep", pid, swept, []*lockstep.Hold{owner, node, &state, project})
-	held, _, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, ref)
+	held, _, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, ref)
 	if err != nil || held.State != graphstore.StateGone {
 		t.Errorf("after the sweep the node of %s is %+v (%v), want it gone: the run the test followed is not one that committed", ref, held, err)
+	}
+}
+
+// The sweep of every stale lens (StateStaleLensesGone) takes the store's lock order: a read of the
+// stale lenses with no lock, then the owner lock of the issue their document names, then the node
+// rows of each lens and of all that stands under it in ascending (kind, id) - here a finding of the
+// lens, a block node, which sorts below it, the lens, then a risk under it, which sorts above it -
+// then their state tuples, in one write; it appends no event, and never takes the project's row.
+// Each step is held in turn while the sweep's own backend is read at the statement it waits at and
+// the locks it holds; the sweep queues behind them in that order, and the lens, its finding and its
+// risk then read gone.
+//
+// The state tuples are appended at the sentinel, which no repeat key covers, so no row of them can
+// be held: they are held as the writes of graph_tuples, in share mode, which the sweep's node move
+// waits on as it appends them (graphstore's keptCauseNodeMove). Postgres takes a statement's table
+// locks when it parses it, and pgx prepares every statement of a batch its connection has not
+// cached before the first of them runs, so a sweep whose write's statements are new would queue
+// behind that hold ahead of the node rows. A sweep of another stale lens, with a finding and a risk
+// under it, therefore runs first on the sweep's one connection: each statement of the write is then
+// cached, and takes its table locks when it runs.
+//
+// Its control is the owner lock taken out of the sweep: it then never queues behind the owner
+// lock, and takes the three node rows and the state tuples without it.
+func TestTheStaleLensSweepTakesTheStoreLockOrder(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const (
+		cachingLens = "00000000-0000-4000-8000-0000000005b1"
+		cachingRisk = "00000000-0000-4000-8000-0000000005b2"
+		lens        = "00000000-0000-4000-8000-0000000005b3"
+		risk        = "00000000-0000-4000-8000-0000000005b4"
+	)
+	sweeper := storetest.SingleConnection(t, database)
+	var pid uint32
+	if err := sweeper.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the sweep's backend: %v", err)
+	}
+	seedOrphan(t, database, "cached-md", cachingLens)
+	seedBeneath(t, database, cachingLens, cachingRisk)
+	if stated, err := StateStaleLensesGone(ctx, sweeper); err != nil || stated != 3 {
+		t.Fatalf("the sweep that caches the write's statements stated %d nodes gone (%v), want the lens, its finding and its risk", stated, err)
+	}
+	seedOrphan(t, database, "notes-md", lens)
+	finding := seedBeneath(t, database, lens, risk)
+
+	owner := lockstep.HoldOwner(t, database, &lockstep.Hold{
+		Name: "issue ORPH-1's owner lock", Step: lockstep.StepOwner, Taken: true,
+		Statement: lockstep.OwnerLockStatement,
+	}, store.IssueOwner(orphanIssue))
+	nodeRow := func(name, kind, id string) *lockstep.Hold {
+		return lockstep.HoldRow(t, database, &lockstep.Hold{
+			Name: name, Step: lockstep.StepNode, Taken: true, Kind: kind, ID: id,
+			Statement: "insert into graph_nodes (",
+		}, `select 1 from graph_nodes where kind = $1 and id = $2 for update`, kind, id)
+	}
+	findingRow := nodeRow("the finding's node row", refs.BlockNodeKind, finding)
+	lensRow := nodeRow("the lens's node row", graphstore.KindLens, lens)
+	riskRow := nodeRow("the risk's node row", graphstore.KindRisk, risk)
+	states := lockstep.Hold{
+		Name: "the writes of graph_tuples, which the state tuples take", Step: lockstep.StepTuple, Taken: true,
+		Statement: "with incoming as (",
+	}
+	lockstep.Begin(t, database, &states)
+	if _, err := states.Tx.Exec(ctx, `lock table graph_tuples in share mode`); err != nil {
+		t.Fatalf("hold %s: %v", states.Name, err)
+	}
+	project := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project ORPH's row", Step: lockstep.StepEvent},
+		`select 1 from projects where key = $1 for update`, "ORPH")
+	swept := make(chan error, 1)
+	go func() {
+		_, err := StateStaleLensesGone(ctx, sweeper)
+		swept <- err
+	}()
+	queued := lockstep.Follow(t, database, "the stale lens sweep", pid, swept,
+		[]*lockstep.Hold{owner, findingRow, lensRow, riskRow, &states, project})
+	if got, want := lockstep.HoldNames(queued), lockstep.HoldNames([]*lockstep.Hold{owner, findingRow, lensRow, riskRow, &states}); got != want {
+		t.Errorf("the stale lens sweep queued behind %s, want %s: the owner lock, the node rows in ascending (kind, id), then the state tuples", got, want)
+	}
+	for _, node := range []struct{ kind, id string }{{refs.BlockNodeKind, finding}, {graphstore.KindLens, lens}, {graphstore.KindRisk, risk}} {
+		held, _, err := graphstore.ReadAnyNode(ctx, database.Pool, node.kind, node.id)
+		if err != nil || held.State != graphstore.StateGone {
+			t.Errorf("after the sweep the node %s/%s is %+v (%v), want it gone: the run the test followed is not one that committed", node.kind, node.id, held, err)
+		}
 	}
 }
 
@@ -294,7 +423,7 @@ func TestRowsNoPassCanWriteNeitherSpendTheBudgetNorKeepMore(t *testing.T) {
 			t.Fatalf("pass %d of one batch answered %+v (%v), want %d row(s) and More %t", run+1, pass, err, want.rows, want.more)
 		}
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindIssue, "ORPH-2"); err != nil || !held || node.Project != "ORPH" {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindIssue, "ORPH-2"); err != nil || !held || node.Project != "ORPH" {
 		t.Errorf("after the passes the node of issue ORPH-2 is %+v (held %t, %v), want it in ORPH", node, held, err)
 	}
 	var askNodes int
@@ -304,15 +433,19 @@ func TestRowsNoPassCanWriteNeitherSpendTheBudgetNorKeepMore(t *testing.T) {
 }
 
 // A backlog of rows no pass can write - more than one batch of them - opens no transaction of the
-// pass and takes no owner lock, so a pass over it ends within its bound even while a writer holds
-// the owners' locks: 200 conversation files whose session holds white space and ORPH-1/a-md, whose
-// node is gone in project ELSEWHERE, behind an issue and an ask that hold their nodes. With issue
-// ORPH-1's owner lock held by another transaction, a pass of one batch answers no row, no More and
-// the moved row, well before the test's deadline.
+// pass and takes no owner lock, so a pass over it answers even while a writer holds the owners'
+// locks: 200 conversation files whose session holds white space and ORPH-1/a-md, whose node is
+// gone in project ELSEWHERE, behind an issue and an ask that hold their nodes. With issue ORPH-1's
+// owner lock held by another transaction, a pass of one batch, run on a connection of its own,
+// answers no row, no More and the moved row, and its backend never queues behind the held lock
+// (storetest.WaitForQueuedBehind). A pass that queued there would stay queued while the lock is
+// held, so the test reads that absence from the lock state, and not from a span of time.
 //
-// Its control is every batch written through writeObjectBatch, as before writableRows: the
-// first batch, which holds ORPH-1/a-md, queues behind the held owner lock and the pass runs out
-// the deadline.
+// Its control is writableRows without its check of the project the store holds a node in, so
+// ORPH-1/a-md is written through writeObjectBatch: its batch queues behind the held owner lock,
+// and the test fails at once, naming that lock. Writing every row through writeObjectBatch is no
+// control, because the first conversation file's refused party fails the batch before it takes a
+// lock.
 func TestABacklogOfRowsNoPassCanWriteTakesNoOwnerLock(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -352,13 +485,28 @@ func TestABacklogOfRowsNoPassCanWriteTakesNoOwnerLock(t *testing.T) {
 	if err := store.LockOwners(ctx, holder, store.IssueOwner(orphanIssue)); err != nil {
 		t.Fatalf("hold issue %s's owner lock: %v", orphanIssue, err)
 	}
-	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	started := time.Now()
-	pass, err := WriteOwedObjectNodes(bounded, database, 1)
-	if err != nil || pass.Rows != 0 || pass.More || pass.Moved == nil {
-		t.Fatalf("a pass of one batch over the backlog answered %+v (%v) after %s, want no row, no More and the moved row, with %s's owner lock held elsewhere",
-			pass, err, time.Since(started).Round(time.Millisecond), orphanIssue)
+	passer := storetest.SingleConnection(t, database)
+	var pid uint32
+	if err := passer.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the pass's backend: %v", err)
+	}
+	type passAnswer struct {
+		pass ObjectPass
+		err  error
+	}
+	answered := make(chan passAnswer, 1)
+	go func() {
+		pass, err := WriteOwedObjectNodes(ctx, passer, 1)
+		answered <- passAnswer{pass, err}
+	}()
+	got, done := storetest.WaitForQueuedBehind(t, holder, pid, answered)
+	if !done {
+		t.Fatalf("the pass over the backlog queued behind %s's owner lock, held elsewhere, at %q: a batch of rows no pass can write took the owner lock",
+			orphanIssue, lockstep.WaitingStatement(t, database, pid))
+	}
+	if got.err != nil || got.pass.Rows != 0 || got.pass.More || got.pass.Moved == nil {
+		t.Fatalf("a pass of one batch over the backlog answered %+v (%v), want no row, no More and the moved row, with %s's owner lock held elsewhere",
+			got.pass, got.err, orphanIssue)
 	}
 }
 
@@ -457,7 +605,7 @@ func TestAFailingKindHoldsBackNoOtherKind(t *testing.T) {
 	if err == nil {
 		t.Fatalf("the pass with ask nodes refused answered %+v and no error, want the asks' failure", pass)
 	}
-	if _, held, readErr := graphstore.ReadNode(ctx, database.Pool, graphstore.KindMessage, message); readErr != nil || !held {
+	if _, held, readErr := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindMessage, message); readErr != nil || !held {
 		t.Errorf("after the pass the message holds a node %t (%v), want it written beside the failing asks: %v", held, readErr, err)
 	}
 }
@@ -507,7 +655,7 @@ func TestARowWhoseNodeStandsInAnotherProjectHoldsBackNoOtherRow(t *testing.T) {
 		if strings.Contains(pass.Moved.Error(), orphanIssue+"/b-md") {
 			t.Errorf("pass %d left b-md as moved: %v", run, pass.Moved)
 		}
-		node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, orphanIssue+"/b-md")
+		node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, orphanIssue+"/b-md")
 		if err != nil || !held || node.Project != "ORPH" || node.State != graphstore.StateLive {
 			t.Errorf("after pass %d the node of b-md is %+v (held %t, %v), want it live in ORPH", run, node, held, err)
 		}
@@ -570,7 +718,7 @@ func TestTheBackfillRunsEveryPassPastARowWhoseNodeStandsInAnotherProject(t *test
 		{graphstore.KindArtifact, orphanIssue + "/b-md"},
 		{graphstore.KindComment, comment},
 	} {
-		node, held, err := graphstore.ReadNode(ctx, database.Pool, want.kind, want.id)
+		node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, want.kind, want.id)
 		if err != nil || !held || node.Project != "ORPH" {
 			t.Errorf("after the backfill the node of %s %s is %+v (held %t, %v), want it in ORPH", want.kind, want.id, node, held, err)
 		}

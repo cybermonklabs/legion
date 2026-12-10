@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -32,7 +33,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/workgraph"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestMain runs the package's tests through the Dispatch harness's Main inside cmdtest.Run, which
@@ -44,7 +47,7 @@ func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return storetest.
 // `envoy-dispatch census --store --sizing` runs it, and returns everything it printed.
 func sizingCensus(t *testing.T, database *store.Store) string {
 	t.Helper()
-	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true)
+	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true, nil)
 	if err != nil {
 		t.Fatalf("take the store census with its growth pass: %v", err)
 	}
@@ -437,8 +440,11 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 			 jsonb_build_object('ask_id', $2::text, 'session_id', 'ses_sized'), false, now()),
 			-- The removal of an untouched scratch document, which states its node gone.
 			('CORE-1', 8, 'artifact.removed', '{"kind":"user","id":"alice"}',
-			 jsonb_build_object('artifact', jsonb_build_object('id', $3::text)), false, now())
-	`, message, "6a0e5d4c-3b2a-4f19-8e7d-6c5b4a392817", "7b1f6e5d-4c3b-4a20-9f8e-7d6c5b4a3928"); err != nil {
+			 jsonb_build_object('artifact', jsonb_build_object('id', $3::text)), false, now()),
+			-- A settlement's flag of a block of the spec that fails the strict read.
+			('CORE-1', 9, 'block.invalid', '{"kind":"user","id":"alice"}',
+			 jsonb_build_object('artifact_id', $4::text, 'block_id', 'box'), false, now())
+	`, message, "6a0e5d4c-3b2a-4f19-8e7d-6c5b4a392817", "7b1f6e5d-4c3b-4a20-9f8e-7d6c5b4a3928", document); err != nil {
 		t.Fatalf("write the events: %v", err)
 	}
 	// The comment's comment.created, as the API appends one for a person's comment on a document:
@@ -485,9 +491,11 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 // the listener took, two body blocks of the comment of which one is removed, a link out of the
 // live one, a child issue that waits on its parent, a failed result with two screenshots and its
 // retraction, a Keep, two components of one imported snapshot, one under and depending on the
-// other, with CORE-1 affecting the first, alice's dismissal of the message's thread, and her
-// snooze of an ask the session ses_asker opened before the window, so that inside the window
-// the snooze is the one write of it a term counts.
+// other, with CORE-1 affecting the first, alice's dismissal of the message's thread, her snooze
+// of an ask the session ses_asker opened before the window, so that inside the window the snooze
+// is the one write of it a term counts, a copy in the spec of an ask block of a document written
+// before the window, and an answered ask asked before the window whose block, Dropped, the spec's
+// second version took out.
 func seedSizedRelations(t *testing.T, database *store.Store, document, comment, message string) {
 	t.Helper()
 	ctx := context.Background()
@@ -540,6 +548,27 @@ func seedSizedRelations(t *testing.T, database *store.Store, document, comment, 
 		{"write the Keep", `
 			insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by)
 			values ($1::uuid, 'box', 'x', 1, 'alice')`, []any{document}},
+		{"write a copy of another document's ask block", `
+			with source as (
+				insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
+				values ('CORE-1', 'CORE', 'source', 'source.md', 'doc', false, '{"kind":"user","id":"alice"}',
+				        now() - interval '40 days')
+				returning id
+			), asked as (
+				insert into asks (issue_key, author, question, created_at, block_artifact_id, block_id)
+				select 'CORE-1', '{"kind":"user","id":"alice"}', 'Which store does the copy name?',
+				       now() - interval '40 days', id, 'copied' from source
+				returning id
+			)
+			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+			select $1::uuid, 'copied', (select ref_key from artifacts where id = $1::uuid) || '#copied', 'ask', '',
+			       'Which store does the copy name?', 3, now() from asked`, []any{document}},
+		{"write the answered ask whose block the second version took out", `
+			insert into asks (issue_key, author, question, state, answer, created_at, block_artifact_id, block_id)
+			values ('CORE-1', '{"kind":"user","id":"alice"}', 'Is Dropped kept?', 'answered',
+			        jsonb_build_object('user', 'bob', 'selected', jsonb_build_array(), 'text', 'No.',
+			                           'at', now() - interval '40 days'),
+			        now() - interval '40 days', $1::uuid, 'p-Dropped')`, []any{document}},
 		{"write the components", `
 			with source as (
 				insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
@@ -768,9 +797,11 @@ func seededDrives(database *store.Store) []StoreDrive {
 		// The backfill's fill of the project of a node an earlier build stored with none: the
 		// comment's, which the comment pass above wrote with its project, is put back as a build
 		// before the project stored it - no project on its row and no project tuple in its log, as
-		// the column is the projection of its tuples - and the fill states its project. The
-		// comment row stays, so the sized window holds the writes it held.
-		Name: scopeBatchDrive, Sites: []string{"graphcensus/projects_backfill.go#writeScopeBatch", "graphstore/scope.go#FillScopes"},
+		// the column is the projection of its tuples - and the fill states its project, in the lock
+		// and fill FillScopes runs as one batch of its own (store.RunWrite), which calls no other
+		// writer of the store, so the site is writeScopeBatch alone. The comment row stays, so the
+		// sized window holds the writes it held.
+		Name: scopeBatchDrive, Sites: []string{"graphcensus/projects_backfill.go#writeScopeBatch"},
 		Database: database,
 		Ready: func(t *testing.T) {
 			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -843,22 +874,159 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},
 			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
 		},
+	}, {
+		// The canonical writers, driven through the decisions a caller commits (workgraph's Intent,
+		// Commit, RecordRefusal and AcknowledgeOperation): a refused first selection; a selection
+		// that creates the composition and the task it registers, binds the task to ACME-2 and gives
+		// its manager the management reservation; the worker's execution reservation; and a
+		// selection that releases both reservations and cancels the task once both holders and the
+		// manager consent.
+		Name: "workgraph/write.go#writeCanonicalGraph", Sites: []string{"workgraph/write.go#writeCanonicalGraph"},
+		Database: database,
+		Ready: func(t *testing.T) {
+			if _, err := database.Pool.Exec(ctx, `
+				insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice');
+				insert into issues (key, project_key, number, title, created_by, rank, created_at) values
+				('ACME-1', 'ACME', 1, 'Source', '{"kind":"user","id":"alice"}', 'U1', '2020-01-01 00:00:00+00'),
+				('ACME-2', 'ACME', 2, 'View', '{"kind":"user","id":"alice"}', 'U2', '2020-01-01 00:00:00+00'),
+				('ACME-3', 'ACME', 3, 'Composition', '{"kind":"user","id":"alice"}', 'U3', '2020-01-01 00:00:00+00');`); err != nil {
+				t.Fatal(err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			// ACME's daemon writes every ACME issue the drive names (Sources): the two originals and
+			// ACME-2, the view it binds the task into, whose view authority comes from Views.
+			actor := workgraph.Actor{Login: "alice", Session: "source-daemon:ACME", Sources: []string{"ACME-1", "ACME-2", "ACME-3"}, Views: []string{"ACME-2"}}
+			operation := func(id string) workgraph.OperationInput {
+				return workgraph.OperationInput{ID: id, Actor: actor,
+					SourceIssues: actor.Sources, PreparedState: json.RawMessage(`{"source_state":"prepared"}`)}
+			}
+			commit := func(tx pgx.Tx, input workgraph.Decision) (workgraph.WorkOperationReceipt, error) {
+				intent, err := workgraph.Intent(input)
+				if err != nil {
+					return workgraph.WorkOperationReceipt{}, err
+				}
+				return workgraph.Commit(ctx, tx, intent)
+			}
+			composition := workgraph.WorkRegistration{WorkID: uuid.NewString(), Kind: workgraph.KindWorkflow,
+				OriginProject: "ACME", OriginIssue: "ACME-3", SourceWriter: actor.Session}
+			task := workgraph.WorkRegistration{WorkID: uuid.NewString(), Kind: workgraph.KindTask,
+				OriginProject: "ACME", OriginIssue: "ACME-1", OriginBlock: "build", SourceWriter: actor.Session}
+			refusal := workgraph.SelectionInput{Operation: operation("first-refusal"), CompositionIssue: "ACME-3",
+				CompositionWorkID: composition.WorkID, ExpectedCompositionRevision: 1, SelectedVersions: []workgraph.CanonicalSourceVersion{},
+				Registrations: []workgraph.WorkRegistration{composition}}
+			err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				_, err := commit(tx, refusal)
+				return err
+			})
+			if !errors.Is(err, workgraph.ErrRevisionConflict) {
+				t.Fatalf("first selection refusal = %v", err)
+			}
+			intent, err := workgraph.Intent(refusal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				_, err := workgraph.RecordRefusal(ctx, tx, intent, "selection", 409, "WORK_REVISION_CONFLICT", map[string]string{"code": "WORK_REVISION_CONFLICT"})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				first, err := commit(tx, workgraph.SelectionInput{Operation: operation("first-selection"),
+					CompositionIssue: "ACME-3", CompositionWorkID: composition.WorkID, SelectedVersions: []workgraph.CanonicalSourceVersion{},
+					Registrations: []workgraph.WorkRegistration{composition, task},
+					Bindings: []workgraph.BindWorkInput{{WorkID: task.WorkID, ViewIssue: "ACME-2",
+						ManagerSession: "manager", ManagerClaim: "manager-claim", ManagerClaimIssue: "ACME-1", SourceWriter: actor.Session}},
+					Reservations: []workgraph.ReservationInput{{WorkID: task.WorkID, Kind: workgraph.ReservationManagement, Action: "acquire",
+						HolderSession: "manager", HolderClaim: "manager-claim", HolderClaimIssue: "ACME-1"}}})
+				if err != nil {
+					return err
+				}
+				if first.Status != workgraph.StatusCommitted {
+					return fmt.Errorf("first selection = %s, want %s", first.Status, workgraph.StatusCommitted)
+				}
+				if _, err := commit(tx, workgraph.ReservationInput{Operation: operation("acquire-" + workgraph.ReservationExecution),
+					WorkID: task.WorkID, Kind: workgraph.ReservationExecution, Action: "acquire", HolderSession: "worker", HolderClaim: "worker-claim", HolderClaimIssue: "ACME-1"}); err != nil {
+					return err
+				}
+				op := operation("cancel-selection")
+				selection := workgraph.SelectionInput{Operation: op,
+					CompositionIssue: "ACME-3", CompositionWorkID: composition.WorkID, ExpectedCompositionRevision: 1,
+					SelectedVersions: []workgraph.CanonicalSourceVersion{}, ExpectedManagementRevisions: map[string]int64{task.WorkID: 1},
+					Reservations: []workgraph.ReservationInput{
+						{WorkID: task.WorkID, Kind: workgraph.ReservationManagement, Action: "release", ExpectedRevision: 1},
+						{WorkID: task.WorkID, Kind: workgraph.ReservationExecution, Action: "release", ExpectedRevision: 1},
+					},
+					Dispositions: []workgraph.WorkDispositionRecord{{WorkID: task.WorkID, Kind: "cancel", Reason: "No longer required"}}}
+				pending, err := commit(tx, selection)
+				if err != nil {
+					return err
+				}
+				for _, participant := range pending.Required {
+					if slices.Contains(pending.Acknowledgements, participant) {
+						continue
+					}
+					_, err := workgraph.AcknowledgeOperation(ctx, tx, workgraph.AcknowledgementInput{OperationID: pending.OperationID,
+						Digest: pending.PayloadSHA256, WorkID: participant.WorkID, Kind: participant.Kind, Claim: participant.Claim, ClaimIssue: participant.ClaimIssue,
+						Actor: workgraph.Actor{Login: actor.Login, Session: participant.Session, Claims: []workgraph.ClaimReference{{Issue: participant.ClaimIssue, Reference: participant.Claim}}}})
+					if err != nil {
+						return err
+					}
+				}
+				_, err = commit(tx, selection)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		Counts: map[StoredKind][]string{
+			{workgraph.KindNode, "visibility"}:                   {"canonical_work"},
+			{workgraph.KindNode, "state"}:                        {"canonical_work"},
+			{workgraph.KindNode, "project"}:                      {"canonical_work"},
+			{workgraph.KindNode, "work_kind"}:                    {"canonical_work"},
+			{workgraph.KindNode, "origin_issue"}:                 {"canonical_work"},
+			{workgraph.KindNode, "origin_block"}:                 {"canonical_work"},
+			{workgraph.KindNode, "origin_generation"}:            {"canonical_work"},
+			{workgraph.KindNode, "definition_document"}:          {"canonical_work"},
+			{workgraph.KindNode, "definition_version"}:           {"canonical_work"},
+			{workgraph.KindNode, "canonical_binding"}:            {"canonical_work"},
+			{workgraph.KindNode, "management_reservation"}:       {"canonical_work"},
+			{workgraph.KindNode, "execution_reservation"}:        {"canonical_work"},
+			{workgraph.KindNode, "composition_selection"}:        {"canonical_work"},
+			{workgraph.KindNode, "canonical_disposition"}:        {"canonical_work"},
+			{workgraph.KindOperationNode, "visibility"}:          {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "state"}:               {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "project"}:             {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "operation_kind"}:      {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "canonical_operation"}: {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "operation_status"}:    {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "operation_receipt"}:   {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "expected_revisions"}:  {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "prepared_state"}:      {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "intent_digest"}:       {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "acknowledgements"}:    {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "required_consent"}:    {"canonical_work_operation"},
+		},
 	}}
 }
 
 // writeTheStore runs every drive of the store's writers: the ones over the history
 // seedSizedHistory wrote on database (seededDrives), graphstore's own writers run on their own
-// (graphstoreDrives), the seed (seedRunDrives), and the drives of the sites whose packages import
-// this one, which this package's external test registers (ImportedDrives). It holds them to
-// driving every site the register of the store's writers lists (requireEveryListedSiteDriven).
-// Each drive is the writer itself and not a copy of what it writes. It answers how many tuples of
-// each kind each drive appended, read off graph_tuples by the sequences the drive's tuples took,
-// and the terms each drive says count each kind it appends; and it logs, for every listed site,
-// what each drive that runs it appended.
+// (graphstoreDrives), the lens catalogue's writer and the backfill's passes over a run and a
+// prevented_by (runAndCatalogueDrives), the boot step's ask passes (askBackfillDrives), the seed
+// (seedRunDrives), and the drives of the sites whose packages import this one, which this
+// package's external test registers (ImportedDrives). It holds them to driving every site the
+// register of the store's writers lists (requireEveryListedSiteDriven). Each drive is the writer
+// itself and not a copy of what it writes. It answers how many tuples of each kind each drive
+// appended, read off graph_tuples by the sequences the drive's tuples took, and the terms each
+// drive says count each kind it appends; and it logs, for every listed site, what each drive that
+// runs it appended.
 func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, map[writtenKind][]string) {
 	t.Helper()
 	ctx := context.Background()
-	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), seedRunDrives(t))
+	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), runAndCatalogueDrives(t), askBackfillDrives(t),
+		seedRunDrives(t))
 	if ImportedDrives == nil {
 		t.Errorf("no drive of the sites whose packages import graphcensus is registered: ImportedDrives, which this package's external test sets, is nil")
 	} else {
@@ -955,7 +1123,7 @@ func indexTheArchive(t *testing.T, database *store.Store) {
 			t.Fatalf("begin the index of version %d: %v", version.number, err)
 		}
 		_, won, write, err := refs.IndexBlocks(ctx, tx, version.artifact, version.number, version.at, version.markdown,
-			blocks, text.ExtractAt(version.markdown, text.NewOrigins(sizedServerURL)), nil, text.NewOrigins(sizedServerURL))
+			blocks, text.ExtractAt(version.markdown, text.NewOrigins(sizedServerURL)), nil, text.NewOrigins(sizedServerURL), refs.TypedFacts{})
 		if err == nil && !won {
 			err = fmt.Errorf("the pass lost the revision fence, so it wrote nothing")
 		}
@@ -1027,36 +1195,26 @@ func publishAFallbackCopy(t *testing.T, database *store.Store) {
 func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
+	holders := newCensusRoles(time.Now())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: censusStream{}, Broker: events.NewBroker(),
-			Listen: database.Pool.Listener, RoleClaims: censusRoles{}, Sessions: censusRoles{},
+			Listen: database.Pool.Listener, RoleClaims: holders, Sessions: holders,
 		}).Run(ctx)
 	}()
 	defer func() {
 		cancel()
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("the outbox did not stop")
-		}
+		testwait.Receive(t, "the outbox to stop once its context ended", done)
 	}()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	testwait.Until(t, "the outbox to "+what, func() (bool, bool) {
 		var ok bool
 		if err := database.Pool.QueryRow(context.Background(), settled).Scan(&ok); err != nil {
 			t.Fatalf("read whether the outbox did %s: %v", what, err)
 		}
-		if ok {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the outbox did not %s within 30s", what)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return ok, ok
+	})
 }
 
 // The sizing counts every tuple the writers append, term by term: rows a day is the sum over the
@@ -1106,6 +1264,8 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		}
 	}
 	want := map[string]sizedTerm{
+		"canonical_work": {tuples: 1, writes: 27}, "canonical_work_created": {tuples: 0, writes: 2},
+		"canonical_work_operation": {tuples: 1, writes: 80}, "canonical_work_operation_created": {tuples: 0, writes: 4},
 		"comment": {tuples: 3, writes: 1}, "authored_by": {tuples: 1, writes: 1}, "anchored_to": {tuples: 1, writes: 1},
 		"owned_by": {tuples: 1, writes: 1}, "author_alias": {tuples: 1, writes: 1},
 		// The mention's attempt to ses_sized, the comment.created the bus delivered to the role
@@ -1146,19 +1306,26 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		"result": {tuples: 16, writes: 1}, "result_screenshot": {tuples: 1, writes: 2}, "result_retraction": {tuples: 1, writes: 1},
 		// The leaf's part_of the root and its depends_on it, and CORE-1's affects of the root.
 		"component": {tuples: 2, writes: 2}, "component_relation": {tuples: 1, writes: 3},
-		"ask": {tuples: 3, writes: 1}, "ask_opened": {tuples: 6, writes: 1}, "ask_edit": {tuples: 2, writes: 1}, "answer": {tuples: 5, writes: 1},
-		"ask_resolved": {tuples: 1, writes: 1}, "ask_follower": {tuples: 1, writes: 1}, "keep": {tuples: 2, writes: 1},
+		// The ask's part_of the document holding its block beside its anchored_to, an answer's
+		// decided_by beside its answered_by, and a resolution's value and its retraction.
+		"ask": {tuples: 3, writes: 1}, "ask_opened": {tuples: 7, writes: 1}, "ask_edit": {tuples: 2, writes: 1}, "answer": {tuples: 6, writes: 1},
+		"ask_resolved": {tuples: 3, writes: 1}, "ask_follower": {tuples: 1, writes: 1}, "keep": {tuples: 2, writes: 1},
+		// The copy of the source document's ask block, the spec's block the settlement flagged, and
+		// the version that took out the answered ask's block; no table dates a moved_to.
+		"ask_copy": {tuples: 1, writes: 1}, "ask_invalid": {tuples: 2, writes: 1},
+		"ask_removal": {tuples: 2, writes: 1}, "block_move": {tuples: 1, writes: 1 * sizingWindowDays, assumed: true},
 		"decision": {tuples: 5, writes: 10 * sizingWindowDays, assumed: true},
 		"reading":  {tuples: 1, writes: 10 * sizingWindowDays, assumed: true},
 		// No table holds a kind of the lenses child's yet, so each term reads the writes it
-		// is assumed at.
-		"interaction":  {tuples: 4, writes: 10 * sizingWindowDays, assumed: true},
-		"frame":        {tuples: 1, writes: 500 * sizingWindowDays, assumed: true},
-		"lens":         {tuples: 6, writes: 2 * sizingWindowDays, assumed: true},
-		"lens_finding": {tuples: 4, writes: 10 * sizingWindowDays, assumed: true},
-		"lens_kind":    {tuples: 8, writes: 11, assumed: true},
-		"constraint":   {tuples: 5, writes: 1 * sizingWindowDays, assumed: true},
-		"risk":         {tuples: 4, writes: 11 * sizingWindowDays, assumed: true},
+		// is assumed at, and the tuples its writer appends (storeKinds names each writer).
+		"interaction":   {tuples: 11, writes: 10 * sizingWindowDays, assumed: true},
+		"frame":         {tuples: 1, writes: 500 * sizingWindowDays, assumed: true},
+		"lens":          {tuples: 11, writes: 2 * sizingWindowDays, assumed: true},
+		"document_move": {tuples: 1, writes: 1 * sizingWindowDays, assumed: true},
+		"lens_finding":  {tuples: 8, writes: 10 * sizingWindowDays, assumed: true},
+		"lens_kind":     {tuples: 8, writes: 22, assumed: true},
+		"constraint":    {tuples: 11, writes: 1 * sizingWindowDays, assumed: true},
+		"risk":          {tuples: 11, writes: 11 * sizingWindowDays, assumed: true},
 	}
 	for _, name := range slices.Sorted(maps.Keys(want)) {
 		got, printedTerm := terms[name]
@@ -1208,7 +1375,7 @@ func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("take the store out of the database: %v", err)
 	}
-	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true)
+	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true, nil)
 	if err != nil {
 		t.Fatalf("take the sizing of a database with no store: %v", err)
 	}

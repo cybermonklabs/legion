@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
+import { stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -110,6 +111,33 @@ describe("Dispatch pictures", () => {
       const face = within(view.container).getByRole("img", { name: "face.png" });
       expect(face).toHaveAttribute("src", "/api/v1/agents/ses-1/artifacts/face-png/versions/2");
       expect(face.closest("a")?.getAttribute("href")).toBe("/agents/ses-1/artifacts/face-png?v=2");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("a pending picture shows the words Uploading <caption>… without an img beside web and Dispatch pictures", async () => {
+    const view = render(
+      withQueries(
+        <MarkdownBody
+          markdown={
+            "![sending.png](pending-upload:01234567-89ab-4cde-8fab-0123456789ab) ![chart](https://example.com/a.png) ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)"
+          }
+        />
+      )
+    );
+
+    try {
+      const body = within(view.container);
+      const stored = await body.findByRole("img", { name: "shot.png" });
+      expect(stored).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1");
+      const web = body.getByRole("img", { name: "chart" });
+      expect(web).toHaveAttribute("src", "https://example.com/a.png");
+      const pending = body.getByRole("img", { name: "Uploading sending.png" });
+      expect(pending.tagName).toBe("SPAN");
+      expect(pending).toHaveAttribute("data-dispatch-pending-picture", "");
+      expect(pending.textContent).toBe("Uploading sending.png…");
+      expect(view.container.querySelectorAll("img")).toHaveLength(2);
     } finally {
       view.unmount();
     }
@@ -353,6 +381,7 @@ describe("Dispatch pictures", () => {
       markdown: "The design.",
       token: "sha256:design",
       version: 1,
+      unsettled: false,
     });
     const view = render(
       withQueries(
@@ -395,6 +424,7 @@ describe("Dispatch pictures", () => {
       markdown: "The design.",
       token: "sha256:design",
       version: 1,
+      unsettled: false,
     });
     const page = `https://dispatch.test/issues/CORE-1/artifacts/${slug}`;
     const plan = "https://dispatch.test/issues/CORE-1/artifacts/plan-md";
@@ -447,6 +477,7 @@ describe("Dispatch pictures", () => {
       markdown: "The design.",
       token: "sha256:design",
       version: 1,
+      unsettled: false,
     });
     const long = `dispatch://CORE-1/artifact/${slug}`;
     const plan = "dispatch://CORE-1/artifact/plan-md";
@@ -865,6 +896,56 @@ test("a code span containing tag-shaped text renders the literal characters with
   }
 });
 
+// A body is not a document: its author writes what they like, and an agent's comment ends in
+// Legion's `<!-- legion: … -->` footer. A body renders its Markdown all the same, never the
+// literal-text fallback with every `**` showing: an HTML comment draws as nothing, as GitHub
+// draws it, and any other raw HTML as its own characters.
+const LEGION_FOOTER = '<!-- legion: {"session":"01HQ8F3K2M4N5P6Q7R8S9T0V","phase":"retro"} -->';
+
+for (const [what, markdown] of [
+  ["a block HTML comment", `**Retro** complete.\n\n${LEGION_FOOTER}`],
+  [
+    "a block of other raw HTML",
+    "**Retro** complete.\n\n<details>\n<summary>Logs</summary>\n</details>",
+  ],
+  ["an inline HTML comment", `**Retro** complete <!-- legion: done --> today.`],
+] as const) {
+  test(`a body holding ${what} renders its Markdown, with no comment text and no fallback`, async () => {
+    const view = render(<MarkdownBody markdown={markdown} />);
+
+    try {
+      expect(
+        await within(view.container).findByText("Retro", { selector: "strong" })
+      ).toBeDefined();
+      expect(fallbackMark(view.container)).toBeNull();
+      expect(view.container.textContent).not.toContain("<!--");
+      expect(view.container.textContent).not.toContain("legion");
+      expect(view.container.textContent).not.toContain("**");
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("a body of raw HTML shows its text literally, creates no element, and still formats", async () => {
+  const view = render(
+    <MarkdownBody markdown={"Before **it**:\n\n<img src=x onerror=alert(1)>\n\nAfter **it**."} />
+  );
+
+  try {
+    expect(await within(view.container).findByText("<img src=x onerror=alert(1)>")).not.toBeNull();
+    expect(view.container.querySelector("img")).toBeNull();
+    expect(view.container.querySelector("script")).toBeNull();
+    // The rest of the body around it is formatted, and no part of it fell back to its source.
+    expect(
+      Array.from(view.container.querySelectorAll("strong"), (strong) => strong.textContent)
+    ).toEqual(["it", "it"]);
+    await waitFor(() => expect(fallbackMark(view.container)).toBeNull());
+  } finally {
+    view.unmount();
+  }
+});
+
 test("raw unsupported HTML renders as literal text with no element created", async () => {
   // The engine draws a block of HTML as a paragraph whose one child is that block's text as
   // inline HTML (`remarkHtmlBlockParagraphs`), so a body that is nothing but a tag parses and the
@@ -906,7 +987,7 @@ test("a clock time such as 16:25Z renders as Markdown, not as the literal-text f
   }
 });
 
-test("a bare dispatch ask reference renders an inline link to the ask route with the resolved question", async () => {
+test("a bare dispatch ask reference renders an inline link to the ask route with the ask's citation", async () => {
   await warmMarkdownRenderer();
   const askRead: AskRead = {
     ask: {
@@ -950,13 +1031,11 @@ test("a bare dispatch ask reference renders an inline link to the ask route with
   );
 
   try {
-    // Until the ask is read the link shows the reference as its author wrote it, never a short
-    // form of it: a target that never resolves then reads as the words on the page.
-    const link = await within(view.container).findByRole("link", {
-      name: "dispatch://CORE-1/ask/ask-1",
-    });
+    // Until the ask is read the link shows its key and its kind, never a short form of it nor
+    // the question's words; read, it names its asker.
+    const link = await within(view.container).findByRole("link", { name: "CORE-1 · question" });
     expect(link).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
-    await waitFor(() => expect(link.textContent).toBe("Ship it?"));
+    await waitFor(() => expect(link.textContent).toBe("CORE-1 · question by alice"));
     expect(within(view.container).getAllByRole("link")).toHaveLength(1);
     expect(getAsk).toHaveBeenCalledWith("ask-1");
   } finally {
@@ -1034,8 +1113,8 @@ test("a block reference reads as the headline of its text: the pinned version's,
 // its author wrote: the block read answers a 404 `NOT_FOUND`, in words nothing reads, that has
 // the post read for its mark, and a node that carried the post's deletion and the empty text the
 // delete left would read the same. It never reads as the deleted line, which is the post's own link's
-// text, nor as an empty link (`useReferenceLabel`). A block of an edited post reads as its words
-// then ` · edited`.
+// text, nor as an empty link (`useReferenceLabel`). A block of an edited post reads as its
+// citation then ` · edited`.
 test("a block reference to a deleted post keeps the words its author wrote, and one to an edited post marks it", async () => {
   await warmMarkdownRenderer();
   const comment = "11111111-1111-4111-8111-111111111111";
@@ -1057,7 +1136,11 @@ test("a block reference to a deleted post keeps the words its author wrote, and 
   const getReferences = spyOn(api, "getReferences").mockImplementation((reference) => {
     if (reference === block("b1")) {
       return Promise.resolve(
-        node("b1", { edited_at: "2026-11-13T12:00:00Z", text: "Keep the export at noon." })
+        node("b1", {
+          edited_at: "2026-11-13T12:00:00Z",
+          made_by: [{ id: "alice", kind: "user" }],
+          text: "Keep the export at noon.",
+        })
       );
     }
     if (reference === block("b2")) {
@@ -1092,7 +1175,7 @@ test("a block reference to a deleted post keeps the words its author wrote, and 
     view.container.querySelector(`a[data-dispatch-ref="${block(id)}"]`)?.textContent;
 
   try {
-    await waitFor(() => expect(link("b1")).toBe("Keep the export at noon. · edited"));
+    await waitFor(() => expect(link("b1")).toBe("CORE-1 · block of a comment by alice · edited"));
     await waitFor(() => expect(getComment).toHaveBeenCalledWith(comment));
     expect(getReferences).toHaveBeenCalledWith(block("b2"));
     expect(link("b2")).toBe(block("b2"));
@@ -1203,7 +1286,9 @@ test("two references in one body each resolve their own inline link and title, r
   );
 
   try {
-    const askLink = await within(view.container).findByRole("link", { name: "Ship it?" });
+    const askLink = await within(view.container).findByRole("link", {
+      name: "CORE-1 · question by alice",
+    });
     const documentLink = await within(view.container).findByRole("link", { name: "Runbook.md" });
     expect(askLink).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
     expect(documentLink).toHaveAttribute("href", "/projects/CORE/documents/runbook-md");
@@ -1223,22 +1308,42 @@ test("two references in one body each resolve their own inline link and title, r
   }
 });
 
-test("the inline variant drops a later paragraph's code span instead of leaking it as a bare linkifiable ref", async () => {
+test("inline bodies retain code marks in every paragraph and never link their literal references", async () => {
   const view = render(
     <MarkdownBody
-      markdown={"First line.\n\nSecond `dispatch://CORE-1` paragraph."}
+      markdown={"First `one`.\n\nSecond `dispatch://CORE-1`.\n\n- Third `three`"}
       variant="inline"
     />
   );
-
   try {
-    await waitFor(() => expect(view.container).toHaveTextContent("First line."));
-    expect(view.container.textContent).not.toContain("dispatch://CORE-1");
+    await waitFor(() => expect(view.container.querySelectorAll("code")).toHaveLength(3));
+    expect([...view.container.querySelectorAll("code")].map((code) => code.textContent)).toEqual([
+      "one",
+      "dispatch://CORE-1",
+      "three",
+    ]);
     expect(view.container.querySelector("a")).toBeNull();
+    expect(view.container.textContent).toBe("First one. Second dispatch://CORE-1. Third three");
   } finally {
     view.unmount();
   }
 });
+
+for (const [name, markdown, language] of [
+  ["unmarked code", "```\nplain\n```", null],
+  ["frontmatter", "---\ntitle: Plain\n---\n", null],
+  ["raw language", "```TypeScript\nconst n = 1\n```", "TypeScript"],
+] as const) {
+  test(`compact ${name} keeps only a nonempty authored language attribute`, async () => {
+    const view = render(<MarkdownBody markdown={markdown} variant="inline" />);
+    try {
+      await waitFor(() => expect(view.container.querySelector("code")).not.toBeNull());
+      expect(view.container.querySelector("code")?.getAttribute("data-language")).toBe(language);
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 test("a hand-authored Markdown link to a dispatch:// target resolves through data-dispatch-href", async () => {
   await warmMarkdownRenderer();
@@ -1408,6 +1513,217 @@ test("a task item draws one disabled checkbox, ticked as its source is, in every
   }
 });
 
+test.each([
+  ["replaces painted blocks by default", undefined],
+  ["retains painted blocks when opted in", true],
+] as const)("%s", async (_name, preservePaintedNodes) => {
+  const opening = "Already on screen.";
+  const next = "Added in the next paint.";
+  const view = render(
+    <MarkdownBody markdown={opening} preservePaintedNodes={preservePaintedNodes} />
+  );
+  try {
+    const first = await view.findByText(opening);
+    view.rerender(
+      <MarkdownBody
+        markdown={`${opening}\n\n${next}`}
+        preservePaintedNodes={preservePaintedNodes}
+      />
+    );
+    await view.findByText(next);
+    if (preservePaintedNodes) {
+      expect(view.getByText(opening)).toBe(first);
+    } else {
+      expect(view.getByText(opening)).not.toBe(first);
+      expect(first.isConnected).toBe(false);
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+test("preserves unchanged nested task items and reference portals as the list grows", async () => {
+  const summary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
+    id: "artifact-1",
+    kind: "doc",
+    latest_version: 4,
+    name: "Runbook.md",
+    project: "CORE",
+    slug: "runbook-md",
+  });
+  const first =
+    "Opening.\n\n- Parent\n  - [x] Kept dispatch://CORE/artifact/runbook-md\n  - Growing";
+  const view = render(<MarkdownBody markdown={first} preservePaintedNodes />);
+  const body = markdownElement(view.container);
+  const removed = nodesRemovedDuring(body);
+  try {
+    const link = await within(body).findByRole("link", { name: "Runbook.md" });
+    const item = link.closest("li");
+    const checkbox = item?.querySelector<HTMLInputElement>("input");
+    const label = link.firstChild;
+    const lead = within(body).getByText("Opening.");
+    const words = lead.firstChild;
+    expect(item).not.toBeNull();
+    expect(label).not.toBeNull();
+    expect(words).not.toBeNull();
+    expect(checkbox).toBeInstanceOf(HTMLInputElement);
+
+    const inserted = first.replace("\n\n- Parent", "\n\nNew paragraph.\n\n- Parent");
+    view.rerender(
+      <MarkdownBody markdown={`${inserted} now\n  - Added after it`} preservePaintedNodes />
+    );
+    expect(await within(body).findByText("Growing now")).toBeInTheDocument();
+    expect(within(body).getByText("Added after it")).toBeInTheDocument();
+    const retained = within(body).getByRole("link", { name: "Runbook.md" });
+    expect(retained).toBe(link);
+    expect(retained).toHaveAttribute("href", "/projects/CORE/documents/runbook-md");
+    expect(retained.firstChild).toBe(label);
+    expect(retained.closest("li")).toBe(item);
+    expect(item?.querySelectorAll("input")).toHaveLength(1);
+    expect(item?.querySelector("input")).toBe(checkbox);
+    expect(checkbox?.checked).toBe(true);
+    expect(checkbox?.disabled).toBe(true);
+    expect(within(body).getByText("Opening.")).toBe(lead);
+    expect(lead.firstChild).toBe(words);
+    const detached = removed();
+    for (const node of [item, checkbox, link, label, lead, words]) {
+      expect(detached).not.toContain(node);
+    }
+  } finally {
+    removed();
+    view.unmount();
+    summary.mockRestore();
+  }
+});
+
+test("preserves unchanged list items when an earlier list disappears and the kept list grows", async () => {
+  const view = render(
+    <MarkdownBody
+      markdown={"- alpha\n- beta\n\nMiddle.\n\n- kept one\n- kept two"}
+      preservePaintedNodes
+    />
+  );
+  const body = markdownElement(view.container);
+  const removed = nodesRemovedDuring(body);
+  try {
+    const one = await within(body).findByText("kept one");
+    const two = within(body).getByText("kept two");
+    const list = one.closest("ul");
+    const oneText = one.firstChild;
+    const twoText = two.firstChild;
+
+    view.rerender(
+      <MarkdownBody markdown={"Middle.\n\n- kept one\n- kept two\n- added"} preservePaintedNodes />
+    );
+    expect(await within(body).findByText("added")).toBeInTheDocument();
+    expect(body.querySelector("ul")).toBe(list);
+    const items = topItems(view.container);
+    expect(items.map((item) => item.textContent)).toEqual(["kept one", "kept two", "added"]);
+    expect(items[0]).toBe(one);
+    expect(items[1]).toBe(two);
+    expect(one.firstChild).toBe(oneText);
+    expect(two.firstChild).toBe(twoText);
+    const touched = removed();
+    for (const node of [list, one, two, oneText, twoText]) expect(touched).not.toContain(node);
+  } finally {
+    removed();
+    view.unmount();
+  }
+});
+
+test("preserves unchanged list items shared by many candidate lists", async () => {
+  const first = [
+    "- unrelated",
+    ...Array.from({ length: 9 }, (_, index) => `- kept\n- old label ${index + 1}`),
+  ].join("\n\nBetween lists.\n\n");
+  const view = render(<MarkdownBody markdown={first} preservePaintedNodes />);
+  const body = markdownElement(view.container);
+  try {
+    await within(body).findByText("old label 9");
+    const original = new Map(
+      within(body)
+        .getAllByText("kept")
+        .map((item) => [item, item.firstChild])
+    );
+    expect(original.size).toBe(9);
+
+    view.rerender(<MarkdownBody markdown={"- kept\n- added"} preservePaintedNodes />);
+    expect(await within(body).findByText("added")).toBeInTheDocument();
+    const kept = within(body).getByText("kept");
+    const text = original.get(kept);
+    if (text === undefined) throw new Error("The repaint replaced the original list item.");
+    expect(kept.firstChild).toBe(text);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("preserves unchanged items inside a growing quote when an earlier quote disappears", async () => {
+  const view = render(
+    <MarkdownBody markdown={"> - unrelated\n\nBetween quotes.\n\n> - kept"} preservePaintedNodes />
+  );
+  const body = markdownElement(view.container);
+  try {
+    const kept = await within(body).findByText("kept");
+    const item = kept.closest("li");
+    const list = kept.closest("ul");
+    const quote = kept.closest("blockquote");
+    const text = kept.firstChild;
+    expect(quote).toBeInstanceOf(HTMLElement);
+
+    view.rerender(<MarkdownBody markdown={"> - kept\n> - added"} preservePaintedNodes />);
+    expect(await within(body).findByText("added")).toBeInTheDocument();
+    expect(body.querySelector("blockquote")).toBe(quote);
+    expect(body.querySelector("ul")).toBe(list);
+    expect(body.querySelector("li")).toBe(item);
+    expect(within(body).getByText("kept")).toBe(kept);
+    expect(kept.firstChild).toBe(text);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("preserves unchanged paragraphs and their paint timing when siblings reorder", async () => {
+  const firstPaint = "First paragraph.\n\nSecond paragraph.\n\nLast paragraph.";
+  const view = render(<MarkdownBody markdown={firstPaint} preservePaintedNodes />);
+  const body = markdownElement(view.container);
+  const removed = nodesRemovedDuring(body);
+
+  try {
+    const first = await within(body).findByText("First paragraph.");
+    const second = within(body).getByText("Second paragraph.");
+    const last = within(body).getByText("Last paragraph.");
+    first.setAttribute("elementtiming", "turn-paint");
+
+    // The new paragraph could take the first paragraph's shell if the timing marker made it
+    // compare as a changed node.
+    const reordered = "Second paragraph.\n\nNew paragraph.\n\nFirst paragraph.\n\nLast paragraph.";
+    view.rerender(<MarkdownBody markdown={reordered} preservePaintedNodes />);
+    const added = await within(body).findByText("New paragraph.");
+    const paragraphs = topParagraphs(view.container);
+    expect(paragraphs[0]).toBe(second);
+    expect(paragraphs[1]).toBe(added);
+    expect(paragraphs[2]).toBe(first);
+    expect(paragraphs[3]).toBe(last);
+    expect(first).toHaveAttribute("elementtiming", "turn-paint");
+
+    first.setAttribute("data-after-paint", "kept");
+    view.rerender(
+      <MarkdownBody
+        markdown={reordered.replace("First paragraph.", "First paragraph grew.")}
+        preservePaintedNodes
+      />
+    );
+    expect(await within(body).findByText("First paragraph grew.")).toBe(first);
+    expect(first).toHaveAttribute("elementtiming", "turn-paint");
+    expect(first).toHaveAttribute("data-after-paint", "kept");
+    expect(removed()).not.toContain(last);
+  } finally {
+    removed();
+    view.unmount();
+  }
+});
+
 /** The element a body is painted into (`markdownClassName`), which carries `data-markdown-pending`
  *  while the worker owes its formatting and `data-markdown-fallback` when the parser refused it. */
 function markdownElement(container: HTMLElement): HTMLElement {
@@ -1508,13 +1824,38 @@ function paragraphCounts(element: HTMLElement): () => number[] {
 
 /** What the element held when the paint that replaced a part-built one took it over. That paint
  *  empties the element a node at a time before its first batch, so what it took is the top of
- *  the run of counts falling to nothing (`MarkdownBody`'s `paintBlockInSlices`). */
+ *  the run of counts falling to nothing (`MarkdownBody`'s `replaceBlockInSlices`). */
 function heldWhenEmptied(counts: readonly number[]): number {
   let at = counts.lastIndexOf(0);
   while (at > 0 && counts[at - 1] === counts[at] + 1) {
     at -= 1;
   }
   return counts[at];
+}
+
+/** Record detachments, including nodes put right back before the next task. */
+function nodesRemovedDuring(element: HTMLElement): () => readonly Node[] {
+  const removed: Node[] = [];
+  const take = (records: readonly MutationRecord[]): void => {
+    for (const { removedNodes } of records) removed.push(...removedNodes);
+  };
+  const watch = new MutationObserver(take);
+  watch.observe(element, { childList: true, subtree: true });
+  return () => {
+    take(watch.takeRecords());
+    watch.disconnect();
+    return removed;
+  };
+}
+
+/** Stop on the first observed batch, not on a polling interval that can miss the whole paint. */
+async function firstRepaintBatch(container: HTMLElement, before: number): Promise<number> {
+  let count = topParagraphs(container).length;
+  for (let task = 0; task < 200 && count <= before; task += 1) {
+    await act(nextTask);
+    count = topParagraphs(container).length;
+  }
+  return count;
 }
 
 /**
@@ -1549,6 +1890,27 @@ describe("A long body parsed in the worker", () => {
       await waitFor(() => expect(pendingMark(view.container)).toBeNull());
       expect(fallbackMark(view.container)).toBeNull();
       expect(view.container.textContent).not.toContain("- x");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  // The worker parses every body past the threshold, so the raw-HTML policy has to reach it as
+  // the soft-break policy does: a retro's comment is longer than 2,000 characters far more often
+  // than it is shorter, and it is the body the footer is on.
+  test("renders the Markdown of a long body holding the Legion footer, with no comment in it", async () => {
+    const worker = installFakeParseWorker();
+    const markdown = `${longBody("A retro the worker is parsing")}\n${LEGION_FOOTER}\n`;
+    expect(markdown.length).toBeGreaterThan(markdownWorkerThreshold);
+    const view = render(<MarkdownBody markdown={markdown} />);
+
+    try {
+      await act(() => worker.answer(0));
+      await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems));
+      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
+      expect(fallbackMark(view.container)).toBeNull();
+      expect(view.container.textContent).not.toContain("legion");
+      expect(view.container.textContent).not.toContain("<!--");
     } finally {
       view.unmount();
     }
@@ -1748,10 +2110,6 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // Every edit of a long comment, and a streamed turn that crossed the threshold after a short
-  // paint, is a source the element does not hold - and 16,000 elements of it. Put in with one
-  // `replaceChildren` that is 918-971 ms of WebKit's thread (`ATTACH_BATCH`), so what decides is
-  // the source, not whether anything is painted here already (sjawhar/legion#2519).
   test("slices the paint of a changed source into a body it already shows formatted", async () => {
     const worker = installFakeParseWorker();
     const first = paragraphBody("A long comment before its edit");
@@ -1764,9 +2122,7 @@ describe("A long body parsed in the worker", () => {
 
       view.rerender(<MarkdownBody markdown={edited} />);
       await act(() => worker.answer(1));
-      // The task the answer lands in puts in one batch of the body and hands the thread back.
-      // A paint of the whole body in one task - what a repaint of the source already painted
-      // here gets - would have every paragraph of it in by now.
+      // The answer puts in at most one batch before handing back the thread.
       expect(topParagraphs(view.container).length).toBeLessThan(paragraphs + 51);
 
       await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 51));
@@ -1777,13 +2133,44 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // A sliced paint empties the element before its first batch and fills it 500 nodes a task, so
-  // between those tasks the element holds part of a body. A frame arriving in the middle of one
-  // must not stop it: the next render is pending and keeps whatever the element holds, so the
-  // reader would be left with a truncated prefix - 250 of 1,511 paragraphs in the deep review's
-  // reproduction - until that frame's own answer and its whole paint landed. The paint goes on
-  // to the end instead, which is the newest body the reader can be shown while the frame they
-  // are on is still owed (sjawhar/legion#2519).
+  test("retains painted blocks while slicing the paint of a changed source", async () => {
+    const worker = installFakeParseWorker();
+    const first = paragraphBody("A long turn before it grows");
+    const added = 750;
+    const edited = `${first}${"y\n\n".repeat(added)}`;
+    const view = render(<MarkdownBody markdown={first} preservePaintedNodes />);
+    const removed = nodesRemovedDuring(markdownElement(view.container));
+
+    try {
+      await act(() => worker.answer(0));
+      await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 1));
+      const original = topParagraphs(view.container);
+
+      view.rerender(<MarkdownBody markdown={edited} preservePaintedNodes />);
+      await act(() => worker.answer(1));
+      expect(topParagraphs(view.container).length).toBeLessThan(original.length + added);
+
+      const count = await firstRepaintBatch(view.container, original.length);
+      expect(count).toBeGreaterThan(original.length);
+      expect(count).toBeLessThan(original.length + added);
+      expect(pendingMark(view.container)).toBe("true");
+      await waitFor(() =>
+        expect(topParagraphs(view.container)).toHaveLength(original.length + added)
+      );
+      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
+      expect(fallbackMark(view.container)).toBeNull();
+      const after = topParagraphs(view.container);
+      const touched = new Set(removed());
+      for (const [index, node] of original.entries()) {
+        expect(after[index]).toBe(node);
+        expect(touched.has(node)).toBe(false);
+      }
+    } finally {
+      removed();
+      view.unmount();
+    }
+  });
+
   test("goes on filling a body when the next frame arrives mid-paint, rather than leaving part of one", async () => {
     const worker = installFakeParseWorker();
     const first = paragraphBody("A long comment the reader is watching");
@@ -1797,14 +2184,11 @@ describe("A long body parsed in the worker", () => {
 
       view.rerender(<MarkdownBody markdown={edited} />);
       await act(() => worker.answer(1));
-      // The paint of the edit has emptied the element and is filling it a batch at a task: what
-      // the element holds now is part of a body, fewer blocks than the paint before it left.
+      // The edit has emptied the element and is filling it a batch at a time.
       await waitFor(() =>
         expect(topParagraphs(view.container).length).toBeLessThan(paragraphs + 1)
       );
 
-      // The next frame lands mid-paint. The body being painted still arrives whole, and the
-      // element stays marked pending, since that frame is owed.
       view.rerender(<MarkdownBody markdown={editedAgain} />);
       await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 51));
       await waitFor(() => expect(pendingMark(view.container)).toBe("true"));
@@ -1814,6 +2198,51 @@ describe("A long body parsed in the worker", () => {
       await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 101));
       await waitFor(() => expect(pendingMark(view.container)).toBeNull());
       expect(fallbackMark(view.container)).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("keeps painted paragraphs when the next frame arrives mid-paint", async () => {
+    const worker = installFakeParseWorker();
+    const first = paragraphBody("A long turn the reader is watching");
+    const added = 750;
+    const edited = `${first}${"y\n\n".repeat(added)}`;
+    const editedAgain = `${edited}${"z\n\n".repeat(50)}`;
+    const view = render(<MarkdownBody markdown={first} preservePaintedNodes />);
+
+    try {
+      await act(() => worker.answer(0));
+      await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 1));
+      const lead = topParagraphs(view.container)[0];
+
+      view.rerender(<MarkdownBody markdown={edited} preservePaintedNodes />);
+      await act(() => worker.answer(1));
+      const count = await firstRepaintBatch(view.container, paragraphs + 1);
+      expect(count).toBeGreaterThan(paragraphs + 1);
+      expect(count).toBeLessThan(paragraphs + 1 + added);
+      expect(pendingMark(view.container)).toBe("true");
+      expect(topParagraphs(view.container)[0]).toBe(lead);
+
+      // The next frame lands mid-paint. The body being painted still arrives whole, and the
+      // element stays marked pending, since that frame is owed.
+      view.rerender(<MarkdownBody markdown={editedAgain} preservePaintedNodes />);
+      await waitFor(() =>
+        expect(topParagraphs(view.container)).toHaveLength(paragraphs + 1 + added)
+      );
+      await waitFor(() => expect(pendingMark(view.container)).toBe("true"));
+      expect(fallbackMark(view.container)).toBeNull();
+      expect(topParagraphs(view.container).at(-1)?.textContent).toBe("y");
+      expect(topParagraphs(view.container)[0]).toBe(lead);
+
+      await act(() => worker.answer(2));
+      await waitFor(() =>
+        expect(topParagraphs(view.container)).toHaveLength(paragraphs + 51 + added)
+      );
+      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
+      expect(fallbackMark(view.container)).toBeNull();
+      expect(topParagraphs(view.container).at(-1)?.textContent).toBe("z");
+      expect(topParagraphs(view.container)[0]).toBe(lead);
     } finally {
       view.unmount();
     }
@@ -1872,12 +2301,262 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // What the paint that replaces a part-built one leaves on the way through. The answer to the
-  // frame after it is the one thing that stops a paint short, and the painter puts back what
-  // the element held before it started (`MarkdownBody`'s `paintBlockInSlices`), so what the
-  // replacing paint takes over is the whole body the reader was reading, never the few hundred
-  // paragraphs the stopped one had put in. Every task of this row leaves the element holding
-  // all of that body or a growing part of the new one (sjawhar/legion#2519).
+  function storedFrame(lines: readonly string[], onRendered: () => void): ReactNode {
+    return (
+      <MarkdownBody
+        markdown={lines.join("\n\n")}
+        onRendered={onRendered}
+        preservePaintedNodes
+        tree={{
+          type: "doc",
+          content: lines.map((text) => ({ type: "paragraph", content: [{ type: "text", text }] })),
+        }}
+      />
+    );
+  }
+
+  test("preserves unchanged blocks from multiple visible batches while the first paint is pending", () => {
+    const original = Array.from({ length: 760 }, (_, index) => `Paragraph ${index + 1}.`);
+    const latest = [...original, "The newest paragraph."];
+    let completed = 0;
+    const onRendered = (): void => {
+      completed += 1;
+    };
+    const frame = (lines: readonly string[]): ReactNode => storedFrame(lines, onRendered);
+    const clock = stepPageTasks();
+    const view = render(frame(original));
+    const removed = nodesRemovedDuring(markdownElement(view.container));
+    try {
+      // 251 paragraphs and their text nodes exceed one 500-node batch.
+      clock.stepUntil(() => topParagraphs(view.container).length > 250);
+      const attached = topParagraphs(view.container);
+      const words = attached.map((item) => item.firstChild);
+      expect(attached.length).toBeLessThan(original.length);
+      expect(pendingMark(view.container)).toBe("true");
+      expect(completed).toBe(0);
+
+      view.rerender(frame([...original, "A superseded answer."]));
+      view.rerender(frame(latest));
+      expect(pendingMark(view.container)).toBe("true");
+      expect(topParagraphs(view.container)[0]).toBe(attached[0]);
+      clock.stepUntil(() => pendingMark(view.container) === null);
+
+      expect(completed).toBe(2);
+      const after = topParagraphs(view.container);
+      expect(after.map((item) => item.textContent)).toEqual(latest);
+      expect(looseText(view.container)).toBe("");
+      const detached = new Set(removed());
+      for (const [index, item] of attached.entries()) {
+        const text = words[index];
+        expect(after[index]).toBe(item);
+        expect(item.firstChild).toBe(text);
+        expect(detached.has(item)).toBe(false);
+        if (text != null) expect(detached.has(text)).toBe(false);
+      }
+
+      const stillPainting = [...latest, ...original];
+      view.rerender(frame(stillPainting));
+      clock.stepUntil(() => topParagraphs(view.container).length > latest.length);
+      view.rerender(frame([...stillPainting, "This paint must not run."]));
+      view.unmount();
+      clock.stepUntil(() => clock.pending() === 0);
+      expect(completed).toBe(2);
+    } finally {
+      removed();
+      view.unmount();
+      clock.restore();
+    }
+  });
+
+  test("paints the next ready frame after a sliced paint throws during reconciliation", () => {
+    const original = Array.from({ length: 760 }, (_, index) => `Paragraph ${index + 1}.`);
+    const latest = [...original, "The next ready frame."];
+    const failure = new Error("Reconciliation failed");
+    let completed = 0;
+    const onRendered = (): void => {
+      completed += 1;
+    };
+    const clock = stepPageTasks();
+    const view = render(storedFrame(original, onRendered));
+    const element = markdownElement(view.container);
+    try {
+      clock.stepUntil(() => topParagraphs(view.container).length > 250);
+      expect(topParagraphs(view.container).length).toBeLessThan(original.length);
+      expect(pendingMark(view.container)).toBe("true");
+
+      const insert = spyOn(element, "insertBefore").mockImplementationOnce(() => {
+        throw failure;
+      });
+      try {
+        view.rerender(storedFrame([...original, "The older ready frame."], onRendered));
+        view.rerender(storedFrame(latest, onRendered));
+        expect(clock.stepUntilError()).toBe(failure);
+      } finally {
+        insert.mockRestore();
+      }
+
+      clock.stepUntil(() => pendingMark(view.container) === null);
+      expect(topParagraphs(view.container).map((item) => item.textContent)).toEqual(latest);
+      expect(completed).toBe(1);
+      expect(fallbackMark(view.container)).toBeNull();
+    } finally {
+      view.unmount();
+      clock.restore();
+    }
+  });
+
+  test("keeps the completed body when a sliced paint throws in a completion hook", () => {
+    const original = Array.from({ length: 760 }, (_, index) => `Paragraph ${index + 1}.`);
+    const latest = [...original, "The next ready frame."];
+    const failure = new Error("The completion hook failed");
+    const onRendered = (): never => {
+      throw failure;
+    };
+    const clock = stepPageTasks();
+    const view = render(storedFrame(original, onRendered));
+    try {
+      clock.stepUntil(() => topParagraphs(view.container).length > 250);
+      const attached = topParagraphs(view.container);
+      expect(attached.length).toBeLessThan(original.length);
+      expect(pendingMark(view.container)).toBe("true");
+
+      expect(clock.stepUntilError()).toBe(failure);
+      expect(topParagraphs(view.container).map((item) => item.textContent)).toEqual(original);
+      expect(topParagraphs(view.container)[0]).toBe(attached[0]);
+      expect(pendingMark(view.container)).toBeNull();
+      expect(fallbackMark(view.container)).toBeNull();
+
+      let completed = 0;
+      view.rerender(
+        storedFrame(latest, () => {
+          completed += 1;
+        })
+      );
+      clock.stepUntil(() => pendingMark(view.container) === null);
+      const after = topParagraphs(view.container);
+      expect(after.map((item) => item.textContent)).toEqual(latest);
+      expect(after[0]).toBe(attached[0]);
+      expect(completed).toBe(1);
+      expect(fallbackMark(view.container)).toBeNull();
+    } finally {
+      view.unmount();
+      clock.restore();
+    }
+  });
+
+  test("links the source and unmounts old portals when the final sliced paint throws", () => {
+    const summary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
+      id: "artifact-1",
+      kind: "doc",
+      latest_version: 4,
+      name: "Runbook.md",
+      project: "CORE",
+      slug: "runbook-md",
+    });
+    const original = ["See dispatch://CORE/artifact/runbook-md"];
+    const added = Array.from({ length: 760 }, (_, index) => `Paragraph ${index + 1}.`);
+    const final = [...original, ...added];
+    const failure = new Error("The final reconciliation failed");
+    let completed = 0;
+    const onRendered = (): void => {
+      completed += 1;
+    };
+    const clock = stepPageTasks();
+    const view = render(storedFrame(original, onRendered));
+    const element = markdownElement(view.container);
+    try {
+      const outlet = within(element).getByRole("link");
+      expect(outlet.firstChild).not.toBeNull();
+      view.rerender(storedFrame(final, onRendered));
+      clock.stepUntil(() => topParagraphs(view.container).length > original.length);
+      expect(topParagraphs(view.container).length).toBeLessThan(final.length);
+      expect(pendingMark(view.container)).toBe("true");
+
+      const insert = spyOn(element, "insertBefore").mockImplementationOnce(() => {
+        throw failure;
+      });
+      try {
+        expect(clock.stepUntilError()).toBe(failure);
+      } finally {
+        insert.mockRestore();
+      }
+
+      expect(looseText(view.container)).toBe(`See \n\n${added.join("\n\n")}`);
+      expect(element.childElementCount).toBe(1);
+      const link = within(element).getByRole("link");
+      expect(link).toHaveAttribute("href", "/projects/CORE/documents/runbook-md");
+      expect(link.firstChild).not.toBeNull();
+      expect(element.contains(outlet)).toBe(false);
+      expect(outlet.firstChild).toBeNull();
+      expect(fallbackMark(view.container)).toBe("true");
+      expect(pendingMark(view.container)).toBeNull();
+      expect(clock.pending()).toBe(0);
+      expect(completed).toBe(1);
+    } finally {
+      view.unmount();
+      clock.restore();
+      summary.mockRestore();
+    }
+  });
+
+  test("shows the failed frame's source while a newer worker frame is owed", async () => {
+    const worker = installFakeParseWorker();
+    const original = Array.from({ length: 760 }, (_, index) => `Paragraph ${index + 1}.`);
+    const source = original.join("\n\n");
+    const latest = `${source}\n\n**The new worker frame.**`;
+    const failure = new Error("Reconciliation failed while a worker frame was owed");
+    let completed = 0;
+    const onRendered = (): void => {
+      completed += 1;
+    };
+    const clock = stepPageTasks();
+    const view = render(storedFrame(original, onRendered));
+    const element = markdownElement(view.container);
+    try {
+      try {
+        clock.stepUntil(() => topParagraphs(view.container).length > 0);
+        view.rerender(
+          <MarkdownBody markdown={latest} onRendered={onRendered} preservePaintedNodes />
+        );
+        clock.stepUntil(() => worker.requests.length === 1);
+        expect(worker.requests[0]?.markdown).toBe(latest);
+        expect(topParagraphs(view.container).length).toBeLessThan(original.length);
+
+        const insert = spyOn(element, "insertBefore").mockImplementationOnce(() => {
+          throw failure;
+        });
+        try {
+          expect(clock.stepUntilError()).toBe(failure);
+        } finally {
+          insert.mockRestore();
+        }
+
+        expect(looseText(view.container)).toBe(source);
+        expect(topParagraphs(view.container)).toHaveLength(0);
+        expect(pendingMark(view.container)).toBe("true");
+        expect(fallbackMark(view.container)).toBeNull();
+        expect(completed).toBe(0);
+      } finally {
+        // The fake worker delivers its answer on a real timer.
+        clock.restore();
+      }
+
+      await act(() => worker.answer(0));
+      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
+      expect(
+        within(element).getByText("The new worker frame.", { selector: "strong" })
+      ).toBeInTheDocument();
+      expect(topParagraphs(view.container)).toHaveLength(original.length + 1);
+      expect(looseText(view.container)).toBe("");
+      expect(fallbackMark(view.container)).toBeNull();
+      expect(completed).toBe(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  // A ready replacement cancels the running paint and restores the body that preceded it.
+  // The next paint takes over that whole body, not the prefix the canceled paint had added.
   test("holds none or all of the body it was reading while a part-built paint is replaced", async () => {
     const worker = installFakeParseWorker();
     const first = paragraphBody("A body a reader is reading");
@@ -1889,22 +2568,17 @@ describe("A long body parsed in the worker", () => {
       await act(() => worker.answer(0));
       await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 1));
 
-      // Frame N is painted part-way: the element holds some of it, fewer blocks than the body
-      // the reader was reading.
       view.rerender(<MarkdownBody markdown={edited} />);
       await act(() => worker.answer(1));
       await waitFor(() =>
         expect(topParagraphs(view.container).length).toBeLessThan(paragraphs + 1)
       );
 
-      // Frame N+1 answers mid-paint, which is what stops that paint. Its own paint empties the
-      // element before its first batch, and what it empties is what the stopped one left.
       const changes = paragraphCounts(markdownElement(view.container));
       view.rerender(<MarkdownBody markdown={editedAgain} />);
       await act(() => worker.answer(2));
 
-      // Every task from there to the end of that paint: the whole body the reader had, or a
-      // part of the new one, which only grows.
+      // Each task leaves the whole prior body or a growing part of its replacement.
       const seen: number[] = [];
       for (let task = 0; task < 200; task += 1) {
         seen.push(topParagraphs(view.container).length);
@@ -1920,6 +2594,69 @@ describe("A long body parsed in the worker", () => {
       expect(new Set(seen.slice(filling)).size).toBe(seen.length - filling);
       expect(heldWhenEmptied(changes())).toBe(paragraphs + 1);
     } finally {
+      view.unmount();
+    }
+  });
+
+  test("preserves unchanged paragraphs while the previous paint finishes", async () => {
+    const worker = installFakeParseWorker();
+    const lead = "A turn a reader is reading";
+    const first = paragraphBody(lead);
+    const reordered = `x\n\n${lead}\n\n${"x\n\n".repeat(paragraphs - 1)}`;
+    const added = 900;
+    const edited = `${reordered}${"y\n\n".repeat(added)}`;
+    const editedAgain = `${first}${"z\n\n".repeat(50)}`;
+    let completed = 0;
+    const onRendered = (): void => {
+      completed += 1;
+    };
+    const view = render(
+      <MarkdownBody markdown={first} onRendered={onRendered} preservePaintedNodes />
+    );
+    const removed = nodesRemovedDuring(markdownElement(view.container));
+
+    try {
+      await act(() => worker.answer(0));
+      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
+      const original = topParagraphs(view.container);
+      expect(original).toHaveLength(paragraphs + 1);
+      expect(completed).toBe(1);
+
+      view.rerender(
+        <MarkdownBody markdown={edited} onRendered={onRendered} preservePaintedNodes />
+      );
+      await act(() => worker.answer(1));
+      const count = await firstRepaintBatch(view.container, original.length + 50);
+      expect(count).toBeGreaterThan(original.length + 50);
+      expect(count).toBeLessThan(original.length + added);
+      expect(pendingMark(view.container)).toBe("true");
+      expect(topParagraphs(view.container)[0]).toBe(original[1]);
+      expect(topParagraphs(view.container)[1]).toBe(original[0]);
+      const temporary = topParagraphs(view.container).slice(original.length);
+      expect(temporary[0]?.textContent).toBe("y");
+
+      view.rerender(
+        <MarkdownBody markdown={editedAgain} onRendered={onRendered} preservePaintedNodes />
+      );
+      await act(() => worker.answer(2));
+      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
+      expect(fallbackMark(view.container)).toBeNull();
+      expect(completed).toBe(3);
+      const after = topParagraphs(view.container);
+      expect(after).toHaveLength(original.length + 50);
+      expect(after.slice(original.length).every((node) => node.textContent === "z")).toBe(true);
+      const touched = new Set(removed());
+      for (const [index, node] of original.entries()) {
+        expect(after[index]).toBe(node);
+        if (index > 1) expect(touched.has(node)).toBe(false);
+      }
+      for (const node of temporary) {
+        if (node.isConnected) expect(node.textContent).toBe("z");
+        else expect(touched.has(node)).toBe(true);
+      }
+      expect(after).not.toContain(temporary.at(-1));
+    } finally {
+      removed();
       view.unmount();
     }
   });

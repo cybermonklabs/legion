@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -52,7 +54,12 @@ type commentInput struct {
 	Suggestion *struct {
 		ReplaceWith string `json:"replace_with"`
 	} `json:"suggestion"`
-	Actor *model.Actor `json:"actor"`
+	// Visibility is who the comment is for (graphstore.VisibilityFor): `project`, which no
+	// visibility means too, writes it for everyone who reads the project; `author` is refused by
+	// the store, 400 VISIBILITY_NOT_ADMITTED naming the kind, because not every read of a comment
+	// binds the visibility predicate, and nothing of the comment is stored.
+	Visibility string       `json:"visibility" enum:"project,author"`
+	Actor      *model.Actor `json:"actor"`
 }
 
 // storedSuggestion is a suggestion as the create writes it into the row's suggestion column: the
@@ -62,8 +69,8 @@ type commentInput struct {
 // the comment's own text until an accept makes those words document text, and the delete reads
 // the kind (loadStoredSuggestion) to empty that quote once the mark is gone and answers no kind:
 // an orphaned suggestion's, and a rejected one's, whose reject took the words out
-// (deleteComment). An accept or a reject merges what it decides into the column, which keeps the
-// kind (commentAction), so a decided suggestion keeps it. Only the delete reads the kind; every
+// (deleteCommentAs). An accept or a reject merges what it decides into the column, which keeps the
+// kind (commentActionAs), so a decided suggestion keeps it. Only the delete reads the kind; every
 // other read decodes the column into model.Suggestion, which has no kind and drops it, so no
 // answer and no event carries it. A suggestion with no anchor has no mark and stores no kind.
 type storedSuggestion struct {
@@ -102,7 +109,8 @@ func askReplyTurn(actor model.Actor, requested *string) string {
 //
 // A person is in people and never in targets: a person reads the record, receives no delivery
 // and does not count toward the cap. Either a target or a person makes named true, which is what
-// makes a typed /btw the command it looks like (validateCommentMentions).
+// makes a typed /btw the command it looks like (validateCommentMentions). An answer's text is read
+// into the same set (answerPartiesOf), of which an answer delivers to the targets alone.
 type commentParties struct {
 	targets []string
 	people  []string
@@ -128,24 +136,17 @@ func partyTarget(ref text.Ref) string {
 // A route of a valid form is accepted here even if nobody is available to receive it.
 func checkMentionRoute(target string) error {
 	if _, err := model.ParseRoute(target); err != nil {
-		return errorf(http.StatusBadRequest, "MENTION_INPUT", "mention target must be role:<name> or session:<id>")
+		return errorf(apicode.MentionInput, "mention target must be role:<name> or session:<id>")
 	}
 	return nil
 }
 
 // commentPartiesOf is the party set of one comment: the targets the request's `mentions` array
 // carries, as it wrote them, and then the parties its body names (R4), read with the shared
-// reader. A party both name, and one the body names twice, is one party: the repeat is dropped
-// here, before any rule reads the set. A target of a form no delivery route takes refuses the
-// write (checkMentionRoute), however the caller names it. Only the array rejects repeats.
-//
-// A party reference a code context holds names nobody (text.Located.InCode): a body that writes
-// one inside a fenced block, an indented block or a code span is showing the address rather than
-// naming its party, which is how every renderer of the record draws it, so the party is not
-// delivered to, not listed and not counted toward the cap. It is still a reference the graph
-// indexes. The same party the body also names outside code is named by that occurrence, and a
-// mention's address is no code context at all: the mention is `[@Name](address)`
-// (`[@Planner](dispatch://agent/...)`), and only its address is read here, never its words.
+// reader by the rules every body's parties are read by (readBodyParties). A party both name, and
+// one the body names twice, is one party: the repeat is dropped here, before any rule reads the
+// set. A target of a form no delivery route takes refuses the write (checkMentionRoute), however
+// the caller names it. Only the array rejects repeats.
 func commentPartiesOf(input commentInput, body []text.Located) (commentParties, error) {
 	parties := commentParties{targets: make([]string, 0, len(input.Mentions)+len(body))}
 	seen := make(map[string]struct{}, len(input.Mentions)+len(body))
@@ -154,12 +155,36 @@ func commentPartiesOf(input commentInput, body []text.Located) (commentParties, 
 			return commentParties{}, err
 		}
 		if _, duplicate := seen[mention.Target]; duplicate {
-			return commentParties{}, errorf(http.StatusBadRequest, "MENTION_INPUT", "mentions must not repeat a target")
+			return commentParties{}, errorf(apicode.MentionInput, "mentions must not repeat a target")
 		}
 		seen[mention.Target] = struct{}{}
 		parties.targets = append(parties.targets, mention.Target)
 	}
 	parties.named = len(parties.targets) > 0
+	// A party other than a person must name a route, not just a valid reference address.
+	if firstUnroutable, unroutable := readBodyParties(&parties, seen, body); unroutable {
+		return commentParties{}, checkMentionRoute(firstUnroutable)
+	}
+	return parties, nil
+}
+
+// readBodyParties adds to parties the parties body names, by the rules every party read of a body
+// follows, a comment's (commentPartiesOf) and an answer's (answerPartiesOf) alike, and answers
+// whether the body names a route that model.ParseRoute cannot read (unroutable) and the first such
+// route (firstUnroutable), adding no such route anywhere: what such a route costs is the caller's,
+// a comment's refusal or an answer's nobody. The route may be "", the route of a party kind
+// partyTarget does not know, which still counts as unroutable.
+// seen holds what parties already names, each route as written and each person under a
+// `person:` key no route is written as, and takes what this adds, so a party named twice is one.
+//
+// A party reference a code context holds names nobody (text.Located.InCode): a body that writes
+// one inside a fenced block, an indented block or a code span is showing the address rather than
+// naming its party, which is how every renderer of the record draws it, so the party is not
+// delivered to, not listed and not counted toward a comment's cap. It is still a reference the
+// graph indexes. The same party the body also names outside code is named by that occurrence, and
+// a mention's address is no code context at all: the mention is `[@Name](address)`
+// (`[@Planner](dispatch://agent/...)`), and only its address is read here, never its words.
+func readBodyParties(parties *commentParties, seen map[string]struct{}, body []text.Located) (firstUnroutable string, unroutable bool) {
 	for _, located := range body {
 		if located.InCode || !located.IsParty() {
 			continue
@@ -178,10 +203,12 @@ func commentPartiesOf(input commentInput, body []text.Located) (commentParties, 
 			}
 			continue
 		}
-		// A party other than a person must name a route, not just a valid reference address.
 		target := partyTarget(located.Ref)
-		if err := checkMentionRoute(target); err != nil {
-			return commentParties{}, err
+		if _, err := model.ParseRoute(target); err != nil {
+			if !unroutable {
+				firstUnroutable, unroutable = target, true
+			}
+			continue
 		}
 		if _, repeated := seen[target]; repeated {
 			continue
@@ -189,7 +216,7 @@ func commentPartiesOf(input commentInput, body []text.Located) (commentParties, 
 		seen[target] = struct{}{}
 		parties.targets = append(parties.targets, target)
 	}
-	return parties, nil
+	return firstUnroutable, unroutable
 }
 
 // validateCommentMentions is the comment's delivery mode and its delivering targets, or the
@@ -204,18 +231,18 @@ func validateCommentMentions(input commentInput, body []text.Located) (string, [
 	}
 	if !parties.named {
 		if input.Delivery != nil {
-			return "", nil, errorf(http.StatusBadRequest, "MENTION_INPUT", "delivery requires mentions")
+			return "", nil, errorf(apicode.MentionInput, "delivery requires mentions")
 		}
 		return "", nil, nil
 	}
-	if len(parties.targets) > 10 {
-		return "", nil, errorf(http.StatusBadRequest, "MENTION_INPUT", "mentions allow at most 10 targets")
+	if len(parties.targets) > contracts.MaxCommentMentions {
+		return "", nil, errorf(apicode.MentionInput, "mentions allow at most %d targets", contracts.MaxCommentMentions)
 	}
 	delivery := "steer"
 	if input.Delivery != nil {
 		delivery = *input.Delivery
 		if !validDelivery(delivery) {
-			return "", nil, errorf(http.StatusBadRequest, "MENTION_INPUT", "delivery must be one of btw, aside, steer")
+			return "", nil, errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
 		}
 	}
 	return delivery, parties.targets, nil
@@ -232,7 +259,15 @@ type commentThreadTarget struct {
 	AskID       *string
 	ReplyRoot   *model.Comment
 	AskQuestion string
-	AskState    string
+	// AskState is the state of the thread's ask as its node holds it (asks.NodeStateOf), the state
+	// the comment's event shows (commentEventThread), as every read of an answer reads the node
+	// (R3).
+	AskState string
+	// AskOpen says the ask's row holds it open, which decides whether a reply records a turn
+	// (openAsk). A reply's turn is a write the ask's turn moves by, so it is decided on the row,
+	// as every read that decides a transition reads it (asks.NodeStateOf); the two differ only
+	// inside a roll's window, where the row is the newer of the two.
+	AskOpen bool
 	// AskMoved says the ask is an approval request a version moved past the one its agent last
 	// handed to the human (approvalMoved): it waits on its agent whatever a reply's turn says.
 	AskMoved bool
@@ -246,7 +281,7 @@ type commentThreadTarget struct {
 
 // openAsk says the thread hangs under an open ask, the only kind with a turn.
 func (t commentThreadTarget) openAsk() bool {
-	return t.AskID != nil && t.AskState == "open"
+	return t.AskID != nil && t.AskOpen
 }
 
 // replyTurn is who holds the turn once a reply into this thread is posted. Only an open ask
@@ -318,18 +353,18 @@ func (s *server) replayComment(w http.ResponseWriter, r *http.Request, point com
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	comment, err := s.loadComment(ctx, pool, point.CommentID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	owed, err := s.owedCommentMentions(ctx, comment.ID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if len(owed) > 0 {
 		created, err := s.loadCommentCreatedEvent(ctx, pool, comment)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		sending := context.WithoutCancel(ctx)
@@ -340,7 +375,7 @@ func (s *server) replayComment(w http.ResponseWriter, r *http.Request, point com
 			}
 			claimed, mine, err := s.claimQueuedMention(sending, item.key())
 			if err != nil {
-				s.writeHandlerError(w, err)
+				s.writeHandlerError(w, r, err)
 				return
 			}
 			if !mine {
@@ -352,10 +387,10 @@ func (s *server) replayComment(w http.ResponseWriter, r *http.Request, point com
 	}
 	hydrated, err := s.hydrateCommentSideTables(ctx, pool, who, []model.Comment{comment})
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeRefreshed(w, http.StatusCreated, stored, hydrated[0])
+	s.writeRefreshed(w, r, http.StatusCreated, stored, hydrated[0])
 }
 
 // owedCommentMentions is each mention of the comment whose one attempt is pending with no live
@@ -395,24 +430,24 @@ func (s *server) normalizeCommentThreadTarget(
 	input commentInput,
 ) (commentThreadTarget, error) {
 	if input.ReplyTo != nil && input.AskID != nil {
-		return commentThreadTarget{}, errorf(http.StatusBadRequest, "INVALID_COMMENT", "reply_to and ask_id cannot both be set")
+		return commentThreadTarget{}, errorf(apicode.InvalidComment, "reply_to and ask_id cannot both be set")
 	}
 	if input.Anchor != nil && (input.ReplyTo != nil || input.AskID != nil) {
-		return commentThreadTarget{}, errorf(http.StatusBadRequest, "INVALID_COMMENT", "replies cannot carry anchors")
+		return commentThreadTarget{}, errorf(apicode.InvalidComment, "replies cannot carry anchors")
 	}
 	if input.Suggestion != nil && (input.ReplyTo != nil || input.AskID != nil) {
-		return commentThreadTarget{}, errorf(http.StatusBadRequest, "INVALID_COMMENT", "replies cannot carry suggestions")
+		return commentThreadTarget{}, errorf(apicode.InvalidComment, "replies cannot carry suggestions")
 	}
 	if input.ReplyToBlock != nil && input.ReplyTo == nil && input.AskID == nil {
-		return commentThreadTarget{}, errorf(http.StatusBadRequest, "INVALID_COMMENT",
+		return commentThreadTarget{}, errorf(apicode.InvalidComment,
 			"reply_to_block requires reply_to, the comment whose block it names, or ask_id, the ask whose part it names")
 	}
 	if input.ReplyTo != nil {
 		if strings.TrimSpace(*input.ReplyTo) == "" {
-			return commentThreadTarget{}, errorf(http.StatusBadRequest, "INVALID_COMMENT", "reply_to must be a full comment id")
+			return commentThreadTarget{}, errorf(apicode.InvalidComment, "reply_to must be a full comment id")
 		}
 		if _, err := uuid.Parse(*input.ReplyTo); err != nil {
-			return commentThreadTarget{}, errorf(http.StatusBadRequest, "INVALID_COMMENT", "reply_to must be a full comment id")
+			return commentThreadTarget{}, errorf(apicode.InvalidComment, "reply_to must be a full comment id")
 		}
 		parent, err := s.loadOwnedComment(ctx, tx, owner, *input.ReplyTo)
 		if err != nil {
@@ -420,7 +455,7 @@ func (s *server) normalizeCommentThreadTarget(
 		}
 		// A reply adds text under the post it answers, and a deleted post takes none: the
 		// thread reply is refused as the delivery callback's reply is (comment_delivery.go's
-		// replyComment), on the parent this walk has already locked, so the refusal costs no
+		// answerCommentDelivery), on the parent this walk has already locked, so the refusal costs no
 		// read of its own. Only the comment the request named is judged: a reply under a live
 		// comment stands whatever became of the root above it, and a reply written before the
 		// delete keeps its text and its place.
@@ -474,7 +509,7 @@ func (s *server) namedReplyBlock(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, who model.Actor, kind refs.ItemKind, itemID, blockID string,
 	quote *string, occurrence *int,
 ) (*namedBlock, error) {
-	repair, block, err := s.planReplyBlock(ctx, tx, who, kind, itemID, blockID, "reply_to_block", "INVALID_COMMENT", quote, occurrence)
+	repair, block, err := s.planReplyBlock(ctx, tx, who, kind, itemID, blockID, "reply_to_block", apicode.InvalidComment, quote, occurrence)
 	if err != nil {
 		return nil, err
 	}
@@ -521,7 +556,7 @@ func (s *server) threadHeadFrom(
 			return commentThreadTarget{ReplyTo: &root.ID, ReplyRoot: &root}, nil
 		}
 		if depth >= parentDepthCap {
-			return commentThreadTarget{}, errorf(http.StatusBadRequest, "INVALID_COMMENT", "reply_to must identify a comment on this owner")
+			return commentThreadTarget{}, errorf(apicode.InvalidComment, "reply_to must identify a comment on this owner")
 		}
 		next, err := s.loadOwnedComment(ctx, tx, owner, *root.ReplyTo)
 		if err != nil {
@@ -532,21 +567,22 @@ func (s *server) threadHeadFrom(
 }
 
 // describeAsk reads the ask on this owner that a reply joins, as the thread it heads, refusing one
-// that belongs to another.
+// that belongs to another: the state its node holds, which the comment's event shows, and whether
+// its row holds it open, which decides the reply's turn (commentThreadTarget.AskOpen).
 func (s *server) describeAsk(
 	ctx context.Context, tx pgx.Tx, owner owner, askID *string,
 ) (commentThreadTarget, error) {
 	target := commentThreadTarget{AskID: askID}
 	err := tx.QueryRow(ctx, `
-		select a.question, a.state, `+approvalMoved+`,
+		select a.question, `+asks.NodeStateOf("a")+`, a.state = '`+asks.StateOpen+`', `+approvalMoved+`,
 		       case when a.author->>'kind' = 'session' then a.author->>'id' end
 		from asks a
 		where a.id = $1
 		  and a.issue_key is not distinct from $2
 		  and a.artifact_id is not distinct from $3
-	`, *askID, owner.IssueKey, owner.ArtifactID).Scan(&target.AskQuestion, &target.AskState, &target.AskMoved, &target.AskAuthorSession)
+	`, *askID, owner.IssueKey, owner.ArtifactID).Scan(&target.AskQuestion, &target.AskState, &target.AskOpen, &target.AskMoved, &target.AskAuthorSession)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return commentThreadTarget{}, errorf(http.StatusBadRequest, "INVALID_COMMENT", "ask_id must identify an ask on this owner")
+		return commentThreadTarget{}, errorf(apicode.InvalidComment, "ask_id must identify an ask on this owner")
 	}
 	return target, err
 }
@@ -558,8 +594,8 @@ func (s *server) describeAsk(
 // last, when it is a session none of those names, and [] when no session owns the ask. It reads
 // in the route's read phase, where the read holds no transaction id and finds the followers
 // committed before this write, but not the follow the write queues for a session that replies
-// (asks.QueueFollowAuthor), which only Ledger.Commit sends: so the replier is added here rather
-// than read.
+// (asks.PlanFollowAuthor's PlannedFollow, queued by its Queue), which only Ledger.Commit sends: so
+// the replier is added here rather than read.
 func askSessions(ctx context.Context, tx pgx.Tx, askID string, author *string, replier model.Actor) ([]string, error) {
 	followers, err := asks.Followers(ctx, tx, askID)
 	if err != nil {
@@ -667,8 +703,8 @@ type commentWrite struct {
 // finishes it, the delivery sweep and a Retry included (deliverResolvedCommentMention). A comment
 // with no such route commits at once, and its mentions' senders wait out the take-over under the
 // attempts the commit made durable, resolving the mention again. Every lookup runs at once, so a
-// comment waits about one take-over window however many mentions it carries
-// (validateCommentMentions allows ten).
+// comment waits about one take-over window however many mentions it carries, up to
+// contracts.MaxCommentMentions.
 // The lookups share the request's tracking mark because they call only the listener and never
 // take a pooled connection; one that read the database would need a mark of its own, as each
 // send on the mention sender's lanes takes (store.WithTransactionTracking in sendCommentMention).
@@ -731,7 +767,7 @@ func (s *server) readCommentRoutes(ctx context.Context, owner owner, askID *stri
 		return commentRoute{}, false, nil
 	}
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return commentRoute{}, false, errorf(http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", "database unavailable")
+		return commentRoute{}, false, errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
 	// An ask id that is no uuid names no ask; the transaction refuses it (normalizeCommentThreadTarget).
 	var ask *string
@@ -826,12 +862,23 @@ func (s *server) lockCommentOwner(ctx context.Context, tx pgx.Tx, owner owner, r
 	return status, nil
 }
 
+// createCommentFor answers a comment create of /api/v1, its body read off the request: the comment
+// writeComment writes on owner.
 func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner owner) {
 	var input commentInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.writeComment(w, r, owner, input)
+}
+
+// writeComment writes the comment input asks on owner, once the route has read its body, and
+// answers it 201 with the write's advice: the work of POST
+// /api/v1/issues/{key}/comments and /api/v1/artifacts/{id}/comments (createCommentFor) and POST
+// /api/v2/issues/{key}/comments and /api/v2/artifacts/{id}/comments (createIssueCommentV2,
+// createArtifactCommentV2).
+func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
 	// A comment's body and its suggestion are markdown a reader is shown, so both reach the store
 	// the way text written into a document reaches it (pmdoc.LineFeeds): the row, the event, the
 	// mention delivery and the tree the display read makes of the body all see one line ending.
@@ -843,16 +890,31 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 	if !ok {
 		return
 	}
+	// The visibility the request asks for is decided by the credential that proved the caller, as
+	// the reasoning write decides it (writeReasoningNodes), and never by the session a bearer's
+	// body names: that session proves nobody. A request that asks for none is project-visible.
+	visibility := graphstore.VisibilityProject
+	if input.Visibility != "" {
+		proving, ok := s.actingReader(w, r)
+		if !ok {
+			return
+		}
+		var err error
+		if visibility, err = graphstore.VisibilityFor(input.Visibility, proving); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if input.Suggestion == nil && strings.TrimSpace(input.Body) == "" {
-		writeError(w, "INVALID_COMMENT", http.StatusBadRequest, "comment body is required")
+		writeError(w, r, apicode.InvalidComment, "comment body is required")
 		return
 	}
 	if err := blockBoundError(itemblocks.Check("body", input.Body)); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := replyQuoteRefusal("INVALID_COMMENT", "reply_to_block", input.ReplyToBlock, input.Quote, input.Occurrence); err != nil {
-		s.writeHandlerError(w, err)
+	if err := replyQuoteRefusal(apicode.InvalidComment, "reply_to_block", input.ReplyToBlock, input.Quote, input.Occurrence); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// A mention is a reference, so who this comment names is in its body (R4): the parties are
@@ -866,7 +928,7 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 	bodyParties := text.ExtractAt(input.Body, s.deps.Origins)
 	delivery, mentionTargets, err := validateCommentMentions(input, bodyParties)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 
@@ -884,7 +946,7 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 	}
 	if len(mentionTargets) > 0 {
 		if err := s.refuseOwnerBeforeResolving(r.Context(), owner, write); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
@@ -895,11 +957,11 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 		func(ctx context.Context, resolved commentResolution) (commentWrite, error) {
 			return s.beginCommentWrite(ctx, owner, resolved, write)
 		},
-		errorf(http.StatusConflict, "ROUTE_CHANGED",
+		errorf(apicode.RouteChanged,
 			"the issue's delivery route changed while this comment was being written; post it again"),
 	)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	tx, status, resolvedMentions := start.tx, start.status, start.mentions
@@ -922,16 +984,16 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 	}
 	threadTarget, err := s.normalizeCommentThreadTarget(r.Context(), tx, ledger, actor, owner, input)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if input.Turn != nil {
 		if threadTarget.AskID == nil {
-			writeError(w, "TURN_REQUIRES_ASK", http.StatusBadRequest, "turn is only valid on a reply to an ask")
+			writeError(w, r, apicode.TurnRequiresAsk, "turn is only valid on a reply to an ask")
 			return
 		}
 		if *input.Turn != "human" && *input.Turn != "agent" {
-			writeError(w, "INVALID_COMMENT", http.StatusBadRequest, "turn must be human or agent")
+			writeError(w, r, apicode.InvalidComment, "turn must be human or agent")
 			return
 		}
 	}
@@ -941,7 +1003,7 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 	turn := threadTarget.replyTurn(actor, input.Turn)
 	rowID, err := commentRowID(r.Context(), tx)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	markKind := docs.MarkComment
@@ -955,12 +1017,12 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 	var advice *writeAdvice
 	if owner.IssueKey != nil && status != nil {
 		advice = s.writeAdvice(
-			r.Context(), tx, "POST /api/v1/issues/{key}/comments", *owner.IssueKey, actor, adviceAsks{}, *status, "comment.created", false,
+			r.Context(), tx, routeName(r.Context()), *owner.IssueKey, actor, adviceAsks{}, *status, "comment.created", false,
 		)
 	}
 	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, markKind, rowID, actor)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 
@@ -970,7 +1032,7 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 	}
 	projectionKind, err := s.commentProjectionKind(documentCtx, projection)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	var suggestion *model.Suggestion
@@ -988,14 +1050,14 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 		// stores the words of it the reply quotes from what it carries (queueCommentRow).
 		issueKey, project, slug, err := s.ownerAddress(r.Context(), tx, owner)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		comment.ReplyBlock = threadTarget.ReplyBlock.replyBlock(issueKey, project, slug)
 	}
-	stored, err := queueCommentRow(r.Context(), tx, ledger, &comment, projectionKind)
+	stored, err := queueCommentRow(r.Context(), tx, ledger, &comment, visibility, projectionKind)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// The recovery point in the comment's own transaction, queued right after its insert: a repeat
@@ -1005,14 +1067,14 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		return queueRequestKeyRecovery(r.Context(), b, commentRecovery{CommentID: rowID})
 	}); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	waitingOn := threadTarget.waitingOnAfter(turn)
 	if comment.Anchor != nil {
 		s.registerCommentAnchor(ledger, comment, actor, false)
 		if err := s.deps.Docs.ProjectMark(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, commentMarkRecord(comment, nil, projectionKind), actor); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
@@ -1030,7 +1092,7 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 				set resolved = false, resolved_by = null, resolved_at = null
 				where id = $1
 			`, root.ID); err != nil {
-				s.writeHandlerError(w, err)
+				s.writeHandlerError(w, r, err)
 				return
 			}
 			root.Resolved = false
@@ -1040,14 +1102,14 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 			s.registerCommentAnchor(ledger, root, actor, true)
 			reopenedArtifactName, err = s.commentArtifactName(r.Context(), tx, root)
 			if err != nil {
-				s.writeHandlerError(w, err)
+				s.writeHandlerError(w, r, err)
 				return
 			}
 		}
 		if root.Anchor != nil {
 			replies, err := s.loadReplyChain(r.Context(), tx, everyReader, "reply_to", root.ID)
 			if err != nil {
-				s.writeHandlerError(w, err)
+				s.writeHandlerError(w, r, err)
 				return
 			}
 			// The chain the table holds lacks this reply, whose insert is queued.
@@ -1058,14 +1120,14 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 			rootProjectionKind := ""
 			kind, kindErr := s.commentProjectionKind(documentCtx, root)
 			if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
-				s.writeHandlerError(w, kindErr)
+				s.writeHandlerError(w, r, kindErr)
 				return
 			}
 			if kindErr == nil {
 				rootProjectionKind = kind
 			}
 			if err := s.deps.Docs.ProjectMark(documentCtx, root.Anchor.ArtifactID, root.Anchor.MarkID, commentMarkRecord(root, replies, rootProjectionKind), actor); err != nil {
-				s.writeHandlerError(w, err)
+				s.writeHandlerError(w, r, err)
 				return
 			}
 		}
@@ -1077,7 +1139,7 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
 			values ($1, $2, $3, $4)
 		`, comment.ID, mention.Target, mention.Delivery, mention.SessionID); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		resolveError := (*string)(nil)
@@ -1109,20 +1171,20 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 			})
 			return nil
 		}); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
 	referenceChanges, err := s.queueCommentReferences(r.Context(), tx, ledger, comment)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	events := []*model.Event{}
 	if snapshot != nil {
 		snapshotEvent, err := s.commitArtifactVersionEvent(ledger, owner, actor, anchor.ArtifactID, artifactName, *snapshot, nil)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		events = append(events, snapshotEvent)
@@ -1130,7 +1192,7 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 	if reopenedRoot != nil {
 		payload, err := s.commentEventPayload(r.Context(), tx, reopenedRoot, reopenedArtifactName, commentEventThread{}, model.ReferenceChanges{})
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		event, err := s.queueEvent(ledger, owner.event(
@@ -1139,16 +1201,27 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 			payload,
 		))
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		events = append(events, event)
+	}
+	if comment.AskID != nil || comment.ReplyTo != nil {
+		if login := directPersonLogin(comment.Author); login != "" {
+			if err := ledger.Queue(func(b *store.WriteBatch) error {
+				queueOwnReplyDismissal(r.Context(), b, "", login, commentThread(comment), comment.CreatedAt)
+				return nil
+			}); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
 	}
 	event, err := s.queueCommentCreated(
 		r.Context(), tx, ledger, owner, &comment, artifactName, threadTarget, waitingOn, referenceChanges, start.commentResolution, stored,
 	)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	events = append(events, event)
@@ -1163,16 +1236,19 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 			})
 			return nil
 		}); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(r.Context(), appendedEvents(events...)...)
-	s.storeDisplayTrees(r.Context(), comment.ID, input.Body)
+	// Publishing stores the event's body tree. Store the full body only if the event cut it.
+	if event.Payload.(model.CommentEventPayload).BodyTruncated {
+		s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
+	}
 	// On a context the client's going away does not cancel: a send this sender refuses gives its
 	// attempt's claim back, which must not be left undone because the caller hung up.
 	//
@@ -1213,7 +1289,7 @@ type issueComment struct {
 // (commentStored) and is never left out of the store: its node and its two base attributes are
 // written as every comment's are. An author graphstore.AuthorOf names nobody of, as Dispatch's
 // system actors are, writes no authored_by and no author's node (graphstore.QueueAuthored), which
-// is what the store census reads off such a row (graphcensus's commentAuthor). It has no
+// is what the store census reads off such a row (graphcensus's authorNode). It has no
 // suggestion, so its row stores no suggestion and no kind (queueCommentRow).
 //
 // The body takes the comment route's own checks (createCommentFor): its line endings become line
@@ -1241,7 +1317,7 @@ func (s *server) queueIssueComment(
 		ID: id, IssueKey: owner.IssueKey, Author: author, Body: body,
 		Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
 	}
-	stored, err := queueCommentRow(ctx, tx, ledger, &comment, "")
+	stored, err := queueCommentRow(ctx, tx, ledger, &comment, graphstore.VisibilityProject, "")
 	if err != nil {
 		return nil, "", err
 	}
@@ -1260,12 +1336,13 @@ func commentRowID(ctx context.Context, tx pgx.Tx) (string, error) {
 	return id, err
 }
 
-// queueCommentRow queues on ledger the comment's node and then the insert of comment's row, which
-// names that node, and writes the row's created_at into comment. It answers what the comment is in
-// the node and tuple store (commentStored), whose facts wait for the comment's event
-// (queueCommentCreated). Its caller holds the owner lock that every comment insert takes first:
-// the comment route's (lockCommentOwner), or that of the issue write that leaves the comment
-// (writeIssue, lockIssueOwners).
+// queueCommentRow queues on ledger the comment's node, at visibility, and then the insert of
+// comment's row, which names that node, and writes the row's created_at into comment. It answers
+// what the comment is in the node and tuple store (commentStored), whose facts wait for the
+// comment's event (queueCommentCreated). Its caller holds the owner lock that every comment insert
+// takes first: the comment route's (lockCommentOwner), or that of the issue write that leaves the
+// comment (writeIssue, lockIssueOwners). visibility is what graphstore.VisibilityFor answered the
+// comment route's request, and graphstore.VisibilityProject for a comment an issue write leaves.
 //
 // The row's suggestion column holds comment's suggestion with suggestionKind, the kind its mark
 // recorded (storedSuggestion), which the delete reads (loadStoredSuggestion). Every caller states
@@ -1287,7 +1364,7 @@ func commentRowID(ctx context.Context, tx pgx.Tx) (string, error) {
 // row's created_at against its node's made_at, and graph_edges answers a comment's edges from the
 // row before its kind's cutover and from the tuples after it.
 func queueCommentRow(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment *model.Comment, suggestionKind string,
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment *model.Comment, visibility, suggestionKind string,
 ) (commentStoreWrite, error) {
 	author, err := encodeJSON(comment.Author)
 	if err != nil {
@@ -1309,15 +1386,16 @@ func queueCommentRow(
 		return commentStoreWrite{}, err
 	}
 	// What this comment is in the node and tuple store: its node, queued before the row that names
-	// it, and the facts the row is the projection of, which wait for the event that stores it. The
-	// node write appends nothing (graphstore.QueueNodes): every fact of this write, the two base
-	// attributes it states among them, is appended under that event, which is appended after the
-	// row. A comment left out of the store (unprojected) has no node to write.
+	// it, in the project of the issue or the document it belongs to, and the facts the row is the
+	// projection of, which wait for the event that stores it. The node write appends nothing
+	// (graphstore.QueueNodes): every fact of this write, the base attributes it states among them,
+	// is appended under that event, which is appended after the row. A comment left out of the
+	// store (unprojected) has no node to write.
 	project, parties, err := graphstore.ScopeOf(ctx, tx, comment.IssueKey, comment.ArtifactID)
 	if err != nil {
 		return commentStoreWrite{}, err
 	}
-	stored, err := commentStored(ctx, tx, comment.ID, comment.Author, comment.CreatedAt, comment.Anchor, comment.ArtifactID, project, parties)
+	stored, err := commentStored(ctx, tx, comment.ID, comment.Author, comment.CreatedAt, visibility, comment.Anchor, comment.ArtifactID, project, parties)
 	if err != nil {
 		return commentStoreWrite{}, err
 	}
@@ -1385,7 +1463,7 @@ func (s *server) queueCommentCreated(
 		return nil, err
 	}
 	// What the comment states, under the event that stored it, queued right after that event
-	// (graphstore.LatestEvent): its node's cause, its two base attributes, and the artifacts it
+	// (graphstore.LatestEvent): its node's cause, its base attributes, and the artifacts it
 	// is anchored to and owned by, with the move of its node row onto that event
 	// (graphstore.QueueCaused). Then who wrote it, as the node and tuple store holds it: the
 	// author's node and the comment's authored_by tuple, under the same event. A comment left out
@@ -1395,7 +1473,15 @@ func (s *server) queueCommentCreated(
 	// takes the author's person node and their session node in one statement in ascending (kind,
 	// id): a follow before it would take the session first and leave the person to that
 	// statement, which is the pair in the other order, and two such writes racing over a session
-	// and an owner the store holds neither of would deadlock (R17).
+	// and an owner the store holds neither of would deadlock. The follow is planned here, in the
+	// read phase, under the owner lock the comment's write holds over the ask's thread
+	// (asks.PlanFollowAuthor), and queued in that step.
+	var follow asks.PlannedFollow
+	if comment.AskID != nil {
+		if follow, err = asks.PlanFollowAuthor(ctx, tx, *comment.AskID, comment.Author, comment.CreatedAt); err != nil {
+			return nil, err
+		}
+	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		if !stored.unprojected {
 			graphstore.QueueCaused(b, stored.written, graphstore.LatestEvent)
@@ -1404,7 +1490,7 @@ func (s *server) queueCommentCreated(
 			}
 		}
 		if comment.AskID != nil {
-			if _, err := asks.QueueFollowAuthor(b, *comment.AskID, comment.Author, comment.CreatedAt, graphstore.LatestEvent); err != nil {
+			if _, err := follow.Queue(b, graphstore.LatestEvent); err != nil {
 				return err
 			}
 		}
@@ -1423,7 +1509,7 @@ func (s *server) queueCommentCreated(
 // the row and there is no node to name otherwise. The facts are not: on the request path no event
 // exists while the row is written, so they wait for the event that caused the write
 // (graphstore.QueueCaused), queued right after it in the same write phase, where refs.QueueStamp
-// already runs. The node's two base attributes wait with them: the write holds them for that
+// already runs. The node's base attributes wait with them: the write holds them for that
 // event rather than letting the node write state them, so that they carry the event that stored
 // the comment like every other fact of this write. The block index states its own nodes the same
 // way (graphstore.Uncaused). Each writer of a comment skips both for a comment left out of the
@@ -1435,22 +1521,28 @@ type commentStoreWrite struct {
 	// unprojected is a comment any of whose relation ends is past the store's address bound: it
 	// has no node and no tuples, and its row's node columns stay null, so the old comments arm of
 	// graph_edges answers every one of its edges rather than the tuple arm answering it without
-	// the edge the bound would drop (R22).
+	// the edge the bound would drop.
 	unprojected bool
 }
 
-// commentStored is what the comment rowID states (graphstore.CommentFacts): its node,
-// project-visible and live, in project or between parties (graphstore.ScopeOf of what it belongs
-// to), made by its author at the row's own created_at, and the artifact it is anchored to and the
+// commentStored is what the comment rowID states (graphstore.CommentFacts): its node, at
+// visibility and live, in project or between parties (graphstore.ScopeOf of what it belongs to),
+// made by its author at the row's own created_at, and the artifact it is anchored to and the
 // artifact that owns it, each stated only where the comment has one. Both relations name the
 // artifact by its address, which is its ref_key, so the two artifacts' addresses are read here, in
 // the caller's read phase, in one statement.
+//
+// visibility is what graphstore.VisibilityFor answered the request, and the store refuses a
+// comment reserved for its author (graphstore.ErrVisibilityNotAdmitted) when writeNode writes it.
+// A comment left out of the store (unprojected) reaches no node write, so it is held to that same
+// rule here, and a comment asked for `author` is refused whichever way it would be stored.
 func commentStored(
 	ctx context.Context,
 	tx pgx.Tx,
 	rowID string,
 	author model.Actor,
 	at time.Time,
+	visibility string,
 	anchor *model.Anchor,
 	ownerArtifactID *string,
 	project string,
@@ -1482,10 +1574,17 @@ func commentStored(
 	// arm answers both of its edges (graph_edges). The census counts it in the past-bound class.
 	if (anchorAddress != "" && !graphstore.AddressFits(anchorAddress)) ||
 		(ownerAddress != "" && !graphstore.AddressFits(ownerAddress)) {
+		if err := graphstore.CheckVisibilityAdmitted(graphstore.KindComment, rowID, visibility); err != nil {
+			return commentStoreWrite{}, err
+		}
 		return commentStoreWrite{unprojected: true}, nil
 	}
 	node, tuples := graphstore.CommentFacts(nil, rowID, author, at, graphstore.NoEvent, anchorAddress, ownerAddress, project, parties)
-	return commentStoreWrite{written: graphstore.PlanUncaused([]graphstore.Node{node}, tuples)}, nil
+	node.Visibility = visibility
+	// The comment is the node this write creates (graphstore.Created), named changed by a run
+	// where its cause is appended (caused); its author's node, which graphstore.QueueAuthored
+	// writes, is never marked.
+	return commentStoreWrite{written: graphstore.PlanUncaused([]graphstore.Node{graphstore.Created(node)}, tuples)}, nil
 }
 
 // rowNode is the node columns a comment's row names: the comment kind and the comment's own id,

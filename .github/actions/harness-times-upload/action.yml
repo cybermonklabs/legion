@@ -1,15 +1,20 @@
 name: Upload the harness case times
 description: >-
-  The step after the harness pool's wait step of every job of ci.yaml's run that queues shell
-  harnesses through .github/scripts/harness-pool.sh: it uploads the pool's record of when each
-  line of each harness's log was written, the files `$RUNNER_TEMP/harness-pool/<entry>.lines`,
-  `.lines.end`, `.logbytes`, `.name`, `.started`, `.ended`, `.seconds`, `.exit` and `.bound`,
-  with the `judged` file every wait writes (the number of harnesses it judged, 0 for none, which
-  is how a reader tells a job that queued none from one whose record was lost), as the
+  The step after the harness pool's wait step of every job of ci.yaml's run that queues
+  commands through .github/scripts/harness-pool.sh (lint and envoy-go-build): it uploads the
+  pool's record of when each line of each command's log was written, the files
+  `$RUNNER_TEMP/harness-pool/<entry>.lines`, `.lines.end`, `.logbytes`, `.name`, `.started`,
+  `.ended`, `.seconds`, `.exit` and `.bound`, with the `judged` file every wait writes (the number
+  of harnesses it judged, 0 for none, which is how a reader tells a job that queued none from one
+  whose record was lost), as the
   artifact `harness-times-<the job's check run id>`, the id the jobs API and the job's URL give,
   so a reader fetches one job's record by that id (docs/testing.md, "When each shell harness ran
   its cases"). Call it with `if: always()`, so a failed, timed-out or cancelled job's record is
   kept too: a cancel is the run whose times a reader most wants.
+  A job with a second pool keeps that pool's directory under `$RUNNER_TEMP/harness-pool/` (lint's
+  quality report: `harness-pool/quality`), and each glob's `**`, which matches zero directories or
+  more, keeps its record too, in the artifact under that directory's name, while
+  .github/scripts/harness_case_times.py reads the top-level pool.
   The harnesses' own logs are left out: the record carries every line's text beside its time,
   and the wait step prints each log into the job's own log as before.
   A job that kept no file only warns (if-no-files-found: warn), because a job whose every harness
@@ -36,14 +41,14 @@ runs:
       with:
         name: harness-times-${{ inputs.check-run-id }}
         path: |
-          ${{ runner.temp }}/harness-pool/*.lines
-          ${{ runner.temp }}/harness-pool/*.lines.end
-          ${{ runner.temp }}/harness-pool/*.logbytes
-          ${{ runner.temp }}/harness-pool/*.name
-          ${{ runner.temp }}/harness-pool/*.started
-          ${{ runner.temp }}/harness-pool/*.ended
-          ${{ runner.temp }}/harness-pool/*.seconds
-          ${{ runner.temp }}/harness-pool/*.exit
-          ${{ runner.temp }}/harness-pool/*.bound
-          ${{ runner.temp }}/harness-pool/judged
+          ${{ runner.temp }}/harness-pool/**/*.lines
+          ${{ runner.temp }}/harness-pool/**/*.lines.end
+          ${{ runner.temp }}/harness-pool/**/*.logbytes
+          ${{ runner.temp }}/harness-pool/**/*.name
+          ${{ runner.temp }}/harness-pool/**/*.started
+          ${{ runner.temp }}/harness-pool/**/*.ended
+          ${{ runner.temp }}/harness-pool/**/*.seconds
+          ${{ runner.temp }}/harness-pool/**/*.exit
+          ${{ runner.temp }}/harness-pool/**/*.bound
+          ${{ runner.temp }}/harness-pool/**/judged
         if-no-files-found: warn

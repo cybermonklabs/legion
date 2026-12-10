@@ -17,15 +17,18 @@ The error's message is that text, under its `code`, or under `HTTP_<status>` whe
 
 Any other body did not come from Dispatch: a gateway's HTML page, an empty body, or JSON of another shape.
 It is a `DispatchGatewayError`, whose `fromDispatch` is false.
-Its message names the method and the URL with its query, and leaves out a user and a password that the URL may carry.
+Its message names the method and the request's URL as built, its query included, where the configured URL is a plain http(s) URL, and that URL's fixed phrase otherwise (`requestForText`, `@legion/contracts/log-text`).
 The bearer is a header, so no message names it.
 The message then names the status and the reason phrase, a one-line plain-text excerpt of the body, and what asking again can do.
 The excerpt drops scripts, styles and tags, and it reads at most the first 64 KiB of the body, in linear time.
-In the excerpt and in the reason phrase, the client redacts the value after `Authorization:` or `Bearer`.
-It also redacts each run of 8 or more characters of its own bearer, and a shorter bearer only whole.
-So a copy of the bearer that is cut short, split by markup or overlapped by another copy leaves no piece behind.
+In the excerpt and in the reason phrase, the client redacts the value after `Authorization:`, `Bearer` or `DPoP`, and every value shaped as a JWS (`eyJ…`, a proof or a JWT) wherever it stands.
+It also redacts each run of 8 or more characters of each token it presented lately (its credential's now, and those it sent before a renewal: `SentTokens` in `excerpt.ts`), and a shorter token only whole.
+So a copy of a token that is cut short, split by markup or overlapped by another copy leaves no such run behind.
 The message names a body with no text in the part that the excerpt reads by its size in bytes.
 Only a body with nothing in it is "an empty body".
+
+A 2xx of a read, a `PUT` or a `DELETE` is no answer of Dispatch's either where its body is empty, not typed JSON or not JSON, but for a bodiless 204 or 205.
+Every route the client reads as JSON answers JSON, so such an answer is a `DispatchGatewayError` too, and a retry may succeed: a proxy or a captive portal in the way can be got past.
 
 What asking again can do depends on the status (`gatewayAdvice`).
 A status that cannot clear gets the same answer until someone fixes the Dispatch URL, or whatever answers in its place.
@@ -59,7 +62,10 @@ The GitHub Actions identity of the Go broker client follows no redirect of the r
 ## An answer of the secrets broker's airlock proxy
 
 A CI job's result write goes out through the secrets broker's airlock proxy, Cipher's proxy, with the proxy placeholder of its run's result grant as its credential (`airlockCredential`) and the proxy named by the job's `HTTPS_PROXY`.
-A person's review from a box goes through the same proxy, which the client names itself (`reviewArtifact`, `via`).
+The client sends a person's review straight to Dispatch when the box sign-in's token holds `approve`.
+For every other box sign-in, the client names Cipher's proxy itself (`reviewArtifact`, `via`) if the broker serves the approve capability.
+Otherwise the broker refuses the placeholder trade, and the client sends no review.
+The refusal names `agent-secrets login --approve` and confirmation in Dispatch.
 The proxy can refuse the write itself, and then the write reached no service and stored nothing.
 Every write reads the proxy's own answers by one rule (`proxyOwnAnswer`, `proxyEvent`), whichever names the proxy: before any byte of the write left the proxy, an outage (`outage`: a 408, a 429 or a 5xx) is asked again, and every other status ends the write at once.
 
@@ -156,8 +162,7 @@ On a route that stores what it is sent, these answers are a landing when they na
   The table settles on a 2xx that names the call's key back and whose body, read whole, is JSON, or a 204 or a 205, which carries none (`answerEvent`).
   JSON that is not the row is such a landing, and so is a 204 or a 205 where the row needs a body.
 
-Every `POST` and `PATCH` of the client reads its 2xx into the row that its callers read (`dispatch-write-rows.ts`).
-A row holds those members, in the forms that the route answers.
+A keyed write's row holds the members its callers read, in the forms that the route answers (`dispatch-write-rows.ts`).
 A 2xx that names the key back and gives the row is the call's answer.
 
 A landing is no refusal and no `DispatchServiceError`, and the client never asks it again.
@@ -165,7 +170,7 @@ Its message is the one line that a session reads.
 It says that the method and URL were made, and why the answer is gone.
 It then says to read back what it made with `dispatch read` or the matching list.
 
-Three routes store nothing: the round trip of a text, the related-item check and the dry run of a result.
+Keyed routes that store nothing include the round trip of a text, the related-item check and the dry run of a result.
 An answer of any of them that is not its answer made nothing, so it is never a landing.
 That holds for a 2xx with no row, a 2xx that names no key back, a 2xx whose body is empty or not JSON, a replay whose first answer Dispatch did not keep, and a `409 KEY_COMMITTED`.
 Each is a `DispatchAnswerMissingError` (`ANSWER_LOST`), which says that nothing was made and that asking again is safe.
@@ -173,8 +178,7 @@ A 204 or a 205 that names the call's key back is the answer of such a route: an 
 
 ## A 2xx that names no key back
 
-Dispatch's keyed layer runs on every `POST` and `PATCH` route.
-So a 2xx that names no key back, or another request's key, is never this call's answer, whatever it holds.
+For a keyed write, a 2xx that names no key back, or another request's key, is never this call's answer, whatever it holds.
 The client compares nothing of it with what the call sent, because an equal value does not tell this call's write from another call's.
 A proxy's page, a server that is not Dispatch, a proxy or cache that answers one write with another's, and a proxy that drops the header give such an answer.
 A Dispatch older than the keyed layer names no key back either, so each of its 2xx is such an answer.
@@ -190,7 +194,8 @@ A captive portal's 200 page is such an answer.
 The write ends there, and where an attempt may have reached Dispatch its outcome is unknown, a `DispatchWriteUnsettledError`.
 Its message says that something in Dispatch's place answered.
 
-The client reads every answer's body inside its attempt, so a 2xx settles the write only once its body is read whole.
+For a keyed write, the client reads every answer's body inside its attempt.
+So a 2xx settles the write only once its body is read whole.
 A 2xx whose body breaks off before it is read whole (`body-broken`) is asked again under the key, and Dispatch replays what it stored.
 So is a 2xx whose body, read whole, is not the JSON that its `Content-Type` says (`body-malformed`), an answer cut short on the way.
 A 2xx whose body the call's deadline or its caller's stop ends is that stop, with an attempt in flight: the write ends, and its outcome is unknown.

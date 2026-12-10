@@ -39,12 +39,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The environment of TestAsOfMeaningCostOnASyntheticCorpus: the database it builds the corpus in
-// and times it on, the factor of every count, the memory and the parallel workers of the build of
-// embeddings_cosine, and the one query and the one cut it times in place of every query and every
-// cut.
+// and times it on, the factor of every count, the memory and the parallel workers of the builds of
+// its HNSW indexes (asOfSyntheticVectorIndexes), and the one query and the one cut it times in
+// place of every query and every cut.
 const (
 	asOfSyntheticURLEnv     = "DISPATCH_ASOF_SYNTHETIC_URL"
 	asOfSyntheticScaleEnv   = "DISPATCH_ASOF_SYNTHETIC_SCALE"
@@ -211,9 +212,9 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // present, at the plan's two cuts (asOfCostCuts) and at the corpus's newest event, three runs
 // each. It prints one table: the first run and the median of the runs (the whole request), how
 // many statements the last run sent and the longest of them, and the status each run answered,
-// where a meaning statement the server ends at searchStatementBound (15 s) answers 503
-// SEARCH_TIMEOUT. Then it prints the sizes of events, of the keyword table, of embeddings and of
-// embeddings_cosine, and the time of each step of the build.
+// including a 503 when a meaning timeout has no keyword fallback results. A successful
+// fallback appears as a 200 whose elapsed time includes the timeout. The report gives the sizes
+// of events, the keyword table, embeddings and each of its HNSW indexes, and the time of each build step.
 //
 // Why the data is synthetic: no text of production may leave production
 // (dispatch://INFRA-5539/spec#b-rd4-copy), and production's own embeddings cannot be copied, as
@@ -233,8 +234,9 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // asOfSyntheticCorpus.busyIssue. The corpus is written as production's log, into corpus.events,
 // and the present tables are derived from it and the keyword table filled as
 // TestAsOfCostOnACorpusCopy derives and fills its copy (deriveAsOfCorpus, fillTextVersionsPast).
-// Each window of embeddings is one row, embedded after its item last changed, with
-// embeddings_cosine dropped while the rows load and built again after.
+// Each window of embeddings is one row, embedded after its item last changed, with every HNSW
+// index of embeddings (asOfSyntheticVectorIndexes) dropped while the rows load and built again
+// after.
 //
 // To run it: make an empty database on a server with pgvector (createdb, or create database
 // through psql) and name it in DISPATCH_ASOF_SYNTHETIC_URL. DISPATCH_ASOF_SYNTHETIC_SCALE (a
@@ -242,7 +244,7 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // writes 1.65 million vectors of 6 KB each, which needs a machine with room for them and their
 // index. DISPATCH_ASOF_SYNTHETIC_MAINTENANCE_WORK_MEM (default 1GB) and
 // DISPATCH_ASOF_SYNTHETIC_WORKERS (default 2) are the maintenance_work_mem and the
-// max_parallel_maintenance_workers of the index's build. DISPATCH_ASOF_SYNTHETIC_QUERY, when set,
+// max_parallel_maintenance_workers of the indexes' builds. DISPATCH_ASOF_SYNTHETIC_QUERY, when set,
 // is the one query the test times in place of asOfSyntheticQueries, embedded and checked as they
 // are. DISPATCH_ASOF_SYNTHETIC_CUT, when set, is the one cut the test times: present times the
 // present search alone, newest the search at the corpus's newest event alone, and an RFC 3339 time
@@ -254,7 +256,17 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // reads cold shared buffers; a database that holds an event log and no embedding is a build that
 // stopped, which the test refuses: make a new one. It is gated on DISPATCH_ASOF_SYNTHETIC_URL, so
 // CI never runs it, and it fails no bound.
+//
+// It is an opt-in measurement, outside INFRA-3149's R1 as internal/dispatch/benchtime's
+// DISPATCH_BENCH_DATABASE_URL is (dispatch://INFRA-3149/comment/a7fdd745-bc3e-4680-aedb-0379debe979d):
+// DISPATCH_ASOF_SYNTHETIC_URL names a database the operator makes for it, this test alone reads
+// the variable, no workflow or test command of the repository sets it, and a read stopped at
+// asOfCostCap is a row of the record, never a failure.
 func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
+	// Not parallel: it times reads with a wall clock, and the clock, the cores and Postgres's shared
+	// buffers are the whole process's and server's, which the package's parallel tests use at the
+	// same time. It runs only where DISPATCH_ASOF_SYNTHETIC_URL is set, which CI never sets, and the
+	// marker holds all the same.
 	databaseURL := os.Getenv(asOfSyntheticURLEnv)
 	if databaseURL == "" {
 		t.Skip(asOfSyntheticURLEnv + " must name an empty database on a server with pgvector " +
@@ -278,7 +290,7 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the synthetic corpus's database: %v", err)
 	}
-	t.Cleanup(database.Pool.Close)
+	testcleanup.Add(t, database.Pool.Close)
 	database = storetest.Reopened(t, database, asOfJITOff)
 	asOfSyntheticCheckQueries(t, database, queries)
 	started := time.Now()
@@ -291,7 +303,8 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `
 		select exists (select from public.embeddings),
 		       exists (select from public.events) or to_regclass('corpus.events') is not null,
-		       to_regclass('public.embeddings_cosine') is not null`).Scan(&embedded, &logged, &indexed); err != nil {
+		       (select bool_and(to_regclass('public.' || n) is not null) from unnest($1::text[]) n)`,
+		asOfSyntheticVectorIndexes).Scan(&embedded, &logged, &indexed); err != nil {
 		t.Fatalf("read whether the database holds the synthetic corpus: %v", err)
 	}
 	switch {
@@ -304,7 +317,7 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 			"and the reads are timed on it as it stands", windows)
 		steps = append(steps, "the corpus's build skipped: an earlier run built it")
 		if !indexed {
-			t.Logf("embeddings_cosine is missing (a build that stopped while it built the index): building it")
+			t.Logf("a vector index is missing (a build that stopped while it built the indexes): building each missing one")
 			steps = append(steps, asOfSyntheticFinish(t, database, memory, workers)...)
 		}
 	case logged:
@@ -349,7 +362,8 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 		union all
 		select 'embeddings heap (pg_relation_size)', pg_relation_size('public.embeddings'), 1
 		union all
-		select 'index embeddings_cosine', pg_relation_size('public.embeddings_cosine'), 2
+		select 'index ' || n, pg_relation_size(to_regclass('public.' || n)), 2
+		  from unnest(array['`+strings.Join(asOfSyntheticVectorIndexes, "', '")+`']) n
 		order by 3, 1`))
 	t.Logf("steps: %s", strings.Join(steps, "; "))
 }
@@ -496,7 +510,7 @@ func asOfSyntheticUnit(random *rand.Rand, components []float64) {
 
 // buildAsOfSyntheticCorpus builds the corpus of counts in an empty, migrated database: it writes
 // the event log into corpus.events, derives the present tables from it, fills the keyword table to
-// its newest event, loads the embeddings and builds embeddings_cosine. It answers the time of each
+// its newest event, loads the embeddings and builds each of asOfSyntheticVectorIndexes. It answers the time of each
 // step.
 func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, memory string, workers int) []string {
 	t.Helper()
@@ -507,7 +521,7 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 	steps := []string{fmt.Sprintf("generation %v (%d events into corpus.events)", time.Since(started).Round(time.Millisecond), len(corpus.events))}
 
 	started = time.Now()
-	if !deriveAsOfCorpus(t, database) {
+	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
 	// A session's answers are the ask.answered events whose published_destinations hold its
@@ -538,40 +552,67 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 	steps = append(steps, fmt.Sprintf("fill %v", time.Since(started).Round(time.Millisecond)))
 
 	started = time.Now()
-	if _, err := database.Pool.Exec(ctx, `drop index if exists public.embeddings_cosine`); err != nil {
-		t.Fatalf("drop embeddings_cosine before the load: %v", err)
-	}
+	dropAsOfSyntheticVectorIndexes(t, database)
 	windows := corpus.loadEmbeddings(t, database)
 	steps = append(steps, fmt.Sprintf("load %v (%d windows)", time.Since(started).Round(time.Millisecond), windows))
 	return append(steps, asOfSyntheticFinish(t, database, memory, workers)...)
 }
 
-// asOfSyntheticFinish builds embeddings_cosine as its newest migration writes it
-// (asOfMigrationIndex), under maintenance_work_mem memory and max_parallel_maintenance_workers
-// workers, and vacuums embeddings. It answers the time of each.
+// asOfSyntheticVectorIndexes is every HNSW index of embeddings: embeddings_cosine, which holds
+// every kind's vectors, and the index of each kind's vectors alone that search's issue, ask and
+// message arms read (searchMeaningArmIndexes). The load drops each, so no row is inserted into a
+// graph one at a time, and asOfSyntheticFinish builds each again.
+var asOfSyntheticVectorIndexes = []string{
+	"embeddings_cosine", "embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block",
+}
+
+// dropAsOfSyntheticVectorIndexes drops each of asOfSyntheticVectorIndexes before a bulk load of
+// embeddings, which asOfSyntheticFinish then builds again.
+func dropAsOfSyntheticVectorIndexes(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, index := range asOfSyntheticVectorIndexes {
+		if _, err := database.Pool.Exec(t.Context(), `drop index if exists public.`+index); err != nil {
+			t.Fatalf("drop %s before the load: %v", index, err)
+		}
+	}
+}
+
+// asOfSyntheticFinish builds each of asOfSyntheticVectorIndexes that is missing, as its newest
+// migration writes it (asOfMigrationIndex), under maintenance_work_mem memory and
+// max_parallel_maintenance_workers workers, and vacuums embeddings. It answers the time of each.
 func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, workers int) []string {
 	t.Helper()
 	ctx := t.Context()
-	statement := asOfMigrationIndex(t, "embeddings_cosine")
-	started := time.Now()
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
-		t.Fatalf("take a connection for the build of embeddings_cosine: %v", err)
+		t.Fatalf("take a connection for the builds of the vector indexes: %v", err)
 	}
 	defer conn.Release()
 	if _, err := conn.Exec(ctx, `select set_config('maintenance_work_mem', $1, false), set_config('max_parallel_maintenance_workers', $2, false)`,
 		memory, strconv.Itoa(workers)); err != nil {
-		t.Fatalf("set the memory and the workers of the build of embeddings_cosine: %v", err)
+		t.Fatalf("set the memory and the workers of the builds of the vector indexes: %v", err)
 	}
-	if _, err := conn.Exec(ctx, statement); err != nil {
-		t.Fatalf("build embeddings_cosine: %v", err)
+	var steps []string
+	for _, index := range asOfSyntheticVectorIndexes {
+		var present bool
+		if err := conn.QueryRow(ctx, `select to_regclass('public.' || $1) is not null`, index).Scan(&present); err != nil {
+			t.Fatalf("read whether %s exists: %v", index, err)
+		}
+		if present {
+			continue
+		}
+		statement := asOfMigrationIndex(t, index)
+		started := time.Now()
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatalf("build %s: %v", index, err)
+		}
+		steps = append(steps, fmt.Sprintf("%s build %v (maintenance_work_mem %s, %d parallel maintenance workers)",
+			index, time.Since(started).Round(time.Millisecond), memory, workers))
 	}
 	if _, err := conn.Exec(ctx, `reset maintenance_work_mem; reset max_parallel_maintenance_workers`); err != nil {
-		t.Fatalf("reset the settings of the build of embeddings_cosine: %v", err)
+		t.Fatalf("reset the settings of the builds of the vector indexes: %v", err)
 	}
-	steps := []string{fmt.Sprintf("index build %v (maintenance_work_mem %s, %d parallel maintenance workers)",
-		time.Since(started).Round(time.Millisecond), memory, workers)}
-	started = time.Now()
+	started := time.Now()
 	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.embeddings`); err != nil {
 		t.Fatalf("vacuum embeddings: %v", err)
 	}
@@ -1503,23 +1544,35 @@ func (c *asOfSyntheticCorpus) copyWindows(ctx context.Context, database *store.S
 			index -= kind.count
 		}
 		window := kind.window(index%kind.owners, index/kind.owners+1, random)
-		text := asOfSyntheticPhrase(random, c.words, 6, 12)
-		sum := sha256.Sum256([]byte(text))
-		hash := hex.EncodeToString(sum[:])
-		embedded := window.text + int64(1+random.IntN(120))*int64(time.Second/time.Microsecond)
+		row := c.windowRow(random, kind.kind, window, identity, vector)
 		asOfSyntheticUnit(random, components)
 		for component, value := range components {
 			binary.BigEndian.PutUint32(vector[4+4*component:], math.Float32bits(float32(value)))
 		}
-		written := time.UnixMicro(window.text).UTC()
-		return []any{kind.kind, window.id, text, hash, hash, identity, vector, time.UnixMicro(embedded).UTC(), written, written,
-			window.covers, c.projects[window.project].key}, nil
+		return row, nil
 	})
-	_, err := database.Pool.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"},
-		[]string{"kind", "id", "text_snapshot", "content_hash", "embedded_hash", "model", "embedding", "embedded_at", "created_at",
-			"pending_since", "covers", "project_key"}, rows)
+	_, err := database.Pool.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows)
 	if err != nil {
 		return fmt.Errorf("copy windows %d to %d: %w", from, to, err)
 	}
 	return nil
+}
+
+// asOfSyntheticWindowColumns is the columns of embeddings a COPY of windows writes, in the order
+// of windowRow's values.
+var asOfSyntheticWindowColumns = []string{"kind", "id", "text_snapshot", "content_hash", "embedded_hash", "model", "embedding",
+	"embedded_at", "created_at", "pending_since", "covers", "project_key"}
+
+// windowRow is the row of embeddings, in asOfSyntheticWindowColumns' order, of window, a window of
+// kind: its text a phrase of the corpus's words, its hashes both that text's, embedded with
+// identity a second to two minutes after its item last changed, and its vector vector, which the
+// caller may fill after this call and before the row is read. It draws the phrase and then the
+// delay from random, so a caller keeps its own stream's order by calling it where it drew them.
+func (c *asOfSyntheticCorpus) windowRow(random *rand.Rand, kind string, window asOfSyntheticWindow, identity string, vector []byte) []any {
+	text := asOfSyntheticPhrase(random, c.words, 6, 12)
+	sum := sha256.Sum256([]byte(text))
+	hash := hex.EncodeToString(sum[:])
+	written := time.UnixMicro(window.text).UTC()
+	embedded := written.Add(time.Duration(1+random.IntN(120)) * time.Second)
+	return []any{kind, window.id, text, hash, hash, identity, vector, embedded, written, written, window.covers, c.projects[window.project].key}
 }

@@ -17,9 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // actingSession is the session an agent names when it acts for its person, and actingTokenName
@@ -138,9 +141,11 @@ func TestAnAgentsAnswerReviewAndSnoozeAreRecordedAsThePersonWithItsActBesideThem
 	requirePersonActor(t, "the review's", review.Actor, "alice")
 	requireActingToken(t, "the review's", review.Actor.Act, actingSession, token, model.ScopePerson, model.ScopeApprove)
 
+	// The route judges a snooze against the database's now() (putAskSnooze), so the snooze is set
+	// past the run on that clock, and no gap between it and the test process's can make it passed.
 	snoozed := agentRequest(t, handler, http.MethodPut,
 		"/api/v1/me/asks/"+named+"/snooze?session="+actingSession,
-		map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}, token.Token)
+		map[string]any{"snoozed_until": databaseNow(t, database.Pool).Add(pastTheRun).UTC().Format(time.RFC3339)}, token.Token)
 	if snoozed.Code != http.StatusOK {
 		t.Fatalf("snooze with a personal token: status=%d body=%s", snoozed.Code, snoozed.Body.String())
 	}
@@ -400,7 +405,7 @@ func TestThePersonChangesTheAnswerTheirAgentMadeAndEveryReaderStillSeesThem(t *t
 	if mine.Code != http.StatusOK {
 		t.Fatalf("read my answers: status=%d body=%s", mine.Code, mine.Body.String())
 	}
-	rows := decodeBody[model.MyAnswersResponse](t, mine).Rows
+	rows := decodeBody[displaymodel.MyAnswersResponse](t, mine).Rows
 	if len(rows) != 2 || rows[0].Answer == nil || rows[1].Answer == nil {
 		t.Fatalf("my answers = %+v, want both answers", rows)
 	}
@@ -458,7 +463,7 @@ func TestAMessageAnAgentSentForItsPersonIsRecordedWithItsActAndRefusedByTheAccep
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database := newTargetedMessageHandler(t, listener.URL)
 	token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
 
@@ -577,32 +582,61 @@ func TestAMachineLoginDecisionNamesTheActingAgentOnItsAccessLogLine(t *testing.T
 
 // Answering an approval request approves the document it names, so it needs the approve scope
 // beside the person scope the route's own row declares. Two credentials hold person alone: a
-// personal token its person narrowed, and a broker-issued token acting for its person, which never
-// holds approve (brokerTokenActor). Each passes the row's gate and is refused inside the answer
-// (answerAsk) exactly as the gate refuses it - the code, the scope named and the challenge header -
-// with the request left open. Each answers any other kind of ask, so it is the ask's kind alone
-// that refuses.
+// personal token its person narrowed, and a person-scoped broker-issued token acting for that
+// person, which holds person and never approve (brokerPersonScopes). Each passes the row's gate
+// and is refused inside the answer (answerAsk) exactly as the gate refuses it - the code, the
+// scope named and the challenge header - with the request left open. Each answers any other kind
+// of ask, so it is the ask's kind alone that refuses. The broker-issued token is held to the same
+// on PUT /api/v2/asks/{id}/state, the /api/v2 route that answers an ask.
 func TestAnsweringAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 	t.Parallel()
 	for _, credential := range []struct {
-		name string
+		name    string
+		approve bool
 		// holding readies the credential on rig and answers what sending an ask's answer under it
 		// answers: the ask's id and the answer's body.
 		holding func(t *testing.T, rig *brokerTokenRig) func(askID string, body map[string]any) *httptest.ResponseRecorder
 	}{
-		{"a personal token narrowed to person", func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
+		{"a personal token narrowed to person", false, func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
 			narrow := mintPersonalToken(t, rig.handler, brokerTestPerson, "planner", []string{model.ScopePerson})
 			return func(askID string, body map[string]any) *httptest.ResponseRecorder {
 				return answerAsToken(t, rig.handler, askID, narrow.Token, actingSession, body)
 			}
 		}},
-		{"a broker-issued token acting for its person", func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
+		{"a broker-issued token acting for its person", false, func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
 			caller := newBrokerCaller(t)
 			const token = "a-dev-box-token-that-would-answer-an-approval"
 			rig.broker.Says(token, personScopedTokenAnswer(caller.jkt))
 			return func(askID string, body map[string]any) *httptest.ResponseRecorder {
 				body["expected_edited_at"] = nil
 				return rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer", token, body))
+			}
+		}},
+		{"a broker-issued token acting for its person, on /api/v2", false, func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
+			caller := newBrokerCaller(t)
+			const token = "a-dev-box-token-that-would-answer-an-approval-on-v2"
+			rig.broker.Says(token, personScopedTokenAnswer(caller.jkt))
+			return func(askID string, body map[string]any) *httptest.ResponseRecorder {
+				body["state"], body["expected_edited_at"] = "answered", nil
+				return rig.serve(caller.presenting(t, http.MethodPut, "/api/v2/asks/"+askID+"/state", token, body))
+			}
+		}},
+		{"a confirmed box sign-in, on /api/v1", true, func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
+			caller := newBrokerCaller(t)
+			const token = "confirmed-box-answer-v1"
+			rig.broker.Says(token, signInApproveAnswer(caller.jkt))
+			return func(askID string, body map[string]any) *httptest.ResponseRecorder {
+				body["expected_edited_at"] = nil
+				return rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer", token, body))
+			}
+		}},
+		{"a confirmed box sign-in, on /api/v2", true, func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
+			caller := newBrokerCaller(t)
+			const token = "confirmed-box-answer-v2"
+			rig.broker.Says(token, signInApproveAnswer(caller.jkt))
+			return func(askID string, body map[string]any) *httptest.ResponseRecorder {
+				body["state"], body["expected_edited_at"] = "answered", nil
+				return rig.serve(caller.presenting(t, http.MethodPut, "/api/v2/asks/"+askID+"/state", token, body))
 			}
 		}},
 	} {
@@ -623,12 +657,21 @@ func TestAnsweringAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 			}](t, requested).Ask.ID
 
 			refused := answer(approvalAsk, map[string]any{"selected": []string{docs.ApprovalOptionApprove}})
+			if credential.approve {
+				if refused.Code != http.StatusOK {
+					t.Fatalf("answer an approval ask with the confirmed box sign-in: status=%d body=%s, want 200", refused.Code, refused.Body.String())
+				}
+				if got := storedAskAnswer(t, rig.database, approvalAsk); !slices.Equal(got.Selected, []string{docs.ApprovalOptionApprove}) {
+					t.Fatalf("stored approval ask answer = %+v, want the approve option", got)
+				}
+				return
+			}
 			if refused.Code != http.StatusForbidden {
 				t.Fatalf("answer an approval ask without approve: status=%d body=%s, want 403", refused.Code, refused.Body.String())
 			}
 			body := decodeBody[refusalAnswer](t, refused)
-			if body.Code != codeScopeRequired || !strings.Contains(body.Error, model.ScopeApprove) {
-				t.Fatalf("the refusal = %+v, want %s naming the approve scope", body, codeScopeRequired)
+			if body.Code != apicode.OAuthScopeRequired.V1Name() || !strings.Contains(body.Error, model.ScopeApprove) {
+				t.Fatalf("the refusal = %+v, want %s naming the approve scope", body, apicode.OAuthScopeRequired.V1Name())
 			}
 			if got, want := refused.Header().Get("WWW-Authenticate"), insufficientScopeChallenge(model.ScopeApprove); got != want {
 				t.Fatalf("the refusal's challenge = %q, want %q", got, want)
@@ -646,6 +689,69 @@ func TestAnsweringAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 				t.Fatalf("answer an ordinary question with the same credential: status=%d body=%s", answered.Code, answered.Body.String())
 			}
 		})
+	}
+}
+
+// An approval request its person answered with a credential that holds approve is answered as it
+// stands, writing nothing, to that credential sending the same answer again on PUT
+// /api/v2/asks/{id}/state (the no-op rule, putChangesNothing).
+// A token of the same person narrowed to person, and a person-scoped broker-issued token
+// acting for that person, which holds person and never approve (brokerPersonScopes), are each
+// refused 403 OAUTH_SCOPE_REQUIRED naming approve, with its challenge,
+// rather than told its approval stands.
+func TestTheV2NoOpAnswerOfAnApprovalAskNeedsTheApproveScope(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	handler, database := rig.handler, rig.database
+	issue := createInteractionIssue(t, handler, "ACT", "Approving again needs approve", "A spec")
+	approver := mintPersonalToken(t, handler, brokerTestPerson, actingTokenName, []string{model.ScopePerson, model.ScopeApprove})
+	narrow := mintPersonalToken(t, handler, brokerTestPerson, "planner", []string{model.ScopePerson})
+	caller := newBrokerCaller(t)
+	const brokerToken = "a-dev-box-token-that-would-approve-again"
+	rig.broker.Says(brokerToken, personScopedTokenAnswer(caller.jkt))
+	requested := sessionRequest(t, handler, http.MethodPost,
+		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": sessionActor()})
+	if requested.Code != http.StatusCreated {
+		t.Fatalf("request approval: status=%d body=%s", requested.Code, requested.Body.String())
+	}
+	approvalAsk := decodeBody[struct {
+		Ask struct {
+			ID string `json:"id"`
+		} `json:"ask"`
+	}](t, requested).Ask.ID
+
+	state := "/api/v2/asks/" + approvalAsk + "/state"
+	target := state + "?session=" + actingSession
+	answer := map[string]any{"state": "answered", "selected": []string{docs.ApprovalOptionApprove}, "expected_edited_at": nil}
+	if approved := agentRequest(t, handler, http.MethodPut, target, answer, approver.Token); approved.Code != http.StatusOK {
+		t.Fatalf("approve with a token holding approve: status=%d body=%s", approved.Code, approved.Body.String())
+	}
+	stored := storedAskAnswer(t, database, approvalAsk)
+	answered := func() int {
+		var count int
+		if err := database.Pool.QueryRow(context.Background(),
+			`select count(*) from events where issue_key = $1 and type = 'ask.answered'`, issue.Key).Scan(&count); err != nil {
+			t.Fatalf("count ask.answered events: %v", err)
+		}
+		return count
+	}
+	events := answered()
+
+	assertScopeRefused(t, "the same approval sent again by alice's token without approve",
+		agentRequest(t, handler, http.MethodPut, target, answer, narrow.Token), model.ScopeApprove)
+	// The broker token proves its own session, so it names none: a session parameter naming
+	// another would be refused for that before the answer is read.
+	assertScopeRefused(t, "the same approval sent again by alice's broker token",
+		rig.serve(caller.presenting(t, http.MethodPut, state, brokerToken, answer)), model.ScopeApprove)
+	again := agentRequest(t, handler, http.MethodPut, target, answer, approver.Token)
+	if again.Code != http.StatusOK {
+		t.Fatalf("the same approval sent again by the token that gave it: status=%d body=%s, want 200", again.Code, again.Body.String())
+	}
+	if after := answered(); after != events {
+		t.Fatalf("the approval sent again appended %d ask.answered events, want none", after-events)
+	}
+	if now := storedAskAnswer(t, database, approvalAsk); !now.At.Equal(stored.At) {
+		t.Fatalf("the approval sent again rewrote the answer at %v, want it kept at %v", now.At, stored.At)
 	}
 }
 

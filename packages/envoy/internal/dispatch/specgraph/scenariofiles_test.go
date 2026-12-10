@@ -48,7 +48,7 @@ type treeEdit func(tree any) any
 // base holds it (filesRead), so that a writer that writes another file too fails by name. The value
 // that the writer writes is the caller's to read back, against what the caller states before the
 // call, and a writer of a sweep is the function that a function of the package gives (refusalAt,
-// resultsWithout).
+// lastPlantedOnLeftOut).
 func editTree(t *testing.T, base fstest.MapFS, name string, edit treeEdit) fstest.MapFS {
 	t.Helper()
 	data := encodeTree(t, edit(fileTree(t, base, name)))

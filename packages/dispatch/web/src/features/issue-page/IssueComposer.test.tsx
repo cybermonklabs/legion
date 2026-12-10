@@ -17,7 +17,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, commentBodyRequest } from "../../api/client";
 import type {
   Actor,
   Agent,
@@ -29,18 +29,19 @@ import type {
 } from "../../api/types";
 import {
   pageFailedText,
-  pageMutedText,
   pagePathRing,
   pagePathRingFolded,
   pagePointRing,
 } from "../../theme/classes";
+import { pageMutedText } from "../../theme/shell-classes";
 import type { UploadResult } from "../artifacts/ArtifactUpload";
+import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
-import { composerNameOf } from "../conversation/useKeptDrafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
+import { relativeTimeLabel } from "../refs/relative-time";
 import { nodeRouteFromHref, shortForm } from "../refs/routes";
-import { relativeTimeLabel } from "../refs/Timestamp";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { KEY_HOURS } from "../writes/write-words";
@@ -95,6 +96,7 @@ import {
   CONTROL_LABELS,
   UNASKED_SOURCES,
 } from "./page-words";
+import { offPageColours } from "./shared-controls-fixture";
 
 /**
  * The new issue page's one box to write in, drawn as
@@ -1231,13 +1233,17 @@ test("the writer's answer, its change and an option's press open nothing in the 
 });
 
 // R5: the writer holding the reader's own comment (an Edit of it), the box holds its words, and
-// Save writes the words the reader left there; the edit then ends on the comment's row.
+// Save writes the words the reader left there, held to the ETag the editor read the comment's
+// body under; the edit then ends on the comment's row.
 test("an edit saves the comment's words", async () => {
   const user = userEvent.setup();
-  const editComment = stub(
-    spyOn(api, "editComment").mockImplementation(async (id, input) =>
-      commentRecord(id, ALICE, input.body ?? "")
-    )
+  const saveCommentBody = stub(
+    spyOn(api, "saveCommentBody").mockResolvedValue({
+      blocks: [],
+      body: "My better words",
+      id: "comment-2",
+      indexed: false,
+    })
   );
   const page = renderPage();
 
@@ -1254,7 +1260,10 @@ test("an edit saves the comment's words", async () => {
   const readsBefore = commentsRead.mock.calls.length;
   await user.keyboard("{Control>}a{/Control}My better words{Enter}");
   await waitFor(() =>
-    expect(editComment).toHaveBeenCalledWith("comment-2", { body: "My better words" }, keyedAttempt)
+    expect(saveCommentBody).toHaveBeenCalledWith(
+      commentBodyRequest("comment-2", { body: "My better words" }, '"0"'),
+      keyedAttempt
+    )
   );
   await waitFor(() => expect(page.writer().editing).toBeUndefined());
   // The outline draws the comment again from the read that answers after the save.
@@ -1300,7 +1309,8 @@ test("the look keeps the hint and the targets off screen, and a picker row has n
   expect(targets).toHaveClass("sr-only");
   expect(targets.textContent).toBe("Planner");
 
-  await user.keyboard("#relay");
+  // user-event reads `[[` as one `[`, so `[[[[` types the `[[` door, which lists comments.
+  await user.keyboard("[[[[relay");
   const list = await within(composerBox()).findByRole("listbox", { name: BOX_PICKER_NAMES.label });
   const row = await within(list).findByRole("option", { name: /The relay drops a reply/ });
   const route = nodeRouteFromHref(hit.href);
@@ -1311,11 +1321,12 @@ test("the look keeps the hint and the targets off screen, and a picker row has n
   // Nor does a row's kind icon draw an svg `<title>`, which a browser shows as a tooltip.
   expect(list.querySelectorAll("svg title")).toHaveLength(0);
 
-  // The space closes the `#` door, and an `@` query lists the planner's session row.
+  // A space and an `@` open a door after the `[[` one, and its query lists the planner's session
+  // row. The `@` door searches nothing, but the picker's search timers still run on its words:
+  // they run out inside act before the rows are read, so neither lands outside a wait.
   await user.keyboard(" @Plan");
-  // The rows are read once the picker has searched the query the typing rested on, as in the
-  // next case: read earlier, the settle and the search outlive the body.
-  await waitFor(() => expect(searchRead).toHaveBeenCalledWith("Plan", expect.anything()));
+  await settleRefPickerSearch();
+  expect(searchRead.mock.calls.map(([words]) => words)).not.toContain("Plan");
   const parties = await within(composerBox()).findByRole("listbox", {
     name: BOX_PICKER_NAMES.label,
   });
@@ -1346,11 +1357,11 @@ test("two sessions that share a title draw words on screen in the box's picker t
   act(() => client.setQueryData(["agents"], twins));
   await user.click(writeField());
   await user.keyboard("@Plan");
-  // The picker searches the query once the typing has rested (`useRefPicker`'s settle of it), and
-  // lists what that search answers among its rows: the rows are read once it has searched. Read
-  // earlier, the row ends with the settle's timer still set and the search still to answer, and
-  // either one landing outside a wait updates the box outside act, which fails the row.
-  await waitFor(() => expect(searchRead).toHaveBeenCalledWith("Plan", expect.anything()));
+  // The `@` door searches nothing (`useRefPicker`): its rows are the registry's. The picker's
+  // search timers still run on its words, so they run out inside act before the rows are read:
+  // one landing outside a wait would update the box outside act, which fails the row.
+  await settleRefPickerSearch();
+  expect(searchRead.mock.calls.map(([words]) => words)).not.toContain("Plan");
   const parties = await within(composerBox()).findByRole("listbox", {
     name: BOX_PICKER_NAMES.label,
   });
@@ -1399,7 +1410,8 @@ test("the box's list of who a comment is delivered to reads a stopped session by
 // the words the row draws for that agent (`sessionShown`). The row of a stopped role whose last
 // session nobody titled draws the page's word for an agent nothing names, and names its image so
 // too - never by the session's short form, an address that names nobody - while its detail still
-// draws that word and then the role's own words after it.
+// draws that word and then the role's own words after it, and the row ends with the page's word
+// for its kind, which a screen reader reads in place of a heading.
 test("the box's picker names the image of a session nobody titled by the page's word, never its short form", async () => {
   const user = userEvent.setup();
   (
@@ -1423,7 +1435,7 @@ test("the box's picker names the image of a session nobody titled by the page's 
     drawn: row?.textContent ?? "",
     named: image?.getAttribute("aria-label"),
   }).toEqual({
-    drawn: `${UNTITLED_ROLE.token}${CONTROL_LABELS.unnamed_author} · ${UNTITLED_ROLE.role} · ${BOX_PICKER_LINES.stopped_role}`,
+    drawn: `${UNTITLED_ROLE.token}${CONTROL_LABELS.unnamed_author} · ${UNTITLED_ROLE.role} · ${BOX_PICKER_LINES.stopped_role} ${BOX_PICKER_NAMES.kinds.role}`,
     named: CONTROL_LABELS.unnamed_author,
   });
   // What a screen reader reads the row by, which takes the image's name in place of its words.
@@ -1703,9 +1715,10 @@ test("a comment on a statement sent again from a box mounted over its refused se
   await waitFor(() => expect(again.writer().statement).toBeUndefined());
   expect(again.writer().landing).toBeUndefined();
   await waitFor(() => expect(focusedRowId()).toBe("spec#b-r1"));
-  // Scrolled until the row's bottom clears the box at the foot (`bringOnScreen`).
+  // Scrolled until the row's bottom clears the box at the foot (`bringOnScreen`), as the page's
+  // own move (`readers-place.ts`'s `moveTheBox`).
   const floor = window.innerHeight - (Number.parseFloat(footHeight()) || 0);
-  expect(scrolled).toHaveBeenCalledWith({ top: 2024 - floor + 8 });
+  expect(scrolled).toHaveBeenCalledWith(0, 2024 - floor + 8);
 });
 
 // The reviewer's finding 4593511306: a statement whose words its document holds twice is
@@ -2163,13 +2176,13 @@ test("the target line names an agent's state mark in the page's words, in each s
   });
 });
 
-/** The classes of `element` and of everything inside it that are a colour of the dashboard's
- *  palette (`theme/classes.ts`'s slate greys and rose and red refusals), which nothing inside the
- *  issue page is drawn in, since the page has a palette of its own. */
+/** What `element` and everything inside it draw in a colour of the dashboard's palette, which
+ *  nothing inside the issue page is drawn in, since the page has a palette of its own: each raw
+ *  colour utility and each colour `colourOf` reads that `PAGE_COLORS` does not name, the
+ *  dashboard's `THEME_COLORS` roles and `THEME_TINTS` tints among them (`offPageColours`), the
+ *  application's one focus indicator skipped. */
 function dashboardColours(element: Element): string[] {
-  return [element, ...element.querySelectorAll("*")]
-    .flatMap((one) => [...one.classList])
-    .filter((name) => /(?:slate|rose|red)-\d/u.test(name));
+  return offPageColours("the composer", [element, ...element.querySelectorAll("*")]).offenders;
 }
 
 // The reviewer's finding PRRT_kwDORFy7ds64NIrQ: what the box says of a file pasted into its
@@ -2529,7 +2542,7 @@ const UNTITLED_TESTER: IssueCollaboratorAgent = {
   title: null,
 };
 
-/** A comment the search answers the `#` door's query with, whose row opens its parts. */
+/** A comment the search answers the `[[` door's query with, whose row opens its parts. */
 const RELAY_HIT: SearchResult = {
   href: "/issues/CORE-2/comments/comment-7",
   id: "comment-7",
@@ -2539,8 +2552,8 @@ const RELAY_HIT: SearchResult = {
   snippet: "The relay drops a reply",
 };
 
-/** A question the search answers the same query with, whose row the picker heads with the page's
- *  word for a question. */
+/** A question the search answers the same query with, whose row the picker names to a screen
+ *  reader by the page's word for a question. */
 const QUESTION_HIT: SearchResult = {
   href: "/issues/CORE-2/asks/ask-7",
   id: "ask-7",
@@ -2548,6 +2561,19 @@ const QUESTION_HIT: SearchResult = {
   owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
   rank: 0.2,
   snippet: "Should the relay retry",
+};
+
+/** The title of the issue the search answers the `#` door's query with (`RELAY_ISSUE_HIT`). */
+const RELAY_TITLE = "Relay drops a reply";
+
+/** The issue the search answers the `#` door's query with: the one kind that door lists. */
+const RELAY_ISSUE_HIT: SearchResult = {
+  href: "/issues/CORE-2",
+  id: "CORE-2",
+  kind: "issue",
+  owner: { key: "CORE-2", kind: "issue", status: "open", title: RELAY_TITLE },
+  rank: 0.1,
+  snippet: RELAY_TITLE,
 };
 
 /** The words the page never names a kind by (decision 527, root R1): a question is never an ask,
@@ -2739,9 +2765,10 @@ const JUST_NOW = "just now";
 // draws words - a comment a reload ended; at rest, Send pressed there, writing a question, aimed
 // at a reply with a draft kept on the issue; aimed at a running agent's comment and at one of an
 // agent that is not running, each named with its state mark; the picker at each of its doors
-// (`@`, `#` with and without a query, `[[` with and without a match), with a role whose session
-// nobody titled among its rows, a row's parts opened with none, the agent list refilling and
-// unreachable; drafts kept for a comment, a message and a statement, and those drafts once their
+// (`@`, `#` with and without a query, and `[[` with none, with a match and with no match), with
+// a role whose session nobody titled among its rows, a row's parts opened with none, the agent
+// list refilling and unreachable; drafts kept for a comment, a message and a statement, and those
+// drafts once their
 // targets are gone; a reply whose post is deleted while it is open; a mention of one session and
 // of two that takes the plain mode, that does not take the mode the draft asks for with another
 // to take instead and, for one, with none, and that takes no mode at all because its list holds
@@ -2771,10 +2798,11 @@ test("every string the box draws, in each of its states, is a word or sentence o
   const send = () => within(composerBox()).getByRole("button", { name: CONTROL_LABELS.send });
 
   // A comment still out when the page reloads, more than five minutes after its press
-  // (`KEPT_SEND_RESUME_MS`): the reload ended it before Dispatch confirmed it, and the page the
-  // reload loads draws it refused (`SendInterruptedError`). The tab keeps a write for the reader
-  // signed in, so both pages are signed in as the reader; the case starts here, while the tab
-  // keeps nothing else of the reader's, so the page the reload loads takes up this send alone.
+  // (`KEPT_SEND_RESUME_MS`), whose request the stubbed route never told the page went out: the
+  // page the reload loads draws it not sent (`SendInterruptedError`), in a comment's words. The
+  // tab keeps a write for the reader signed in, so both pages are signed in as the reader; the
+  // case starts here, while the tab keeps nothing else of the reader's, so the page the reload
+  // loads takes up this send alone.
   createComment.mockImplementationOnce(() => new Promise<CommentWithTrees>(() => {}));
   const reloaded = renderPage({}, outline(), signedInAsReader(newQueryClient()));
   await user.click(writeField());
@@ -2785,8 +2813,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
     await jump(KEPT_SEND_RESUME_MS + 1);
     endAsAReload(() => reloaded.view.unmount());
     renderPage({}, outline(), signedInAsReader(newQueryClient()));
-    const { interrupted } = COMPOSER_ANSWER_WORDS.stopped;
-    await drawn(`${interrupted.before}${KEY_HOURS}${interrupted.after}`);
+    await drawn("Not sent: this page was closed before your comment went out.");
     found.push(...unlisted("a comment a reload ended"));
   } finally {
     realClock();
@@ -2842,10 +2869,10 @@ test("every string the box draws, in each of its states, is a word or sentence o
   cleanup();
   reads.comments = ownComments;
 
-  // The picker at each door, with the planner's session and role, the reviewer's role and the
-  // tester's, which no running session holds, the tester's session titled by nobody, and the
-  // comment the search finds; a row's parts opened with none; and the agent list refilling, then
-  // unreachable.
+  // The picker at each door: at `@` the planner's session and role, the reviewer's role and the
+  // tester's, which no running session holds, and the tester's session titled by nobody; at `#`
+  // the issue the search finds; at `[[` the comment and the question it finds; a row's parts
+  // opened with none; and the agent list refilling, then unreachable.
   const listAgents = api.listAgents as unknown as Mock<typeof api.listAgents>;
   const collaborators = api.getIssueCollaborators as unknown as Mock<
     typeof api.getIssueCollaborators
@@ -2858,7 +2885,10 @@ test("every string the box draws, in each of its states, is a word or sentence o
   stub(spyOn(api, "listAgentArtifacts").mockResolvedValue([]));
   const relay = nodeRouteFromHref(RELAY_HIT.href);
   const asked = nodeRouteFromHref(QUESTION_HIT.href);
-  if (relay === undefined || asked === undefined) throw new Error("a hit names no address");
+  const relayIssue = nodeRouteFromHref(RELAY_ISSUE_HIT.href);
+  if (relay === undefined || asked === undefined || relayIssue === undefined) {
+    throw new Error("a hit names no address");
+  }
   const listed = [
     planner.dir,
     new Date(PLANNER_SEEN).toLocaleString(),
@@ -2874,6 +2904,8 @@ test("every string the box draws, in each of its states, is a word or sentence o
     shortForm(relay),
     QUESTION_HIT.snippet,
     shortForm(asked),
+    RELAY_TITLE,
+    shortForm(relayIssue),
   ];
   page = renderPage();
   act(() => page.client.setQueryData(["agents"], [planner]));
@@ -2887,7 +2919,9 @@ test("every string the box draws, in each of its states, is a word or sentence o
   await user.click(writeField());
   await opened("@");
   await drawn(BOX_PICKER_LINES.stopped_role);
-  await drawn(BOX_PICKER_LINES.instruction);
+  // `@` lists agents, roles and people and searches nothing, so it says nothing of what typing
+  // searches.
+  expect(composerBox().textContent ?? "").not.toContain(BOX_PICKER_LINES.instruction);
   found.push(...unlisted("the picker at @", listed));
   await user.click(
     within(await picker()).getByRole("button", { name: BOX_PICKER_NAMES.parts.documents })
@@ -2908,17 +2942,22 @@ test("every string the box draws, in each of its states, is a word or sentence o
   found.push(...unlisted("the picker while the agent list cannot be read", listed));
   listAgents.mockResolvedValue([planner]);
   await act(() => page.client.refetchQueries({ queryKey: ["agents"] }));
+  // `#` lists issues alone: with nothing typed it says what typing searches.
   await opened("#");
-  await drawn(BOX_PICKER_LINES.stopped_role);
+  await drawn(BOX_PICKER_LINES.instruction);
   found.push(...unlisted("the picker at #", listed));
-  searchRead.mockResolvedValue(searchResponse([RELAY_HIT, QUESTION_HIT]));
+  searchRead.mockResolvedValue(searchResponse([RELAY_ISSUE_HIT]));
   await opened("#relay");
-  await drawn(RELAY_HIT.snippet);
-  await drawn(QUESTION_HIT.snippet);
+  await drawn(RELAY_TITLE);
   found.push(...unlisted("the picker at # with a query", listed));
   await opened("[[");
   await drawn(BOX_PICKER_LINES.instruction);
   found.push(...unlisted("the picker at [[", listed));
+  searchRead.mockResolvedValue(searchResponse([RELAY_HIT, QUESTION_HIT]));
+  await opened("[[relay");
+  await drawn(RELAY_HIT.snippet);
+  await drawn(QUESTION_HIT.snippet);
+  found.push(...unlisted("the picker at [[ with a match", listed));
   searchRead.mockResolvedValue(searchResponse([]));
   await opened("[[zzqq");
   await drawn(BOX_PICKER_LINES.empty);
@@ -3270,7 +3309,9 @@ test("every string the box draws, in each of its states, is a word or sentence o
     await clocked.click(
       within(composerBox()).getByRole("button", { name: CONTROL_LABELS.write_on_issue })
     );
-    await drawn(`${stopped.moved.before}${address.reply}${stopped.moved.after}`);
+    // The reply to bob's comment was a comment, and the box says so of it.
+    const { after, before } = stopped.moved.comment;
+    await drawn(`${before}${address.reply}${after}`);
     found.push(...unlisted("a stopped send carried to the issue"));
   } finally {
     realClock();
@@ -3362,11 +3403,19 @@ async function offeredModeWarnings(): Promise<string[]> {
 // plain sentence. The box's own list holds them all - what the box says (`COMPOSER_ANSWER_WORDS`)
 // and what its picker says (`BOX_PICKER_LINES`) - and each is read whole in every form the box
 // builds of it: a sentence the box cuts around a name, read with one in its place, and the
-// warning it joins of two of the list's parts, read off the box (`offeredModeWarnings`).
+// warning it joins of two of the list's parts, read off the box (`offeredModeWarnings`). A
+// sentence keyed by what the send is - a stopped send carried elsewhere, a comment's or a
+// message's - is read whole for each kind.
 test("every answer of the box's own list is one sentence", async () => {
   const answers = [COMPOSER_ANSWER_WORDS, BOX_PICKER_LINES].flatMap(wholeAnswers);
   const warnings = await offeredModeWarnings();
   expect(answers.length).toBeGreaterThan(0);
   expect(warnings).toHaveLength(3);
+  const { moved } = COMPOSER_ANSWER_WORDS.stopped;
+  expect(answers).toEqual(
+    expect.arrayContaining(
+      [moved.comment, moved.message].map(({ after, before }) => `${before}NAME${after}`)
+    )
+  );
   expect([...answers, ...warnings].filter((answer) => sentencesIn(answer).length > 1)).toEqual([]);
 });

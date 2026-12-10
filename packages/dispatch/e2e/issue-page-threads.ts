@@ -34,10 +34,10 @@ import type {
 } from "../web/src/api/types";
 import { agentRoleWord } from "../web/src/features/issue-page/agent-role";
 import { isViewer } from "../web/src/features/refs/actor";
+import { partyOfAddress } from "../web/src/features/refs/party-mention";
 import { mentionOptions, stoppedRoleOptions } from "../web/src/features/refs/party-options";
-import { partyOfAddress } from "../web/src/features/refs/routes";
 import { compareTimestamps } from "../web/src/lib/timestamps";
-import { type FakeSession, legionAgentEntry, setLegionAgents, setLiveSessions } from "./agents";
+import { type FakeSession, setLiveSessions } from "./agents";
 import {
   answerAsk,
   baseUrl,
@@ -52,13 +52,14 @@ import {
   getMyState,
   listAgents,
   listMyReplies,
+  putIssueRoleHolders,
   putIssueState,
   replyToCommentBlock,
   replyToMessageBlock,
   resolveAsk,
   userHeaders,
 } from "./api";
-import { issuePage, openMenu, presetChooser, presetRow } from "./issue-page";
+import { issuePage, presetChooser, presetMenu, presetRow } from "./issue-page";
 
 // =============================================================================================
 // The contract between these rows and the Threads view
@@ -76,7 +77,7 @@ import { issuePage, openMenu, presetChooser, presetRow } from "./issue-page";
 
 /** The view's name. From 1280 px up it names the view row's toggle `button` (`aria-pressed`),
  *  whose `[data-preset-name]` reads it. Below 1280 px it starts the name of the one control's
- *  `menuitemradio`. The control stands right after Decisions. The view itself is a `region` (a
+ *  menu `radio`. The control stands right after Decisions. The view itself is a `region` (a
  *  `section` with `aria-label`) of the same name inside `[data-issue-page]`, which holds the
  *  list column and the main column. */
 export const THREADS = "Threads";
@@ -172,7 +173,8 @@ export const NOT_FOUND_LINE = "This issue holds no thread at this address.";
  *  option carries `aria-selected="true"`. */
 export const CHOOSER = "Agent";
 
-/** The chooser's filter: a `textbox` named exactly this, with the same words as its placeholder.
+/** The chooser's filter: a `combobox` named exactly this (the shared `SearchBox`, which names the
+ *  chooser's list), with the same words as its placeholder.
  *  The chooser lists only the parties whose title or detail holds what it holds. */
 export const CHOOSER_FILTER = "Filter agents";
 
@@ -262,9 +264,9 @@ export function threadsToggle(page: Page): Locator {
   return presetRow(page).getByRole("button", { exact: true, name: THREADS });
 }
 
-/** The one control's menu item for Threads, below 1280 px, while the menu is open. */
+/** The one control's menu choice for Threads, below 1280 px, while the menu is open. */
 export function threadsMenuItem(page: Page): Locator {
-  return openMenu(page).getByRole("menuitemradio", { name: new RegExp(`^${THREADS}( |$)`) });
+  return presetMenu(page).getByRole("radio", { name: new RegExp(`^${THREADS}( |$)`) });
 }
 
 /** The count the Threads control draws, in either shape of the row. */
@@ -369,9 +371,6 @@ export const TESTER: Actor = {
 function as(actor: Actor) {
   return { actor, as: "agent" as const };
 }
-
-/** The Legion project token the fake registry's entries are written under (`roleToken`). */
-const LEGION_TOKEN = "threadslegion";
 
 /** The sentences of the seeded issue's spec that its comments on text quote. */
 const QUOTES = {
@@ -937,19 +936,12 @@ export const LIVE_PLANNER: FakeSession = {
 };
 
 /** The parties of New thread's chooser and of the `@` picker: the planner live, holding its
- *  role, and the reviewer's Legion role on the issue, which no live session holds (R10). The
- *  registry is the fake Envoy's, which the harness gives every row. */
+ *  role, in the fake Envoy's session list, which the harness gives every row; and the reviewer's
+ *  Legion role on the issue, which no live session holds (R10), in the issue's role holders as
+ *  the Legion daemon publishes them. */
 export async function seedParties(seed: ThreadsSeed): Promise<void> {
   await setLiveSessions([{ ...LIVE_PLANNER, last_seen: Date.now() - 5_000 }]);
-  await setLegionAgents([
-    legionAgentEntry({
-      issue: seed.key,
-      legionProject: LEGION_TOKEN,
-      role: "reviewer",
-      sessionId: REVIEWER.id,
-      startedAt: new Date(Date.now() - 60_000).toISOString(),
-    }),
-  ]);
+  await putIssueRoleHolders(seed.key, [{ role: "reviewer", session: REVIEWER.id }]);
 }
 
 // =============================================================================================

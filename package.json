@@ -1,4 +1,5 @@
 {
+  "//": "s10-judge.test.ts keeps its existing 180000ms Python-suite guard because the completed direct reading was 10237.074679ms and twice that is 20474.149358ms. Measurement command, run from scripts/approval-eval: `python3 -m unittest discover -s __tests__ -p s10_judge_test.py`. It ran as builds Job infra8094-s10-direct-4h86w in pod infra8094-s10-direct-4h86w-s9qf2 at source 8b3b986e0d3fa56b035a88a89657b28ca59324b6. The command completed 101 tests with no skips, failures or errors, exit 0. It used the real retained S10_INPUTS_FIXTURE, fresh S10_JUDGED_KEEP and the same Bun in S10_BUN. No row timeout bounded the direct command.",
   "name": "legion",
   "omp": {
     "extensions": [
@@ -11,7 +12,7 @@
   "description": "Autonomous development swarm using Oh My Pi agents",
   "private": true,
   "scripts": {
-    "postinstall": "bun packages/contracts/scripts/gen-api.ts || { rm -f packages/contracts/src/dispatch-api.generated.ts || exit 1; echo 'postinstall: packages/contracts/scripts/gen-api.ts failed (above), so packages/contracts/src/dispatch-api.generated.ts is removed: every type check that reads the Dispatch API types fails naming it until `bun run gen:api` in packages/contracts succeeds' >&2; }",
+    "postinstall": "bun packages/contracts/scripts/gen-api.ts || { rm -f packages/contracts/schemas/dispatch-openapi.json packages/contracts/schemas/dispatch-openapi-v2.json packages/contracts/src/dispatch-api.generated.ts packages/contracts/src/dispatch-api-v2.generated.ts || exit 1; echo 'postinstall: packages/contracts/scripts/gen-api.ts failed (above); its OpenAPI aggregates and TypeScript modules were removed. Run `bun run gen:api` in packages/contracts before reading the Dispatch API outputs.' >&2; }",
     "dispatch:local": "cd packages/dispatch && bun run dispatch:local",
     "docs:dev": "cd docs/site && bun run dev",
     "docs:build": "cd docs/site && bun run build",
@@ -28,10 +29,33 @@
     "packages/claude-envoy",
     "packages/proof-editor",
     "packages/dispatch",
+    "packages/dispatch/e2e",
     "packages/test-fixtures",
     "packages/envoy/internal/dispatch/pmdoc/gen",
     "docs/site"
   ],
+  "catalog": {
+    "@milkdown/core": "^7.22.1",
+    "@milkdown/ctx": "^7.22.1",
+    "@milkdown/kit": "^7.22.1",
+    "@milkdown/plugin-clipboard": "^7.22.1",
+    "@milkdown/plugin-collab": "^7.22.1",
+    "@milkdown/plugin-cursor": "^7.22.1",
+    "@milkdown/plugin-history": "^7.22.1",
+    "@milkdown/plugin-listener": "^7.22.1",
+    "@milkdown/preset-commonmark": "^7.22.1",
+    "@milkdown/preset-gfm": "^7.22.1",
+    "@milkdown/prose": "^7.22.1",
+    "@milkdown/theme-nord": "^7.22.1",
+    "@milkdown/transformer": "^7.22.1",
+    "prosemirror-model": "^1.25.11",
+    "prosemirror-transform": "^1.12.1",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "y-prosemirror": "1.3.7",
+    "y-protocols": "^1.0.7",
+    "yjs": "^13.6.32"
+  },
   "dependencies": {
     "@toon-format/toon": "^4.1.1",
     "nats": "^2.29.2",
@@ -39,6 +63,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
+    "@legion/dispatch-e2e": "workspace:*",
     "@legion/test-fixtures": "workspace:*",
     "@types/bun": "latest",
     "@types/spdx-expression-parse": "3.0.0",
@@ -48,19 +73,23 @@
     "mdast-util-gfm": "3.1.0",
     "micromark-extension-frontmatter": "2.0.0",
     "micromark-extension-gfm": "3.0.0",
+    "prosemirror-model": "catalog:",
     "spdx-expression-parse": "3.0.1",
     "spdx-license-list": "6.12.0",
     "typescript": "^5.3.0"
   },
   "patchedDependencies": {
     "@milkdown/preset-gfm@7.22.1": "patches/@milkdown%2Fpreset-gfm@7.22.1.patch",
-    "@milkdown/plugin-clipboard@7.22.1": "patches/@milkdown%2Fplugin-clipboard@7.22.1.patch",
     "prosemirror-tables@1.8.5": "patches/prosemirror-tables@1.8.5.patch",
     "nats@2.29.3": "patches/nats@2.29.3.patch",
     "micromark@4.0.2": "patches/micromark@4.0.2.patch",
     "micromark-core-commonmark@2.0.3": "patches/micromark-core-commonmark@2.0.3.patch",
     "micromark-extension-gfm-footnote@2.1.0": "patches/micromark-extension-gfm-footnote@2.1.0.patch",
     "mdast-util-from-markdown@2.0.3": "patches/mdast-util-from-markdown@2.0.3.patch",
-    "playwright@1.64.1": "patches/playwright@1.64.1.patch"
+    "playwright@1.64.1": "patches/playwright@1.64.1.patch",
+    "@assistant-ui/react@0.15.22": "patches/@assistant-ui%2Freact@0.15.22.patch",
+    "prosemirror-view@1.42.3": "patches/prosemirror-view@1.42.3.patch",
+    "y-prosemirror@1.3.7": "patches/y-prosemirror@1.3.7.patch",
+    "@biomejs/biome@2.5.15": "patches/@biomejs%2Fbiome@2.5.15.patch"
   }
 }

@@ -15,13 +15,13 @@
  * Nothing here marks anything read.
  */
 
-import { inboxThreadRow } from "@legion/contracts";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery, askThreadQuery, issueQuery, myRepliesKey } from "../../api/queries";
+import { agentMessagesQuery, issueQuery } from "../../api/queries";
 import type {
   Actor,
   CommentWithTrees,
@@ -31,24 +31,28 @@ import type {
   MyReplyAgentRow,
   MyReplyRow,
   MyReplyThreadRow,
+  OpenAskOwner,
 } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   badgePrimary,
+  quoteAccentBorder,
+  quoteBodyText,
+  textMutedOnCanvas,
+  textPrimaryOnSurfaceMuted,
+} from "../../theme/classes";
+import {
   borderDefault,
   dangerText,
   linkHoverText,
   linkText,
-  quoteAccentBorder,
-  quoteBodyText,
   surfaceMutedBg,
-  textMutedOnCanvas,
   textMutedOnSurfaceMuted,
-  textPrimaryOnSurfaceMuted,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { AgentMessageComposer } from "../agents/AgentMessageComposer";
+import { withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import { type ComposerOwner, commentListKey } from "../conversation/composer-model";
@@ -56,20 +60,29 @@ import { rootOf } from "../conversation/conversation-model";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
+import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { AgentName } from "../refs/AgentName";
 import { agentsQuery } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
+import { buildAgentLivePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
+import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type DwellRef, useDwell } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
+import { quoteInto } from "../threads/quote-reply";
+import { QuotableText } from "../threads/SelectedWordsBar";
 import { threadLayout, unreadWrites } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskCard } from "./AskCard";
+import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
+import { INBOX_THREAD_SEND } from "./inbox-row";
+import { threadOwner } from "./list-row";
+import { ThreadOn } from "./ThreadOn";
 
 /** One message of a thread, whatever route it was read from. A flattened view model, so the two
  *  marks a corrected post carries are read into it rather than from the row. */
@@ -114,11 +127,14 @@ function ThreadQuote({ thread }: { thread: MyReplyRow }): ReactNode {
 
 function ThreadTurnView({
   first,
+  threadOn,
   turn,
   unread,
 }: {
   /** Whether this is the first unread message of the thread, which the pane opens scrolled to. */
   first?: boolean;
+  /** What the thread is on, named in the head between the author and the time (`ThreadOn`). */
+  threadOn: OpenAskOwner | null;
   turn: ThreadTurn;
   unread: boolean;
 }): ReactNode {
@@ -131,7 +147,8 @@ function ThreadTurnView({
     >
       <p className={`mb-1 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`}>
         <span>
-          <AgentName actor={turn.author} inline /> · <Timestamp at={turn.created_at} />
+          <AgentName actor={turn.author} inline />
+          <ThreadOn owner={threadOn} /> · <Timestamp at={turn.created_at} />
           <EditedMark at={turn.edited} deleted={turn.deleted} />
         </span>
         {unread ? (
@@ -168,6 +185,7 @@ function ThreadTurns({
   replies,
   root,
   threadId,
+  threadOn,
   unread,
 }: {
   composer: ReactNode;
@@ -182,6 +200,9 @@ function ThreadTurns({
   replies: readonly ThreadTurn[];
   root: ThreadTurn | undefined;
   threadId: string;
+  /** What the thread is on, which each message's head names: its issue or project document
+   *  (`threadOwner`), or null for an Agent row's, which is on neither. */
+  threadOn: OpenAskOwner | null;
   unread: ReadonlySet<string>;
 }): ReactNode {
   const [order] = useThreadOrder();
@@ -195,11 +216,16 @@ function ThreadTurns({
   });
   // The thread opens where the reader left off: under Oldest first its first unread message is
   // at the top of the column, since everything above it has been read. Newest first already puts
-  // the newest message first, so it opens where it stands.
-  const openAt = openAtFirstUnread && order === "oldest" ? threadId : undefined;
+  // the newest message first, so it opens where it stands. The order the thread opened in
+  // decides this. An order picked while the thread is open reorders it where it stands and
+  // scrolls nothing.
+  const openedIn = useRef({ order, threadId });
+  if (openedIn.current.threadId !== threadId) openedIn.current = { order, threadId };
+  const openAt = openAtFirstUnread && openedIn.current.order === "oldest" ? threadId : undefined;
   useEffect(() => {
     if (openAt === undefined) return;
-    firstUnread.current?.scrollIntoView({ block: "start" });
+    const unreadFrom = firstUnread.current;
+    if (unreadFrom !== null) placeInView(unreadFrom, { block: "start" });
   }, [openAt]);
   /** The first message of the thread, in drawn order, that the reader has not read. */
   const firstUnreadId = [...(root === undefined ? [] : [root]), ...shown].find((turn) =>
@@ -213,6 +239,7 @@ function ThreadTurns({
       <div ref={turn.id === newestId ? markNewest : undefined}>
         <ThreadTurnView
           first={turn.id === firstUnreadId}
+          threadOn={threadOn}
           turn={turn}
           unread={unread.has(turn.id)}
         />
@@ -252,7 +279,7 @@ type ThreadOwner = Extract<ComposerOwner, { kind: "issue" } | { kind: "artifact"
  *  another thread - an Agent row's thread too, though its session has threads besides. The draft
  *  matrix's Inbox files seed a stopped reply under it. */
 export function threadSendKey(threadId: string): readonly unknown[] {
-  return ["inbox-thread-reply", threadId];
+  return [INBOX_THREAD_SEND, threadId];
 }
 
 /**
@@ -302,6 +329,47 @@ function useAgentThreadRead(
   return ref;
 }
 
+/** A reply thread's quote target and read marks are the same for comments and issue messages.
+ *  Each caller supplies its own composer because message replies can also target an agent. */
+function QuotableReplyThread({
+  composer,
+  markNewest,
+  openAtFirstUnread,
+  replies,
+  root,
+  sending,
+  thread,
+}: {
+  composer: ReactNode;
+  markNewest: DwellRef;
+  openAtFirstUnread: boolean;
+  replies: readonly ThreadTurn[];
+  root: ThreadTurn | undefined;
+  sending: boolean;
+  thread: MyReplyThreadRow;
+}): ReactNode {
+  return (
+    <QuotableText
+      onQuote={
+        root === undefined || root.deleted !== null || sending
+          ? undefined
+          : (blocks) => quoteInto(threadSendKey(thread.thread_id), blocks)
+      }
+    >
+      <ThreadTurns
+        composer={composer}
+        markNewest={markNewest}
+        openAtFirstUnread={openAtFirstUnread}
+        replies={replies}
+        root={root}
+        threadId={thread.thread_id}
+        threadOn={threadOwner(thread)}
+        unread={unreadWrites(thread, [...(root === undefined ? [] : [root]), ...replies])}
+      />
+    </QuotableText>
+  );
+}
+
 /** A comment thread on an issue, or in a project document: every comment whose reply chain leads
  *  to the row's root. */
 function CommentThreadBody({
@@ -313,7 +381,9 @@ function CommentThreadBody({
   owner: ThreadOwner;
   thread: MyReplyThreadRow;
 }): ReactNode {
-  const queryClient = useQueryClient();
+  // Quote reply on the thread's words goes into its box, while the thread takes a reply and none
+  // is out (`threads/quote-reply.ts`).
+  const { sending } = useSending(threadSendKey(thread.thread_id));
   const markNewest = useThreadRead(
     thread,
     owner.kind === "issue" ? { issue: owner.issueKey } : { artifact: owner.artifactId }
@@ -323,13 +393,30 @@ function CommentThreadBody({
   // The reads the issue's Conversation and the document's margin already hold, under their own
   // keys: the same request, shared rather than made a second time.
   const commentsKey = commentListKey(owner);
+  const timing = useInboxOpenRead(
+    commentsKey,
+    owner.kind === "issue"
+      ? DISPATCH_TIMING_GET_ROUTES.issueComments
+      : DISPATCH_TIMING_GET_ROUTES.artifactComments
+  );
   const comments = useQuery({
     queryKey: commentsKey,
     queryFn: () =>
-      owner.kind === "issue"
-        ? api.listComments(owner.issueKey)
-        : api.listArtifactComments(owner.artifactId),
+      timing.read((press) =>
+        owner.kind === "issue"
+          ? api.listComments(owner.issueKey, undefined, press)
+          : api.listArtifactComments(owner.artifactId, press)
+      ),
   });
+  useInboxOpenResult(
+    timing.open,
+    comments.isSuccess &&
+      timing.open !== undefined &&
+      comments.data.some((comment) => comment.id === thread.thread_id)
+      ? comments.data
+      : undefined,
+    thread.thread_id
+  );
   if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (comments.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
@@ -347,7 +434,7 @@ function CommentThreadBody({
     .map(commentTurn);
   const rootTurn = root === undefined ? undefined : commentTurn(root);
   return (
-    <ThreadTurns
+    <QuotableReplyThread
       composer={
         root === undefined ? null : postDeletion(root) !== null ? (
           // A root its author deleted takes no reply (`409 POST_DELETED`), so the thread draws no
@@ -375,10 +462,7 @@ function CommentThreadBody({
             key={`composer:${thread.thread_id}`}
             mutationKey={threadSendKey(thread.thread_id)}
             onClose={noReturn}
-            onSent={() => {
-              void queryClient.invalidateQueries({ queryKey: commentsKey });
-              void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-            }}
+            onSent={noReturn}
             owner={owner}
             replyParent={root}
             replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment" }}
@@ -390,8 +474,8 @@ function CommentThreadBody({
       openAtFirstUnread={openAtFirstUnread}
       replies={replies}
       root={rootTurn}
-      threadId={thread.thread_id}
-      unread={unreadWrites(thread, [...(rootTurn === undefined ? [] : [rootTurn]), ...replies])}
+      sending={sending}
+      thread={thread}
     />
   );
 }
@@ -436,19 +520,25 @@ function MessageThreadBody({
   openAtFirstUnread: boolean;
   thread: MyReplyThreadRow;
 }): ReactNode {
-  const queryClient = useQueryClient();
+  const { sending } = useSending(threadSendKey(thread.thread_id));
   const markNewest = useThreadRead(thread, { issue: issueKey });
   const issue = useQuery(issueQuery(issueKey));
   const messagesKey = ["issue-messages", issueKey];
+  const timing = useInboxOpenRead(messagesKey, DISPATCH_TIMING_GET_ROUTES.issueMessages);
   const messages = useQuery({
     queryKey: messagesKey,
-    queryFn: () => api.listIssueMessages(issueKey),
+    queryFn: () => timing.read((press) => api.listIssueMessages(issueKey, press)),
   });
+  const read = messages.data?.find((candidate) => candidate.message.id === thread.thread_id);
+  useInboxOpenResult(
+    timing.open,
+    messages.isSuccess && read !== undefined ? messages.data : undefined,
+    thread.thread_id
+  );
   if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (messages.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
-  const read = messages.data.find((candidate) => candidate.message.id === thread.thread_id);
   const root = read?.message;
   const rootTurn = root === undefined ? undefined : messageTurn(root);
   const replies = (read?.replies ?? []).map((message) => messageTurn(message));
@@ -458,7 +548,7 @@ function MessageThreadBody({
     read === undefined ? undefined : newestAttempt([read.message, ...(read.replies ?? [])]);
   const target = root?.target;
   return (
-    <ThreadTurns
+    <QuotableReplyThread
       composer={
         root === undefined ? null : postDeletion(root) !== null ? (
           // A deleted root takes no reply, as a comment thread's does (`CommentThreadBody`).
@@ -477,10 +567,7 @@ function MessageThreadBody({
             key={`composer:${thread.thread_id}`}
             mutationKey={threadSendKey(thread.thread_id)}
             onClose={noReturn}
-            onSent={() => {
-              void queryClient.invalidateQueries({ queryKey: messagesKey });
-              void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-            }}
+            onSent={noReturn}
             owner={{ issueKey, kind: "issue" }}
             replyParent={root}
             replyTo={{
@@ -490,7 +577,9 @@ function MessageThreadBody({
               parentKind: "message",
               ...(target === null || target === undefined
                 ? {}
-                : { thread: { delivery: deliveryMode(last?.delivery ?? "") ?? "steer", target } }),
+                : {
+                    thread: { delivery: deliveryMode(last?.delivery ?? "") ?? "steer", target },
+                  }),
             }}
             standing
           />
@@ -500,8 +589,8 @@ function MessageThreadBody({
       openAtFirstUnread={openAtFirstUnread}
       replies={replies}
       root={rootTurn}
-      threadId={thread.thread_id}
-      unread={unreadWrites(thread, [...(rootTurn === undefined ? [] : [rootTurn]), ...replies])}
+      sending={sending}
+      thread={thread}
     />
   );
 }
@@ -528,7 +617,12 @@ function AskThreadBody({
         ? undefined
         : { artifact: artifactId }
   );
-  const read = useQuery(askThreadQuery(thread.thread_id));
+  const { open, thread: read } = useInboxAskRead(thread.thread_id);
+  useInboxOpenResult(
+    open,
+    read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
+    thread.thread_id
+  );
   if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (read.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
@@ -536,15 +630,17 @@ function AskThreadBody({
   return (
     <div className="mt-2" data-inbox-thread={thread.thread_id} ref={markNewest}>
       {/* Keyed by the ask: the column draws this body for one ask's thread after another, and
-          the card holds the writes it made - an answer, a question back, a reply, a decline, a
-          hand-on, an upload, an unfollow, an unsubscribe - each with its refusal and its Retry,
-          so the next ask is drawn with a card of its own, never under this one's refusal. */}
+          the card holds the writes it made - an upload, an unfollow, an unsubscribe - each with
+          its refusal and its Retry, so the next ask is drawn with a card of its own, never under
+          this one's refusal. Its answer, question back, reply, decline and hand-on are the
+          Inbox's, by ask, so the card drawn for an ask shows that ask's own. */}
       <AskCard
         ask={read.data.ask}
         initialThread={read.data}
         key={read.data.ask.id}
         owner={thread.document}
         thread="inline"
+        threadOn={threadOwner(thread)}
         unread={unreadWrites(thread, read.data.replies ?? [])}
         variant="full"
       />
@@ -555,15 +651,27 @@ function AskThreadBody({
 /** What the live view says of a session its list no longer holds. */
 const ENDED_SESSION_LINE = "Not in the live session list — it may have ended.";
 
-/** Said under a reply the session took as its user's own turn: the answer is streamed in the live
- *  view rather than stored under the reply. */
-function AcceptedAsTurn({ sessionId }: { sessionId: string }): ReactNode {
+/** Links the live view for a message the session accepted or a stop withdrew. */
+function LiveTurnNote({
+  sessionId,
+  withdrawn,
+}: {
+  sessionId: string;
+  withdrawn: boolean;
+}): ReactNode {
   return (
     <p className={`mt-1 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
-      <span data-testid="agent-reply-accepted">Taken as a turn of the live conversation.</span>
-      <Link className={`${linkText} ${linkHoverText}`} to={`/agents/${sessionId}/live`}>
+      {withdrawn ? (
+        <span data-testid="agent-reply-withdrawn">A stop withdrew this message before it ran.</span>
+      ) : (
+        <span data-testid="agent-reply-accepted">Taken as a turn of the live conversation.</span>
+      )}
+      <WorkspaceLink
+        className={`${linkText} ${linkHoverText}`}
+        to={buildAgentLivePath({ left: sessionId, right: null })}
+      >
         Live view
-      </Link>
+      </WorkspaceLink>
     </p>
   );
 }
@@ -582,7 +690,12 @@ function AgentThreadBody({
   thread: MyReplyAgentRow;
 }): ReactNode {
   const sessionId = thread.session.id;
-  const messages = useQuery(agentMessagesQuery(sessionId));
+  const options = agentMessagesQuery(sessionId);
+  const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.live);
+  const messages = useQuery({
+    ...options,
+    queryFn: () => timing.read((press) => api.listAgentMessages(sessionId, press)),
+  });
   const live = useQuery(agentsQuery());
   const agent = live.data?.find((candidate) => candidate.session_id === sessionId);
   const sendKey = threadSendKey(thread.thread_id);
@@ -592,63 +705,90 @@ function AgentThreadBody({
   const read: MessageRead | undefined = messages.data?.find(
     (candidate) => candidate.message.id === thread.thread_id
   );
+  useInboxOpenResult(
+    timing.open,
+    messages.isSuccess && read !== undefined ? messages.data : undefined,
+    thread.thread_id
+  );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
   if (messages.isPending) return <LoadingSkeleton label="Opening the conversation" />;
   if (messages.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
   }
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
-  const turn = (message: MessageWithTrees): ThreadTurn =>
-    messageTurn(
+  const turn = (message: MessageWithTrees): ThreadTurn => {
+    const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
+    const accepted = message.deliveries?.some((attempt) => attempt.accepted_as === "user_turn");
+    return messageTurn(
       message,
-      (message.deliveries ?? []).some((attempt) => attempt.accepted_as === "user_turn") ? (
-        <AcceptedAsTurn sessionId={sessionId} />
+      withdrawn || accepted ? (
+        <LiveTurnNote sessionId={sessionId} withdrawn={withdrawn} />
       ) : undefined
     );
+  };
   const turns = read === undefined ? [] : [read.message, ...(read.replies ?? [])].map(turn);
   // The warning of a session whose capabilities hold no delivery mode; undefined for one that
   // takes a mode.
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
   return (
     <>
-      <ThreadTurns
-        composer={
-          agent === undefined || read === undefined || newest === undefined ? null : (
-            <div data-inbox-agent-composer="">
-              {noDelivery !== undefined ? (
-                <>
-                  <p className={`mt-2 text-xs ${textMutedOnCanvas}`}>Takes no messages</p>
-                  <p className={`mt-1 text-sm ${dangerText}`} data-testid="agent-takes-no-messages">
-                    {noDelivery}
-                  </p>
-                </>
-              ) : null}
-              {/* Keyed by the thread, as a comment thread's composer is (`CommentThreadBody`), and
+      <QuotableText
+        onQuote={
+          agent === undefined ||
+          read === undefined ||
+          newest === undefined ||
+          noDelivery !== undefined ||
+          hold.sending
+            ? undefined
+            : (blocks) => {
+                if (hold.sendingNow()) return;
+                quoteInto(sendKey, blocks);
+              }
+        }
+      >
+        <ThreadTurns
+          composer={
+            agent === undefined || read === undefined || newest === undefined ? null : (
+              <div data-inbox-agent-composer="">
+                {noDelivery !== undefined ? (
+                  <>
+                    <p className={`mt-2 text-xs ${textMutedOnCanvas}`}>Takes no messages</p>
+                    <p
+                      className={`mt-1 text-sm ${dangerText}`}
+                      data-testid="agent-takes-no-messages"
+                    >
+                      {noDelivery}
+                    </p>
+                  </>
+                ) : null}
+                {/* Keyed by the thread, as a comment thread's composer is (`CommentThreadBody`), and
                   its send named by it (`threadSendKey`): the draft, its uploads and its reply out
                   or refused are this thread's, and the session's other sends it shows are the
                   ones answering this thread. */}
-              <AgentMessageComposer
-                agent={agent}
-                hold={hold}
-                key={`composer:${thread.thread_id}`}
-                onCancelReply={noReturn}
-                onClose={noReturn}
-                replyParent={newest}
-                replyTo={agentReplyTo(agent, read, newest)}
-                sendKey={sendKey}
-                standing
-                thread={new Set(turns.map((shown) => shown.id))}
-              />
-            </div>
-          )
-        }
-        markNewest={markNewest}
-        openAtFirstUnread={openAtFirstUnread}
-        replies={turns.slice(1)}
-        root={turns[0]}
-        threadId={thread.thread_id}
-        unread={unreadWrites(thread, turns)}
-      />
+                <AgentMessageComposer
+                  agent={agent}
+                  hold={hold}
+                  key={`composer:${thread.thread_id}`}
+                  onCancelReply={noReturn}
+                  onClose={noReturn}
+                  replyParent={newest}
+                  replyTo={agentReplyTo(agent, read, newest)}
+                  sendKey={sendKey}
+                  standing
+                  thread={new Set(turns.map((shown) => shown.id))}
+                />
+              </div>
+            )
+          }
+          markNewest={markNewest}
+          openAtFirstUnread={openAtFirstUnread}
+          replies={turns.slice(1)}
+          root={turns[0]}
+          threadId={thread.thread_id}
+          threadOn={null}
+          unread={unreadWrites(thread, turns)}
+        />
+      </QuotableText>
       {/* A session the live list no longer holds takes no message at all, so the thread shows
           what the live view shows and offers no composer, as the Agents page's "Replied, no
           longer connected" rows do. */}

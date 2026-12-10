@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "mergegroupcancel",
+    srcs = ["decide.go"],
+    importpath = "github.com/sjawhar/envoy/mergegroupcancel",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "mergegroupcancel_test",
+    srcs = ["table_test.go"],
+    data = ["//:.github/merge-group-cancels.cases.json"],  # keep
+    deps = [
+        ":mergegroupcancel",
+        "//packages/envoy/mergegroupcancel/mergegroupcanceltest",
+    ],
+)

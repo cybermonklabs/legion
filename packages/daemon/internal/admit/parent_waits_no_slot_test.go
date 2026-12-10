@@ -50,7 +50,7 @@ func pnMergedChildren(parent string, merged ...string) string {
 
 // pnMerged is child named with its pull request, as pnMergedChildren lists it.
 func pnMerged(child string, number int) string {
-	return fmt.Sprintf("%s (pull request #%d)", child, number)
+	return fmt.Sprintf("%s (pull request acme/widgets#%d)", child, number)
 }
 
 // pnImplementHandoffRead is the command the tester's task names for the implementer's handoff at
@@ -259,7 +259,7 @@ func pnMoveParent(t *testing.T, pool *pgxpool.Pool, from phase.Phase, seed func(
 ) (*Admission, record.ChildrenWait) {
 	t.Helper()
 	admission := pnAdmission(t, pool, 2)
-	spSeedParent(t, pool, spParent, from, record.PhaseKeepsSlot(from), nil)
+	spSeedParent(t, pool, spParent, from, record.MainRule.PhaseKeepsSlot(from), nil)
 	pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 	seedMirrorChild(t, pool, spChild, "todo", spParent)
 	if seed != nil {
@@ -471,7 +471,7 @@ type pnTestingPath struct {
 // the ready, the silence and the boot as facts.
 func pnTestingPaths() []pnTestingPath {
 	slotted := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
-		spSeedParent(t, pool, spParent, at, record.PhaseKeepsSlot(at), nil)
+		spSeedParent(t, pool, spParent, at, record.MainRule.PhaseKeepsSlot(at), nil)
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 	}
 	// testerOnItsEntry is the tester's claim in state, suspended by by, level with the entry 3 its
@@ -630,6 +630,7 @@ func pnAsksTheBaseMergeRun(t *testing.T, path pnTestingPath, kind pnParentKind) 
 // the hand-over, the held list and the stalled measure). Every case runs through the workflow
 // engine and the admission pass as the daemon runs them.
 func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
+	t.Parallel()
 	// The first case is the check's own run of the wait. Its first read is what the negative
 	// control fails at: with no child open, the implementer's completion moves the parent to
 	// testing, which keeps its slot.
@@ -1304,7 +1305,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		putIssue(t, pool, record.Issue{Key: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: testProject, Title: parent, Tree: root, Parent: record.ParentOf(root), Phase: phase.AwaitingChildren,
 			Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: parent, LastDispatchSeq: 1,
-			ChildrenWait: &record.ChildrenWait{Start: phase.Accepting, Task: "Continue " + parent + ". Issue: " + parent + ". Phase: accepting. Pull request: #44.",
+			ChildrenWait: &record.ChildrenWait{Start: phase.Accepting, Task: "Continue " + parent + ". Issue: " + parent + ". Phase: accepting. Pull request: acme/widgets#44.",
 				Reason: "a review approved the head, while these Dispatch children of " + parent + " were open: " + child + " (todo)",
 				Since:  waited, Children: []string{child}},
 			ChildrenWaitedAt: &waited})

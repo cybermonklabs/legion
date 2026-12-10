@@ -81,6 +81,13 @@ func (e *Engine) closedTreesMember(ctx context.Context, tx pgx.Tx, member record
 	if member.Phase != phase.Admitted {
 		return false, nil
 	}
+	// A member whose generation is a next change is work the daemon started after its own merge
+	// (record.OnNextChange, D10): another tree's release would clear that change with the whole
+	// new record it writes (moveIntoTree), so no release takes it, and it waits at admitted until
+	// its own tree runs again.
+	if record.OnNextChange(member) {
+		return false, nil
+	}
 	root, err := e.store.Issue(ctx, tx, member.Tree)
 	if err != nil || root == nil {
 		return false, err
@@ -227,9 +234,10 @@ func (e *Engine) reparentRead(ctx context.Context, tx pgx.Tx, fact intake.Repare
 // reparentedWords is what a root that ran is told when a person makes it a child of parent, in
 // the live tree of tree, and what that tree's architect is told: it stays a tree of its own, for
 // the reason ran. Where version is set, R1's path is open on parent at that version of its
-// primary document, and the words name that path: the root can be written as a view on parent and
-// register its design gate on that approval. Otherwise the root's work reaches the tree only
-// through that tree's own issues.
+// primary document, its latest, which a person's approval stands for (dispatch.Approval.Stands,
+// whatever version the person approved, dispatch://INFRA-6065 R5), and the words name that path:
+// the root can be written as a view on parent and register its design gate on that approval.
+// Otherwise the root's work reaches the tree only through that tree's own issues.
 func reparentedWords(issue, parent, tree, ran string, version int) string {
 	stays := fmt.Sprintf("%s is now a child of %s in Dispatch, and it stays a tree of its own in Legion: %s, so the tree of %s cannot take it in and no architect of that tree can release it.",
 		issue, parent, ran, tree)
@@ -237,7 +245,7 @@ func reparentedWords(issue, parent, tree, ran string, version int) string {
 		return stays + fmt.Sprintf(" It runs under its own architect, and its work reaches the tree of %s only through that tree's own issues.", tree)
 	}
 	return stays + fmt.Sprintf(" It runs under its own architect. %s carries the legion label and marks requirement blocks in its primary document. "+
-		"A person approved version %d of that document, which is its latest version. So the architect of %s can write it as a view on %s. "+
+		"A person's approval of that document stands for its version %d, which is its latest version. So the architect of %s can write it as a view on %s. "+
 		"Then that architect can register the design gate of %s on that approval, with no approval of its own, "+
 		"with register_gate's basis.", parent, version, issue, parent, issue)
 }
@@ -321,6 +329,11 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 			return err
 		}
 	}
+	// Each branch below writes the member's next generation with no hold, and moves no task of the
+	// run it leaves, so a task held with the member runs again where it stands (ReleaseHeldTasks).
+	if err := e.ReleaseHeldTasks(ctx, tx, member); err != nil {
+		return err
+	}
 	if err := e.store.DeleteHandover(ctx, tx, member.Key); err != nil {
 		return err
 	}
@@ -328,7 +341,7 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 		return err
 	}
 	if member.Status == "todo" {
-		return e.enterChild(ctx, tx, root, fact, next, recordedResolution(member))
+		return e.enterChild(ctx, tx, root, fact, next, false, recordedResolution(member))
 	}
 	// The member is parked at done at its next run, and no task moves (moveTask): the write takes it
 	// out of the workflow without ending a task. The run it leaves keeps its task where it stood,
@@ -378,7 +391,7 @@ func (e *Engine) catchUpOnWhatTheTreeIsOwed(ctx context.Context, tx pgx.Tx, root
 	if len(decisions) == 0 && approval.Approved == 0 {
 		return nil
 	}
-	return CatchUpTheTreesOwed(ctx, tx, e.store, e.cfg.Steps, []string{root.Tree}, e.now())
+	return e.CatchUpTheTreesOwed(ctx, tx, []string{root.Tree}, e.now())
 }
 
 // AdoptMember moves member, a member of a closed tree AdoptionRefusal found adoptable

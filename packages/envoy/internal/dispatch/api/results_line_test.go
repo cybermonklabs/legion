@@ -13,7 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // lineIssueKeys are the issue keys the tests below write into a reading or a check's words, each
@@ -42,9 +42,9 @@ func requireNoPrivateReference(t *testing.T, line string) {
 
 // The pull-request body line goes into a pull request, which can be public, so it keeps only plain
 // words of the reading and drops every one that holds `://`, a private or Dispatch host, or an
-// issue key of a project this Dispatch holds, in any case, and cuts what is left to the budget. A
-// plain hyphenated word that is no such key stays: one whose first part names no project, and a
-// project's name followed by a version.
+// issue key of a project this Dispatch holds, in any case. Each consecutive dropped run leaves
+// one `…`, and the marked text is cut to the budget. A plain hyphenated word that is no such key
+// stays: one whose first part names no project, and a project's name followed by a version.
 func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -64,32 +64,32 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 		{
 			name:     "an issue key opening the reading",
 			observed: "RESK-1's open-items v14 lists every row.",
-			want:     "open-items v14 lists every row.",
+			want:     "… open-items v14 lists every row.",
 		},
 		{
 			name:     "an issue key in the middle of the reading",
 			observed: "All 40 cases passed (ACME-12) on the second run.",
-			want:     "All 40 cases passed on the second run.",
+			want:     "All 40 cases passed … on the second run.",
 		},
 		{
 			name:     "a dispatch:// reference",
 			observed: "Matched dispatch://RESK-1/spec#b-r1 line by line.",
-			want:     "Matched line by line.",
+			want:     "Matched … line by line.",
 		},
 		{
 			name:     "a dashboard URL",
 			observed: "Read https://dispatch.example/issues/RESK-1/spec twice.",
-			want:     "Read twice.",
+			want:     "Read … twice.",
 		},
 		{
 			name:     "an issue key in lower case inside a branch name",
 			observed: "The branch fix/resk-1-lines builds clean.",
-			want:     "The branch builds clean.",
+			want:     "The branch … builds clean.",
 		},
 		{
 			name:     "the cut comes after the drop",
 			observed: "RESK-1 ACME-2 ACME-3 RESK-4 " + long,
-			want:     "The rig drove the command against a local Dispatch and the refusal named the…",
+			want:     "… The rig drove the command against a local Dispatch and the refusal named the…",
 		},
 		{
 			name:     "a reading of nothing but issue keys and links",
@@ -99,57 +99,57 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 		{
 			name:     "a Tailscale MagicDNS host written without a scheme",
 			observed: "Read logs.example-tailnet.ts.net/issues and it rendered.",
-			want:     "Read and it rendered.",
+			want:     "Read … and it rendered.",
 		},
 		{
 			name:     "a host below .internal. written without a scheme",
 			observed: "curl dispatch.internal.example/api/v1 answered 200.",
-			want:     "curl answered 200.",
+			want:     "curl … answered 200.",
 		},
 		{
 			name:     "this Dispatch's own host written without a scheme",
 			observed: "Opened dispatch.example/projects/RESK/documents/notes again.",
-			want:     "Opened again.",
+			want:     "Opened … again.",
 		},
 		{
 			name:     "a host ending in .internal",
 			observed: "vm-1.us-central1-a.c.proj-1.internal answered at once.",
-			want:     "answered at once.",
+			want:     "… answered at once.",
 		},
 		{
 			name:     "an issue key with a non-breaking hyphen",
 			observed: "RESK\u20111's open-items v14 lists every row.",
-			want:     "open-items v14 lists every row.",
+			want:     "… open-items v14 lists every row.",
 		},
 		{
 			name:     "an issue key with an en dash",
 			observed: "All 40 cases passed (ACME\u201312) on the second run.",
-			want:     "All 40 cases passed on the second run.",
+			want:     "All 40 cases passed … on the second run.",
 		},
 		{
 			name:     "an issue key with a zero-width space",
 			observed: "All 40 cases passed (ACME\u200b-12) on the second run.",
-			want:     "All 40 cases passed on the second run.",
+			want:     "All 40 cases passed … on the second run.",
 		},
 		{
 			name:     "an issue key with a soft hyphen",
 			observed: "All 40 cases passed (AC\u00adME-12) on the second run.",
-			want:     "All 40 cases passed on the second run.",
+			want:     "All 40 cases passed … on the second run.",
 		},
 		{
 			name:     "a Unicode dash drops a word whole, one that names no project too",
 			observed: "UTF\u20118 output and pages 3\u20134 match.",
-			want:     "output and pages match.",
+			want:     "… output and pages … match.",
 		},
 		{
 			name:     "an issue key behind Markdown and HTML escapes",
 			observed: "ACME\\-12, ACME&#45;12 and **ACME**-12 passed; dispatch&#58;//RESK-1/spec matched.",
-			want:     "and passed; matched.",
+			want:     "… and … passed; … matched.",
 		},
 		{
 			name:     "an escape drops a word whole, one that names no project too",
 			observed: "UTF\\-8 and \\*bold\\* stay.",
-			want:     "and stay.",
+			want:     "… and … stay.",
 		},
 		{
 			name:     "a cut that would leave an issue key keeps nothing, and says so",
@@ -171,42 +171,42 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 		{
 			name:     "a host ending in .internal before a full stop or a bracket",
 			observed: "Read from vm-1.c.proj-1.internal. Then (on box.internal.) it passed.",
-			want:     "Read from Then (on it passed.",
+			want:     "Read from … Then (on … it passed.",
 		},
 		{
 			name:     "an issue key behind an inline link or an HTML tag",
 			observed: "[ACME](#)-12, ACME-[12](#) and ACME-<span class=x>12</span> passed.",
-			want:     "and passed.",
+			want:     "… and … passed.",
 		},
 		{
 			name:     "a key or a link joined across an HTML comment",
 			observed: "ACME<!-- x -->-12 and dispatch:<!-- y -->//role/notes read.",
-			want:     "x and y read.",
+			want:     "… x … and … y … read.",
 		},
 		{
 			name:     "a plain arrow, angle brackets and dollar signs drop too, the cost of dropping markup",
 			observed: "a->b and Vec<u8> compile; $PATH and $100 too.",
-			want:     "and compile; and too.",
+			want:     "… and … compile; … and … too.",
 		},
 		{
 			name:     "a host ending in .internal before a hyphen",
 			observed: "Read vm-1.c.proj-1.internal--then it ran on box.internal-hosted pods.",
-			want:     "Read it ran on pods.",
+			want:     "Read … it ran on … pods.",
 		},
 		{
 			name:     "an issue key or a host rebuilt by GitHub's math",
 			observed: "$\\text{AC}\\text{ME-12}$ ACME-$12$ $ACME$-12 passed; read $\\text{vm-1}.\\text{internal}$ then.",
-			want:     "passed; read then.",
+			want:     "… passed; read … then.",
 		},
 		{
 			name:     "an issue key behind a reference link",
 			observed: "[ACME][1]-12 and [ACME][]-12 passed.",
-			want:     "and passed.",
+			want:     "… and … passed.",
 		},
 		{
 			name:     "a bracket drops a word, a parenthesis does not",
 			observed: "Lists [1, 2] and f(x) stay.",
-			want:     "Lists and f(x) stay.",
+			want:     "Lists … and f(x) stay.",
 		},
 		{
 			name:     "plain words and plain punctuation stay",
@@ -215,14 +215,25 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 			control:  true,
 		},
 		{
+			name:     "a word that holds + stays, so a diff count keeps its additions",
+			observed: "Diff: one file, +5 -9, a+b.",
+			want:     "Diff: one file, +5 -9, a+b.",
+			control:  true,
+		},
+		{
+			name:     "an issue key beside a + still drops",
+			observed: "+ACME-12 and ACME-12+ ran, ACME-1+2 too.",
+			want:     "… and … ran, … too.",
+		},
+		{
 			name:     "an issue key with an invisible character that is no format character",
 			observed: "Ran ACME\u034f-12, ACME\ufe0f-12, ACME\u180b-12 and ACME\u3164-12 again.",
-			want:     "Ran and again.",
+			want:     "Ran … and … again.",
 		},
 		{
 			name:     "an invisible character drops a word whole, one that names no project too",
 			observed: "UTF\u034f-8 and x\ufe0f stay.",
-			want:     "and stay.",
+			want:     "… and … stay.",
 		},
 		{
 			name:     "a public host written without a scheme stays",
@@ -274,11 +285,11 @@ func TestAResultLineDropsAWordHoldingAServedOrFormerHost(t *testing.T) {
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 
 	for _, row := range []struct{ name, observed, want string }{
-		{"the canonical address's host", "Opened dispatch.example/runs/7 again.", "Opened again."},
-		{"a served address's host", "Opened b.example.test/runs/7 again.", "Opened again."},
-		{"a served address's host in upper case", "Opened B.EXAMPLE.TEST/runs/7 again.", "Opened again."},
-		{"a former address's host", "Opened old.example.test/runs/7 again.", "Opened again."},
-		{"a former address's host in mixed case", "Opened Old.Example.Test/runs/7 again.", "Opened again."},
+		{"the canonical address's host", "Opened dispatch.example/runs/7 again.", "Opened … again."},
+		{"a served address's host", "Opened b.example.test/runs/7 again.", "Opened … again."},
+		{"a served address's host in upper case", "Opened B.EXAMPLE.TEST/runs/7 again.", "Opened … again."},
+		{"a former address's host", "Opened old.example.test/runs/7 again.", "Opened … again."},
+		{"a former address's host in mixed case", "Opened Old.Example.Test/runs/7 again.", "Opened … again."},
 		{"a host that is no address of this Dispatch", "Opened other.example.test/runs/7 again.", "Opened other.example.test/runs/7 again."},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -325,7 +336,7 @@ type resultDryRun struct {
 
 // A result's dry run answers the line the record would answer for the same body, after the
 // refusals the record makes before it writes, and records nothing: no row, no event. The line
-// it answers drops what the record's line drops.
+// it answers marks the same dropped runs as the record's line.
 func TestAResultsDryRunAnswersTheLineAndRecordsNothing(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -348,7 +359,7 @@ func TestAResultsDryRunAnswersTheLineAndRecordsNothing(t *testing.T) {
 		t.Fatalf("dry-run a result: status=%d body=%s, want 200", dry.Code, dry.Body.String())
 	}
 	line := decodeBody[resultDryRun](t, dry).Line
-	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded by implementer. open-items v14 lists every row."
+	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded by implementer. … open-items v14 lists every row."
 	if line != want {
 		t.Fatalf("the dry run's line = %q, want %q", line, want)
 	}
@@ -388,7 +399,7 @@ func TestAResultsDryRunAnswersTheLineAndRecordsNothing(t *testing.T) {
 }
 
 // The line Dispatch writes for a check CI proves carries the check's words in place of a reading,
-// and drops an issue key and a private host from them as a recorded line drops them from its
+// and marks each dropped run of issue keys and private hosts as a recorded line marks them in its
 // reading. The check's own text, which the results read answers beside it, keeps both: only the
 // line goes into a pull request. The line is written at the read, so a check whose words were
 // written before this rule answers it the same way.
@@ -409,7 +420,7 @@ func TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords(t *testing.T) {
 	if check.CI == nil {
 		t.Fatalf("c1 carries no ci")
 	}
-	want := "- Check c1 (before_merge): pass at " + headCommit + ", from CI run " + ciCheckRun + ". shows build passing at the head."
+	want := "- Check c1 (before_merge): pass at " + headCommit + ", from CI run " + ciCheckRun + ". … shows … build passing at the head."
 	if check.CI.Line != want {
 		t.Fatalf("c1's pull-request line = %q, want %q", check.CI.Line, want)
 	}
@@ -487,9 +498,9 @@ func TestTheCIVerdictLineNamesTheRunOnlyWhenItKeepsEveryWordOfIt(t *testing.T) {
 // reads no further. For each body the line from that shortened reading equals the line from
 // reading the whole body: one body whose private words sit just past the cut, and one whose
 // dropped words come before it, so later words move in. A stop placed one word too early changes
-// the line, which shows the comparison can fail. Each kept `abcd` adds five runes with its blank,
-// so the kept text passes the budget at its seventeenth `abcd` (84 runes), and a budget two runes
-// lower stops at its sixteenth (79 runes), which the cut then leaves whole.
+// the line, which shows the comparison can fail. Each kept `abcd` adds five runes with its blank.
+// The first body's sixteenth `abcd` ends at 79 runes; the second's `… ab` prefix and fifteenth
+// `abcd` do too. A budget two runes lower stops there, which the cut then leaves whole.
 func TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut(t *testing.T) {
 	t.Parallel()
 	words := lineWordsFor([]string{"ACME"}, testOrigins)
@@ -501,7 +512,7 @@ func TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut(t *testing.T) {
 		},
 		{
 			name: "dropped words before the cut, so later words move in",
-			body: "ACME-1 dispatch://ACME-2/spec logs.example-tailnet.ts.net " + strings.Repeat("abcd ", 20) + "ACME-3",
+			body: "ACME-1 dispatch://ACME-2/spec logs.example-tailnet.ts.net ab " + strings.Repeat("abcd ", 20) + "ACME-3",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -599,9 +610,10 @@ func TestThePlainPunctuationIsWhatItsDocCommentLists(t *testing.T) {
 
 // hostTexts are a reading or a check's words that hold a host written with no scheme: a bare
 // `www.` address and a schemeless host and path. parsed is what the markdown parse and blockWords
-// leave of text, as measured: the parse reads a bare `www.` address as a link.
+// leave of text, as measured: the parse reads a bare `www.` address as a link, and blockWords keeps
+// a link's text (R10 of dispatch://INFRA-4071/spec).
 var hostTexts = []struct{ name, text, parsed string }{
-	{"a bare www. address", "see www.example.com for logs", "see for logs"},
+	{"a bare www. address", "see www.example.com for logs", "see www.example.com for logs"},
 	{"a schemeless host and path", "example.com/logs", "example.com/logs"},
 }
 
@@ -612,7 +624,7 @@ var hostTexts = []struct{ name, text, parsed string }{
 // two pairings run the same line builders on the other form of the text: the record route given
 // the parsed words as its reading, and ciVerdictLine given the raw words. Neither line drops a
 // public host by lineWords; the parse reads a bare `www.` address as a link, as GFM does, and
-// blockWords drops link text, so the parsed form holds no `www.` host while the raw form keeps it.
+// blockWords keeps a link's text, so the parsed form keeps the `www.` host as the raw form does.
 func TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt(t *testing.T) {
 	t.Parallel()
 	ciHandler, database, fake := resultsGitHubCheckRuns(t)
@@ -645,7 +657,7 @@ func TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt(t *testing.T) {
 			t.Fatalf("%s carries no ci", check.BlockID)
 		}
 		ciPrefix := "- Check " + check.BlockID + " (before_merge): pass at " + headCommit + ", from CI run " + ciCheckRun + ". "
-		raw := model.CheckBlock{BlockID: check.BlockID, When: check.When, Text: host.text}
+		raw := displaymodel.CheckBlock{BlockID: check.BlockID, When: check.When, Text: host.text}
 		for _, pairing := range []struct{ line, parse, got, want string }{
 			{"recorded", "unparsed", recordedLine(host.text), recordedPrefix + host.text},
 			{"recorded", "parsed", recordedLine(check.Text), recordedPrefix + host.parsed},
@@ -671,6 +683,7 @@ var earlyStopTokens = []string{
 	"ACME-12", "acme-3", "(ACME-4)", "dispatch://x/y", "https://dispatch.example/a", "dispatch.example",
 	"vm-1.c.proj-1.internal", "vm.internal.", "box.example-tailnet.ts.net", "a->b", "Vec<u8>", "[ACME](#)-12",
 	"ACME<!--", "-->-12", "**ACME**-12", "ACME\u034f-12", "ACME&#45;12", "\xff\xfe", "\xff",
+	"…",
 }
 
 // earlyStopSeparators are the blanks between the words of such a body.
@@ -694,15 +707,19 @@ func earlyStopBody(r *rand.Rand) string {
 	return body.String()
 }
 
-// wholeTextKept is what lineWords keeps of text when every word is judged: each word drops leaves,
-// joined by single blanks. It shares only drops with keepThrough, so it reads the whole text
-// whatever the early stop does.
+// wholeTextKept is what lineWords keeps of text when every word is judged: kept words and one
+// `…` per consecutive dropped run, joined by single blanks. It shares only drops with keepThrough,
+// so it reads the whole text whatever the early stop does.
 func wholeTextKept(w lineWords, text string) string {
 	var kept []string
 	for _, word := range strings.Fields(text) {
-		if !w.drops(word) {
-			kept = append(kept, word)
+		if w.drops(word) {
+			word = "…"
+			if len(kept) > 0 && kept[len(kept)-1] == word {
+				continue
+			}
 		}
+		kept = append(kept, word)
 	}
 	return strings.Join(kept, " ")
 }
@@ -732,7 +749,7 @@ func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
 		if stoppedKept != wholeKept {
 			stopped++
 		}
-		if strings.HasSuffix(whole, "…") {
+		if utf8.RuneCountInString(wholeKept) > checkResultReadingRunes {
 			cut++
 		}
 		if got := words.cut(stoppedKept); got != whole {
@@ -765,12 +782,87 @@ func TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing(t *testing.T) {
 	prefix := "- Check c1 (before_merge): pass at " + headCommit + ", from CI run " + ciCheckRun + "."
 	for _, row := range []struct{ name, text, want string }{
 		{"a cut that would leave an issue key", strings.Repeat("/", 73) + "ACME-12xyz tail words", prefix},
+		{"only dropped words", "ACME-12 dispatch-* depends_on", prefix},
 		{"a cut inside a word that names no project", strings.Repeat("/", 73) + "abcdefgh tail words",
 			prefix + " " + strings.Repeat("/", 73) + "abcdefg…"},
 	} {
-		check := model.CheckBlock{BlockID: "c1", When: "before_merge", Text: row.text}
+		check := displaymodel.CheckBlock{BlockID: "c1", When: "before_merge", Text: row.text}
 		if got := ciVerdictLine(check, ciCheckRun, "pass", headCommit, words); got != row.want {
 			t.Errorf("%s: the CI line = %q, want %q", row.name, got, row.want)
 		}
+	}
+}
+
+// Both line kinds mark each dropped run without changing the words they refuse. Marks survive the
+// cut's second judging, count toward its budget and never form the whole tail.
+func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
+	t.Parallel()
+	words := lineWordsFor([]string{"ACME"}, testOrigins)
+	for _, row := range []struct{ name, reading, want string }{
+		{
+			"separate dropped runs",
+			"All 41 dispatch-* notes have exactly title, parent, depends_on, paths",
+			"All 41 … notes have exactly title, parent, … paths",
+		},
+		{"consecutive dropped words", "Read dispatch-* depends_on paths", "Read … paths"},
+		{"leading and trailing drops", "dispatch-* notes depends_on", "… notes …"},
+		{"literal marks join a dropped run", "Read … dispatch-* … paths", "Read … paths"},
+		{"only dropped words", "dispatch-* depends_on", ""},
+		{"only literal marks", "… …", ""},
+		{
+			"a cut immediately after a mark",
+			strings.Repeat("a", 70) + " title, dispatch-* paths",
+			strings.Repeat("a", 70) + " title, …",
+		},
+		{
+			"a mark survives re-keeping the cut",
+			"dispatch-* " + strings.Repeat("a", 70) + " title, paths",
+			"… " + strings.Repeat("a", 70) + " title,…",
+		},
+		{
+			"a mark counts as one rune and its blank",
+			strings.Repeat("a", 76) + " dispatch-* ok",
+			strings.Repeat("a", 76) + " …",
+		},
+		{
+			"a cut keeps a long word after a leading mark",
+			"dispatch-* " + strings.Repeat("a", 90),
+			"… " + strings.Repeat("a", 78) + "…",
+		},
+		{
+			"an issue key and a host below .internal.",
+			"ACME-12 ran on dispatch.internal.example and passed.",
+			"… ran on … and passed.",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			check := resolvedCheck{checkBlockRef: checkBlockRef{BlockID: "k1"}}
+			check.Attributes.When = "before_merge"
+			result := displaymodel.CheckResult{
+				Role: "implementer", Verdict: "pass", CommitSHA: headCommit, Observed: row.reading,
+			}
+			recordedWant := "- Check k1 (before_merge): pass at " + headCommit + ", recorded by implementer. "
+			if row.want == "" {
+				recordedWant += "The reading holds only words this line leaves out."
+			} else {
+				recordedWant += row.want
+			}
+			recorded := checkResultLine(check, result, words)
+			if recorded != recordedWant {
+				t.Errorf("recorded line = %q, want %q", recorded, recordedWant)
+			}
+			ciCheck := displaymodel.CheckBlock{BlockID: "k1", When: "before_merge", Text: row.reading}
+			ciWant := "- Check k1 (before_merge): pass at " + headCommit + ", from CI run checks."
+			if row.want != "" {
+				ciWant += " " + row.want
+			}
+			ci := ciVerdictLine(ciCheck, "checks", "pass", headCommit, words)
+			if ci != ciWant {
+				t.Errorf("CI line = %q, want %q", ci, ciWant)
+			}
+			for _, line := range []string{recorded, ci} {
+				requireNoPrivateReference(t, line)
+			}
+		})
 	}
 }

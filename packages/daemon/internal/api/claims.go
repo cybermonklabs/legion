@@ -35,8 +35,27 @@ type Supervisor interface {
 	// reporting true. A claim the daemon already supervises is returned as it is, with false:
 	// what may happen to it is its machine's to decide, and its role prompt is not replaced.
 	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error)
-	// Claims is every claim the daemon supervises, as its store holds them.
-	Claims(ctx context.Context) ([]supervise.Claim, error)
+	// EveryClaimOfProject is every claim the daemon supervises, as its store holds them, read in
+	// one statement: the operator's list asked with no parameter, and nothing else of the routes.
+	EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error)
+	// ClaimsPage is one page of the daemon's claims, at most limit of them whose token sorts
+	// after after in byte order, and whether more follow: the operator's keyset page.
+	ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)
+	// ClaimOfProject is the daemon's claim of token, and false where the daemon's project holds
+	// none: the operator's request for one token.
+	ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
+	// IssueClaims is every claim of issue, in any state: the operator's request for one issue, and
+	// the placement of a caller by its pod's issue.
+	IssueClaims(ctx context.Context, issue string) ([]supervise.Claim, error)
+	// TreeLiveClaims is every claim of tree that is not retired: what an operator's close of the
+	// tree stops.
+	TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error)
+	// GrantClaim is the first claim, in token order, of issue that stands in tree and holds
+	// session: what a claim grant proves itself against.
+	GrantClaim(ctx context.Context, issue, tree, session string) (supervise.Claim, bool, error)
+	// ReadClaim is the claim of token in any state, and false where no claim holds it: the
+	// placement of a caller in the controller's pod, by the controller's claim.
+	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	// Step is one claim's step record as the store holds it: what the daemon last saw that
 	// claim's agent do. It is no part of a machine's state (supervise's putStep), so every
 	// operator answer about one claim reads it here (operatorAnswer), as the listing of them all
@@ -54,7 +73,10 @@ type Supervisor interface {
 // launch minted may be the controller capability `legion controller start` fetched, which
 // registers the project's controller (registerController), and only under `controller:
 // operator`: a daemon that launches its own controller registers no other, so such a token is the
-// unknown one it is.
+// unknown one it is. A claim of a role the deployment defines that registers from a plugin below
+// deploymentRolesContract's entry, where no relaunch can move it onto a plugin that reads the
+// claim's role in the answer, is refused before its machine records anything
+// (refusedDeploymentRole).
 func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	var req claim.RegisterRequest
 	if !s.readRegisterBody(w, r, &req) || !s.requireFields(w, r,
@@ -93,6 +115,13 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		s.registerLaunchedController(w, r, req, launch, m)
 		return
 	}
+	// The answer's `role` is the claim's own role, and the role cannot be left out of it, as the
+	// state's band leaves out a stranded claim of a role the deployment defines. So a plugin that
+	// cannot read such a role is refused here, before the machine is asked, so that a refused
+	// registration stores no capability and enrolls nothing (refusedDeploymentRole).
+	if s.refusedDeploymentRole(w, r, m.Claim(), launch, req.PluginContract) {
+		return
+	}
 	secret := rand.Text()
 	// The decision is the machine's and runs to its end, or to the daemon's stop: a caller that hangs
 	// up mid-request does not get to leave a registration half-recorded.
@@ -125,17 +154,57 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// refusedDeploymentRole answers the registration of c, the claim of launch, from a plugin of
+// contract pluginContract with a 409 that plugin reads, and reports true, where the plugin cannot
+// read c's role in the answer and no relaunch can move the process onto a plugin that can. A
+// plugin below deploymentRolesContract's entry reads a registration's `role` with an enumeration
+// of Legion's six (floorRole), so it refuses the whole answer for a role the deployment defines.
+// Such a registration is stale, and its machine refuses it itself and relaunches the process onto
+// the current plugin, which reads the role, unless no relaunch can move the process's plugin: a
+// claim whose launch installs no plugin, whose plugin is its pod image's own, and every claim of a
+// daemon that can relaunch onto no plugin (supervise's staleRegistration, which lets the
+// registration stand there). Those two are refused here, and the Warn line and the sentence name
+// the remedy: a newer pod image, or a plugin source in `runtime.kubernetes.plugins`. The plugin's
+// own declaration is read, not its header: a plugin states the same number in the header from
+// shapedAnswersContract on, and one below that states none.
+func (s *server) refusedDeploymentRole(w http.ResponseWriter, r *http.Request, c supervise.Claim, launch BootToken,
+	pluginContract int) bool {
+	first := entryNumber(deploymentRolesContract)
+	if floorRole(c.Role) || pluginContract >= first {
+		return false
+	}
+	var remedy string
+	switch {
+	case s.noPluginInstall != nil && s.noPluginInstall(c):
+		remedy = "this claim's launch installs no plugin, so a newer pod image brings one"
+	case !s.pluginRelaunchable:
+		remedy = "this daemon relaunches onto no plugin until runtime.kubernetes.plugins names one"
+	default:
+		return false
+	}
+	s.log.Warn("api: refused the registration of a role of the deployment from a plugin below "+
+		"the contract that reads such a role", "claim", c.Token, "role", c.Role,
+		"generation", launch.Generation, "pluginContract", pluginContract, "contract", first,
+		"remedy", remedy)
+	s.refuse(w, r, http.StatusConflict, fmt.Sprintf("the role %s is one this deployment defines, "+
+		"and the plugin speaks daemon API contract %d, which reads a claim's role as one of Legion's "+
+		"six; a plugin of contract %d or later registers it, and %s", c.Role, pluginContract, first, remedy))
+	return true
+}
+
 // replacedSession is the session a registration of session on claim c replaces, which the answer
 // names as `replaces` (claim.RegisterResponse.Replaces): the session c abandoned when it last
 // forgot one (supervise.Claim.Abandoned), and "" where c abandoned none, where the abandoned
 // session is the one registering now (a relaunch that found no file abandoned it and its agent
-// registered it again), or where an operator's release freed its names
+// registered it again), where an operator's release freed its names
 // (supervise.AbandonedSession.Released), after which another claim may register that session
-// and the messages sent to it are that claim's. c is the claim as the machine left it once it
-// accepted the registration. The record stays until the claim's next forget, so each later
-// registration of the claim names the same session again.
+// and the messages sent to it are that claim's, or where the abandoned session was another agent's
+// than the one c records now (supervise.AbandonedSession.OfAnotherAgent): the agent registering
+// is new on its step and the earlier agent's unread messages are not its own to take. c is the
+// claim as the machine left it once it accepted the registration. The record stays until the
+// claim's next forget, so each later registration of the claim names the same session again.
 func replacedSession(c supervise.Claim, session string) string {
-	if a := c.Abandoned; a.Session != session && a.Released.IsZero() {
+	if a := c.Abandoned; a.Session != session && a.Released.IsZero() && !a.OfAnotherAgent(c.SessionAgent) {
 		return a.Session
 	}
 	return ""
@@ -753,10 +822,10 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 // of those claims for its contract: the stale-plugin lane posts them nothing and their stale
 // registrations are accepted and charged nothing (internal/daemon's refreshStalePlugins,
 // supervise's staleRegistration), so this refusal's own sentence would be false of them and no
-// sweep would ever make it true. Only a new image moves such a worker's plugin, and the update
-// round over its pod is what brings one — a round that opens on pod-shape drift alone, so a
-// release that changes no image opens none, and a refusal here would hold the worker's grants,
-// its handoff_complete and its ready for the rest of the deployment's life. The round term is
+// sweep would ever make it true. Only a new image moves such a worker's plugin, and the pod the
+// issue gets after its idle release is what brings one: a pod on an older image opens no update
+// round and keeps working (dispatch://INFRA-4754), so a refusal here would hold the worker's
+// grants, its handoff_complete and its ready for as long as its pod runs. The round term is
 // there for the same reason read the other way: the round's whole point is that the worker
 // pushes its work before its process is replaced, and it cannot push without the daemon it
 // already speaks to, so while the round is open the daemon serves the claim on its previous

@@ -15,9 +15,12 @@ import { isStepRole } from "./legion-roles";
 const nonEmptyString = z.string().min(1);
 
 /** The role of a claim of an issue: one of Legion's six or a role of the deployment (the deployment
- * roles' contract entry), a name of the step grammar but the controller's (`isStepRole`). */
+ * roles' contract entry), a name of the step grammar but the controller's and the names an issue
+ * pod uses for itself (`isStepRole`). `legion-api.ts` reads its claims' roles through this one
+ * schema too. */
 export const legionStepRole = z.string().refine(isStepRole, {
-  message: "a role of the step grammar, ^[a-z][a-z0-9-]{0,31}$, and not the controller",
+  message:
+    "a role of the step grammar, ^[a-z][a-z0-9-]{0,31}$, and not the controller or a name an issue pod uses for itself",
 });
 
 /** `api.ClaimRequest`, what either of the two recoveries names: the agent on `role` of
@@ -56,6 +59,19 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * first, bar under the controller's `compact`, which the door lets past it. `stop` and `suspend`
  * start nothing and still run.
  *
+ * `claim` (the agent-door-claim contract entry) names the claim by its token, as a notice of
+ * provider errors names it: two claims of one issue can hold one role — the agent of a key on a
+ * step of another role, beside that role's own claim of an earlier version of the plan — and
+ * `issue` and `role` alone reach the one that works the role's step. The daemon refuses a `claim`
+ * that is not the token of an agent of `issue` (400 `INVALID_CLAIM`), answers a token of that form
+ * that no claim it supervises holds `NO_CLAIM` (404), and refuses a claim that holds another role
+ * (409 `CLAIM_NOT_OF_ROLE`). Leave it out for the step's worker: a daemon below that entry
+ * refuses the member as unknown.
+ *
+ * For the step's worker, compaction and fresh session check under the claim's lock that the
+ * claim still works the step. A fresh session that cancels a start in flight checks at the
+ * cancel, before taking the lock. If the step already moved, the daemon returns 409.
+ *
  * `fresh_session` has that claim leave the session it recorded behind and start again in a new
  * one, the effect `legion claims retry --fresh-session` runs for an operator. It reaches a claim
  * whose agent is registered, ready or idle, one that is suspended, failed or retired, and one
@@ -76,12 +92,15 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * The daemon refuses each with the code and the sentence the controller reads. Each sentence says
  * what the claim is doing when the refusal is given, which operation reaches each state a caller
  * can read of it in `legion claims list`, and nothing of what the next turn, hold, report or
- * relaunch will make of it. Both give `CLAIM_IN_A_TURN` for a claim whose agent runs, since cutting
- * a running turn off would lose the turn that may be the one ending the run of provider errors. Two
- * claims take it: one stored working whose process the read at the request finds running, and one
- * whose session is being compacted, which is not read at all. An agent whose claim is stored
- * working and that a suspension is held over takes that code too, in the words of the hold, except
- * where the door refuses that suspension first, held or landed, because it outranks the caller: the
+ * relaunch will make of it. Both give `CLAIM_IN_A_TURN` for a claim stored working whose process
+ * the read at the request finds running, since cutting a running turn off would lose the turn that
+ * may be the one ending the run of provider errors, and for one whose session is being compacted,
+ * which is not read at all. Where that read found the process running and the claim is no longer
+ * working when read after it (for example because the read gave the claim back from a compaction a
+ * false death dropped), both doors still give `CLAIM_IN_A_TURN`, with a sentence saying the claim
+ * is no longer stored working and naming its state. An agent whose claim is stored working and
+ * that a suspension is held over takes that code too, in the words of the hold, except where the
+ * door refuses that suspension first, held or landed, because it outranks the caller: the
  * operator's for the controller's `fresh_session` (`SUSPENDED_BY_OPERATOR`). No agent with no
  * process behind it takes it at either door, and nor does an agent whose process nobody read. Both
  * give `CLAIM_UNSETTLED` for an agent whose claim has no settled state: one queued, one with a
@@ -91,9 +110,10 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * process the runtime would not answer for, and one whose claim records no process to read. The
  * last two are left exactly as the request found them and told which read did not happen;
  * `fresh_session` gives the same code, with nothing changed, for an agent whose claim moved under
- * the request and that a second read finds no longer working or gone once more; an agent whose
- * claim moved is otherwise answered as that second read finds it, and the compaction gives it for
- * an agent whose claim moved out of working while the request was made.
+ * the request and that a later view finds no longer working before a second read or that a second
+ * read finds gone once more; an agent whose claim moved is otherwise answered as that second read
+ * finds it, and the compaction gives `CLAIM_UNSETTLED` for an agent whose claim moved out of
+ * working before the shared read (without being read as running).
  * The compaction adds three refusals of its own: `CLAIM_NOT_RUNNING` for an agent whose claim is
  * suspended, failed or retired, and for one whose claim is stored working and that no process
  * stands behind, which has no live agent to ask either; all four run no session at all and
@@ -109,6 +129,7 @@ export const LegionClaimRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
   role: legionStepRole,
+  claim: nonEmptyString.optional(),
 });
 
 /** `api.FreshSessionResponse`, what became of a fresh session. It is empty wherever the claim

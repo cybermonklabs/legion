@@ -17,20 +17,31 @@ import {
   askReadBody,
   checkResultRecordedBody,
   commentBody,
+  constraintBody,
   coverageBody,
   deployBody,
+  findingBody,
   handoffBody,
   ISSUE,
   issueBody,
   issueResultsBody,
+  LENS,
+  lensBody,
+  lensesBody,
   messageBody,
+  nodeStateBody,
   OTHER_UUID,
   planReviewBody,
   plansBody,
+  pointerBody,
+  premortemReportBody,
   prioritiesBody,
   projectBody,
+  proposedBody,
   reviewBody,
+  riskBody,
   SESSION,
+  specSourceBody,
   stepsBody,
   UUID,
   versionBody,
@@ -163,6 +174,8 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
       });
     case "GET /api/v1/references":
       return response({ node: { kind: "issue", id: ISSUE }, edges: [] });
+    case "GET /api/v1/lenses":
+      return response(lensesBody());
     // The Inbox's two lists, both empty: every line the summary prints from a row carries the
     // row's own age, which the record must not date against the wall clock.
     case "GET /api/v1/inbox":
@@ -231,6 +244,24 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     if (rest === "handoffs") return response([]);
     if (segments[4] === "handoffs" && method === "POST") return response(handoffBody(), 201);
     if (segments[4] === "handoffs") return response(handoffBody());
+    if (rest === "lenses" && method === "POST") return response(lensBody(), 201);
+    if (rest === "risks" && method === "POST") return response(riskBody(), 201);
+    if (rest === "constraints" && method === "POST") return response(constraintBody(), 201);
+    if (rest === "constraints") return response({ issue: ISSUE, constraints: [constraintBody()] });
+    if (segments[4] === "nodes" && segments[6] === "findings") {
+      return response(findingBody("The cache doubles the write path's cost."), 201);
+    }
+    if (segments[4] === "nodes" && segments[6] === "pointers") return response(pointerBody());
+    if (segments[4] === "nodes" && segments[6] === "state") {
+      return response(nodeStateBody("live", "proposed"));
+    }
+    if (segments[4] === "nodes" && segments[6] === "settle") {
+      return response(nodeStateBody("proposed", "settled"));
+    }
+    if (rest === "proposed") return response(proposedBody());
+    if (segments[4] === "artifacts" && segments[6] === "premortem-convert") {
+      return response(premortemReportBody());
+    }
     if (rest === "steps") return response(stepsBody());
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
@@ -276,7 +307,7 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
           ask: askBody(),
           artifact_id: ARTIFACT_ID,
           version: 1,
-          approval: { state: "awaiting", latest_version: 1, version: 1 },
+          approval: { state: "awaiting", latest_version: 1, version: 1, carries_version: null },
         },
         201
       );
@@ -293,6 +324,13 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
         resolution: { kind: "retracted", reason: "A newer question supersedes this one.", actor },
       });
     }
+    if (rest === "answer") {
+      return response({
+        ...askBody(),
+        state: "answered",
+        answer: { user: "alice@example.com", selected: ["Ship"], text: null, at: AT },
+      });
+    }
     if (rest.startsWith("followers")) return new Response(null, { status: 204 });
   }
   if (segments[2] === "comments" && segments.length >= 4) {
@@ -306,8 +344,27 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     if (rest === "related") {
       return response({ outcome: "none", search: "meaning_and_keywords", related: [] });
     }
+    if (rest === "delivery-rank") {
+      return response({
+        project: segments[3],
+        unread: { code: "RANK_INPUT_MISSING", reason: "A requested issue is missing." },
+        read_at: AT,
+      });
+    }
     if (rest === "architecture-sources") return response([architectureSource()]);
     if (rest.startsWith("architecture-sources/")) return response(architectureSource());
+    // `dispatch spec-source --action add`: the repository named a spec source on the branch the
+    // call sent.
+    if (rest.startsWith("spec-sources/") && method === "PUT") {
+      const sent = typeof body === "string" ? (JSON.parse(body) as { branch?: unknown }) : {};
+      return response(
+        specSourceBody(
+          segments[3],
+          segments.slice(5).join("/"),
+          typeof sent.branch === "string" ? sent.branch : ""
+        )
+      );
+    }
     if (rest === "artifacts") return response([]);
     if (rest === "plans") return response(plansBody());
     if (rest === "proven-sessions") return response(projectBody(method === "PUT"));
@@ -463,6 +520,16 @@ const refusals: readonly RefusalCase[] = [
     args: { ask: commentRef, kind: "retracted", reason: "A newer question supersedes this one." },
   },
   {
+    tool: "dispatch_answer",
+    call: "ask that is not an ask reference",
+    args: { ask: commentRef, options: ["Ship"], edited_at: "null" },
+  },
+  {
+    tool: "dispatch_answer",
+    call: "ask that is no whole id",
+    args: { ask: "01234567", options: ["Ship"], edited_at: "null" },
+  },
+  {
     tool: "dispatch_follow",
     call: "ask that is not an ask reference",
     args: { ask: commentRef },
@@ -610,6 +677,23 @@ const refusals: readonly RefusalCase[] = [
     tool: "dispatch_issues",
     call: "all beside limit and offset",
     args: { project: "PROJ", all: true, limit: 50, offset: 100 },
+  },
+  {
+    tool: "dispatch_pointer",
+    call: "retarget with no from",
+    args: { issue: ISSUE, node: LENS, kind: "has_kind", action: "retarget", to: "botec" },
+  },
+  {
+    tool: "dispatch_pointer",
+    call: "from beside an append",
+    args: {
+      issue: ISSUE,
+      node: LENS,
+      kind: "has_kind",
+      action: "append",
+      from: "trade-off",
+      to: "botec",
+    },
   },
 ];
 

@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/envoy/clitest"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
@@ -33,17 +34,30 @@ var legionBuildDir string
 // this binary's own: the built binary reads no LEGION_CMD_TEST_CURL, and without the link its
 // guards would run the system's /usr/bin/curl, with a token of the test's bundle, wherever their
 // REST read through a stand-in gh fails on its connection or is stopped by its bound (INFRA-3904).
+// It links the same path as its record's curl and tlsTimeoutStamps as its record's stamps
+// directory, so no record of a TLS handshake timeout it makes probes a host or keeps a stamp of the
+// machine's, as TestMain gives this binary's own (testTLSStampsEnv). It links noRoleState as its
+// role state volume (ghRoleStateBase), so neither its guards' kept answers nor its copies of gh's
+// help reach the pod's real /var/run/legion/state, as TestMain gives a run of this binary that
+// names none (testRoleStateEnv).
 // It also links in this test binary's deadline (programbound's linkedDeadline, from
 // testDeadlineEnv), so each wait the built binary bounds on a program it starts takes what is left
 // of that deadline, as this binary's own runs as `legion` do; under -timeout 0 it links none, and
-// the product's bounds hold. The two go in one -ldflags, since go build takes only the last.
+// the product's bounds hold. They go in one -ldflags, since go build takes only the last.
 var legionBuild = sync.OnceValues(func() (string, error) {
 	binary := filepath.Join(legionBuildDir, "legion")
-	ldflags := leakguardtest.NoCurlLinked
+	ldflags := leakguardtest.NoCurlLinked + " -X main.ghRoleStateBase=" + noRoleState +
+		" -X main.tlsTimeoutCurl=" + leakguardtest.NoCurl + " -X main.tlsTimeoutStampDir=" + tlsTimeoutStamps
 	if deadline, ok := os.LookupEnv(testDeadlineEnv); ok {
 		ldflags += " -X github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=" + deadline
 	}
-	if out, err := exec.Command("go", "build", "-ldflags", ldflags, "-o", binary, ".").CombinedOutput(); err != nil {
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return "", err
+	}
+	build := exec.Command("go", "build", "-ldflags", ldflags, "-o", binary, ".")
+	build.Dir = dir
+	if out, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build: %v\n%s", err, out)
 	}
 	return binary, nil
@@ -64,8 +78,8 @@ func buildLegion(t *testing.T) string {
 var legionCommands = [][]string{
 	{"version"},
 	{"config"}, {"config", "check"}, {"config", "reference"},
-	{"start"}, {"stop"}, {"state"}, {"legions"}, {"status"},
-	{"issue"}, {"issue", "status"},
+	{"start"}, {"stop"}, {"state"}, {"rank-readers"}, {"legions"}, {"status"},
+	{"issue"}, {"issue", "status"}, {"issue", "confirm-pod-release"}, {"issue", "pod-release-records"},
 	{"restart"},
 	{"claims"}, {"claims", "spawn"}, {"claims", "deliver"}, {"claims", "suspend"}, {"claims", "resume"},
 	{"claims", "stop"}, {"claims", "retry"}, {"claims", "compact"}, {"claims", "forget-session"},
@@ -75,6 +89,8 @@ var legionCommands = [][]string{
 	{"probe-boot"},
 	{"controller"}, {"controller", "start"},
 	{"intake"}, {"intake", "replay"}, {"intake", "discard"},
+	{"merge-history-report"},
+	{"tree-waits"},
 }
 
 // legionHidden is every command only a program runs — a pod's, a pane's, git's or an image
@@ -82,7 +98,7 @@ var legionCommands = [][]string{
 // to. Each sets Hidden, so neither help nor completion offers it, its group's included.
 var legionHidden = [][]string{
 	{"worker-shim"},
-	{"launcher"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"},
+	{"launcher"}, {"launcher", "pack-refs"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "workspace-read"},
 	{"claude-bridge"}, {"model-token"}, {"probe-image"},
 	{"workspace-init"},
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},

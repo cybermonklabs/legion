@@ -35,7 +35,7 @@ const (
 	SourceServiceToken Source = "service-token" // ServiceTokenFileKey or ServiceTokenFileVariable
 	SourceDaemonSeed   Source = "daemon"        // DaemonSeed
 	SourcePaneSeed     Source = "pane"          // the pane seed every pane receives
-	SourceNone         Source = "none"          // no credential
+	SourceNone         Source = "none"
 )
 
 // Credential is the daemon's own NATS credential: the service token, one seed, or none, never two,

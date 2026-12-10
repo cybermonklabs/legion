@@ -36,7 +36,6 @@ func inlineParsers(rules delimiterRules) []util.PrioritizedValue {
 	return append(parsers, util.Prioritized(tildeParser{rules: rules}, 500))
 }
 
-// delimiterRules is which rules a reader reads `*`, `_` and `~` delimiter runs by.
 type delimiterRules uint8
 
 const (
@@ -90,9 +89,6 @@ type emphasisParser struct {
 	rules delimiterRules
 }
 
-// flankingDivergenceKey is set, in the context of a parse under editorRules or storedRules, once a
-// `*` or `_` run could open or close otherwise under flankingRules than under storedRules
-// (emphasisParser).
 var flankingDivergenceKey = parser.NewContextKey()
 
 func (emphasisParser) Trigger() []byte {
@@ -198,7 +194,12 @@ func (p tildeParser) Parse(parent ast.Node, block text.Reader, pc parser.Context
 		return nil
 	}
 	node := parser.ScanDelimiter(line, before, 1, tildeDelimiters{rules: p.rules})
-	if node == nil || node.OriginalLength > 2 {
+	if node == nil {
+		return nil
+	}
+	// Coverage counts no statements inside Goldmark's loop over the run.
+	scanWork.Add(uint64(node.OriginalLength))
+	if node.OriginalLength > 2 {
 		return nil
 	}
 	node.Segment = segment.WithStop(segment.Start + node.OriginalLength)

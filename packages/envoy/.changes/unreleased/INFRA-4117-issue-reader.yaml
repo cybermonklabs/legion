@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+    Read and preserve a task block's qualified `issue` scalar through the stored schema, markdown, Yjs and version-block responses.
+    Schema 17 reads the field and stages creation at 18.
+    This release moves `plan_role` and `check.ci_repo` creation from 16 to 18.
+    Migration `20261208121500_graph_supertags_plan_task_issue` uses literal bounded writes.
+
+    Apply the releases holding migrations `20261125125703`, `20261129073743` and `20261202010918` first.
+    Then apply a prior release with every migration through `20261207134734_event_write_ids` before this reader release.
+    That release installs the question-revision triggers of `20261203165024` on `graph_nodes` and `20261203165025` on `graph_tuples`.
+    The next census reads those installed definitions.
+    Its bounded-write proof refuses earlier pending function or trigger definitions.
+
+    Roll back the image alone, leaving the additive schema rows in place.
+    An older reader refuses new stored content with `DOC_NEWER_CONTENT`.
+time: 2026-12-08T12:31:15Z
+custom:
+    Issue: INFRA-4117

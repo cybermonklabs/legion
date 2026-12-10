@@ -1,16 +1,17 @@
-import type { DeliveryCapability } from "../../api/types";
 import { STOPPED_UPLOAD_WORDS } from "../artifacts/upload-words";
-import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
+import { KEYED_SEND_LATE_TEXT, notSentText } from "../writes/write-words";
 
 /**
  * The sentences the mention composer and the parts it draws say in answer to the reader's act, in
  * one module that imports only other modules of words, types and constants of `@legion/contracts`.
  * Every composer reads them here (`MentionComposer.tsx`, `KeptReply.tsx`, `KeptDraftOffers.tsx`,
- * `useKeptDrafts.ts`, `send-request.ts`), and so does a list of words that must load where no
- * component can: the issue page's list is read by a browser spec's Node loader, which cannot load
- * a module that imports a JSON file the way the components do. A sentence that names a session, an
- * author, an address or what a write may have done is cut around that name, and one that differs
- * by the kind of post or by one or many is keyed by it.
+ * `useKeptDrafts.ts`), and so does a list of words that must load where no component can: the
+ * issue page's list is read by a browser spec's Node loader, which cannot load a module that
+ * imports a JSON file the way the components do. A sentence that names a session, an author, an
+ * address or what a write may have done is cut around that name, and one that differs by the kind
+ * of post or by one or many is keyed by it. The words a send says of itself - its mode's command,
+ * where it goes, what a stopped one may have done - are a module of their own (`send-words.ts`,
+ * which says why), so that a send imports them without the rest of these words.
  */
 
 /** A table of words whose every string may be another host's: the shape of `COMPOSER_WORDS`. */
@@ -77,33 +78,6 @@ export type ComposerWords = WordsLike<typeof COMPOSER_WORDS>;
 /** The control beside a refusal that drops the draft it handed back. */
 export const DISCARD_DRAFT_LABEL = "Discard draft";
 
-/** The command, at the start of a body, that sends it in a mode other than the plain one (Send,
- *  unless the session refuses Send: `plainDelivery`). `deliveryPlan` strips it from what goes out,
- *  and the composer names it where it tells the reader how to send in another mode or what a bare
- *  command still needs. */
-export const DELIVERY_COMMANDS = { aside: "/aside", btw: "/btw" } as const satisfies Record<
-  Exclude<DeliveryCapability, "steer">,
-  string
->;
-
-/** The words `ownerWords` and `addressWords` name where a message goes in: the prepositions an
- *  issue or another document is said with, and the words of a direct message, of another
- *  document and of a reply. */
-export const ADDRESS_WORDS = {
-  direct: "as a direct message",
-  document: "another document",
-  prepositions: ["for", "to"],
-  reply: "as a reply",
-} as const;
-
-/** The words of `movedSendNote`: what the stopped write is, before its address; what it may have
- *  done there; and what a send from here does. */
-export const MOVED_SEND_WORDS = {
-  anew: "Sending it from here is a new message, which can be delivered a second time if the first one was.",
-  made: "delivered there",
-  what: "this message, sent ",
-} as const;
-
 /** The words of `KeptReply` around the author's name and the control that goes on with the
  *  reply, by the kind of post it answers (a question's thread is named as a comment's). */
 export const KEPT_REPLY_WORDS = {
@@ -111,6 +85,16 @@ export const KEPT_REPLY_WORDS = {
   before: { comment: "Your reply to the comment by ", message: "Your reply to the message by " },
   control: { comment: "Reply on that comment", message: "Reply on that message" },
   end: " to go on with it.",
+} as const;
+
+/** What a reply kept under a post deleted since says of its send, where that send ended without
+ *  Dispatch's verdict (`KeptReplyToDeleted`): one a reload interrupted before any request of it
+ *  went out was not sent (`SendInterruptedError`, `notSentText`); one that stopped after its
+ *  request went out may have been posted, and is then listed in its thread. */
+export const KEPT_REPLY_NOTE = {
+  interrupted: notSentText("your reply"),
+  unconfirmed:
+    "Dispatch has not confirmed this reply: it may have been posted, and if it was, it is listed in this thread.",
 } as const;
 
 /** The words of `GoneReply` around the author's name: by the kind of post the reply answered,
@@ -122,6 +106,16 @@ export const GONE_REPLY_WORDS = {
   end: ":",
   kept: ". Your reply is kept here",
   waits: ", to use in this field once it is empty",
+} as const;
+
+/** The words of a reply typed and never sent for a thread whose suggestion was accepted or rejected
+ *  since, which leaves the thread no reply (`KeptReplyToDecided`): around the suggestion's author's
+ *  name, by the decision, and where the reply is kept. */
+export const DECIDED_REPLY_WORDS = {
+  answered: " that your reply answered was ",
+  before: "The suggestion by ",
+  decided: { accepted: "accepted", rejected: "rejected" },
+  kept: ", so its thread offers no reply. Your reply is kept here:",
 } as const;
 
 /** The words of `keptAwayLine` around where a draft that answers no reply was written for. */
@@ -143,6 +137,41 @@ export const OFFER_LABELS = {
 export const CHANGED_EDIT_LEAD =
   "This comment changed since you wrote your edit. The field shows the comment as it reads now. Your edit is kept here:";
 
+/** What an editor says, before what failed it, when its read of a comment after Dispatch refused
+ *  a save because the comment changed failed: the field may still hold the older body. */
+export const CONFLICT_READ_FAILED =
+  "Couldn't read this comment as it reads now. Your edit is kept beside it —";
+
+/** What an editor says, before what failed it, when no read of the comment's body has come in
+ *  for a save to be held to (`useEditBlocks`): Save waits, and the edit stays in the field. */
+export const EDIT_READ_FAILED =
+  "Couldn't read this comment, so Save waits until it can. Your edit stays in the field —";
+
+/** What Send says while the read of the comment's body a save waits on is out. */
+export const EDIT_READING = "Reading the comment…";
+
+/** The words of an edit an earlier version of the page kept, which it saved over the old edit
+ *  route that held no save to the body it was made over, and which this page never saves again
+ *  (`SentRequest.edit.olderBuild`): what the editor says
+ *  before the edit where its read found the comment does not hold it (`notHeld`), and where that
+ *  read failed or was stopped, so whether the edit was saved is not known (`unchecked`); what the
+ *  line under it says, before what failed the read (`readFailed`), or where the reader stopped it
+ *  (`stopped`), and while the read is past its deadline (`checking`); and its control, which reads
+ *  the comment again (`checkAgain`). */
+export const KEPT_EDIT_WORDS = {
+  checkAgain: "Check again",
+  checkingNow: "Checking whether your edit was saved. This page sends nothing.",
+  checking: "Still checking whether your edit was saved. This page sends nothing meanwhile.",
+  notHeld:
+    "An earlier version of this page kept your edit, and this comment does not hold it, so this page sent nothing. The field shows the comment as it reads now. Your edit is kept here:",
+  notHeldInPending:
+    "This comment does not hold your kept edit. Open its editor to compare it with the current comment. Nothing was sent.",
+  readFailed: "Couldn't read this comment to check whether your edit was saved —",
+  stopped: "You stopped the check of whether your edit was saved.",
+  unchecked:
+    "An earlier version of this page kept your edit. This page could not yet check whether it was saved, so it sent nothing. The field shows the comment as this page last read it. Your edit is kept here:",
+} as const;
+
 /** The words of `writtenElsewhere`: of a refused reply whose post the host no longer lists or
  *  lists deleted, by the post's kind and what became of it (`gone`); of one whose post stands
  *  (`reply`); and around where a refused message that answers no reply was written for
@@ -156,7 +185,7 @@ export const WRITTEN_ELSEWHERE_WORDS = {
     after: ". Discard it to write here.",
     became: { deleted: "was deleted, which takes no reply", gone: "is no longer listed" },
     before: {
-      ask: "This message was written as a reply to a ask that ",
+      ask: "This message was written as a reply to an ask that ",
       comment: "This message was written as a reply to a comment that ",
       message: "This message was written as a reply to a message that ",
     },

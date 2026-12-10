@@ -1,27 +1,50 @@
 #!/usr/bin/env bash
 # Fails when a download in the root Go workspace needs a checksum that neither go.work.sum
-# nor the go.sum files of the modules it uses hold.
+# nor the go.sum files of the modules it uses hold, and when the go.mod of a module go.work uses
+# does not hold the versions the workspace resolves.
 #
-# Why: the worker image's go mod download (the go-modules stage of
-# packages/daemon/docker/worker.Dockerfile) died on 2026-11-24 after 864 s on
-# `stream error INTERNAL_ERROR` asking sum.golang.org for two modules (job 138667218057).
+# Why the checksums: the worker image's go mod download (the go-modules stage of
+# packages/daemon/docker/worker.Dockerfile) once died after 864 s on `stream error INTERNAL_ERROR`
+# asking sum.golang.org for two modules.
 # A workspace download asks the checksum database only for a hash no committed file holds.
 # With every hash committed, the download needs only the module proxy.
-# This check does not cover downloads that do not read the root go.work.sum: go install
-# pkg@version outside a module (the go-licenses install in scripts/go-third-party-notices.sh,
-# whose database request failed the listener image's job 138687314598), module-mode downloads
-# such as the listener image's go mod download, or packages/envoy/infra with its own go.work.
+# This part does not cover downloads that do not read the root go.work.sum: go install
+# pkg@version outside a module (the go-licenses install in scripts/go-third-party-notices.sh), or
+# module-mode downloads such as the listener image's go mod download, the GOWORK=off builds that
+# .github/scripts/build-envoy-command.sh runs in packages/envoy for the architecture-check and
+# spec-check actions, and the heldport wrapper image's build of packages/envoy/infra.
+#
+# Why the go.mod files: Bazel builds and tests every Go target at the one resolution of the root
+# workspace (MODULE.bazel's go_deps reads go.work), but the builds that ship resolve from one
+# module's go.mod: the envoy server image (packages/envoy/docker/Dockerfile), the GOWORK=off
+# builds of build-envoy-command.sh, the heldport wrapper image's build of packages/envoy/infra,
+# and the worker image's go-modules stage, which drops packages/envoy/infra and tools from its
+# go.work. A `go get` in one module raises that module's go.mod alone, and a new import can take
+# a package from a module that only another module's go.mod requires: Bazel would then test
+# versions that no shipped build links. go work sync writes into each module's go.mod the version
+# the workspace selects of every module that provides that module a package, so it changes no
+# go.mod while each holds the workspace's resolution.
 #
 # Resolve the pinned toolchain once with go env GOROOT. An older Go can switch here and verify
 # the toolchain against the checksum database, as a build does. Every later command uses that
 # toolchain's Go with GOTOOLCHAIN=local.
 #
 # Copy go.work, go.work.sum, and each used module's go.mod and go.sum at the same relative paths
-# so local replacements still resolve. Run go mod download all in the copy with GOSUMDB=off,
+# so local replacements still resolve, and link every other file of each used module into the
+# copy (cp -s): go work sync reads a module's packages to learn which modules provide them, and
+# with no source it would change nothing. Run go mod download all in the copy with GOSUMDB=off,
 # so the module download asks the checksum database for nothing. Go writes any missing content
 # hashes and the go.mod hashes of versions it reads, even ones it does not select. Compare
 # go.work.sum in the checkout and the copy: it is the only checksum file a workspace download
-# writes. Unverified hashes stay in the copy, even if a kill prevents its cleanup.
+# writes. Then run go work sync in the copy, with GOSUMDB=off since it writes the go.sum of each
+# module whose go.mod it changes. It loads each module's own graph, with no workspace, which can
+# name versions the workspace's graph never reaches, so it fetches the go.mod of those from the
+# same proxy. It runs with a build cache of its own in the scratch directory: it reads each
+# package through Go's module index, which it writes to the build cache, and where that write
+# fails (a read-only GOCACHE, as Bazel's sandbox mounts the caller's) the package does not load,
+# no error is printed, and the sync changes nothing. Compare each used module's go.mod in the
+# checkout and the copy. Unverified hashes and synced files stay in the copy, even if a kill
+# prevents its cleanup.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -31,24 +54,40 @@ trap 'rm -rf -- "$scratch"' EXIT
 copy="$scratch/workspace"
 mkdir -- "$copy"
 
+# The used modules' directories, relative to the repository's root, as go.work names them.
+uses=()
+
 copy_inputs() {
-  local dir
+  local dir other
   jq -j '.Use[]? | .DiskPath + "\u0000"' "$scratch/work.json" > "$scratch/uses" || return
-  cp -- go.work "$copy/go.work" || return
-  if [[ -e go.work.sum ]]; then
-    cp -- go.work.sum "$copy/go.work.sum" || return
-  fi
   while IFS= read -r -d '' dir; do
     if [[ "$dir" = /* || "/$dir/" = */../* ]]; then
       printf '::error file=go.work::use path must stay inside the root workspace: %s\n' "$dir" >&2
       return 1
     fi
-    dir=${dir#./}
-    mkdir -p -- "$copy/$dir" && cp -- "./$dir/go.mod" "$copy/$dir/go.mod" || return
-    if [[ -e "$dir/go.sum" ]]; then
-      cp -- "./$dir/go.sum" "$copy/$dir/go.sum" || return
-    fi
+    uses+=("${dir#./}")
   done < "$scratch/uses"
+  cp -- go.work "$copy/go.work" || return
+  if [[ -e go.work.sum ]]; then
+    cp -- go.work.sum "$copy/go.work.sum" || return
+  fi
+  # Link first, then copy: a module inside another used module (packages/envoy/infra) is linked
+  # with that module, and the go.mod and go.sum of each used module, the files Go writes, then
+  # replace their links with copies, so no write reaches the checkout.
+  for dir in "${uses[@]}"; do
+    for other in "${uses[@]}"; do
+      if [[ "$other" != "$dir" && ("$other" = . || "$dir" = "$other"/*) ]]; then
+        continue 2
+      fi
+    done
+    mkdir -p -- "$copy/$dir" && cp -RsT -- "$PWD/$dir" "$copy/$dir" || return
+  done
+  for dir in "${uses[@]}"; do
+    cp --remove-destination -- "./$dir/go.mod" "$copy/$dir/go.mod" || return
+    if [[ -e "$dir/go.sum" ]]; then
+      cp --remove-destination -- "./$dir/go.sum" "$copy/$dir/go.sum" || return
+    fi
+  done
 }
 
 {
@@ -93,5 +132,37 @@ compare_workspace_sum() {
   return 1
 }
 
-compare_workspace_sum
+# compare_module_files: name each used module's go.mod that go work sync changed in the copy,
+# with the diff.
+compare_module_files() {
+  local dir result=0
+  for dir in "${uses[@]}"; do
+    cmp -s -- "$dir/go.mod" "$copy/$dir/go.mod" && continue
+    if [[ $? -ne 1 ]]; then
+      printf '::error file=%s/go.mod::Could not compare the go.mod with its copy.\n' "$dir" >&2
+      result=1
+      continue
+    fi
+    printf '::error file=%s/go.mod::go work sync in a copy of the root workspace changed this go.mod, so it does not hold the versions the workspace resolves. Bazel tests the module at those versions, and a build of it with no workspace (an image, a GOWORK=off build) links the versions this go.mod names. Run `go work sync` at the repository root and commit what it writes. The diff:\n' "$dir" >&2
+    diff -u --label "$dir/go.mod (committed)" --label "$dir/go.mod (after go work sync)" \
+      -- "$dir/go.mod" "$copy/$dir/go.mod" | sed 's/^/  /' >&2 || true
+    result=1
+  done
+  return "$result"
+}
+
+status=0
+compare_workspace_sum || status=1
+
+if ! (cd "$copy" && GOWORK="$copy/go.work" GOCACHE="$scratch/gocache" GOSUMDB=off GOTOOLCHAIN=local "$goroot/bin/go" work sync) > "$scratch/sync.err" 2>&1; then
+  echo '::error::Could not run go work sync in the copy of the root workspace, so this check says nothing about the go.mod files:' >&2
+  cat -- "$scratch/sync.err" >&2
+  exit 1
+fi
+compare_module_files || status=1
+
+if ((status != 0)); then
+  exit 1
+fi
 printf 'no checksum is missing: go mod download all in a copy of the root workspace added nothing to go.work.sum\n'
+printf 'each go.mod holds the workspace resolution: go work sync in the copy changed no go.mod\n'

@@ -249,7 +249,8 @@ const testRoleReferencesJSON = `{"LEGION_PROMPT_AGENTS":{"oracle":["roles/core/p
 // probeOptions allow two attempts, so a definitive verdict shows as one attempt and a transient one
 // as two. Each attempt's budget is long enough that a pod the stand-ins answer at once is judged
 // within it on a loaded machine too; an attempt ends as soon as the pod answers, so it costs a
-// passing test nothing. A test whose attempt must run out sets unfinishedBudget.
+// passing test nothing. For attempts that must run out, table rows use probeRow; direct tests
+// set unfinishedBudget themselves.
 func probeOptions(t *testing.T) ImageProbe {
 	return ImageProbe{
 		Contract: 3, Budget: 10 * time.Second, RoleReferences: testRoleReferences,
@@ -273,18 +274,6 @@ func probeOptionsToDeadline(t *testing.T) ImageProbe {
 // runs out.
 const unfinishedBudget = 300 * time.Millisecond
 
-// rowProbe is probeOptions for a row of a table whose rows are refused or run out: a row whose
-// probe must run out takes unfinishedBudget, and a refused row keeps probeOptions' budget, since a
-// refusal ends its attempt as soon as the attempt reads the status the row planted and, on a
-// loaded machine, unfinishedBudget could run out before that read.
-func rowProbe(t *testing.T, refused bool) ImageProbe {
-	p := probeOptions(t)
-	if !refused {
-		p.Budget = unfinishedBudget
-	}
-	return p
-}
-
 // probe runs the image probe through the rig's Prober when it has one, else its runtime.
 func (g *probeRig) probe(p ImageProbe) error {
 	g.t.Helper()
@@ -295,6 +284,30 @@ func (g *probeRig) probe(p ImageProbe) error {
 		_, err = g.r.ProbeImage(g.ctx, p)
 	}
 	return err
+}
+
+// probeRow keeps the real-clock budget for a row expecting refusal: the attempt ends as soon as
+// the runtime reads the planted status, but a short wall-clock budget could expire before a loaded
+// runtime reads it. Each attempt of a row that must run out uses the runtime's fake wait clock,
+// advanced past the budget only after the planted state is read.
+func (g *probeRig) probeRow(refused bool) error {
+	g.t.Helper()
+	if refused {
+		return g.probe(probeOptions(g.t))
+	}
+	fc := clocktest.New(rigNow)
+	g.r.clock = fc
+	phases := make(chan string, 8)
+	p := probeOptions(g.t)
+	p.Budget = neverFinishedBudget
+	p.onPhase = func(phase string) { phases <- phase }
+	result := make(chan error, 1)
+	go func() { result <- g.probe(p) }()
+	ended := func() bool { return len(result) > 0 }
+	for range p.Retry.Attempts {
+		g.runsOut(fc, phases, p.Budget, ended)
+	}
+	return testwait.Receive(g.t, "the probe", result)
 }
 
 func wantContains(t *testing.T, err error, wants ...string) {
@@ -806,7 +819,7 @@ func TestProbeImageHoldsTheProvidersSecretToTheDaemonsSeed(t *testing.T) {
 	}
 }
 
-// neverFinishedBudget is the attempt budget of TestProbeImageRetriesAProbeThatNeverFinished's rows,
+// neverFinishedBudget is the attempt budget of a row whose probe never finishes,
 // on the rig's fake clock: longer than one recheckInterval, so a check of the attempt's wait runs
 // after what the row planted reaches the store and before the budget runs out (runsOut).
 const neverFinishedBudget = 4 * recheckInterval
@@ -956,22 +969,10 @@ func TestProbeImageRetriesAProbeThatNeverFinished(t *testing.T) {
 			"the load probe is waiting"}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			fc := clocktest.New(rigNow)
 			g := newProbeRig(t, nil)
-			g.r.clock = fc
 			testCase.setup(g)
-			phases := make(chan string, 8)
-			p := probeOptions(t)
-			p.Budget = neverFinishedBudget
-			p.onPhase = func(phase string) { phases <- phase }
-			result := make(chan error, 1)
-			go func() { result <- g.probe(p) }()
-			ended := func() bool { return len(result) > 0 }
-			for range 2 {
-				g.runsOut(fc, phases, p.Budget, ended)
-			}
 
-			err := testwait.Receive(t, "the probe", result)
+			err := g.probeRow(false)
 
 			wantContains(t, err, append([]string{"the worker image probe never completed within its retry budget (2 attempts)"}, testCase.want...)...)
 			if n := g.creates.Load(); n != 2 {
@@ -1303,9 +1304,8 @@ func TestProbeImageRefusesAProvidersSecretThePodCannotMount(t *testing.T) {
 			}, metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
 			}
-			p := rowProbe(t, testCase.refused)
 
-			err := g.probe(p)
+			err := g.probeRow(testCase.refused)
 
 			if testCase.refused {
 				wantContains(t, err, "cannot mount the providers Secret "+ProvidersSecretName(testProject), entries, testCase.fault)
@@ -1336,6 +1336,26 @@ func TestAMissingKeyNamesEveryVariableThatReadsIt(t *testing.T) {
 	for range 20 {
 		if got := r.providersMountFault(missingSecretKey + "shared"); got != "the kubelet reports the Secret holds no key for provider_keys.ANTHROPIC_API_KEY and provider_keys.OPENAI_API_KEY" {
 			t.Fatalf("providersMountFault = %q", got)
+		}
+	}
+}
+
+// The image probe's refusal and the pod events print no provider_keys variable that holds a token's
+// run, in any case: providerVarName takes capitals, so an upper-case token pasted where the
+// variable goes, such as an access key's id, passes the loader. They name it as a provider_keys
+// variable that holds a token's run, and an ordinary variable as written. It runs with two such
+// ids, one whose base32 suffix holds no digit.
+func TestTheProbeNamesATokenShapedProviderVariableByNoText(t *testing.T) {
+	t.Parallel()
+	const shown = "a provider_keys variable that holds a token's run"
+	// Made up, and joined so that no scanner of this file reads an access key id in them.
+	for _, pasted := range []string{"AKIA" + "MADEUP0123456789", "AKIA" + "QWERTYUIOPASDFGH"} {
+		r := &Runtime{providerKeys: map[string]string{pasted: "shared", "OPENAI_API_KEY": "shared"}}
+		if got, want := r.providersEntries(), []string{shown, "provider_keys.OPENAI_API_KEY"}; !slices.Equal(got, want) {
+			t.Errorf("providersEntries = %q, want %q", got, want)
+		}
+		if got, want := r.providersMountFault(missingSecretKey+"shared"), "the kubelet reports the Secret holds no key for "+shown+" and provider_keys.OPENAI_API_KEY"; got != want {
+			t.Errorf("providersMountFault = %q, want %q", got, want)
 		}
 	}
 }
@@ -1411,9 +1431,8 @@ func TestProbeImageRefusesAnOperatorVolumeThePodCannotMount(t *testing.T) {
 			}, metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
 			}
-			p := rowProbe(t, testCase.refused)
 
-			err := g.probe(p)
+			err := g.probeRow(testCase.refused)
 
 			if testCase.refused {
 				wantContains(t, err, append(testCase.want, testCase.message)...)
@@ -1503,8 +1522,7 @@ func TestProbeImageFindsAFailedMountOnTheRecheck(t *testing.T) {
 // message, given once rather than retried to the budget. A CreateContainerConfigError saying
 // anything else is left to the budget, whose detail quotes the waiting reason.
 func TestProbeImageRefusesAContainerTheKubeletCannotConfigure(t *testing.T) {
-	// Not parallel: its last row's 300 ms attempts must read the status the row planted before they
-	// run out, and other tests' load could delay that read past them.
+	t.Parallel()
 	for _, testCase := range []struct {
 		name, message string
 		refused       bool
@@ -1518,9 +1536,8 @@ func TestProbeImageRefusesAContainerTheKubeletCannotConfigure(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			g := newProbeRig(t, nil)
 			g.waitsSaying("CreateContainerConfigError", testCase.message)
-			p := rowProbe(t, testCase.refused)
 
-			err := g.probe(p)
+			err := g.probeRow(testCase.refused)
 
 			if testCase.refused {
 				wantContains(t, err, "cannot configure its container probe", "CreateContainerConfigError", testCase.message)
@@ -1641,9 +1658,8 @@ Output: mount.nfs: Connection timed out for ` + export + ` on /var/lib/kubelet/p
 					t.Fatal(err)
 				}
 			}
-			p := rowProbe(t, testCase.refused)
 
-			err := g.probe(p)
+			err := g.probeRow(testCase.refused)
 
 			if testCase.refused {
 				wantContains(t, err, append(testCase.want, testCase.message)...)
@@ -1700,9 +1716,8 @@ func TestProbeImageRefusesAClaimThatIsNotThere(t *testing.T) {
 				o.Pod.VolumeMounts = []corev1.VolumeMount{{Name: "team", MountPath: "/mnt/team", ReadOnly: true}}
 			}), withTestBootTimeout())
 			g.finishes(unplaced(testCase.message, testCase.age))
-			p := rowProbe(t, testCase.refused)
 
-			err := g.probe(p)
+			err := g.probeRow(testCase.refused)
 
 			if testCase.refused {
 				wantContains(t, err, `cannot mount volume "team", which runtime.kubernetes.pod.volumes gives it from PersistentVolumeClaim "team-share": `+testCase.message)
@@ -1752,9 +1767,8 @@ func TestProbeImageCountsACSIFailureBySeries(t *testing.T) {
 			}, metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
 			}
-			p := rowProbe(t, testCase.refused)
 
-			err := g.probe(p)
+			err := g.probeRow(testCase.refused)
 
 			if testCase.refused {
 				wantContains(t, err, `cannot mount volume "team", which runtime.kubernetes.pod.volumes gives it from PersistentVolumeClaim "team-share": `+message)

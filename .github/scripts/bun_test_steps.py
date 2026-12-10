@@ -55,7 +55,6 @@ WRAPPED = re.compile(r"(?:^|[\s;&|(])\S*" + re.escape(WRAPPER) + r"\s")
 POOL_START = re.compile(r"harness-pool\.sh\s+start\s.*" + re.escape(WRAPPER))
 POOL_WAIT = re.compile(r"harness-pool\.sh\s+wait\b")
 CHECK_RUN_ID = "${{ job.check_run_id }}"
-# What UPLOAD_ACTION's own upload-artifact step must be given, in the record's names.
 ACTION_FILE = Path(UPLOAD_ACTION_DIR) / "action.yml"
 ACTION_WITH = {
     "name": PREFIX + "${{ inputs.check-run-id }}",
@@ -72,8 +71,6 @@ class Census:
 
 
 def logical_lines(text: str, first: int):
-    """(line number, line) for each line of a `run:`, a line continued with `\\` joined to the
-    next and numbered by its first; a comment line is left out."""
     held, start = "", None
     for offset, line in enumerate(text.split("\n")):
         if start is None:
@@ -98,7 +95,6 @@ def first_line(node: yaml.ScalarNode) -> int:
 
 
 def check_bun_test_steps(path: Path, root: object, problem, census: Census) -> None:
-    """Rule 10 over one workflow file, counting what it held into `census`."""
     jobs = mapping_get(root, "jobs")
     if not isinstance(jobs, yaml.MappingNode):
         return
@@ -107,9 +103,6 @@ def check_bun_test_steps(path: Path, root: object, problem, census: Census) -> N
         if not isinstance(steps, yaml.SequenceNode):
             continue
         job_id = scalar(job_name)
-        # The index the job's upload must come after: each bun test step's own, or, for a run the
-        # pool starts, its next wait's.
-        # If two steps share a wait, use the later step in the diagnostic.
         anchors = []
         for index, step in enumerate(steps.value):
             run = mapping_get(step, "run")
@@ -120,7 +113,6 @@ def check_bun_test_steps(path: Path, root: object, problem, census: Census) -> N
             run_line = run.start_mark.line + 1
             found = pooled = False
             for line_number, line in logical_lines(run.value, first_line(run)):
-                # Count each wrapper the line starts.
                 wrapped = len(WRAPPED.findall(line))
                 census.commands += wrapped
                 found = found or wrapped > 0
@@ -204,8 +196,6 @@ def check_bun_test_steps(path: Path, root: object, problem, census: Census) -> N
 
 
 def check_upload_action(problem) -> None:
-    """The third refusal of the docstring: ACTION_FILE's upload-artifact step uploads REPORTS_DIR
-    under PREFIX, with hidden files."""
     try:
         root = yaml.compose(ACTION_FILE.read_text())
     except (OSError, UnicodeError) as error:

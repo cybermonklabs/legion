@@ -1,3 +1,5 @@
+/** @stack real writes a reply and re-reads the thread; live event feed; lands in the document's
+ *  live room */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { agentRow, setInterests, setLiveSessions } from "./agents";
@@ -18,9 +20,11 @@ import {
   putProjectDefaultAssignee,
   replyToCommentDelivery,
 } from "./api";
+import { askBack, openAskRecipients, pressMenuItem } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { needsYouCards } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
+import { listTrigger, pickFromList } from "./filters";
 import { peekTrigger } from "./inbox-drawer";
 import {
   assigneeFilter,
@@ -31,8 +35,17 @@ import {
   openFilterFields,
   pickAssignee,
 } from "./inbox-filter";
-import { askCard, askControls, backToList, inboxList, inboxPane, inboxRow } from "./inbox-pane";
+import {
+  askCard,
+  askControls,
+  backToList,
+  inboxList,
+  inboxPane,
+  inboxRow,
+  readingView,
+} from "./inbox-pane";
 import { expectInboxCount } from "./inbox-threads";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, test } from "./test";
@@ -84,41 +97,45 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     // column, which draws the row it is given.
     const blockingAccent = await askCard(page, blocking.id);
     await expect(blockingAccent).toHaveAccessibleName("Urgency: Blocking");
-    await expect(blockingAccent).toContainText("BLOCKING");
+    await expect(blockingAccent).not.toContainText("BLOCKING");
     const highAccent = await askCard(page, high.id);
     await expect(highAccent).toHaveAccessibleName("Urgency: High");
-    await expect(highAccent).toContainText("HIGH");
+    await expect(highAccent).not.toContainText("HIGH");
     const mediumAccent = await askCard(page, medium.id);
     await expect(mediumAccent).toHaveAccessibleName("Urgency: Medium");
-    // The card spends no word on a medium question - its accent is the whole mark - while the
-    // row it belongs to wears the urgency mark the list gained, which is the word itself
-    // (`RowUrgencyMark`, outside the card).
+    // The card spends no word on a question's urgency - its accent is the whole mark, and its
+    // accessible name says it - while the row it belongs to wears the urgency
+    // mark the list gained, which is the word itself (`RowUrgencyMark`, outside the card).
+    await expect(highAccent.getByText("High", { exact: true })).toHaveCount(0);
     await expect(mediumAccent.getByText("Medium", { exact: true })).toHaveCount(0);
     await expect(inboxRow(page, medium.id).getByText("Medium", { exact: true })).toHaveCount(1);
 
     const blockingCard = await askCard(page, blocking.id);
     // The ask's own reference is on the provenance line; the session's own handles - its ID,
-    // its title, its tmux target - fold behind the author chip, so the line fits a phone and a
-    // 280 px margin without pushing the reference out of reach (LEGION-67).
+    // its title, its tmux target - are in the popover the chevron beside the asker's name opens,
+    // so the line fits a phone and a 280 px margin without pushing the reference out of reach
+    // (LEGION-67).
     const reference = `dispatch://${issue.key}/ask/${blocking.id}`;
     await expect(blockingCard.getByRole("button", { name: /^Copy / })).toHaveCount(1);
     await blockingCard.getByRole("button", { expanded: false, name: /e2e-session/ }).click();
-    const copyButtons = blockingCard.getByRole("button", { name: /^Copy / });
-    await expect(copyButtons).toHaveCount(4);
+    const handles = page
+      .getByRole("dialog")
+      .filter({ has: page.getByRole("button", { name: "Copy session ID e2e-session" }) });
+    const copyButtons = handles.getByRole("button", { name: /^Copy / });
+    await expect(copyButtons).toHaveCount(3);
     expect(
       await copyButtons.evaluateAll((buttons) => buttons.map((button) => button.ariaLabel))
     ).toEqual([
-      `Copy reference ${reference}`,
       "Copy session ID e2e-session",
       "Copy session title e2e-session-title",
       "Copy tmux target dev:4.7",
     ]);
-    await blockingCard.getByRole("button", { name: "Copy session ID e2e-session" }).click();
-    await expect(blockingCard.getByText("Copied", { exact: true })).toBeVisible();
-    await blockingCard
-      .getByRole("button", { name: "Copy session title e2e-session-title" })
-      .click();
-    await blockingCard.getByRole("button", { name: "Copy tmux target dev:4.7" }).click();
+    await handles.getByRole("button", { name: "Copy session ID e2e-session" }).click();
+    await expect(handles.getByText("Copied", { exact: true })).toBeVisible();
+    await handles.getByRole("button", { name: "Copy session title e2e-session-title" }).click();
+    await handles.getByRole("button", { name: "Copy tmux target dev:4.7" }).click();
+    await page.keyboard.press("Escape");
+    await expect(handles).toHaveCount(0);
     await blockingCard.getByRole("button", { name: `Copy reference ${reference}` }).click();
     await expect.poll(copied).toEqual(["e2e-session", "e2e-session-title", "dev:4.7", reference]);
     await page.screenshot({ fullPage: true, path: testInfo.outputPath("askcard-1280.png") });
@@ -181,8 +198,7 @@ test("an ask thread shows its newest two replies, expands the earlier ones, and 
     await showFewer.click();
     await expect.poll(replyBodies).toEqual(["Newer reply", "Newest reply"]);
 
-    await card.getByLabel("Your answer").fill("Fresh reply");
-    await card.getByRole("button", { name: "Ask back" }).click();
+    await askBack(card, "Fresh reply");
     await expect.poll(replyBodies).toEqual(["Newest reply", "Fresh reply"]);
     const after = testInfo.outputPath(`ask-thread-after-${testInfo.project.name}.png`);
     await page.screenshot({ path: after, fullPage: true });
@@ -595,8 +611,7 @@ test("a clarification moves an ask under Waiting on agents until the asker hands
     // for the row she is on.
     const card = await askCard(page, clarifying.id);
     const thread = card.getByTestId(`thread-${clarifying.id}`);
-    await card.getByLabel("Your answer").fill("Ship what, exactly?");
-    await card.getByRole("button", { name: "Ask back" }).click();
+    await askBack(card, "Ship what, exactly?");
     await expect(thread.getByText("Ship what, exactly?")).toBeVisible();
     await expect(card).toBeVisible();
 
@@ -650,7 +665,8 @@ test("a clarification moves an ask under Waiting on agents until the asker hands
     await expect(rows.nth(1)).toHaveAttribute("data-inbox-row", untouched.id);
     const handedBack = await askCard(page, clarifying.id);
     await expect(handedBack.getByText("The release candidate.")).toBeVisible();
-    await expect(page.getByTestId(`turn-${clarifying.id}`)).toHaveText("Waiting on you");
+    // Her own question again: a card names whose turn it is only where it is not the reader's.
+    await expect(page.getByTestId(`turn-${clarifying.id}`)).toHaveCount(0);
 
     const questionShaped = await createAsk(
       issue.key,
@@ -695,9 +711,9 @@ test("under Waiting on, Sort by priority puts a P0 ask ahead of a P2 ask clarifi
     await page.goto(`/issues/${p0Issue.key}`);
     // `Priority of <KEY>` is the issue's own grade; the header also carries the control that
     // adds a priority the issue advances, whose name holds that word too.
-    const priority = page.getByLabel(/^Priority of /);
-    await priority.selectOption("0");
-    await expect(priority).toHaveValue("0");
+    const priority = listTrigger(page, `Priority of ${p0Issue.key}`);
+    await pickFromList(priority, "P0");
+    await expect(priority).toHaveAccessibleName(`Priority of ${p0Issue.key} P0`);
     await expect.poll(() => getIssue(p0Issue.key)).toMatchObject({ priority: 0 });
     // Clarified P0 first, so recency alone would put the P2 ask on top: the order under test is
     // the priority one, not the one the writes happened to land in.
@@ -733,16 +749,16 @@ test("the Inbox sets its question's issue priority in place", async ({ browser }
     // The question's own controls, where this width puts them: the reading column's head, for
     // the row it is showing.
     const controls = await askControls(page, ask.id);
-    const control = controls.getByLabel(`Priority of ${issue.key}`);
-    await expect(controls.locator("span", { hasText: /^P2$/ })).toBeVisible();
+    const control = listTrigger(controls, `Priority of ${issue.key}`);
+    await expect(control).toHaveAccessibleName(`Priority of ${issue.key} P2`);
     const patch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&
         new URL(request.url()).pathname === `/api/v1/issues/${issue.key}`
     );
-    await control.selectOption("0");
+    await pickFromList(control, "P0");
     expect((await patch).postDataJSON()).toEqual({ priority: 0 });
-    await expect(controls.locator("span", { hasText: /^P0$/ })).toBeVisible();
+    await expect(control).toHaveAccessibleName(`Priority of ${issue.key} P0`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: 0 });
     // The row's link was not followed.
     expect(new URL(page.url()).pathname).toBe("/");
@@ -755,7 +771,7 @@ test("the Inbox sets its question's issue priority in place", async ({ browser }
     });
 
     await page.reload();
-    await expect(controls.locator("span", { hasText: /^P0$/ })).toBeVisible();
+    await expect(control).toHaveAccessibleName(`Priority of ${issue.key} P0`);
   } finally {
     await alice.close();
   }
@@ -763,9 +779,9 @@ test("the Inbox sets its question's issue priority in place", async ({ browser }
 
 // Deferring a row is only worth anything if it stops being asked about, so this case gates the
 // whole rule at the UI: the band, and the two counts that would otherwise keep nagging - the
-// Blocked-on-you banner and the shell's one Inbox count - including after an agent replies,
+// Blocked on you control and the shell's one Inbox count - including after an agent replies,
 // which hands the turn back and is exactly what could pull a deferred ask onto the list.
-test("a snoozed row leaves Later, the banner and the Inbox count alone until un-snoozed", async ({
+test("a snoozed row leaves Later, the Blocked on you control and the Inbox count alone until un-snoozed", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -777,11 +793,13 @@ test("a snoozed row leaves Later, the banner and the Inbox count alone until un-
     const page = await alice.newPage();
     await page.goto("/");
     const row = inboxRow(page, ask.id);
-    const banner = page.getByText(/Blocked on you: 1 item/);
+    // Blocked on you is a control of the row now (INFRA-3135, R7), named for what it narrows to,
+    // in the one control row.
+    const blockedOnYou = page.getByRole("button", { name: /Blocked on you: 1 item/ });
     // The shell carries one number now, the Inbox entry's (INFRA-450), and the band the row
     // stands in is read off the row itself.
     await expect(row).toHaveAttribute("data-inbox-section", "human");
-    await expect(banner).toBeVisible();
+    await expect(blockedOnYou).toBeVisible();
     await expectInboxCount(page, 1);
 
     const put = page.waitForRequest(
@@ -789,9 +807,10 @@ test("a snoozed row leaves Later, the banner and the Inbox count alone until un-
         request.method() === "PUT" &&
         new URL(request.url()).pathname === `/api/v1/me/asks/${ask.id}/snooze`
     );
-    await (await askControls(page, ask.id))
-      .getByLabel(`Snooze ${issue.key}`)
-      .selectOption("tomorrow");
+    await pickFromList(
+      listTrigger(await askControls(page, ask.id), new RegExp(`^Snooze ${issue.key}\\b`)),
+      "Tomorrow"
+    );
     expect(Date.parse((await put).postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
 
     // Folded away, and off both counts: the viewer is not asked about it again until it
@@ -799,7 +818,7 @@ test("a snoozed row leaves Later, the banner and the Inbox count alone until un-
     const later = page.getByRole("button", { name: /^Later \(1\)/ });
     await expect(later).toBeVisible();
     await expect(row).toBeHidden();
-    await expect(banner).toBeHidden();
+    await expect(blockedOnYou).toBeHidden();
     await expectInboxCount(page, 0);
     await expect
       .poll(async () => (await getInbox({ login: "alice" })).at(0)?.snoozed_until)
@@ -811,7 +830,7 @@ test("a snoozed row leaves Later, the banner and the Inbox count alone until un-
     await page.reload();
     await expect(page.getByRole("button", { name: /^Later \(1\)/ })).toBeVisible();
     await expect(row).toBeHidden();
-    await expect(banner).toBeHidden();
+    await expect(blockedOnYou).toBeHidden();
     await expectInboxCount(page, 0);
 
     // The real pointer opens the disclosure; the row is there with its return time.
@@ -836,11 +855,11 @@ test("a snoozed row leaves Later, the banner and the Inbox count alone until un-
       .click();
     await remove;
     await expect(row).toHaveAttribute("data-inbox-section", "human");
-    await expect(page.getByText(/Blocked on you: 1 item/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /Blocked on you: 1 item/ })).toBeVisible();
     // The row's link was not followed by any of it.
     expect(new URL(page.url()).pathname).toBe("/");
-    // What the page shows so far is the optimistic write; the reload reads the server, and a
-    // reload while the DELETE is unanswered aborts it, so the un-snooze must be recorded first.
+    // The row stays in its band while the un-snooze saves and moves once the DELETE is answered;
+    // the reload reads the server, so the un-snooze must be recorded there first.
     await expect
       .poll(async () => (await getInbox({ login: "alice" })).at(0)?.snoozed_until)
       .toBeNull();
@@ -854,9 +873,9 @@ test("a snoozed row leaves Later, the banner and the Inbox count alone until un-
 
 // A credential request is listed above the asks and waits on its approver as much as an ask
 // whose turn is theirs, so it is as much a reason not to say "Nothing needs you" and as much a
-// part of the Inbox count and the Blocked-on-you banner. A request waiting on someone else
-// is in neither. A secret request is decided on the secrets broker's own page, so its row is a
-// plain link to the page the broker named for it, `approve_url`, as the broker gave it.
+// part of the Inbox count and the Blocked on you control's count. A request waiting on someone
+// else is in neither. A secret request is decided on the secrets broker's own page, so its row is
+// a plain link to the page the broker named for it, `approve_url`, as the broker gave it.
 test("a pending credential request alone is listed, counted, and keeps the empty state away", async ({
   browser,
 }, testInfo) => {
@@ -902,7 +921,9 @@ test("a pending credential request alone is listed, counted, and keeps the empty
     await expect(requests.getByRole("link")).toHaveAttribute("href", approveUrl);
     await expect(empty).toHaveCount(0);
     await expectInboxCount(page, 1);
-    await expect(page.getByText(/^Blocked on you: 1 item, oldest/)).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /^Blocked on you: 1 item, oldest/ })
+    ).toBeVisible();
 
     const shot = testInfo.outputPath(`inbox-credential-request-${testInfo.project.name}.png`);
     await page.screenshot({ path: shot });
@@ -1035,9 +1056,10 @@ test.describe("credential record path", () => {
     }
   });
 
-  // The record's own Dispatch page is gone, and `/credentials/*` renders the Inbox instead
-  // (web/src/app.tsx), so an address a person kept from before that deletion - a bookmark, or the
-  // link an older Dispatch put on the row above - opens the Inbox rather than the not-found page.
+  // The record's own Dispatch page is gone, and `/credentials/*` renders the Inbox instead (the
+  // `inbox` entry of ROUTES, web/src/route-data.ts), so an address a person kept from before that
+  // deletion - a bookmark, or the link an older Dispatch put on the row above - opens the Inbox
+  // rather than the not-found page.
   test("opens the Inbox", async ({ browser }) => {
     const alice = await asUser(browser, "alice");
     try {
@@ -1141,7 +1163,7 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
     // socket opened after it names an id far above the log's head.
     let forceGap = false;
     let opens = 0;
-    await page.routeWebSocket(/\/ws\/live$/u, (route) => {
+    await page.routeWebSocket(isLiveSocketUrl, (route) => {
       opens += 1;
       const rewrite = forceGap && opens > 1;
       const server = route.connectToServer();
@@ -1282,7 +1304,7 @@ test("the Inbox opens on the reader's own questions, every visit, and ?assignee=
   browser,
 }, testInfo) => {
   // CORE names carol, a third person: creating it as her is how the server takes a default, and
-  // it keeps every question nobody was handed out of the two lists this row reads.
+  // it keeps every question without an explicit recipient out of the two lists this row reads.
   await createProject({ key: "CORE", name: "Core" }, { login: "carol" });
   // Nothing here is Alice's: Bob's own issue (a human's issue is assigned to its creator), an
   // issue the shared token created (which falls to CORE's default), and a project-document ask
@@ -1398,7 +1420,7 @@ test("an agent's issue reaches the Inbox of the person its own project names, an
 test("the assignee filter takes several people and Unassigned, narrows its rows, and lives in the address", async ({
   browser,
 }) => {
-  // CORE names carol: the question on an issue nobody holds and the document's both reach her,
+  // CORE names carol: the questions without explicit recipients on an unassigned issue and the document both reach her,
   // as the server's last step resolves them, so each of the three people here holds one row.
   await createProject({ key: "CORE", name: "Core" }, { login: "carol" });
   const hers = await createIssue({ project: "CORE", title: "Alice's issue" });
@@ -1511,10 +1533,11 @@ test("clearing the filter lists every question, and the Unassigned filter lists 
     await expect(page.locator("[data-inbox-row]")).toHaveCount(1);
 
     // Cleared, the list holds every open question, the document's included.
+    // The trigger is read while the panel it stands in is still open, then both are shut.
     await clearAssigneeFilter(page);
+    await expect(assigneeFilter(page)).toHaveText("Assignee · everyone");
     await closeAssigneeFilter(page);
     await expect(page).toHaveURL(`/?item=${hersAsk.id}&assignee=everyone`);
-    await expect(assigneeFilter(page)).toHaveText("Assignee · everyone");
     for (const ask of [hersAsk, carolsAsk, documentAsk]) {
       await expect(inboxRow(page, ask.id)).toBeVisible();
     }
@@ -1549,7 +1572,7 @@ test("clearing the filter lists every question, and the Unassigned filter lists 
 // `features/inbox/BlockedOnYou.tsx`): open questions whose next move is a person's, on issues
 // assigned to them. Widening the list they are looking at is not more work waiting on them, so
 // no count moves with it; another issue assigned to them is, so they all move together.
-test("the Inbox count, the banner and an Agents card count the reader's own work, whatever the filter lists", async ({
+test("the Inbox count, the Blocked on you control and an Agents card count the reader's own work, whatever the filter lists", async ({
   browser,
 }) => {
   await setLiveSessions([{ session_id: session.actor.id, title: "e2e-session-title" }]);
@@ -1576,14 +1599,14 @@ test("the Inbox count, the banner and an Agents card count the reader's own work
     await page.goto("/");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(2);
     await expectInboxCount(page, 2);
-    await expect(page.getByText(/^Blocked on you: 2 items/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Blocked on you: 2 items/ })).toBeVisible();
 
     // Widened to every question: twice the rows, the same two counts.
     await clearAssigneeFilter(page);
     await closeAssigneeFilter(page);
     await expect(page.locator("[data-inbox-row]")).toHaveCount(4);
     await expectInboxCount(page, 2);
-    await expect(page.getByText(/^Blocked on you: 2 items/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Blocked on you: 2 items/ })).toBeVisible();
 
     // The Agents card says the same number about the same session.
     await navigateInApp(page, "/agents");
@@ -1597,7 +1620,7 @@ test("the Inbox count, the banner and an Agents card count the reader's own work
     await expect(card.getByRole("link", { name: "Needs you 3" })).toBeVisible();
     await expectInboxCount(page, 3);
     await navigateInApp(page, "/");
-    await expect(page.getByText(/^Blocked on you: 3 items/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Blocked on you: 3 items/ })).toBeVisible();
     await expectInboxCount(page, 3);
   } finally {
     await alice.close();
@@ -1776,7 +1799,10 @@ for (const refusal of [
       for (const leg of legs) {
         const controls = await leg.box();
         await expect(controls, leg.name).toBeVisible();
-        await controls.getByLabel(`Snooze ${issue.key}`).selectOption("tomorrow");
+        await pickFromList(
+          listTrigger(controls, new RegExp(`^Snooze ${issue.key}\\b`)),
+          "Tomorrow"
+        );
 
         const retry = controls.getByRole("button", { name: "Retry" });
         await expect(retry, leg.name).toBeVisible();
@@ -1854,8 +1880,9 @@ test("an ask card's time stays with its author, never opening a line of its own 
 
 // Below 1280 px the Inbox page lists short rows and reads the row a reader opens in place of the
 // list (INFRA-5200). The controls the card used to carry in its row are the reading view's: its
-// head's priority and Snooze, and the card's own Answer, Ask back, Decline to answer and Reaches.
-// These rows press each of them there, on a phone, and read the write back from the server.
+// head's priority and Snooze, and the card's own split button - Answer, and Ask back and Decline
+// to answer in its menu - and the asker's popover, which holds Reaches. These
+// rows press each of them there, on a phone, and read the write back from the server.
 
 // SLOW(>=2s): two questions seeded, then a priority and an answer written through the reading
 // view and each read back from the server.
@@ -1889,16 +1916,22 @@ test("on a phone the reading view a row opens sets its issue's priority, opens w
         request.method() === "PATCH" &&
         new URL(request.url()).pathname === `/api/v1/issues/${first.key}`
     );
-    await controls.getByLabel(`Priority of ${first.key}`).selectOption("0");
+    await pickFromList(listTrigger(controls, `Priority of ${first.key}`), "P0");
     expect((await patch).postDataJSON()).toEqual({ priority: 0 });
     await expect.poll(() => getIssue(first.key)).toMatchObject({ priority: 0 });
 
+    // More lies over the top of the item, where the card's first line and its asker stand: the
+    // reader shuts it before reaching for who the question reaches, in the asker's popover.
+    const more = readingView(page).getByRole("button", { exact: true, name: "More" });
+    await more.click();
+    await expect(more).toHaveAttribute("aria-expanded", "false");
     const card = inboxPane(page).getByTestId(`ask-${ask.id}`);
-    const reaches = card
-      .getByRole("region", { name: "Recipients" })
-      .getByRole("button", { name: /^Reaches/ });
-    await reaches.click();
-    await expect(reaches).toHaveAttribute("aria-expanded", "true");
+    const recipients = await openAskRecipients(card);
+    await expect(recipients).toContainText("Reaches");
+    const asker = card.locator('[data-control="panel-trigger"]');
+    await expect(asker).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(recipients).toHaveCount(0);
 
     await card.getByRole("radio", { name: "Ship" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
@@ -1923,7 +1956,7 @@ test("on a phone a question is asked back, another snoozed and a third declined 
   await createProject({ key: "CORE", name: "Core" });
   const options = [{ label: "Ship" }, { label: "Hold" }];
   const asked = await createIssue({ project: "CORE", title: "Ask back" });
-  const askBack = await createAsk(asked.key, { options, question: "Ship the audit?" }, session);
+  const askedBack = await createAsk(asked.key, { options, question: "Ship the audit?" }, session);
   const deferred = await createIssue({ project: "CORE", title: "Snooze" });
   const snoozed = await createAsk(deferred.key, { options, question: "Ship the mirror?" }, session);
   const declinedIssue = await createIssue({ project: "CORE", title: "Decline" });
@@ -1939,10 +1972,9 @@ test("on a phone a question is asked back, another snoozed and a third declined 
     await page.goto("/");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
 
-    const backCard = await askCard(page, askBack.id);
-    await backCard.getByLabel("Your answer").fill("Ship what, exactly?");
-    await backCard.getByRole("button", { name: "Ask back" }).click();
-    await expect.poll(() => getAsk(askBack.id)).toMatchObject({ ask: { waiting_on: "agent" } });
+    const backCard = await askCard(page, askedBack.id);
+    await askBack(backCard, "Ship what, exactly?");
+    await expect.poll(() => getAsk(askedBack.id)).toMatchObject({ ask: { waiting_on: "agent" } });
     await assertPageFits(page);
 
     const put = page.waitForRequest(
@@ -1950,13 +1982,14 @@ test("on a phone a question is asked back, another snoozed and a third declined 
         request.method() === "PUT" &&
         new URL(request.url()).pathname === `/api/v1/me/asks/${snoozed.id}/snooze`
     );
-    await (await askControls(page, snoozed.id))
-      .getByLabel(`Snooze ${deferred.key}`)
-      .selectOption("tomorrow");
+    await pickFromList(
+      listTrigger(await askControls(page, snoozed.id), new RegExp(`^Snooze ${deferred.key}\\b`)),
+      "Tomorrow"
+    );
     expect(Date.parse((await put).postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
 
     const declineCard = await askCard(page, declined.id);
-    await declineCard.getByRole("button", { exact: true, name: "Decline to answer" }).click();
+    await pressMenuItem(declineCard, "decline");
     const dialog = page.getByRole("dialog", { name: "Decline to answer" });
     await dialog.getByRole("button", { exact: true, name: "Decline to answer" }).click();
     await expect(dialog).toHaveCount(0);

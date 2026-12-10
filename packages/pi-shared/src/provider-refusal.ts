@@ -17,7 +17,7 @@
  * event handler.
  */
 
-import type { AgentEndEvent } from "./pi-types";
+import type { AgentEndEvent, AgentEndMessage } from "./pi-types";
 
 export type ProviderTurnOutcome =
   | { kind: "clean" }
@@ -25,17 +25,27 @@ export type ProviderTurnOutcome =
   | { kind: "provider-error" };
 
 /** Anthropic's refusal text: `Refusal`, or `Refusal (<category>)`, either one optionally followed
- * by `: <explanation>` (`packages/ai/src/providers/anthropic.ts:3243-3248` at the pinned tag).
+ * by `: <explanation>` (`packages/ai/src/providers/anthropic.ts:3342-3350` at the pinned tag).
  * The category is bounded as the Google reasons below are, and for the same reason. */
 const ANTHROPIC_REFUSAL = /^Refusal(?: \(([^)]{0,200})\))?(?::|$)/;
 
 /** What OpenAI's own filter leaves: the chat completion's `finish_reason`
- * (`packages/ai/src/providers/openai-completions.ts:3039-3040` at the pinned tag) and the
+ * (`packages/ai/src/providers/openai-completions.ts:3047-3048` at the pinned tag) and the
  * responses API's incomplete reason. */
 const OPENAI_FILTER_TEXTS = [
   "Provider finish_reason: content_filter",
   "incomplete: content_filter",
 ];
+
+/** OpenAI's refusal of content it flags for cybersecurity risk, as the host's own
+ * `isCyberPolicyRefusal` reads it (`packages/ai/src/error/flags.ts:268` at tag
+ * `v18.18.6-sami.20261202-115805`): the `cyber_policy` code, and the sentences its message carries
+ * without that code. The same code names the error of a call the host's hold held
+ * (`cyberPolicyHoldMessage`, `session/cyber-policy-closure.ts:13-18` there) and the reason of the
+ * host's switch off a held route before a call (`session/turn-recovery.ts:2630-2642` there), so a
+ * held call and that switch read as the refusal they follow. */
+const OPENAI_CYBER_POLICY =
+  /\bcyber_policy\b|trusted access for cyber|\bflagged for possible cybersecurity risk\b/i;
 
 /** Gemini finish reasons that are a content filter; every `IMAGE_*` reason is one too. A finish
  * reason outside this set (`OTHER`, `MALFORMED_FUNCTION_CALL`, `LANGUAGE`, …) ends the turn as an
@@ -73,8 +83,8 @@ const BEDROCK_FILTER_TEXTS = [
 ];
 
 /** What the host puts in front of the provider's own error text when it names why it walked the
- * fallback chain: ``const reason = `Request failed: ${failedMessage.errorMessage ?? "provider
- * returned an error without details"}` `` (`packages/coding-agent/src/session/turn-recovery.ts:3241`
+ * fallback chain: ``this.#lastFailureReason = `Request failed: ${failed.errorMessage ?? "provider
+ * returned an error without details"}` `` (`packages/coding-agent/src/session/turn-recovery.ts:3703`
  * at the pinned tag). It is taken off before the texts above are read, so one list of patterns
  * reads both a message's own error text and that reason. */
 const REQUEST_FAILED = /^Request failed: /;
@@ -87,17 +97,25 @@ export function classifyProviderTurn(message: unknown): ProviderTurnOutcome {
   return fromDetails ?? classifyProviderError(errorText(message));
 }
 
+/** The last assistant message an `agent_end` event carries, undefined where it carries none. The
+ * event carries the context's messages, so this is the message that says how the run ended only
+ * for a run that added one: for a run that added none it is an earlier run's, which
+ * `createRunEnds` (`packages/pi-legion/src/turn-end.ts`) tells as a `"no-reply"` end where the
+ * run's pass, or an earlier end it was given, shows it. */
+export function lastAssistantMessage(event: AgentEndEvent): AgentEndMessage | undefined {
+  return event.messages?.findLast((message) => message.role === "assistant");
+}
+
 /**
  * How the provider ended the turn an `agent_end` event settled: the class of its last assistant
- * message, which is the message that says how the run ended, and `clean` for a run with no
- * assistant message at all.
+ * message (`lastAssistantMessage`), and `clean` for a run with no assistant message at all.
  *
  * The `agent_end` handler of `packages/pi-legion/extensions/legion.ts` is the one caller: a
- * settled turn read here is what moves the session down its model chain or puts the chain's wait
- * back to the base (`packages/pi-legion/src/model-fallback.ts`).
+ * settled turn a content filter ended is what the plugin records with Oh My Pi as a failure of
+ * the model that served it (`packages/pi-legion/src/model-fallback.ts`).
  */
 export function classifyTurnEnd(event: AgentEndEvent): ProviderTurnOutcome {
-  return classifyProviderTurn(event.messages?.findLast((message) => message.role === "assistant"));
+  return classifyProviderTurn(lastAssistantMessage(event));
 }
 
 /**
@@ -105,10 +123,9 @@ export function classifyTurnEnd(event: AgentEndEvent): ProviderTurnOutcome {
  * names, and a provider error for every other text, as `classifyProviderTurn` reads it. No text
  * answers `clean`: a text is an error's.
  *
- * This is the entry point for a caller that holds a text and no message, which is what the
- * host's `retry_fallback_applied` hands one (`packages/pi-legion/src/model-fallback.ts`). A
- * content filter answers the same outcome either way, its category included, so a refusal reads
- * the same whichever of the two a caller has.
+ * This is the entry point for a caller that holds a text and no message, such as the reason of
+ * the host's `retry_fallback_applied`. A content filter answers the same outcome either way, its
+ * category included, so a refusal reads the same whichever of the two a caller has.
  */
 export function classifyProviderError(text: string): ProviderTurnOutcome {
   return filterFromText(text.replace(REQUEST_FAILED, "").trim()) ?? { kind: "provider-error" };
@@ -150,6 +167,7 @@ function filterFromText(text: string): ProviderTurnOutcome | undefined {
   }
   if (OPENAI_FILTER_TEXTS.some((phrase) => text.includes(phrase)))
     return { kind: "content-filter" };
+  if (OPENAI_CYBER_POLICY.test(text)) return { kind: "content-filter", category: "cyber_policy" };
   const google = googleFilter(text);
   if (google !== undefined) return google;
   if (BEDROCK_FILTER_TEXTS.some((phrase) => text.includes(phrase)))

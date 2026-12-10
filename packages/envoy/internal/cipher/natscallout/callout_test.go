@@ -1,3 +1,5 @@
+//go:build unix
+
 package natscallout
 
 import (
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -35,10 +38,60 @@ func startServiceWith(t *testing.T, settings Settings, deps Deps, decide decideF
 	service, err := start(t.Context(), settings, deps, decide)
 	require.NoError(t, err)
 	t.Cleanup(service.Close)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	require.NoError(t, service.Ready(ctx), "the auth service's subscription never reached the server")
+	require.NoError(t, service.Ready(testwait.Context(t)), "the auth service's subscription never reached the server")
 	return service
+}
+
+// replicaOption sets one of a test replica's own settings (replicaSettings). Each replica reads
+// only its own, so the tests that tune one run beside each other.
+type replicaOption func(*replicaSettings)
+
+func (s Settings) withReplica(options ...replicaOption) Settings {
+	rs := deployed()
+	for _, option := range options {
+		option(&rs)
+	}
+	s.replica = &rs
+	return s
+}
+
+func startTuned(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide decideFunc, options ...replicaOption) *Service {
+	t.Helper()
+	return startServiceWith(t, serviceSettings(t, url, keys).withReplica(options...), deps, decide)
+}
+
+func replicaSlots(n int) replicaOption {
+	return func(rs *replicaSettings) { rs.slots = n }
+}
+
+func replicaWaitingBound(n int) replicaOption {
+	return func(rs *replicaSettings) { rs.maxWaiting = n }
+}
+
+func replicaRefusingBound(n int) replicaOption {
+	return func(rs *replicaSettings) { rs.maxRefusing = n }
+}
+
+func replicaLiveness(tick, bound time.Duration) replicaOption {
+	return func(rs *replicaSettings) { rs.tick, rs.bound = tick, bound }
+}
+
+func replicaBudget(d time.Duration) replicaOption {
+	return func(rs *replicaSettings) { rs.budget = d }
+}
+
+// replicaRefusalWork uses a sleep to stand in for the CPU each refusal costs, so a storm's worth
+// of refusals would take much longer if they ran one at a time on the delivery goroutine.
+func replicaRefusalWork(cost time.Duration) replicaOption {
+	return func(rs *replicaSettings) { rs.refusalWork = func() { time.Sleep(cost) } }
+}
+
+func replicaRedialWait(take func(pass int, wait time.Duration) time.Duration) replicaOption {
+	return func(rs *replicaSettings) { rs.redialWait = take }
+}
+
+func replicaHoldDelivery(h *deliveryHold) replicaOption {
+	return func(rs *replicaSettings) { rs.holdDelivery = h.hold }
 }
 
 // serviceSettings are the settings of an auth service that connects to the server at url with
@@ -117,6 +170,7 @@ func awaitViolation(t *testing.T, errs <-chan error, subject string) {
 // Through the service, a session's connection receives on its own delivery channel, and its
 // subscribe to another session's is refused by the server, by name.
 func TestTheHubAdmitsASessionThroughTheService(t *testing.T) {
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	static, staticSeed := publisher(t)
 	url := testnats.StartWithCallout(t, keys, static)
@@ -153,6 +207,7 @@ func TestTheHubAdmitsASessionThroughTheService(t *testing.T) {
 // it does not hold, on the same hub at the same time: a held person's broker token opens no NATS
 // connection, as it opens no broker route.
 func TestTheHubRefusesASessionWhosePersonDispatchHolds(t *testing.T) {
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
 	served, held := newSession(t, "ses_served", 15*time.Minute), newSession(t, "ses_held", 15*time.Minute)
@@ -171,6 +226,7 @@ func TestTheHubRefusesASessionWhosePersonDispatchHolds(t *testing.T) {
 // subject and on a requester's own plain inbox, by name. The watcher, a static user subscribed to
 // every reply inbox, hears the one admitted answer and none of the refused ones.
 func TestASessionThroughTheServiceAnswersOnlyUnderItsOwnReplyPrefix(t *testing.T) {
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	static, staticSeed := publisher(t)
 	url := testnats.StartWithCallout(t, keys, static)
@@ -224,6 +280,7 @@ func TestASessionThroughTheServiceAnswersOnlyUnderItsOwnReplyPrefix(t *testing.T
 // service refuses under its own label: a request in the clear means every token and proof crossed
 // the wire unsealed.
 func TestRequestsAreEncryptedToTheServiceKey(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		sealed bool
@@ -237,7 +294,7 @@ func TestRequestsAreEncryptedToTheServiceKey(t *testing.T) {
 			url := testnats.StartWithCallout(t, config)
 			a := newSession(t, "ses_a", 15*time.Minute)
 			log := &logtest.Buffer{}
-			startService(t, url, keys, Deps{Introspect: introspector(a), Log: slog.New(slog.NewTextHandler(log, nil))}, Decide)
+			service := startService(t, url, keys, Deps{Introspect: introspector(a), Log: slog.New(slog.NewTextHandler(log, nil))}, Decide)
 
 			eavesdropper, err := testnats.ConnectSeed(t, url, keys.ServiceSeed)
 			require.NoError(t, err)
@@ -251,11 +308,17 @@ func TestRequestsAreEncryptedToTheServiceKey(t *testing.T) {
 				require.NoError(t, err, "the service did not admit the session")
 			} else {
 				require.ErrorIs(t, err, nats.ErrAuthorization, "the service admitted a session whose request reached it in the clear")
-				testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the refusal in the broker's log, at error", func() bool {
-					return strings.Contains(log.String(), "level=ERROR") && strings.Contains(log.String(), labelUnsealed+"=1")
-				})
+				// Close waits for the requests in flight, which count their refusals, and then for
+				// the reporter's last report, which writes whatever is counted (close, in
+				// callout.go; reportWhileRunning, in report.go). So the refusal's line, at error,
+				// is in the log once Close returns, with no wait for the reporter's 1 s tick, and
+				// one read finds it.
+				service.Close()
+				logged := log.String()
+				lines := log.Lines(labelUnsealed + "=1")
+				require.Contains(t, lines, "level=ERROR", "the refusal is not in the broker's log, at error, once the service has closed:\n%s", logged)
 			}
-			request, err := seen.NextMsg(5 * time.Second)
+			request, err := seen.NextMsgWithContext(testwait.Context(t))
 			require.NoError(t, err)
 			clear := strings.HasPrefix(string(request.Data), "eyJ")
 			if row.sealed {
@@ -268,15 +331,15 @@ func TestRequestsAreEncryptedToTheServiceKey(t *testing.T) {
 	}
 }
 
-// A request in the clear is refused under its own label and logged at error whatever else is true
-// of it, a request the hub has already given up on included: the label is how an operator learns
-// the hub's callout lost its curve key, which a drop would hide. A hub with no curve key sends two
-// requests; the second is held past its lifetime, after the first has shown the replica the hub's
-// clock, and both are refused as unsealed, none dropped. The first is in the reporter's first
-// line; the late one, inside the same minute, is in the line the replica writes as it closes, at
-// error too.
+// A request in the clear is refused and logged at error even when the hub has given up on it.
+// A drop would hide from the operator that the hub lost its curve key. Wait for the reporter's
+// first ERROR line so the two refusals cannot be counted on the same line. Only seven seconds
+// pass on the replica's clock, so the reporter leaves the second ERROR line for Close to write.
 func TestAnUnsealedRequestIsRefusedEvenWhenTheHubHasGivenUpOnIt(t *testing.T) {
-	target, entered, release := holdDeliveries(t)
+	t.Parallel()
+	start := time.Now()
+	fake := clocktest.New(start)
+	hold := newDeliveryHold()
 	keys := testnats.NewCalloutKeys(t)
 	config := keys
 	config.XKeyPublic = ""
@@ -284,27 +347,26 @@ func TestAnUnsealedRequestIsRefusedEvenWhenTheHubHasGivenUpOnIt(t *testing.T) {
 	first, late := newSession(t, "ses_first", 15*time.Minute), newSession(t, "ses_late", 15*time.Minute)
 	log := &logtest.Buffer{}
 	registry := metrics.New()
-	service := startService(t, url, keys, Deps{Introspect: introspector(first, late), Log: slog.New(slog.NewTextHandler(log, nil)), Metrics: NewMetrics(registry)}, Decide)
+	deps := Deps{Introspect: introspector(first, late), Log: slog.New(slog.NewTextHandler(log, nil)), Metrics: NewMetrics(registry), Clock: fake}
+	service := startTuned(t, url, keys, deps, Decide, replicaHoldDelivery(hold), replicaLiveness(20*time.Millisecond, 10*time.Second))
+	t.Cleanup(hold.release)
 
 	_, err := connectSession(t, url, first, nil)
 	require.ErrorIs(t, err, nats.ErrAuthorization)
-	target.Store(service)
-	refused := make(chan error, 1)
-	go func() {
-		_, err := connectSession(t, url, late, nil)
-		refused <- err
-	}()
-	<-entered
-	time.Sleep(7 * time.Second)
-	release()
-	require.ErrorIs(t, <-refused, nats.ErrAuthorization)
-	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "both requests refused as unsealed", func() bool {
-		return strings.Contains(scrape(t, registry), `outcome="refused",reason="unsealed"} 2`)
+	testwait.Next(t, "the first unsealed refusal reported at error", log.Stream(), func(line string) bool {
+		return strings.Contains(line, "unsealed=1") && strings.Contains(line, "level=ERROR")
 	})
-	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the first request in the clear logged at error", func() bool {
-		return strings.Contains(log.String(), "arrived in the clear")
+	hold.arm()
+	refused := connectSessionInBackground(t, url, late)
+	testwait.Receive(t, "the late request to reach the delivery hold", hold.entered)
+	fake.Advance(7 * time.Second)
+	hold.release()
+	require.ErrorIs(t, testwait.Receive(t, "the late client's refusal", refused), nats.ErrAuthorization)
+	testwait.Until(t, "both requests counted as unsealed refusals", func() (string, bool) {
+		measured := scrape(t, registry)
+		require.NotContains(t, measured, `reason="hub_gave_up"`, "the request in the clear was dropped")
+		return measured, strings.Contains(measured, `outcome="refused",reason="unsealed"} 2`)
 	})
-	require.NotContains(t, scrape(t, registry), `reason="hub_gave_up"`, "the request in the clear was dropped")
 	service.Close()
 	lines := log.Lines("arrived in the clear")
 	require.Equal(t, 2, strings.Count(lines, "level=ERROR"), "each request in the clear was not logged at error:\n%s", lines)
@@ -316,6 +378,7 @@ func TestAnUnsealedRequestIsRefusedEvenWhenTheHubHasGivenUpOnIt(t *testing.T) {
 // a grant naming $SYS.>, past it, and the same subscribe is served and receives the next client's
 // request.
 func TestASessionCannotSubscribeTheAuthSubject(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		served bool
@@ -354,10 +417,10 @@ func TestASessionCannotSubscribeTheAuthSubject(t *testing.T) {
 
 // Two replicas answer in one queue group, so the server sends each request to one of them: with
 // both up, every connection is decided once. After one closes, every client is still admitted:
-// the closed replica left the group, so the server sends it nothing. The control closes the healthy
-// replica too, then lets the sole queued replica receive a request without answering it. Its
-// callback proves the plant fired, and the client's refusal proves the missing answer mattered.
+// the closed replica left the group, so the server sends it nothing. The control's subscriber
+// never answers; its callback distinguishes a missing answer from a request never routed to it.
 func TestOneStoppedReplicaDelaysNoConnection(t *testing.T) {
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
 	sessions := make([]*session, 50)
@@ -373,7 +436,7 @@ func TestOneStoppedReplicaDelaysNoConnection(t *testing.T) {
 		}}
 	}
 	stopped := startService(t, url, keys, deps(&stoppedDecided), Decide)
-	healthy := startService(t, url, keys, deps(&healthyDecided), Decide)
+	startService(t, url, keys, deps(&healthyDecided), Decide)
 
 	for _, s := range sessions[:10] {
 		nc, err := connectSession(t, url, s, nil)
@@ -393,23 +456,17 @@ func TestOneStoppedReplicaDelaysNoConnection(t *testing.T) {
 		"the closed replica decided %d authorization requests after it left the queue group", stoppedDecided.Load()-stoppedAtClose)
 
 	t.Run("control: the sole replica receives but does not answer", func(t *testing.T) {
-		healthy.Close()
+		t.Parallel()
+		_, url := startQuickCalloutServer(t, keys)
 		hung, err := testnats.ConnectSeed(t, url, keys.ServiceSeed)
 		require.NoError(t, err)
 		defer hung.Close()
 		received := make(chan struct{})
 		_, err = hung.QueueSubscribe(authSubject, queueGroup, func(*nats.Msg) { close(received) })
 		require.NoError(t, err)
-		require.NoError(t, hung.Flush())
+		require.NoError(t, hung.FlushWithContext(testnats.Context(t)))
 
-		result := make(chan error, 1)
-		go func() {
-			nc, err := connectSession(t, url, sessions[0], nil)
-			if err == nil {
-				nc.Close()
-			}
-			result <- err
-		}()
+		result := connectSessionInBackground(t, url, sessions[0])
 		testwait.Receive(t, "the non-answering replica to receive the broker's authorization request", received)
 		require.Error(t, testwait.Receive(t, "the client connection to be refused after its auth request had no answer", result))
 	})
@@ -418,6 +475,7 @@ func TestOneStoppedReplicaDelaysNoConnection(t *testing.T) {
 // Ready answers under a context with no deadline, which is what the broker's own serving context
 // is: a Ready that needed one never returned there, so the broker never logged the service up.
 func TestReadyNeedsNoDeadline(t *testing.T) {
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
 	service := startService(t, url, keys, Deps{}, Decide)
@@ -430,6 +488,7 @@ func TestReadyNeedsNoDeadline(t *testing.T) {
 // that does not parse, which the bus refuses by its position (bus.checkedNATSURLs) before any
 // dial, so the error it wraps holds none of the URL either.
 func TestTheConnectErrorNamesTheHubsByCount(t *testing.T) {
+	t.Parallel()
 	const credential = "madeUpHubUser0123:madeUpHubPassword0123"
 	keys := testnats.NewCalloutKeys(t)
 	dir := t.TempDir()

@@ -4,10 +4,12 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 type routeAuth int
@@ -80,12 +82,17 @@ const (
 )
 
 // Account is a caller of the accountAuth routes: the name BROKER_API_ACCOUNTS gives its
-// ServiceAccount, and the powers that name carries. Only AccountFor builds one with powers, so a
-// wiring site cannot invent a caller's authority, and the zero Account reaches no such route.
+// ServiceAccount, the powers that name carries, and the names of the issuers its token is taken
+// from. Only AccountFor builds one with powers, so a wiring site cannot invent a caller's
+// authority, and the zero Account reaches no such route.
 type Account struct {
 	// Name is what the caller calls as, the identity a handler logs when it acts.
 	Name   string
 	powers power
+	// Issuers is the names, in BROKER_K8S_OIDC_ISSUER, of the issuers a Kubernetes caller's token
+	// is taken from, as its entry names them or, where it names none, the first issuer alone;
+	// none for a Google caller.
+	Issuers []string
 }
 
 // may reports whether this caller holds p. noPower is held by nobody, so a route that declares
@@ -140,6 +147,25 @@ type routeHandler struct {
 	// hold nothing: one that only ends access or lists what to end, and the lease renewal.
 	hold  func(s *server, w http.ResponseWriter, r *http.Request, who caller) bool
 	serve func(s *server, w http.ResponseWriter, r *http.Request, who caller)
+	// bound is how long handle lets the route work, authentication, the hold step and the handler
+	// together, before it ends the request's context; zero leaves the request to
+	// wire.RequestDeadline alone. Only bounded sets it.
+	bound time.Duration
+}
+
+// bounded is h ending each request's context bound after handle starts it, inside
+// wire.RequestDeadline, for a route whose callers give up before RequestDeadline: with bound below
+// their timeout, a store or an upstream that stalls ends the request as the broker's own
+// context.DeadlineExceeded while the caller still waits, so the handler writes its failure line
+// and the answer is counted failed. A caller that leaves first still ends it as context.Canceled,
+// which writes no line and is counted cancelled. Each bound and the callers it sits below are
+// wire's (ReleaseDeadline, RelayedDeadline, OAuthDeadline), and
+// TestEachBoundedRouteEndsBeforeItsCallersGiveUp holds each listed route below its callers'
+// timeouts. A row wraps its adapter in it, bounded(bound, adapter(…)), which is the one wrapper
+// cmd/cipher-refgen reads the adapter out of.
+func bounded(bound time.Duration, h routeHandler) routeHandler {
+	h.bound = bound
+	return h
 }
 
 // public is a route anyone may call, with no credential.
@@ -202,8 +228,9 @@ func renewAuth(h func(*server, http.ResponseWriter, *http.Request, string)) rout
 // token: Dispatch's server, which lists what waits on a person, relays a person's machine-login
 // decisions, dismissals and revokes, and links the broker's own page for a secret request; and
 // whatever resource server reads a token back through introspection. The token is verified
-// against the broker's Kubernetes issuer and its account must be one BROKER_API_ACCOUNTS lists,
-// and the handler is given that entry's name — the caller's identity, which it logs when it acts.
+// against the Kubernetes issuer it names and its account must be one BROKER_API_ACCOUNTS lists,
+// from an issuer its entry names, and the handler is given that entry's name — the caller's
+// identity, which it logs when it acts.
 //
 // Each such route declares the power its caller must hold, and the caller's name answers the
 // powers it has (accountPowers), which authenticate checks before the handler runs: being listed
@@ -253,9 +280,9 @@ func serviceAuth(h func(*server, http.ResponseWriter, *http.Request, machine.Ser
 // the projects its entry names to agents outside the deployment's network. It calls with its own
 // identity token, the one a listed caller presents (a projected ServiceAccount token for the
 // broker's audience, or a Google identity token), verified the same way, and is known by the
-// edge-listener entry of BROKER_NATS_SERVICES that names that token's account, not by
-// BROKER_API_ACCOUNTS. The handler is given that entry, whose projects are the only ones it may
-// ask about.
+// edge-listener entry of BROKER_NATS_SERVICES that names that token's account and, for a
+// Kubernetes token, its issuer, not by BROKER_API_ACCOUNTS. The handler is given that entry, whose
+// projects are the only ones it may ask about.
 func edgeListenerAuth(h func(*server, http.ResponseWriter, *http.Request, EdgeListener)) routeHandler {
 	return routeHandler{auth: authEdgeListener, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
 		h(s, w, r, who.edge)
@@ -282,12 +309,15 @@ func signInAuth(h func(*approval.Page, http.ResponseWriter, *http.Request, appro
 // Kubernetes ServiceAccount token for the NATS audience that the auth service verifies the
 // operator's connection by. The token is verified with the auth service's own verifier
 // (NATSHold.OperatorToken), held to the hour the auth service holds every service's token to, and
-// must name the operator entry's account; anything else, every other entry's token and a
-// person's broker token among them, is 403 not_operator. A person's broker token is also every
-// session that person's agents run, so it cannot single out one operator. Every route of the
-// class spends its source address's bucket first, the one the account class spends
-// (authenticate), so a flood of forged tokens costs no verification. The handler is given the
-// operator's account, which every row it writes names as its writer.
+// must name the operator entry's account, from an issuer that entry names; anything else, every
+// other entry's token and a person's broker token among them, is 403 not_operator. A person's
+// broker token is also every session that person's agents run, so it cannot single out one
+// operator. A token whose check reached no verdict because its issuer's discovery document has
+// not been read or its key set could not be read is no refusal: 503 issuer_unavailable with
+// Retry-After (operatorCaller). Every route of the class spends its source address's bucket
+// first, the one the account class spends (authenticate), so a flood of forged tokens costs no
+// verification. The handler is given the operator's account, which every row it writes names as
+// its writer.
 //
 // It is a class of its own rather than a power of accountAuth's because the operator is no caller
 // BROKER_API_ACCOUNTS lists: its authority is the operator entry of the NATS auth service's list,
@@ -352,11 +382,16 @@ func routes() []apiRoute {
 		// Start a person's machine login as an OAuth device authorization (RFC 8628): answers the
 		// device code the machine polls with and the code the person types. Rate-limited per source
 		// address and per person its login_hint names; mounted only when the broker runs its OAuth
-		// provider.
-		{http.MethodPost, "/v1/oauth/device_authorization", public((*server).deviceAuthorization)},
+		// provider. It works for at most 8 seconds (wire.OAuthDeadline), less than the 10 the
+		// shortest of its callers waits, so a store that does not answer is the broker's 500
+		// server_error before that caller gives up.
+		{http.MethodPost, "/v1/oauth/device_authorization", bounded(wire.OAuthDeadline, public((*server).deviceAuthorization))},
 		// Exchange an approved device code, or a refresh token, for a DPoP-bound token pair naming the
 		// machine login's launcher credential; mounted only when the broker runs its OAuth provider.
-		{http.MethodPost, "/v1/oauth/token", public((*server).oauthToken)},
+		// It works for at most 8 seconds (wire.OAuthDeadline), less than the 10 the shortest of its
+		// callers waits, so a store that does not answer is the broker's 500 server_error before
+		// that caller gives up.
+		{http.MethodPost, "/v1/oauth/token", bounded(wire.OAuthDeadline, public((*server).oauthToken))},
 		// Read one of the broker's access tokens back (RFC 7662): whether it is live and, when it
 		// is, the session, the person and the projects it carries, and the key it is bound to.
 		// Mounted only when the broker runs its OAuth provider.
@@ -367,8 +402,10 @@ func routes() []apiRoute {
 		// needs relaysDecisions rather than readsTokensBack because ending one of the broker's
 		// tokens is the same authority class as ending a machine login or a grant, both already
 		// behind that power; a caller listed only to read a token back must not be able to end
-		// one. Mounted only when the broker runs its OAuth provider.
-		{http.MethodPost, "/v1/oauth/revoke", accountAuth(relaysDecisions, (*server).revokeOAuthToken)},
+		// one. Mounted only when the broker runs its OAuth provider. It works for at most 8 seconds
+		// (wire.OAuthDeadline), less than the 10 the shortest of its callers waits, so a store that
+		// does not answer is the broker's 500 before that caller gives up.
+		{http.MethodPost, "/v1/oauth/revoke", bounded(wire.OAuthDeadline, accountAuth(relaysDecisions, (*server).revokeOAuthToken))},
 		// Register that one pod may exchange under one session name: the row the token exchange
 		// reads before it mints a token for a pod of an account that fixes no session, written by
 		// the deployment's own daemon as it starts that pod. A name's first registration binds it,
@@ -413,8 +450,11 @@ func routes() []apiRoute {
 		// set, a restricted member's session is refused 403 GRANT_NOT_LIVE and the grant ended, and
 		// one whose person's kind cannot be read from Dispatch is refused 503
 		// MEMBER_KIND_UNCHECKABLE with nothing released; while Dispatch does not answer, a person it
-		// last answered a full member is read as one, from the kind the broker keeps.
-		{http.MethodPost, "/v1/grants/{id}/values", sessionAuth((*server).grantValues)},
+		// last answered a full member is read as one, from the kind the broker keeps. It works for
+		// at most 25 seconds (wire.ReleaseDeadline), less than the 30 its callers wait, so a store
+		// or an upstream that does not answer is the broker's failure, with its line, before they
+		// give up.
+		{http.MethodPost, "/v1/grants/{id}/values", bounded(wire.ReleaseDeadline, sessionAuth((*server).grantValues))},
 		// End a grant the calling session holds. Every other session is 403 NOT_YOURS, but one the
 		// grant's private project hides it from, as the read's rule says, is answered 404 NOT_FOUND,
 		// as for an id no grant has, and 503 PROJECT_ACCESS_UNAVAILABLE while Dispatch cannot say;
@@ -434,8 +474,10 @@ func routes() []apiRoute {
 		// an older broker opened, even one naming them, and while Dispatch cannot say what kind of
 		// member the person is it holds none of those either; the person's own machine logins stay
 		// on it. While Dispatch does not answer, a person it last answered a full member is read as
-		// one, from the kind the broker keeps, and is listed as while it answers.
-		{http.MethodGet, "/v1/pending", accountAuth(relaysDecisions, (*server).listPending)},
+		// one, from the kind the broker keeps, and is listed as while it answers. It works for at
+		// most 4 seconds (wire.RelayedDeadline), less than the 5 Dispatch waits, so a store that
+		// does not answer is 500 INTERNAL before Dispatch gives up.
+		{http.MethodGet, "/v1/pending", bounded(wire.RelayedDeadline, accountAuth(relaysDecisions, (*server).listPending))},
 		// Approve a pending machine login as the named person, who must type its code: the broker
 		// takes the person's name on the caller's word, from a listed service's ServiceAccount
 		// token whose name carries relaysDecisions. It reads the record only once the caller is
@@ -507,22 +549,25 @@ func routes() []apiRoute {
 		// the request names, which the broker still takes on the caller's word: a revoke only takes
 		// power away.
 		{http.MethodPost, "/v1/launcher-credentials/{id}/revoke-by-approver", accountAuth(relaysDecisions, (*server).revokeLauncherCredential)},
-		// List the live grants the named person's Live grants page shows: those the person
-		// approved, those of their own sessions, those the model judge approved in anyone's stead,
-		// and those a pod that acts for no person took without asking (a service's pod, or a
-		// person's pod BROKER_POD_OPERATORS no longer maps), which nobody may revoke. A grant the
-		// person approved, or whose session acts for them, is listed whatever project it touches;
-		// an unmapped person's pod acts for no one, so its other grants are listed to its former
-		// person naming no operator. Any other grant of a private project the person may not see is
-		// left out, and one Dispatch cannot answer for is left out while it cannot. A person
-		// Dispatch calls a restricted member is no approver of a secret and sees nothing beyond
-		// their own projects, so their list holds the grants of the sessions that act for them
-		// alone: no grant they approved or could approve, no grant of a service's pod, and none of
-		// a person's pod that BROKER_POD_OPERATORS no longer maps to them. While Dispatch cannot
-		// say what kind of member the person is, the list holds no grant of a session that does not
-		// act for them either; while Dispatch does not answer, a person it last answered a full
-		// member is read as one, from the kind the broker keeps. The person is the one the caller
-		// names.
+		// List the live grants the named person's Live grants page shows: each grant whose
+		// recorded approver is the person, the model judge's approvals in the person's stead
+		// included; each grant whose approver is a group whose last good read lists the person,
+		// however old that read is; and each grant of a session that acts for the person now
+		// (operatorOf), automatic or approved. A grant the model judge approved for a shared
+		// secret records anyone as its approver, and an automatic grant records none, so each is
+		// listed only to the person whose session holds it now: an automatic grant of a pod that
+		// acts for no person (a service's pod, or a person's pod BROKER_POD_OPERATORS no longer
+		// maps) is on no list. A grant whose approver is the person, or whose session acts for
+		// them, is listed whatever project it touches. The former person of a pod
+		// BROKER_POD_OPERATORS no longer maps lists only the pod's grants whose recorded approver
+		// is that person or one of their groups, naming no operator. Any other grant of a private
+		// project the person may not see is left out, and one Dispatch cannot answer for is left
+		// out while it cannot. A person Dispatch calls a restricted member lists the grants of the
+		// sessions that act for them alone, and no grant through an approver or a group. While
+		// Dispatch cannot say what kind of member the person is, the list holds those grants alone
+		// too; while Dispatch does not answer, a person it last answered a full member is read as
+		// one, from the kind the broker keeps. The list does not bound the revoke below, which
+		// decides by its own rule. The person is the one the caller names.
 		{http.MethodGet, "/v1/grants", accountAuth(relaysDecisions, (*server).listGrantsForApprover)},
 		// End a grant as its approver or as the person its enrollment acts for (an unmapped person's
 		// pod acts for no one), whatever project it touches and whether or not Dispatch answers for it,
@@ -553,8 +598,10 @@ func routes() []apiRoute {
 		// maps, or a machine's own session) is ended through the broker by nobody but its named
 		// approver until Dispatch answers. A revoke whose caller hung up after the member-kind read
 		// is 503 REQUEST_ENDED. The revoking person is the login the request names, which the
-		// broker still takes on the caller's word: a revoke only takes power away.
-		{http.MethodPost, "/v1/grants/{id}/revoke-by-approver", accountAuth(relaysDecisions, (*server).revokeByApprover)},
+		// broker still takes on the caller's word: a revoke only takes power away. It works for at
+		// most 4 seconds (wire.RelayedDeadline), less than the 5 Dispatch waits, so a store that
+		// does not answer is 500 INTERNAL before Dispatch gives up.
+		{http.MethodPost, "/v1/grants/{id}/revoke-by-approver", bounded(wire.RelayedDeadline, accountAuth(relaysDecisions, (*server).revokeByApprover))},
 		// List the sign-ins the named person made on their machines with `agent-secrets login`,
 		// by machine: one row per box key they signed in with and have not revoked, each naming
 		// the machine's Google account, the box key's thumbprint, and when the sign-in was made
@@ -620,8 +667,9 @@ func routes() []apiRoute {
 		// more and cannot refresh, while the sessions it enrolled keep running and renewing with their
 		// own keys. {id} must be the calling credential.
 		{http.MethodPost, "/v1/operator/machines/{id}/retire", launcherEndAuth((*server).retireOperatorMachine)},
-		// List the live grants of the operator's sessions and those the operator approved, exactly as
-		// Dispatch's Live grants page lists them.
+		// List the operator's grants exactly as Dispatch's Live grants page lists them (GET
+		// /v1/grants): each live grant whose recorded approver is the operator or a group that
+		// lists the operator, and each live grant of a session that acts for the operator now.
 		{http.MethodGet, "/v1/operator/grants", launcherEndAuth((*server).listOperatorGrants)},
 		// End a grant as the operator: the revocation Dispatch's page offers, which also withholds an
 		// automatic grant's secrets from its session. It answers as the person's own revoke of the
@@ -650,8 +698,11 @@ func routes() []apiRoute {
 		// signs the call is answered once the reread is done, with whether the broker now serves
 		// the name, why not, and as which type; a proof the broker does not accept as a session's
 		// is 401 PROOF_INVALID, whatever the name; and a session whose person Dispatch holds is
-		// refused as on every session route, 403 MEMBERSHIP_HELD or 503 HOLD_UNCHECKABLE.
-		{http.MethodPost, "/v1/secrets/{name}/reread", public((*server).rereadSecret)},
+		// refused as on every session route, 403 MEMBERSHIP_HELD or 503 HOLD_UNCHECKABLE. It works
+		// for at most 25 seconds (wire.ReleaseDeadline), less than the 30 its callers wait, so a
+		// store that does not answer a session's reread is 500 INTERNAL before they give up; the
+		// reread run after a 202 keeps its own 45 seconds.
+		{http.MethodPost, "/v1/secrets/{name}/reread", bounded(wire.ReleaseDeadline, public((*server).rereadSecret))},
 		// A person's approval page for one credential-request record, an HTML page on the broker's
 		// own origin: the record's secret names, the enrollment the broker verified asked, the
 		// session the request claims when it differs, the reason (empty only on a record an older

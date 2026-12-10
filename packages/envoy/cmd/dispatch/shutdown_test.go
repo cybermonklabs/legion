@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -37,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -51,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
@@ -72,12 +75,59 @@ const stagedPastTheRun = 24 * time.Hour
 
 // quickHTTPDrain is the HTTP drain (DISPATCH_TEST_HTTP_DRAIN) of a process whose request in flight
 // holds the drain for its whole share, in place of httpDrainBeforeDocuments' eleven seconds: the
-// order of the shutdown's steps is the same at either length.
-const quickHTTPDrain = 3 * time.Second
+// order of the shutdown's steps is the same at either length, since each row that sets it holds
+// its request until the drain's line and reads that order from the process's lines. Two rows set
+// it: TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument, whose request waits
+// behind the issue's lock until the drain's line, and
+// TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget, whose keyword fill's release
+// on the frozen database (quickFillRelease) ends inside it, as a deployment's five-second release
+// ends inside its eleven-second drain.
+const quickHTTPDrain = 200 * time.Millisecond
 
 // streamedSessionID is the session whose conversation the test's agent view watches; an agent
 // view names a session uuid.
 const streamedSessionID = "01a0e090-4848-7473-acc5-fc96e6a646d3"
+
+func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	var armed time.Time
+	arm := func(deadline time.Time) {
+		armed = deadline
+		probe, cancel := context.WithTimeout(t.Context(), promptShutdown)
+		defer cancel()
+		request, err := http.NewRequestWithContext(probe, http.MethodGet, "http://"+listener.Addr().String(), nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Errorf("HTTP listener was not serving when the NATS exit deadline was armed: %v", err)
+			return
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusNoContent {
+			t.Errorf("the listener returned %d when the NATS exit deadline was armed", response.StatusCode)
+		}
+	}
+	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	deadline, err := serveUntilStopped(ctx, stop, server, listener, service, database.Pool,
+		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
+	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
+		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
+	}
+}
 
 // A deploy stops Dispatch while people have the dashboard open: every tab holds a live socket
 // subscribed to the event feed, and one on an agent's page holds that conversation's agent view on
@@ -122,25 +172,36 @@ func TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument(t *testing
 }
 
 // inFlightSettleDelay is the settle delay (DISPATCH_TEST_SETTLE_DELAY) of the row below. It is
-// longer than the row's steps from the edit to taking the issue's lock, so the edit's own timer
-// fires behind that lock, and the row waits for the timer's settlement to queue there before it
-// signals: Shutdown then finds that settlement in flight rather than an armed timer it can stop.
-// At the service's own two seconds the timer could fire before the row took the lock and settle
-// the document before the signal, leaving nothing owed at shutdown.
-const inFlightSettleDelay = 4 * time.Second
+// longer than the row's steps from the edit to taking the issue's lock and seeing the title change
+// queued behind it, so the edit's own timer fires behind that lock, and the row waits for the
+// timer's settlement to queue there before it signals: Shutdown then finds that settlement in
+// flight rather than an armed timer it can stop. A timer that fired before the row took the lock
+// would settle the document before the signal, leaving nothing owed at shutdown, and the row fails
+// at its wait for that settlement, at once, on the document owing none while the row holds the
+// lock. The row waits the delay out before it signals, so the delay is as short as that rule lets
+// it be: a build-cluster Job runs the row 20 times and reads, from the row's line "the title
+// change queued behind the issue lock ... after the edit", the largest time from the edit to that
+// point (read at testwait's pace, so up to 10 ms past it), and the delay is at least five times
+// that largest value, 400 ms while it is at most 80 ms. Two Jobs of 20 runs on CI's runner size (4
+// CPU) read at most 6.7 ms and 13.6 ms.
+const inFlightSettleDelay = 400 * time.Millisecond
 
 // A request in flight can hold the HTTP drain for its whole share of the budget, here a title change
-// queued behind another writer's lock on the issue for the 3 s drain (quickHTTPDrain). The edit's
-// own settlement timer fires four seconds in (inFlightSettleDelay), and its settlement waits behind
+// queued behind another writer's lock on the issue for the drain (quickHTTPDrain). The edit's
+// own settlement timer fires inFlightSettleDelay after the edit, and its settlement waits behind
 // the same lock before the signal. The document service starts once the drain's share ends and
 // finds that timer already fired, so it has no timer to stop: it runs its own settlement of the
 // document beside the timer's, joins the timer's, and reports the document settled. The lock is
-// released once Shutdown's settlement is queued behind it too, or two seconds after the document
-// service started, which is ample for it to read what is owed; a release before that read could
-// let the timer's settlement commit first.
+// released once Shutdown's settlement is queued behind it too, so Shutdown has read the document
+// owing its settlement before the timer's settlement can commit. Each of the row's waits goes
+// through internal/testwait with no bound of its own: for the title change's backend behind the
+// lock; for the timer's settlement beside it, which fails at once if that settlement committed
+// before the row took the lock; and for Shutdown's, which fails at once if Shutdown's drain budget
+// stopped it short of the lock. The row logs the time from the edit to the title change queued
+// behind the lock, which sizes inFlightSettleDelay.
 func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *testing.T) {
-	// Not parallel: the test must take the issue's lock before the edit's timer fires, four seconds
-	// after the edit, and load could stretch the steps between past that.
+	// Not parallel: the test must take the issue's lock before the edit's timer fires,
+	// inFlightSettleDelay after the edit, and load could stretch the steps between past that.
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		SettleDelay: inFlightSettleDelay,
@@ -156,60 +217,93 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 		// Its answer is not this test's.
 		_, _ = process.renameIssue(key, "Renamed")
 	}()
-	// The edit's settlement queues behind the same lock four seconds in, so a count of waiters
-	// could pass with the title change still on its way: watch the title change's own backend.
-	if pid := waitForRenameBehind(t, database, holder, 10*time.Second); pid == 0 {
-		t.Fatalf("the title change never queued behind the issue lock:\n%s", process.Output.String())
-	}
-	// The title change is one waiter and the settlement the edit's timer starts is the second. The
-	// wait ends ten seconds past the moment the timer is due rather than at the test binary's
-	// deadline, so a timer that does not fire then fails the row here instead of being waited out.
-	queued := 0
-	if !testwait.Holds(time.Until(edited.Add(inFlightSettleDelay+10*time.Second)), 10*time.Millisecond, func() bool {
-		count, err := storetest.LockWaiters(context.Background(), holder)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("Dispatch's output:\n%s", process.Output.String())
+		}
+	})
+	// The edit's settlement queues behind the same lock inFlightSettleDelay after the edit, so a
+	// count of waiters could pass with the title change still on its way: watch the title change's
+	// own backend.
+	titlePID := waitForRenameBehind(t, database, holder)
+	t.Logf("the title change queued behind the issue lock %v after the edit", time.Since(edited))
+	// The timer's settlement names its own transaction under the test hooks. No other owner-lock
+	// waiter can stand in for it. The wait has no bound of its own. A settlement takes the issue's
+	// lock before it commits, so none commits while the row holds that lock, and a document that
+	// owes no settlement now was settled before the row took it: the edit's timer fired first, and
+	// no timer settlement will queue. The row fails at once on that, naming it.
+	timer := testwait.Until(t, "the edit's settlement timer to queue its named settlement behind the issue lock beside the title change (its backend PIDs)", func() ([]uint32, bool) {
+		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
 		if err != nil {
 			t.Fatal(err)
 		}
-		queued = count
-		return count >= 2
-	}) {
-		t.Fatalf("the edit's settlement timer never queued its settlement behind the issue lock (%d waiting on it %v after the edit):\n%s",
-			queued, time.Since(edited), process.Output.String())
-	}
-	t.Logf("the edit's settlement queued behind the issue lock %v after the edit, with %d waiting on it", time.Since(edited), queued)
+		if len(pids) == 0 && !settlementOwed(t, database, artifactID) {
+			number, _, _ := latestVersion(t, database, artifactID)
+			t.Fatalf("the edit's settlement timer fired and its settlement committed before the row took the issue's lock: "+
+				"the document owes no settlement %v after the edit, its latest version is %d, and no settlement waits on the lock, "+
+				"so the signal would find nothing owed (inFlightSettleDelay %v is shorter than the row's steps from the edit to the lock)",
+				time.Since(edited), number, inFlightSettleDelay)
+		}
+		if len(pids) > 1 {
+			t.Fatalf("before SIGTERM, settlement backends %v queue behind the issue lock, want exactly the timer's one settlement", pids)
+		}
+		return pids, len(pids) == 1
+	})
+	timerPID := timer[0]
+	t.Logf("the edit's settlement queued behind the issue lock %v after the edit", time.Since(edited))
 
 	signalled := process.Terminate(t)
 	process.WaitForOutput(t, `msg="dispatch: settle documents with requests still in flight"`)
 	t.Logf("the document service started with the request in flight %v after SIGTERM", time.Since(signalled))
-	// A reading, not a wait for a fact: the lock is released once Shutdown's settlement queues
-	// behind it too (three waiters) or two seconds after the document service started, as the
-	// comment above says, and the count is only logged; the settled document below is the verdict.
-	waiting := 0
-	testwait.Holds(2*time.Second, 10*time.Millisecond, func() bool {
-		count, err := storetest.LockWaiters(context.Background(), holder)
+	// Shutdown's worker for the document reads that it owes a settlement and runs its own, which
+	// queues behind the issue's lock on a backend distinct from the timer's: the timer that fired
+	// stays registered while its settlement waits there, so Shutdown settles the document as one
+	// whose timer was armed, loading its room if need be (settleRoomWithin's mayLoad), and no check
+	// between its read and the issue's lock ends that settlement here. Only then is the lock
+	// released, so Shutdown has read the document owing its settlement before the timer's can
+	// commit. The wait has no bound of its own. Shutdown's drain budget ending before its
+	// settlement reaches the lock makes that second settlement impossible, and the process logs
+	// it: the row fails at once on that line.
+	notTimer := func(pid uint32) bool { return pid != timerPID }
+	waiting := testwait.Until(t, "Shutdown's named settlement to queue behind the issue lock on a backend other than the timer's (the settlement backend PIDs)", func() ([]uint32, bool) {
+		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
 		if err != nil {
 			t.Fatal(err)
 		}
-		waiting = count
-		return count >= 3
+		queued := slices.ContainsFunc(pids, notTimer)
+		if !queued {
+			output := process.Output.String()
+			for _, stopped := range []string{"stop document settlement before durable append drain", "document settlement stopped at the shutdown budget"} {
+				if strings.Contains(output, stopped) {
+					t.Fatalf("Shutdown's drain budget stopped its settlement before it queued behind the issue lock (%q, with settlement backends %v behind the lock)", stopped, pids)
+				}
+			}
+		}
+		return pids, queued
 	})
+	shutdownPID := waiting[slices.IndexFunc(waiting, notTimer)]
+	if titlePID == timerPID || titlePID == shutdownPID || timerPID == shutdownPID {
+		t.Fatalf("the title change, timer's settlement and Shutdown's settlement must use different backends, got %d, %d and %d", titlePID, timerPID, shutdownPID)
+	}
+	t.Logf("the title change pid %d", titlePID)
+	t.Logf("the timer's settlement pid %d", timerPID)
+	t.Logf("Shutdown's settlement pid %d", shutdownPID)
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the issue lock: %v", err)
 	}
 	process.WaitExit(t, "SIGTERM")
-	t.Logf("released the issue lock with %d waiting on it; exited %v after SIGTERM", waiting, time.Since(signalled))
+	t.Logf("released the issue lock with settlement backends %v waiting; exited %v after SIGTERM", waiting, time.Since(signalled))
 	process.checkSettledAtShutdown(t, database, artifactID)
 }
 
-// A write in flight at SIGTERM can wait on a lock past the HTTP drain's share, the document
-// service's budget and the point a fixed shutdown bound would end it, here a title change behind
-// another writer that holds the issue for 27 seconds after the signal, 3 s inside the runtime's
-// kill. The database is answering, so Dispatch keeps the request's connection open until the write
-// commits and its answer is sent, and only then closes the pool, as the deferred close of the pool
-// before this shutdown order did.
+// TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit holds a title change behind
+// another writer for 27 s after SIGTERM, 3 s inside the runtime's kill. This outlasts the HTTP
+// drain (11 s), the document budget (14 s), the serving exit deadline (25 s) and delivery's
+// intakeStopBudget (15 s). The database is answering: if any of those bounds ends the held write,
+// it cannot commit and answer before Dispatch exits.
 func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.T) {
 	t.Parallel()
-	const lockHeldAfterSIGTERM = 27 * time.Second
+	const lockHeldAfterSIGTERM = stopGrace - 3*time.Second
 	database := storetest.Open(t)
 	process := startDispatchProcess(t, database.Pool.Config().ConnString())
 	process.waitHealthy(t)
@@ -235,23 +329,17 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 	storetest.WaitForLockWaiters(t, holder, 1)
 
 	signalled := process.Terminate(t)
-	select {
-	case <-process.Exited:
-		t.Errorf("Dispatch exited %v after SIGTERM, with the write still waiting on the lock", time.Since(signalled))
-	case <-time.After(time.Until(signalled.Add(lockHeldAfterSIGTERM))):
-	}
+	process.WaitForOutput(t, `msg="dispatch: settle documents with requests still in flight"`)
+	testwait.Quiet(t, "Dispatch's exit", process.Exited, time.Until(signalled.Add(lockHeldAfterSIGTERM)),
+		"no state shows whether a shutdown bound gives up on the held write. Releasing the lock, the only later action, ends that write")
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the issue lock: %v", err)
 	}
 	process.WaitExit(t, "SIGTERM")
 	t.Logf("exited %v after SIGTERM", time.Since(signalled))
-	select {
-	case got := <-answered:
-		if got.err != nil || got.status != http.StatusOK {
-			t.Errorf("the title change answered %d (%v), want 200", got.status, got.err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Errorf("the title change had no answer 5s after Dispatch exited")
+	got := testwait.Receive(t, "the title change's answer", answered)
+	if got.err != nil || got.status != http.StatusOK {
+		t.Errorf("the title change answered %d (%v), want 200", got.status, got.err)
 	}
 	var title string
 	if err := database.Pool.QueryRow(context.Background(), `select title from issues where key = $1`, key).Scan(&title); err != nil {
@@ -262,9 +350,6 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 	}
 	if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Errorf("Dispatch exited %d after SIGTERM, want 0", code)
-	}
-	if t.Failed() {
-		t.Logf("Dispatch's output:\n%s", process.Output.String())
 	}
 }
 
@@ -569,7 +654,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 			close(entered)
 			<-release
 			background.Wait()
-		}, func() {}, func() {}, nil, httpDrainBeforeDocuments)
+		}, func() {}, func() {}, nil, httpDrainBeforeDocuments, time.Time{}, shutdownProbes(0))
 	}()
 	testwait.Receive(t, "shutdown to wait for delivery work", entered)
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
@@ -621,7 +706,7 @@ func (p *stallingPublisher) Probe(time.Duration) error { return nil }
 // closes the pool: the outbox, still inside a send when the process context ends, records its
 // batch and releases the hold through that pool, so the hold's row is gone when Dispatch exits and
 // a standby takes the hold at once rather than when it lapses. The shutdown runs on a fake clock
-// the row never moves, so its wait for the outbox, armed for outboxStopBudget after it began,
+// the row never moves, so its wait for the outbox, armed for the exit deadline,
 // ends only when the outbox stops.
 func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	t.Parallel()
@@ -685,15 +770,15 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	// A fixed moment: nothing the shutdown arms on the fake is compared with the wall clock.
 	began := time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(began)
+	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, background.Wait, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments)
+		shutdown(fake, server.Config, documentService, database.Pool, background.Wait, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
 	}()
-	// The fake stands at the shutdown's start, so the wait for the outbox, once armed for its
-	// budget (waitForOutbox), is where the shutdown stands: no other timer on the fake is due then,
-	// and only the outbox's stop ends that wait while the fake is not moved.
-	fake.AwaitArmedAt(t, "shutdown's wait for the outbox, outboxStopBudget after it began", began.Add(outboxStopBudget))
+	// The fake stands at the shutdown's start. Once the outbox wait is armed, only the outbox
+	// stopping ends that wait while the fake clock is not moved.
+	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the exit deadline", exitDeadline)
 	select {
 	case <-done:
 		t.Fatal("shutdown returned with the outbox still inside its batch")
@@ -716,39 +801,49 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	}
 }
 
-// A graceful stop waits for the events outbox until outboxStopBudget after it began and no longer:
-// an outbox that never stops, its database having stopped answering inside its batch, would
-// otherwise hold the pool open and Dispatch running until the runtime's kill. Shutdown reads the
-// outbox only through outboxStopped, so one that never closes is an outbox that never stops. The
-// shutdown runs on a fake clock the row moves to the budget's end once the wait is armed for it:
-// the shutdown then warns that it closes the pool with the outbox still stopping (waitForOutbox),
-// closes the pool and returns.
-func TestShutdownGivesUpOnAnOutboxThatNeverStopsAtItsBudget(t *testing.T) {
+// A graceful stop waits for the events outbox until the serving exit deadline and no longer,
+// even if waiting from a new shutdown start would give it more time. Shutdown reads the
+// outbox only through outboxStopped, so one that never closes is an outbox that never stops.
+// Once the wait is armed, the fake's wall clock moves past the deadline. Shutdown warns with
+// the supplied deadline, closes the pool and returns.
+func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) {
+	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
 	database := storetest.Open(t)
 	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()
-	logged := capturedLog(t)
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 	// A fixed moment: nothing the shutdown arms on the fake is compared with the wall clock.
 	began := time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(began)
-	budget := began.Add(outboxStopBudget)
+	exitDeadline := began.Add(stopGrace - shutdownExitReserve - time.Second)
 	outboxStopped := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments)
+		shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
 	}()
-	fake.AwaitArmedAt(t, "shutdown's wait for the outbox, outboxStopBudget after it began", budget)
+	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the earlier exit deadline", exitDeadline)
 	select {
 	case <-done:
-		t.Fatal("shutdown returned before its wait for the outbox reached its budget, with the outbox not stopped")
+		t.Fatal("shutdown returned before its wait for the outbox reached the exit deadline, with the outbox not stopped")
 	default:
 	}
-	fake.Set(budget)
-	testwait.Receive(t, "shutdown to return once its wait for the outbox reached outboxStopBudget", done)
-	if !strings.Contains(logged.String(), `msg="dispatch: close the pool with the events outbox still stopping"`) {
-		t.Errorf("the shutdown did not warn that it closes the pool with the outbox still stopping:\n%s", logged)
+	// Set fires the timer at its armed moment. Step Now ahead first so even a warning written
+	// as the timer fires cannot confuse Now with the configured deadline.
+	fake.StepWall(time.Second)
+	fake.Set(exitDeadline)
+	testwait.Receive(t, "shutdown to return once its wait for the outbox reached the exit deadline", done)
+	line := logged.Lines("dispatch: close the pool with the events outbox still stopping")
+	var warning struct {
+		Deadline time.Time `json:"deadline"`
+	}
+	if err := json.Unmarshal([]byte(line), &warning); err != nil {
+		t.Fatalf("read the outbox shutdown warning: %v\n%s", err, logged.String())
+	}
+	if !warning.Deadline.Equal(exitDeadline) {
+		t.Errorf("outbox shutdown warning deadline = %s, want %s:\n%s", warning.Deadline, exitDeadline, line)
 	}
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err == nil {
 		t.Fatal("shutdown left the pool open once its wait for the outbox was over")
@@ -843,7 +938,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}))
+	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}), nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -886,8 +981,9 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	go func() {
 		// As main does: the stop of the intakes, which begins as ctx is cancelled, is what shutdown
 		// waits for beside the delivery sockets.
-		served <- serveUntilStopped(ctx, cancel, &http.Server{Handler: http.NotFoundHandler()}, listener, documentService,
-			database.Pool, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments)
+		_, err := serveUntilStopped(ctx, cancel, &http.Server{Handler: http.NotFoundHandler()}, listener, documentService,
+			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
+		served <- err
 	}()
 	cancel()
 	select {
@@ -899,7 +995,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 		t.Fatal("the shutdown did not end within stopGrace")
 	}
 
-	reader, err := pgx.Connect(context.Background(), database.Pool.Config().ConnString())
+	reader, err := pgx.ConnectConfig(context.Background(), database.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect to read the delivery settings: %v", err)
 	}
@@ -960,7 +1056,7 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	defer cancel()
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}))
+	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}), nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -1002,49 +1098,12 @@ func lockIssue(t *testing.T, database *store.Store, key string) pgx.Tx {
 	return holder
 }
 
-// waitForRenameBehind waits up to within for the title change's backend to queue behind holder's
-// lock on the issue, and returns its process id, or 0 if it did not. The title change runs in the
-// Dispatch process, so its backend is found by its statement, the owner-lock statement a PATCH
-// sends first (lockIssueOwners in internal/dispatch/api/issue_parent.go). A settlement sends the
-// same statement for the same lock, but only once it holds its document's lock, an advisory lock
-// of its own; the title change holds none of those while it waits. Both hold the owner lock's
-// gate, which every write of this build takes shared in that same statement before it waits on
-// the owner (store.OwnerLockGateNamespace, migration 20261115200014), so the gate is the one
-// advisory lock that tells the two apart by nothing and is left out of the exclusion.
-func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx, within time.Duration) uint32 {
+// waitForRenameBehind returns the title change's backend PID once it queues behind holder's
+// issue lock. Under the test hooks the PATCH names its transaction, so another writer running the
+// same owner-lock statement cannot satisfy this wait. The shared wait sets no bound of its own.
+func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) uint32 {
 	t.Helper()
-	ctx := context.Background()
-	deadline := time.Now().Add(within)
-	for {
-		rows, err := database.Pool.Query(ctx, `
-			select pid from pg_stat_activity
-			where datname = current_database() and query = $1
-			  and pid not in (
-			    select pid from pg_locks
-			    where locktype = 'advisory' and granted
-			      and not (objsubid = 2 and classid = $2::oid and objid = $3::oid))
-		`, store.OwnerLockStatement, int64(store.OwnerLockGateNamespace), int64(store.OwnerLockGateKey))
-		if err != nil {
-			t.Fatalf("read the sessions waiting on an owner lock: %v", err)
-		}
-		pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
-		if err != nil {
-			t.Fatalf("read the sessions waiting on an owner lock: %v", err)
-		}
-		for _, pid := range pids {
-			queued, err := storetest.QueuedBehind(ctx, holder, pid)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if queued {
-				return pid
-			}
-		}
-		if time.Now().After(deadline) {
-			return 0
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+	return storetest.WaitForSessionBehind(t, database, holder, api.IssuePatchApplicationName, store.OwnerLockStatement)
 }
 
 // renameIssue changes the issue's title as the test's login and returns the status Dispatch
@@ -1100,22 +1159,53 @@ func TestSIGTERMWithAnEditorConnectedSettlesItsDocumentBeforeExit(t *testing.T) 
 	}
 }
 
+// quickFillRelease bounds the keyword fill's release of its hold as the process stops
+// (DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT, textversions.Config.ReleaseTimeout) in the row below,
+// in place of the hold's five-second renewal interval: against quickHTTPDrain it keeps a
+// deployment's five seconds against its eleven-second drain, 5 : 11, so on the frozen database the
+// release ends inside the drain, as it does in a deployment.
+const quickFillRelease = 90 * time.Millisecond
+
+// quickShutdownProbe bounds each health probe by which the shutdown learns that the database has
+// stopped answering (DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT) in the row below, in place of the
+// store's two seconds, with shutdownProbes' pause between two: silentProbes failed probes in a row
+// decide it at either length.
+const quickShutdownProbe = 120 * time.Millisecond
+
 // A database that stops answering - a failover, a partition - holds every connection waiting on it,
 // and closing the pool waits for every connection in use. Here that is an issue create's: it waits
 // in Postgres on another writer's lock on its project's row when the relay stops forwarding, so
 // whatever Postgres answers it never arrives. HTTP shutdown waits for that request, so the
 // document service starts one HTTP drain (quickHTTPDrain here) after the signal, with no document
-// to settle: the issue it would create has none yet. Dispatch then gives up on the connection when
-// silentProbes health probes in a row have failed with no connection taken back meanwhile, so it
-// exits well inside a runtime's grace period instead of being killed, and says why.
+// to settle: the issue it would create has none yet. The keyword fill runs, as in a deployment, and
+// its release of its hold on the frozen database (quickFillRelease here) ends inside that drain; the
+// shutdown waits for it (waitBackground) before it probes, so a release that never ended would hold
+// the exit until the row's wait for it gives up. Dispatch then gives up on the connection when
+// silentProbes health probes in a row, each within quickShutdownProbe here and an eighth of it
+// apart, have failed with no connection taken back meanwhile, so it exits instead of being killed,
+// and says why. The row waits for the process's exit, and logs the signal's time beside the
+// process's WARN lines, each with its own time, so a run reads the time from the signal to the
+// drain's line, from it to the warning, and from the warning to the exit. It judges none of those
+// spans: the exit, the reap and this test's own scheduling all stretch under load, on a correct
+// product.
+//
+// What the row judges is the moment the stop decides to exit, on the product's own clock
+// (requireShutdownDecidesByTheExitDeadline): the same stop, run in this process by shutdown on a
+// clocktest.Fake with a deployment's drain and probes, decides once silentProbes probes have failed,
+// and must decide by the exit deadline, stopGrace less shutdownExitReserve, which leaves the process
+// its reserve to close NATS and exit in before the runtime's kill.
 func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break (the shutdown budget the
-	// exit is compared against, with 5 s of slack).
+	// Not parallel: it replaces the process's default logger (logtest.SetDefault, in
+	// requireShutdownDecidesByTheExitDeadline).
 	ctx := context.Background()
 	database := storetest.Open(t)
 	relay := startDatabaseRelay(t, database.Pool.Config().ConnString())
 	process := startDispatchProcessWith(t, relay.url, dispatchOptions{
-		Env: map[string]string{"DISPATCH_TEST_HTTP_DRAIN": quickHTTPDrain.String()},
+		Env: map[string]string{
+			"DISPATCH_TEST_HTTP_DRAIN":                  quickHTTPDrain.String(),
+			"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT": quickFillRelease.String(),
+			"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT":      quickShutdownProbe.String(),
+		},
 	})
 	process.waitHealthy(t)
 	process.call(t, http.MethodPost, "/api/v1/projects", `{"key":"STOP","name":"Shutdown"}`, http.StatusCreated)
@@ -1143,14 +1233,7 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 	relay.freeze()
 	signalled := process.Terminate(t)
 	process.WaitExit(t, "SIGTERM with the database unanswering")
-	exited := time.Since(signalled)
-	t.Logf("exited %v after SIGTERM", exited)
-	// The request in flight holds the HTTP drain for its whole share, then the document service
-	// returns at once with no room to settle, and each failed probe takes its two seconds and a
-	// poll interval. The slack is a loaded box's jitter on this real binary.
-	if bound := quickHTTPDrain + silentProbes*(2*time.Second+drainPollInterval) + 5*time.Second; exited > bound {
-		t.Errorf("Dispatch exited %v after SIGTERM with the database unanswering, want within %v", exited, bound)
-	}
+	t.Logf("SIGTERM at %s; exited %v after it", signalled.Format(time.RFC3339Nano), time.Since(signalled))
 	output := process.Output.String()
 	if !strings.Contains(output, `msg="dispatch: settle documents with requests still in flight"`) {
 		t.Errorf("the issue create was not in flight when the document service started")
@@ -1163,35 +1246,253 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 			t.Logf("Dispatch logged: %s", line)
 		}
 	}
+	requireShutdownDecidesByTheExitDeadline(t)
+}
+
+// requireShutdownDecidesByTheExitDeadline runs the stop of the row above in this process, on a
+// clocktest.Fake, and requires it to decide to exit by the exit deadline that serveUntilStopped
+// arms, stopGrace less shutdownExitReserve after the stop begins. A request in flight holds the
+// HTTP drain and a connection of the pool shutdown watches, through a relay that has frozen
+// (relayedPool), as the issue create holds Dispatch's: the pool pings every connection it hands
+// out, so the request's connection is held by a ping the frozen database never answers. shutdown
+// runs a deployment's drain (httpDrainBeforeDocuments) and probes (shutdownProbes(0)), every wait
+// of both on the fake, and the row moves the fake to each deadline once shutdown has armed it: the
+// drain's share, then each probe's bound and the pause after each failed probe but the last. It
+// never moves the fake to the document service's timeout, which shutdown arms when the drain's
+// share ends and holds until it returns: the service has no room to settle, and returns without
+// waiting on it. So the moment shutdown returns is the sum of the waits it armed, which no load
+// stretches. The row requires that shutdown had not returned before each of those waits was armed,
+// that it returned once the last probe failed, that it returned by the exit deadline, and that it
+// said why it exits.
+func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	pool, relay := relayedPool(t)
+	// A shared connection, opened through the relay before it freezes, for the request to take.
+	if _, err := pool.Exec(ctx, "select 1"); err != nil {
+		t.Fatalf("open a shared connection through the relay: %v", err)
+	}
+	documentService := docs.New(docs.Deps{Store: &store.Store{Pool: pool}, Events: events.NewBroker()})
+	relay.freeze()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for the request in flight: %v", err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = pool.Exec(r.Context(), "select 1")
+	})}
+	// Close cleans up even if the row fails before shutdown starts. Unlike httptest.Server.Close,
+	// it does not wait for the handler blocked on the frozen database.
+	t.Cleanup(func() { _ = server.Close() })
+	go func() { _ = server.Serve(listener) }()
+	go func() {
+		// This request fails when the row's cleanup closes the server. Its result is not this
+		// row's.
+		if response, err := http.Post("http://"+listener.Addr().String()+"/", "text/plain", nil); err == nil {
+			_ = response.Body.Close()
+		}
+	}()
+	// Nothing else takes a connection of the shared pool, so one in use is the request's.
+	waitForAConnectionInUse(t, pool, "the request in flight taking the shared connection")
+
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	// A fixed moment: nothing the shutdown arms on the fake is compared with the wall clock.
+	began := time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(began)
+	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
+	probes := shutdownProbes(0)
+	probes.clock = fake
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		shutdown(fake, server, documentService, pool, func() {}, func() {}, func() {}, nil, httpDrainBeforeDocuments, exitDeadline, probes)
+	}()
+	// step waits until shutdown has armed a wait due at at, what it is, and moves the fake there; a
+	// shutdown that returned first fails the row at once.
+	step := func(what string, at time.Time) {
+		t.Helper()
+		if awaitArmedUnlessReturned(t, fake, done, fmt.Sprintf("the shutdown to arm %s, %v after it began, on the fake clock", what, at.Sub(began)), at) {
+			t.Fatalf("the shutdown returned %v after it began, before it armed %s", fake.Now().Sub(began), what)
+		}
+		fake.Set(at)
+	}
+	// The request holds the drain for its whole share. The first probe follows the document
+	// service's return at once; each probe fails at its bound through the frozen relay, and the
+	// pause after it precedes the next.
+	at := began.Add(httpDrainBeforeDocuments)
+	step("the HTTP drain's share", at)
+	for probe := 1; probe <= silentProbes; probe++ {
+		if probe > 1 {
+			at = at.Add(probes.pause)
+			step(fmt.Sprintf("the pause after probe %d", probe-1), at)
+		}
+		at = at.Add(probes.probeTimeout)
+		step(fmt.Sprintf("probe %d's bound", probe), at)
+	}
+	testwait.Receive(t, fmt.Sprintf("the shutdown's return once probe %d failed", silentProbes), done)
+	decided := fake.Now().Sub(began)
+	t.Logf("the shutdown decided to exit %v after it began, on its clock", decided)
+	if bound := exitDeadline.Sub(began); decided > bound {
+		t.Errorf("the shutdown decided to exit %v after it began with the database unanswering, want by %v: stopGrace (%v) less shutdownExitReserve (%v), the reserve the process keeps to close NATS and exit in",
+			decided, bound, stopGrace, shutdownExitReserve)
+	}
+	if !strings.Contains(logged.String(), `msg="dispatch: settle documents with requests still in flight"`) {
+		t.Errorf("the request was not in flight when the drain's share ended:\n%s", logged.String())
+	}
+	requireSaysTheDatabaseStoppedAnswering(t, logged.String(), "the shutdown did not say it exits")
+}
+
+// awaitArmedUnlessReturned waits until the code under test has armed a wait due at at on fake, what
+// it is, or has returned (returned closed), and reports whether it returned. It reads returned after
+// it reads what is armed, so a wait it saw armed is one that code still waits on; its caller fails
+// the row at once, with its own text, when the code returned first.
+func awaitArmedUnlessReturned(t *testing.T, fake *clocktest.Fake, returned <-chan struct{}, what string, at time.Time) bool {
+	t.Helper()
+	type reading struct {
+		armed    []time.Time
+		returned bool
+	}
+	read := testwait.Until(t, what, func() (reading, bool) {
+		armed := fake.Armed()
+		select {
+		case <-returned:
+			return reading{armed: armed, returned: true}, true
+		default:
+		}
+		return reading{armed: armed}, slices.ContainsFunc(armed, at.Equal)
+	})
+	return read.returned
+}
+
+// waitForAConnectionInUse waits until a connection of pool is in use, what it is: the caller's
+// taker, where nothing else takes a connection of pool.
+func waitForAConnectionInUse(t *testing.T, pool *store.Pool, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (store.ConnectionUse, bool) {
+		use := pool.Use()
+		return use, use.InUse > 0
+	})
+}
+
+// requireSaysTheDatabaseStoppedAnswering requires one line of logged to say that the stop gives up
+// because the database stopped answering, after silentProbes failed probes; didNotSay opens the
+// failure. Both must be on the same line, so the text is split here: logtest.Buffer.Lines joins
+// every line that holds a substring, and would take the count from another line.
+func requireSaysTheDatabaseStoppedAnswering(t *testing.T, logged, didNotSay string) {
+	t.Helper()
+	failedProbes := fmt.Sprintf("failed_probes=%d", silentProbes)
+	if !slices.ContainsFunc(strings.Split(logged, "\n"), func(line string) bool {
+		return strings.Contains(line, "once the database stopped answering") && strings.Contains(line, failedProbes)
+	}) {
+		t.Errorf("%s after %d failed probes because the database stopped answering:\n%s", didNotSay, silentProbes, logged)
+	}
+}
+
+// relayedPool opens a test database and a store.Pool on it through a databaseRelay, and answers a
+// health probe through the relay before it returns, so the health pool holds one connection open
+// and a probe's failure once the relay freezes is the freeze's. The pool pings every connection it
+// hands out, as pgxpool pings one idle for over a second, so a connection taken once the relay has
+// frozen is held by a ping the frozen database never answers, without the test waiting out that
+// second. The pool closes when the test ends, after the relay has closed every connection through
+// it (cleanups run last registered first), so a probe still held by the frozen relay holds no
+// close; closing it again after closePool's row closed it does nothing.
+func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
+	t.Helper()
+	database := storetest.Open(t)
+	var pool *store.Pool
+	t.Cleanup(func() {
+		if pool != nil {
+			pool.Close()
+		}
+	})
+	relay := startDatabaseRelay(t, database.Pool.Config().ConnString())
+	config, err := store.PoolConfig(relay.url)
+	if err == nil {
+		err = testpool.Size(config)
+	}
+	if err != nil {
+		t.Fatalf("parse the relay's URL: %v", err)
+	}
+	config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return true }
+	opened, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open a pool through the relay: %v", err)
+	}
+	pool = store.NewPool(opened)
+	if _, err := pool.Healthy(context.Background()); err != nil {
+		t.Fatalf("health probe through the relay: %v", err)
+	}
+	return pool, relay
+}
+
+// A health probe over a connection the health pool already holds open, to a database that has
+// stopped answering, ends at the store's own bound (store.HealthProbeTimeout). That is the warm case
+// its doc comment names as production's normal state, and the one nothing else bounds: pgxpool's
+// two-minute ConnectTimeout floor covers only a dial, and a /healthz request's context carries no
+// deadline. TestHealthzAnswersWhilePostgresStopsAnswering holds the cold case, the probe's first
+// dial. The row warms the health connection through the relay (relayedPool), freezes the relay, and
+// runs the probe on context.Background(), which sets no deadline, through store.Pool.HealthyOn on a
+// clocktest.Fake: store.Pool.Healthy, which /healthz calls, is HealthyOn on clock.Real, and the
+// shutdown's probe calls HealthyOn on its bounds' clock, which shutdownProbes sets to clock.Real in
+// every process, so the bound the fake holds is the one a deployment's probe runs under, in both
+// callers. The row requires the probe to arm the store's bound and nothing else, to be still waiting
+// on the frozen connection a nanosecond before that bound, and to fail with context.DeadlineExceeded
+// once the fake reaches it. A store that bounds only the dial (the two seconds moved into the pool's
+// ConnectTimeout, say) arms nothing on the fake and fails the row at testwait's deadline. Its
+// verdict reads no clock (dispatch://INFRA-3149/comment/1c8db540-4115-4f10-8655-4ef1cfb6d4e3). The
+// probe waits on pgxpool's ping of the open connection, as /healthz's probe every few seconds does
+// once its connection has been idle for over a second.
+func TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound(t *testing.T) {
+	t.Parallel()
+	pool, relay := relayedPool(t)
+	relay.freeze()
+	start := time.Date(2026, time.November, 28, 7, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	answered := make(chan error, 1)
+	go func() {
+		_, err := pool.HealthyOn(context.Background(), fake)
+		answered <- err
+	}()
+	bound := store.HealthProbeTimeout
+	due := start.Add(bound)
+	fake.AwaitArmedAt(t, "the health probe's bound on the fake", due)
+	fake.Advance(bound - time.Nanosecond)
+	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(due) {
+		t.Fatalf("a nanosecond before the store's bound the fake holds %v; want the probe's bound %s alone, not yet fired", armed, due.Format(time.RFC3339Nano))
+	}
+	select {
+	case err := <-answered:
+		t.Fatalf("the health probe over the open connection to the frozen database returned %v a nanosecond before the store's bound", err)
+	default:
+	}
+	fake.Advance(time.Nanosecond)
+	if err := testwait.Receive(t, "the health probe's answer once the fake reaches the store's bound", answered); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the health probe over the open connection to the frozen database answered %v at the store's bound; want context.DeadlineExceeded: the caller set no deadline, so only the store's bound gives it", err)
+	}
 }
 
 // A connection taken after shutdown saw the pools idle - ygo's persistence worker compacting a room
 // as it exits takes one with no deadline - is in use when the pool closes, and closing the pool
 // waits for it. On a database that has stopped answering it never comes back, so closePool gives up
 // on it by waitUntilIdle's rule, silentProbes failed health probes in a row with no connection taken
-// back, and says so, instead of waiting on it until the runtime kills Dispatch. The test's pool pings
-// every connection it hands out, as pgxpool pings one idle for over a second, so the late taker is
-// held by a ping the frozen database never answers without the test waiting out that second.
+// back, and says so, instead of waiting on it until the runtime kills Dispatch. closePool runs
+// production's probe and pause, shutdownProbes(0)'s store.HealthProbeTimeout and drainPollInterval,
+// with its clock replaced by a clocktest.Fake: the row moves the fake to each pause's end and each
+// probe's timeout once closePool has armed it, and the frozen relay holds every probe until the
+// fake ends its context. It asserts that closePool waits out a pause before each probe and gives
+// each probe the store's bound, by the deadline each is armed for; that it had not returned after
+// the first and the second failed probe, read once the pause after each was armed, when closePool
+// waits on it; that it returned once the third failed; that the late taker's connection never came
+// back; and that its warning names the cause and the three failed probes. The store's own bound on
+// each probe is armed on the same fake at the same moment (store.Pool.HealthyOn), so no bound on
+// the wall clock can end a probe before the row moves the fake. The pool
+// (relayedPool) pings every connection it hands out, so the late taker is held by a ping the frozen
+// database never answers.
 func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault); and it holds a step
-	// to a wall-clock bound load could break (the 3 x (250 ms + 2 s) + 3 s bound on closing the pool).
+	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := context.Background()
-	database := storetest.Open(t)
-	relay := startDatabaseRelay(t, database.Pool.Config().ConnString())
-	config, err := testpool.ParseConfig(relay.url)
-	if err != nil {
-		t.Fatalf("parse the relay's URL: %v", err)
-	}
-	config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return true }
-	opened, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open a pool through the relay: %v", err)
-	}
-	pool := store.NewPool(opened)
-	// The probe answers through the relay before it freezes, so its failures after are the freeze's.
-	if _, err := pool.Healthy(ctx); err != nil {
-		t.Fatalf("health probe through the relay: %v", err)
-	}
+	pool, relay := relayedPool(t)
 	if _, err := pool.Exec(ctx, "select 1"); err != nil {
 		t.Fatalf("open a shared connection through the relay: %v", err)
 	}
@@ -1205,28 +1506,46 @@ func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *
 		}
 		taken <- err
 	}()
-	for deadline := time.Now().Add(10 * time.Second); pool.Use().InUse == 0; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the late taker never took the idle shared connection")
-		}
-	}
+	waitForAConnectionInUse(t, pool, "the late taker taking the idle shared connection")
 
 	logged := capturedLog(t)
-	started := time.Now()
-	closePool(pool)
-	took := time.Since(started)
-	t.Logf("closePool returned %v after it began", took)
-	if bound := silentProbes*(drainPollInterval+2*time.Second) + 3*time.Second; took > bound {
-		t.Errorf("closePool returned %v after it began with the database unanswering, want within %v", took, bound)
+	start := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	bounds := shutdownProbes(0)
+	bounds.clock = fake
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		closePool(pool, bounds)
+	}()
+	// awaitArmed waits until closePool has armed a timer due at at on the fake, with failed probes
+	// failed so far; a closePool that returned instead fails the row at once, naming how many probes
+	// it gave up after.
+	awaitArmed := func(what string, at time.Time, failed int) {
+		t.Helper()
+		if awaitArmedUnlessReturned(t, fake, returned, what+" armed on the fake clock for "+at.Format(time.RFC3339Nano), at) {
+			t.Fatalf("closePool returned after %d failed probes, want it to wait until %d had failed", failed, silentProbes)
+		}
 	}
+	// Each probe comes after a pause of bounds.pause and fails at bounds.probeTimeout through the
+	// frozen relay, so the fake moves to each deadline in turn. The pause after the first and the
+	// second failed probe, seen armed, is the read that closePool had not returned after them.
+	at := start
+	for failed := range silentProbes {
+		at = at.Add(bounds.pause)
+		awaitArmed(fmt.Sprintf("the pause before probe %d", failed+1), at, failed)
+		fake.Set(at)
+		at = at.Add(bounds.probeTimeout)
+		awaitArmed(fmt.Sprintf("probe %d's timeout", failed+1), at, failed)
+		fake.Set(at)
+	}
+	testwait.Receive(t, fmt.Sprintf("closePool's return once probe %d failed", silentProbes), returned)
 	select {
 	case err := <-taken:
 		t.Errorf("the late taker's connection came back (%v), want it held by the frozen database", err)
 	default:
 	}
-	if !strings.Contains(logged.String(), "once the database stopped answering") {
-		t.Errorf("closePool did not say it gave up because the database stopped answering:\n%s", logged.String())
-	}
+	requireSaysTheDatabaseStoppedAnswering(t, logged.String(), "closePool did not say it gave up")
 }
 
 // databaseRelay forwards Dispatch's database connections to the test's Postgres until frozen, and
@@ -1246,7 +1565,8 @@ func startDatabaseRelay(t *testing.T, databaseURL string) *databaseRelay {
 	t.Helper()
 	target, err := url.Parse(databaseURL)
 	if err != nil {
-		t.Fatalf("parse the database URL: %v", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the database URL does not parse")
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -1377,8 +1697,9 @@ func TestTheHealthWaitTakesNoAnswerOnThePortForAProcessThatLostIt(t *testing.T) 
 // failure, before the whole output. An exit for any reason quotes the output's last lines. An exit
 // on a connection Postgres refused for too many clients (SQLSTATE 53300) quotes that line instead
 // and names the server's max_connections and the client backends open on it then
-// (connectionRefusalCause): the connection ceiling check counts only this binary's Dispatch
-// processes, so a server whose slots other clients hold passes it, and the process fails later.
+// (connectionRefusalCause): the start's guard counts only this binary's Dispatch processes
+// (dispatchSlots) and reads only the server's settings, not the slots in use, so a server whose
+// slots other clients hold passes it, and the process fails later.
 func TestAProcessThatExitsBeforeItIsHealthySaysWhy(t *testing.T) {
 	// Not parallel: its verdict reads every client backend of the Postgres server.
 	exited := func(output, databaseURL string) error {
@@ -1516,6 +1837,9 @@ type dispatchProcess struct {
 	// it is healthy reads the server's connection ceiling through it when Postgres refused the
 	// process a connection for too many clients (connectionRefusalCause).
 	databaseURL string
+	// budget is the connection budget the start's guard answered (requireConnectionCeiling), for
+	// connectionRefusalCause.
+	budget int
 }
 
 // outputs is the whole output of each of its processes under the label a failure gives it, read
@@ -1605,6 +1929,10 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 // caller's environment, and a loopback port the kernel chose and the test holds from that moment,
 // which the process inherits as DISPATCH_LISTEN_FD and serves on, so no other program can take the
 // port before it serves. DISPATCH_PORT names the same port, which Dispatch checks against the socket.
+// A process whose Env names ENVOY_URL and neither of Dispatch's identity settings presents an
+// identity of its own at that listener, as a deployment does: without one Dispatch refuses every
+// send (envoy.ErrNoListenerIdentity). Its ENVOY_ACCOUNT_TOKEN_FILE holds any token, since the
+// tests' stand-in listeners check no bearer.
 func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
 	// A slot of the lane's server first (dispatchSlots.take): a parallel test waits here for another
@@ -1613,7 +1941,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	// The server must allow what this process and every other Dispatch process this test binary
 	// runs may open (connection_ceiling_test.go), since a server that allows fewer fails later and
 	// elsewhere.
-	releaseConnections := requireConnectionCeiling(t, databaseURL)
+	releaseConnections, budget := requireConnectionCeiling(t, databaseURL, options.Binary)
 	// The process's own database, for the events_start wait; a URL it cannot serve against is
 	// the test's own mistake, not a stall to wait out.
 	config, err := pgx.ParseConfig(databaseURL)
@@ -1660,6 +1988,14 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if options.SettleDelay > 0 {
 		environment["DISPATCH_TEST_SETTLE_DELAY"] = options.SettleDelay.String()
 	}
+	if budget > 0 {
+		environment["DISPATCH_TEST_POOL_BUDGET"] = strconv.Itoa(budget)
+	}
+	_, tokenFile := options.Env["ENVOY_ACCOUNT_TOKEN_FILE"]
+	_, googleAudience := options.Env["ENVOY_ACCOUNT_GOOGLE_AUDIENCE"]
+	if options.Env["ENVOY_URL"] != "" && !tokenFile && !googleAudience {
+		environment["ENVOY_ACCOUNT_TOKEN_FILE"] = writeFile(t, "envoy-account-token", "dispatch-test-account-token\n")
+	}
 	maps.Copy(environment, options.Env)
 	for _, name := range options.Without {
 		delete(environment, name)
@@ -1677,12 +2013,12 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	}
 	// The process leaves the count and gives back its slot once it has exited and before Exited
 	// closes, so a test that waits on Exited and starts another process is counted with this one
-	// gone: a row that restarts a process one after another asks the server for one process's
-	// worth, not one per start. A start that fails leaves both at the test's cleanup.
+	// gone: a row that restarts a process one after another holds one slot at a time, not one per
+	// start. A start that fails leaves both at the test's cleanup.
 	return &dispatchProcess{Process: cmdtest.StartThen(t, "Dispatch", cmd, func() {
 		releaseConnections()
 		releaseSlot()
-	}), port: held.Port, database: config.Database, databaseURL: databaseURL}
+	}), port: held.Port, database: config.Database, databaseURL: databaseURL, budget: budget}
 }
 
 func (p *dispatchProcess) url(path string) string {
@@ -1829,7 +2165,7 @@ func (p *dispatchProcess) exitCause() string {
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
 		if strings.Contains(line, tooManyConnections) {
-			return connectionRefusalCause(line, p.databaseURL)
+			return connectionRefusalCause(line, p.databaseURL, p.budget)
 		}
 	}
 	last := lines[max(0, len(lines)-exitCauseLines):]
@@ -1964,7 +2300,7 @@ type streamEnd struct {
 // closes when the test ends.
 func (p *dispatchProcess) openLiveEvents(t *testing.T) *gws.Conn {
 	t.Helper()
-	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live", http.Header{
+	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{
 		"X-Dispatch-User": {dispatchTestLogin},
 	})
 	if err != nil {
@@ -2035,7 +2371,7 @@ func (p *dispatchProcess) openEditor(t *testing.T, artifactID, want string) *doc
 func (p *dispatchProcess) openEditorAs(t *testing.T, login, artifactID, want string) *docstest.Peer {
 	t.Helper()
 	editor := docstest.Dial(t, p.documentURL(artifactID), http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
-	if err := editor.WaitForText(markdown, want, 10*time.Second); err != nil {
+	if err := editor.AwaitText(t, markdown, want); err != nil {
 		t.Fatalf("%v:\n%s", err, p.Output.String())
 	}
 	return editor
@@ -2114,28 +2450,23 @@ func settlementMarkedAt(t *testing.T, database *store.Store, artifactID string) 
 	return marked
 }
 
+// waitForSettlementMarkedAfter waits for the editor's durable update to advance the pending
+// settlement marker past before. On failure it reports the last marker read.
 func waitForSettlementMarkedAfter(t *testing.T, database *store.Store, artifactID string, before time.Time) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for !settlementMarkedAt(t, database, artifactID).After(before) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the editor's durable update did not advance the pending settlement marker within 10s")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.Until(t, fmt.Sprintf("the pending settlement marker for %s to advance past %s", artifactID, before), func() (time.Time, bool) {
+		marked := settlementMarkedAt(t, database, artifactID)
+		return marked, marked.After(before)
+	})
 }
 
-// waitForSettlementOwed waits up to 10 s for the document's pending-settlement row to be there, or
-// gone.
+// waitForSettlementOwed waits for the document's pending-settlement row to be there, or gone.
 func waitForSettlementOwed(t *testing.T, database *store.Store, artifactID string, owed bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for settlementOwed(t, database, artifactID) != owed {
-		if time.Now().After(deadline) {
-			t.Fatalf("the document's pending-settlement row was not %s within 10s", map[bool]string{true: "there", false: "gone"}[owed])
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.Until(t, "the document's pending-settlement row to be "+map[bool]string{true: "there", false: "gone"}[owed], func() (bool, bool) {
+		held := settlementOwed(t, database, artifactID)
+		return held, held == owed
+	})
 }
 
 // latestVersion is the number, markdown and authors (JSON) of the document's latest version.

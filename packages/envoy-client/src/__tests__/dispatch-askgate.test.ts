@@ -56,8 +56,14 @@ const server = Bun.serve({
     const record = (sent?: unknown) =>
       posts.push({ method: request.method, path: pathname, ledger: ledgerText, sent });
     if (request.method === "POST" && pathname === ARTIFACTS) {
-      const file = (await request.formData()).get("file");
-      record(file instanceof Blob ? await file.text() : undefined);
+      // A create that stores nothing and an upload of inline text post JSON; an upload of a file
+      // (--path) posts a form.
+      if (request.headers.get("content-type")?.startsWith("application/json") === true) {
+        record(await request.json());
+      } else {
+        const file = (await request.formData()).get("file");
+        record(file instanceof Blob ? await file.text() : undefined);
+      }
       return Response.json({
         artifact: { id: "artifact-1", issue_key: "DSP-1", name: "brief.md", slug: "brief-md" },
         version: { number: 1 },
@@ -86,6 +92,23 @@ const server = Bun.serve({
         advice: { issue_status: "in_progress", session_writes_since_human: 0, your_open_asks: [] },
       });
     }
+    // The ask `dispatch answer` reads first, and its answer, recorded as the route records it.
+    if (request.method === "GET" && pathname === ASK) {
+      return Response.json({
+        ask: askRow(null),
+        replies: [],
+        edits: [],
+        answers: [],
+        followers: [],
+      });
+    }
+    if (request.method === "POST" && pathname === `${ASK}/answer`) {
+      const sent: { selected: string[]; text: string | null } = await request.json();
+      record(sent);
+      return Response.json(
+        askRow({ user: "alice@example.com", selected: sent.selected, text: sent.text, at: AT })
+      );
+    }
     // A refusal, so a write this stub has no route for is answered once and never asked again.
     record();
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 400 });
@@ -96,6 +119,22 @@ afterAll(() => server.stop(true));
 const MESSAGES = "/api/v1/issues/DSP-1/messages";
 const COMMENTS = "/api/v1/issues/DSP-1/comments";
 const ARTIFACTS = "/api/v1/issues/DSP-1/artifacts";
+const ASK_ID = "eeeeeeee-0000-4000-8000-000000000050";
+const ASK = `/api/v1/asks/${ASK_ID}`;
+const AT = "2026-12-03T00:00:00Z";
+/** An open question on DSP-1 nobody edited, or the same one answered with `answer`. */
+const askRow = (answer: unknown) => ({
+  id: ASK_ID,
+  issue_key: "DSP-1",
+  artifact_id: null,
+  kind: "question",
+  question: "Ship now?",
+  options: [{ label: "Ship" }, { label: "Hold" }],
+  multiple: false,
+  state: answer === null ? "open" : "answered",
+  answer,
+  edited_at: null,
+});
 const postsTo = (route: string) => posts.filter((p) => p.method === "POST" && p.path === route);
 const messagePosts = () => postsTo(MESSAGES);
 
@@ -598,6 +637,9 @@ describe("AskGate at the dispatch CLI", () => {
 
   test("help, a dry run and every ungated command need no marker under a live record", async () => {
     writeFileSync(join(stateDir, "shot.png"), "image bytes");
+    // A name with an extension decides the kind whatever the path (uploadTypeFrom): cases.txt
+    // sent from cases.md is a file of its bytes, which AskGate does not review.
+    writeFileSync(join(stateDir, "cases.md"), "# Cases\n");
     writeRecord();
     expect((await run(["message", "--help"])).code).toBe(0);
     expect((await run(["--help"])).code).toBe(0);
@@ -607,6 +649,7 @@ describe("AskGate at the dispatch CLI", () => {
       ["issue-update", "--issue", "DSP-1", "--status", "in_progress"],
       ["issue", "--project", "DSP", "--title", "No spec"],
       ["artifact", "--issue", "DSP-1", "--name", "shot.png", "--path", "shot.png"],
+      ["artifact", "--issue", "DSP-1", "--name", "cases.txt", "--path", "cases.md"],
     ]) {
       posts.length = 0;
       const { stdout } = await run(argv);
@@ -615,18 +658,57 @@ describe("AskGate at the dispatch CLI", () => {
     }
   });
 
+  // An upload is a document when its name says so whatever the path (x.markdown sent from x.txt),
+  // or when its name has no extension and the path, as the command resolves it, ends in .md or
+  // .markdown: Plan v1.2's last part is the digits 0 to 9 alone, and notes.md/'s holds a `/`,
+  // neither of which is an extension (uploadExtensionOf), so each one's .md path makes it a
+  // document. The path is read as the CLI resolves it, which drops a trailing `/`, `/.` and `x/..`:
+  // at 1299d195 the gate read notes.md/ as written and let it post, and the upload went up as
+  // text/markdown, a document.
   test("an issue with a spec and a markdown upload are gated", async () => {
+    writeFileSync(join(stateDir, "notes.md"), "# Notes\n");
+    writeFileSync(join(stateDir, ".md"), "# Notes\n");
     writeRecord();
-    for (const [argv, command] of [
+    const rows = [
       [["issue", "--project", "DSP", "--title", "t", "--spec", "# Spec"], "issue"],
       [["artifact", "--issue", "DSP-1", "--name", "brief.md", "--content", "# Brief"], "artifact"],
       [["artifact", "--issue", "DSP-1", "--name", "notes", "--path", "notes.markdown"], "artifact"],
-    ] as const) {
+      [["artifact", "--issue", "DSP-1", "--name", "x.markdown", "--path", "x.txt"], "artifact"],
+      [["artifact", "--issue", "DSP-1", "--name", "Plan v1.2", "--path", "plan.md"], "artifact"],
+      [["artifact", "--issue", "DSP-1", "--name", "notes.md/", "--path", "notes.md"], "artifact"],
+      [["artifact", "--issue", "DSP-1", "--name", "Notes.MD/", "--path", "notes.md"], "artifact"],
+      [
+        ["artifact", "--issue", "DSP-1", "--name", "a/b.markdown/", "--path", "notes.md"],
+        "artifact",
+      ],
+      [["artifact", "--issue", "DSP-1", "--name", "Plan", "--path", "notes.md/"], "artifact"],
+      [["artifact", "--issue", "DSP-1", "--name", "Plan", "--path", "notes.md/."], "artifact"],
+      [["artifact", "--issue", "DSP-1", "--name", "Plan", "--path", "notes.md/x/.."], "artifact"],
+      [["artifact", "--issue", "DSP-1", "--name", "Plan", "--path", ".md"], "artifact"],
+    ] as const;
+    // Every row's answer, so a row the gate lets through is named whichever row it is.
+    const answers: Array<[string, number, boolean]> = [];
+    for (const [argv, command] of rows) {
       const { code, stdout } = await run(argv);
-      expect(code).toBe(1);
-      expect(stdout).toStartWith(`dispatch ${command} was not called: AskGate is on`);
+      answers.push([
+        argv.join(" "),
+        code,
+        stdout.startsWith(`dispatch ${command} was not called: AskGate is on`),
+      ]);
     }
+    expect(answers).toEqual(rows.map(([argv]) => [argv.join(" "), 1, true]));
     expect(posts).toHaveLength(0);
+  });
+
+  // A name alone makes an empty document, which writes no text, so it is no gated write: the CLI
+  // posts it with no marker, as pi's gate, which reviews no upload that carries no --path, no
+  // inline text and no --name-file or --path-file, lets it run.
+  test("a name-only upload under a live record posts with no marker", async () => {
+    writeRecord();
+    const { code, stdout } = await run(["artifact", "--issue", "DSP-1", "--name", "x.markdown"]);
+    expect(code).toBe(0);
+    expect(stdout).not.toContain("AskGate");
+    expect(postsTo(ARTIFACTS).map((p) => p.sent)).toMatchObject([{ name: "x.markdown" }]);
   });
 
   // A correction writes or takes down the text of a post the gate reviewed when it was posted,
@@ -646,6 +728,29 @@ describe("AskGate at the dispatch CLI", () => {
       expect(stdout).toStartWith(`dispatch ${command} was not called: AskGate is on`);
     }
     expect(posts).toHaveLength(0);
+  });
+
+  // An answer records a person's answer in their name, so the CLI asks for a marker for it, as it
+  // does for a comment: a call with none is refused before any request, the ask's read included.
+  test("an answer is gated: refused before any request with no marker, and posted once with one", async () => {
+    writeRecord();
+    const argv = ["answer", "--ask", ASK_ID, "--option", "Ship", "--edited-at", "null"];
+    const refused = await run(argv);
+    expect(refused.code).toBe(1);
+    expect(refused.stdout).toStartWith("dispatch answer was not called: AskGate is on");
+    expect(posts).toHaveLength(0);
+    const marker = mint(argv, await dryArgs(argv));
+    const { code, stdout } = await run(argv);
+    expect(code, stdout).toBe(0);
+    expect(existsSync(marker)).toBe(false);
+    expect(postsTo(`${ASK}/answer`).map((p) => p.sent)).toEqual([
+      {
+        selected: ["Ship"],
+        text: null,
+        expected_edited_at: null,
+        actor: expect.objectContaining({ kind: "session", id: "ses-1" }),
+      },
+    ]);
   });
 
   test("a record that cannot be read, or that names a missing store, is a refusal naming the cause", async () => {
@@ -790,20 +895,15 @@ describe("AskGate at the dispatch entry, across processes", () => {
   /**
    * Each child's environment: the session's, `path` as its PATH, and no transpiler cache. Its HOME
    * is the row's folder (`makeDirectory`), where Bun keeps that cache, about 156 files, and the
-   * folder is removed by an afterEach hook under Bun's 5 s hook limit, which no row's own limit
-   * covers. With the cache off the hook removes what the children themselves wrote.
+   * fixture's afterEach removes the folder. With the cache off the removal reads only what the
+   * children themselves wrote.
    */
   const childEnvironment = (path = process.env.PATH ?? ""): Record<string, string> => ({
     ...(environment(omp) as Record<string, string>),
     PATH: path,
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
   });
-  // The row spawns two child processes that each start the dispatch entry, and bun's unwritten
-  // 5,000 ms per-test default is a limit on that work rather than on a hang: under 16 busy loops
-  // (8 x nproc) in a 2-CPU pod it timed out, 3 runs of 3, at 5,104 to 5,202 ms with this file
-  // alone. Measured there: 0.71 s idle in a whole-suite run and 3.00 s with this file alone; under
-  // those loops, 8.78 s at most in a whole-suite run and 5.20 s with this file alone. A child that
-  // never exits fails the wait for the two exits by name.
+  // A child that never exits fails the wait for the two exits by name.
   test("one marker and two concurrent calls of its argv: exactly one posts", async () => {
     writeRecord();
     mint(MESSAGE, null);
@@ -829,8 +929,8 @@ describe("AskGate at the dispatch entry, across processes", () => {
     expect(readdirSync(markers())).toEqual([]);
   });
 
-  // The row's folder is each child's HOME, and the file's afterEach removes it under Bun's 5 s hook
-  // limit, which no row's own limit covers: what the children leave there is all that removal reads.
+  // The row's folder is each child's HOME, and the fixture's afterEach removes it: what the
+  // children leave there is all that removal reads.
   test("a child leaves no Bun cache in the row's folder, which is its HOME", async () => {
     const child = Bun.spawn([process.execPath, ENTRY, ...MESSAGE], {
       env: childEnvironment(),

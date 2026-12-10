@@ -1,22 +1,22 @@
+import { githubAddressURL, parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 
 import { projectIssuesQuery } from "../../api/queries";
+import type { ExternalLink } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
+import { pageLabelChip, pagePaperBg, surfaceMutedStrongBg } from "../../theme/classes";
 import {
-  pageLabelChip,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   secondaryButtonBorder,
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  surfaceMutedStrongBg,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 
 const maxLabelLength = 40;
 const maxLabels = 20;
@@ -41,6 +41,36 @@ function includesLabel(labels: readonly string[], label: string): boolean {
   return labels.some((current) => labelKey(current) === labelKey(label));
 }
 
+/** The key of the issue's own `repo:` label, when it holds one: the label equal to `repo:` and
+ *  the `<owner>/<repo>` of one of its links that is a GitHub issue address exactly as an import
+ *  records it, `githubAddressURL` of what `parseGitHubAddress` reads, which Dispatch wrote when
+ *  it imported the issue through the default project. The server keeps that label, whatever its
+ *  length, when a replacement sends it back, and counts it toward no limit (R14), and it exempts
+ *  that label alone (`ownRepoLabel` in `packages/envoy/internal/dispatch/api/issue_patch.go`),
+ *  so the web reads the link as it does: beside a pull request, or beside an issue address
+ *  spelled another way (`http:`, a trailing slash, a query, a fragment, the host in capitals), a
+ *  `repo:` label is an ordinary label to both. Every such label, and every other `repo:` label, a
+ *  person's or another issue's, is held to 20 labels and 40 characters, so the web counts what
+ *  the server counts, and a save it allows is not refused. The server's pattern also takes links
+ *  no import records, which this refuses, so beside one the web counts a label the server does
+ *  not: the number 0, a number with a leading zero, a number past `Number.MAX_SAFE_INTEGER`, a
+ *  `.` or `..` half, which `new URL` resolves away, and an owner or a name of other characters
+ *  than a GitHub address holds. */
+function ownRepoLabelKey(
+  labels: readonly string[],
+  externalLinks: readonly ExternalLink[]
+): string | undefined {
+  const repoKeys = new Set(
+    externalLinks.flatMap((link) => {
+      const address = parseGitHubAddress(link.url);
+      return address?.kind === "issue" && githubAddressURL(address) === link.url
+        ? [labelKey(`repo:${address.owner}/${address.name}`)]
+        : [];
+    })
+  );
+  return labels.map(labelKey).find((key) => repoKeys.has(key));
+}
+
 function labelsMatch(left: readonly string[], right: readonly string[]): boolean {
   const leftKeys = new Set<string>();
   const rightKeys = new Set<string>();
@@ -53,6 +83,8 @@ function labelsMatch(left: readonly string[], right: readonly string[]): boolean
   return true;
 }
 
+/** The issue's labels go back as the issue spells them, so its own `repo:` label is sent back
+ *  unchanged, which is when the server keeps it. */
 function saveLabels(draft: readonly string[], labels: readonly string[]): string[] {
   return [
     ...labels.filter((label) => includesLabel(draft, label)),
@@ -106,6 +138,8 @@ export interface IssueLabelsProps {
    *  new issue page's Details draws the prototype's `.lchip`). Given, the labels wrap. */
   readonly chipClassName?: string;
   readonly disabled: boolean;
+  /** The issue's external links, which name its own `repo:` label (`ownRepoLabelKey`). */
+  readonly externalLinks: readonly ExternalLink[];
   /** The issue's key, `labelsControlName`'s first argument, which ends the control's name inside
    *  `NoTooltips` while the control draws no label (`displayLabels`: the open popover's draft,
    *  else `labels`) or a save is in flight. Outside `NoTooltips` it changes nothing. */
@@ -125,6 +159,7 @@ export interface IssueLabelsProps {
 export function IssueLabels({
   chipClassName,
   disabled,
+  externalLinks,
   issueKey,
   labels,
   onSave,
@@ -139,18 +174,23 @@ export function IssueLabels({
   // The same list the project's issues table and IssueBoard load for this project, so opening
   // the popover on a page that already has it fetches nothing.
   const issues = useQuery({ ...projectIssuesQuery(project, []), enabled: open });
+  const ownLabelKey = ownRepoLabelKey(labels, externalLinks);
+  // Every label over 40 characters but the issue's own `repo:` label, another issue's long
+  // `repo:` label among them, is left out of the options: the server would refuse it.
   const options = useMemo(
     () =>
       uniqueLabels([
         ...draft,
         ...labels,
         ...(issues.data ?? []).flatMap((issue) => issue.labels ?? []),
-      ]).sort((left, right) => {
-        const selectedOrder =
-          Number(includesLabel(draft, right)) - Number(includesLabel(draft, left));
-        return selectedOrder === 0 ? left.localeCompare(right) : selectedOrder;
-      }),
-    [draft, issues.data, labels]
+      ])
+        .filter((label) => label.length <= maxLabelLength || labelKey(label) === ownLabelKey)
+        .sort((left, right) => {
+          const selectedOrder =
+            Number(includesLabel(draft, right)) - Number(includesLabel(draft, left));
+          return selectedOrder === 0 ? left.localeCompare(right) : selectedOrder;
+        }),
+    [draft, issues.data, labels, ownLabelKey]
   );
   const displayLabels = open ? draft : labels;
   // Inside `NoTooltips` the control's name begins with the words it draws: "Add a label" with no
@@ -183,7 +223,7 @@ export function IssueLabels({
     [disabled, draft, labels, onSave, open, saving]
   );
   const changeDraft = (next: string[]) => {
-    if (next.length > maxLabels) {
+    if (next.filter((label) => labelKey(label) !== ownLabelKey).length > maxLabels) {
       setInputError(`An issue can have at most ${maxLabels} labels.`);
       return;
     }
@@ -243,10 +283,6 @@ export function IssueLabels({
           // `setOpenState` is what refuses to reopen until the save has landed, and `aria-disabled`
           // is how the reader is told it is busy without focus being taken away.
           ariaDisabled={saving}
-          // Main's look, which draws no chevron, until a piece of INFRA-3135 converts this page.
-          chevron={false}
-          // Main's keys on the trigger, until a piece of INFRA-3135 converts this page.
-          triggerKeys="page"
           disabled={disabled}
           emptyMessage="No labels yet."
           error={inputError}

@@ -14,10 +14,10 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { EditedMark } from "../refs/PostMarks";
+import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { PublishedReferenceNames, type PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { buildIssuePath } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";
@@ -33,7 +33,6 @@ import { pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
-import { type FailedRead, NO_FAILED_READS } from "./outline-reads";
 import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
 import { threadMarks } from "./outline-thread-read";
 import {
@@ -71,6 +70,7 @@ import {
   zoomBreadcrumb,
 } from "./tree-fold";
 import { everythingOpened, nodesInOrder, rowKeyOf } from "./tree-keys";
+import { type FailedRead, NO_FAILED_READS } from "./tree-read-state";
 import { type OnEditing, useNodeEditing } from "./useNodeEditing";
 import { moveToRow, useTreeKeymap } from "./useTreeKeymap";
 
@@ -1295,10 +1295,11 @@ export function IssueTree({
         >
           {breadcrumb.map((above) => (
             <button
-              // A crumb is a word in a line of text, not a control box. Below 1280 px every
-              // button takes the 44 px floor of `styles.css`, which is in no layer and exempts a
-              // button only inside the view row, the header and a row (`[data-filter-row]`,
-              // `[data-issue-header]`, `[data-node-row]`), none of which holds the crumb line:
+              // A crumb is a word in a line of text, not a control box. Below 1280 px, where a
+              // pointer of the device is coarse, the button takes the 44 px floor of
+              // `styles.css`. That unlayered rule exempts a button in the view row, the header
+              // or a row (`[data-filter-row]`, `[data-issue-header]`, `[data-node-row]`), none
+              // of which holds the crumb line:
               // `min-h-0!` and `min-w-0!` take the floor off, since a layered utility wins over
               // an unlayered rule only with `!`. A 44 px crumb was a third of the head the first
               // open question needs on a phone. Its box is 28 px tall instead below 1280 px, its

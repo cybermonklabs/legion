@@ -16,17 +16,21 @@ import type {
 import { SESSION_ID_PATTERN } from "@legion/contracts";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { bodyWasCut, carriedItem, wholeCarriedBody } from "./delivery";
+import { leftOutWords } from "./dispatch-commands/as-of";
 import {
   type AsOfRead,
   type DispatchClient,
   DispatchGatewayError,
   DispatchServiceError,
   DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
 } from "./dispatch-http";
 import { parseDispatchRef } from "./dispatch-owner";
 import {
+  type AgentArtifactRef,
   type DatedText,
   isPictureType,
+  type LocalPicture,
   oversizePictureText,
   PICTURE_SHOWN_MAX_BYTES,
   PICTURE_UPLOAD_MAX_BYTES,
@@ -42,16 +46,6 @@ import {
 import { messageFor } from "./errors";
 
 const PICTURE_TYPE_NAMES = "a PNG, JPEG, GIF or WebP";
-
-/** A picture file `images` names, checked and ready to upload. */
-export interface LocalPicture {
-  /** As the call wrote it, which is how every refusal names it. */
-  readonly path: string;
-  /** Its file name: the upload's name and the picture's caption. */
-  readonly name: string;
-  /** The file, typed as its bytes say. */
-  readonly file: Blob;
-}
 
 /**
  * The `images` files, in argument order. Each must be a PNG, JPEG, GIF or WebP by its bytes, never
@@ -109,7 +103,7 @@ async function localPicture(
  * `PROJECT`, or `agent/<session id>`). Nothing here holds the text to a length: Dispatch holds
  * the whole text, picture lines included, to the bounds it publishes, and refuses it naming the
  * block that passed one. An upload Dispatch refuses fails the call naming its path, with nothing
- * posted.
+ * posted; one that may have landed fails it saying so once, and to check before a retry.
  */
 export async function textWithPictures(
   text: string,
@@ -135,7 +129,7 @@ export async function textWithPictures(
       // a 5xx or a 408, as `writeMayHaveLanded` reads it), may come after Dispatch stored it, and a
       // transport failure or an unsettled write may still land. A write Dispatch says landed with no
       // answer to give (DispatchWriteLandedError, which the caller may wrap as its cause) was
-      // uploaded. The write's own message already ends its sentence.
+      // uploaded. A refusal's own message already ends its sentence.
       const landed =
         error instanceof DispatchWriteLandedError ||
         (error instanceof Error && error.cause instanceof DispatchWriteLandedError);
@@ -143,14 +137,26 @@ export async function textWithPictures(
         error instanceof DispatchGatewayError
           ? !error.mayHaveReachedDispatch
           : error instanceof DispatchServiceError && !mayHaveReachedServer(error.status);
-      const outcome = landed
-        ? "was uploaded"
-        : refused
-          ? "was not uploaded"
-          : "may or may not have been uploaded";
+      if (landed || refused) {
+        throw new Error(
+          `images: ${picture.path} ${landed ? "was uploaded" : "was not uploaded"}: ` +
+            `${messageFor(error).replace(/\.$/, "")}. Nothing was posted${earlier}.`
+        );
+      }
+      // An upload that may have landed says so once, in this line's words: what it got leads, in
+      // place of the client's own words on such a write, and this line says what to do before a
+      // retry, which uploads the picture again. A transport failure's advice for a moved URL is
+      // among what it got.
+      const got =
+        error instanceof DispatchWriteUnsettledError
+          ? error.answer
+          : error instanceof DispatchGatewayError
+            ? `${error.code}: ${error.answer}`
+            : messageFor(error).replace(/\.$/, "");
       throw new Error(
-        `images: ${picture.path} ${outcome}: ${messageFor(error).replace(/\.$/, "")}. Nothing ` +
-          `was posted${earlier}.`
+        `images: ${picture.path} may or may not have been uploaded: ${got}. Nothing was ` +
+          `posted${earlier}: check whether the picture was uploaded before you run the call ` +
+          "again, which uploads it again."
       );
     }
     const address = `dispatch://${owner}/artifact/${uploaded.artifact.slug}@v${uploaded.version.number}`;
@@ -158,13 +164,6 @@ export async function textWithPictures(
     lines.push(pictureLine(picture.name, address));
   }
   return withPictureLines(text, lines);
-}
-
-/** An upload an agent's conversation on the Agents page owns, as its reference names it. */
-export interface AgentArtifactRef {
-  readonly session: string;
-  readonly slug: string;
-  readonly version?: number;
 }
 
 // The session id as `SESSION_ID_PATTERN` admits it, the rule the server and the dashboard read.
@@ -465,8 +464,15 @@ export async function readPictures(
         skip(`${artifact.name} has no version ${target.version}`);
         continue;
       }
-      if (artifact.kind !== "image") {
-        skip(`${artifact.name} is a ${artifact.kind}, not a picture`);
+      // At a cut Dispatch can leave out the kind of a document an upload may have made of a file
+      // (`Dispatch-As-Of-Absent`): it is shown as no picture, and its kind prints in words.
+      const kind: Artifact["kind"] | undefined = artifact.kind;
+      if (kind !== "image") {
+        skip(
+          kind === undefined
+            ? `${artifact.name}'s kind is ${leftOutWords(read.asOf)}, so it is not shown as a picture`
+            : `${artifact.name} is a ${kind}, not a picture`
+        );
         continue;
       }
       const mime = version.mime?.split(";")[0]?.trim();

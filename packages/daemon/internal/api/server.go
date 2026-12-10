@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -24,10 +25,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/issuelock"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -109,6 +112,10 @@ type Options struct {
 	// named them: what register_gate resolves a registration's step against, and what the
 	// controller secret route answers `legion controller start`. The empty list gates no step.
 	Steps []record.DesignStep
+	// Deployment is the roles a step of this deployment names, each with its type: Legion's own
+	// and each role the deployment defines. register_plan judges a plan against it. A server given
+	// none takes Legion's own (plan.BuiltinRoles).
+	Deployment plan.Deployment
 	// WatchedWorkflows are the project's `watched_workflows` (config.Project.WatchedWorkflows), in
 	// the order the file names them: what the controller's registration answers both launch forms
 	// and the controller secret route answers `legion controller start`
@@ -140,12 +147,14 @@ type Options struct {
 	// no Oh My Pi session to compact (compact). Nil answers Oh My Pi for every role, which is
 	// what a deployment that configures no `worker_backends` runs.
 	Backend func(role claim.Role) runtime.Backend
-	// CallerPod is the runtime's pod at a request's address: the uid of the project's pod that
-	// holds addr, and false for an address no pod of the project holds (the Sandbox runtime's
-	// PodAt). GET /legion/v1/state authenticates nobody, so this is how it knows which claims'
-	// plugin asked (contractsFor). Nil is a runtime that runs no pods, whose every caller is served
-	// the state as this contract writes it.
-	CallerPod func(addr netip.Addr) (string, bool)
+	// CallerPod is the runtime's pod at a request's address: the project's pod that holds addr,
+	// with its uid and the issue or the controller whose claims can name it, and false for an
+	// address no pod of the project holds (the Sandbox runtime's PodAt). GET /legion/v1/state
+	// authenticates nobody, so this is how it knows which claims' plugin asked (contractsFor), and
+	// the issue is what a writer with no snapshot of its own reads those claims by
+	// (placingClaims). Nil is a runtime that runs no pods, whose every caller is served the state
+	// as this contract writes it.
+	CallerPod func(addr netip.Addr) (runtime.CallerPod, bool)
 	// Ready reads the daemon's readiness latch, which GET /readyz answers from: false until the
 	// daemon has built its runtime, installed its launcher acceptor and begun serving this API,
 	// true from that moment on, and never again false of itself (the daemon's servingLatch). It
@@ -224,7 +233,7 @@ type Options struct {
 	Handlers []intake.Handler
 	// PrepareRepository readies what the workflow reads in memory of a Dispatch issue's repository
 	// before release_children applies its view of a child (the daemon's prepareObserved, handed the
-	// child as Dispatch's detail shows it, intake.ObservedIssue). Nil prepares nothing.
+	// child as Dispatch's row of it shows it, intake.ObservedIssue). Nil prepares nothing.
 	PrepareRepository func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
 	// RepositoryUnread says whether a repository is left out for now because GitHub did not answer
 	// its read of it, its GitHub App installation read or its default-branch read past GitHub's
@@ -243,12 +252,6 @@ type Options struct {
 	// (scheduleChildReleaseRetry), exactly as for a child on no unread repository, rather than
 	// answer it released and wait. Nil leaves none, and holds every child released as before.
 	AwaitRecovery func(repo, tree, child, parent string) bool
-	// RoleFor is the role that works a phase (phase.RoleFor). The operator's retry of a failed
-	// phase worker applies its issue's held phase only when that phase's role is the claim's
-	// (retryClaim); nil retries no held phase, leaving every one to its architect. The claim route
-	// `POST /legion/v1/claims/owed` reads it for whether a claim's role works its issue's phase,
-	// and nil answers that route 500.
-	RoleFor func(phase.Phase) claim.Role
 	// Record is the issue record the routes read and write (record.NewStore()). Nil is defaulted
 	// to one: the Postgres implementation is stateless, so a server given none still draws an
 	// operator tree's memory group. A route that needs a database as well tests Pool.
@@ -261,13 +264,15 @@ type Options struct {
 	// no one. Nil tells no one. It is called before the route answers the agent, so it returns
 	// at once.
 	ClaimReady func(c supervise.Claim)
-	// HandoffCompleted is told of the issue of each phase completion the workflow recorded, once
-	// the fact has committed: the daemon reads that issue's pull request from GitHub then, as the
-	// backstop for a webhook that never arrived (the daemon's readIssuePullRequest). A completion
-	// the route or the workflow refused, and a production check report, tell no one. Nil tells no
-	// one. It is called before the route answers the agent, so it returns at once, and this
-	// package reads no GitHub for it.
-	HandoffCompleted func(issue string)
+	// HandoffCompleted is told of the issue of each phase completion the workflow recorded, and of
+	// the task of the issue's plan whose step completed (api's completingTask; "" for an issue with
+	// no plan rows), once the fact has committed: the daemon reads that task's pull request from
+	// GitHub then, the issue's own for an issue with no plan rows, as the backstop for a webhook
+	// that never arrived (the daemon's readIssuePullRequest). A completion the route or the
+	// workflow refused, and a production check report, tell no one. Nil tells no one. It is called
+	// before the route answers the agent, so it returns at once, and this package reads no GitHub
+	// for it.
+	HandoffCompleted func(issue, task string)
 	// PromptAgents is the sorted names of every task agent the role prompts dispatch
 	// (prompts.RoleReferences), which the registration answers so a session's capability report
 	// measures the agents its role is told to run (LEGION-663). Nil or empty answers an empty list.
@@ -301,6 +306,38 @@ type Options struct {
 	// and goroutine, so the registration waits for it to return. It is a test's seam alone, to act
 	// on Dispatch between a registration's reads and its commit; nil, the daemon's, tells no one.
 	GateRegistrationRead func(ctx context.Context, issue string)
+	// AfterSignOffStatusWrite is told of each sign_off once its status write in Dispatch has
+	// landed and before its fact is applied: the issue it signs off, on the route's own context and
+	// goroutine, so the sign-off waits for it to return, and holding the issue's lock
+	// (Options.IssueLocks), so a second sign_off or close_root of the issue and each of its status
+	// rows on this daemon wait for it too. It is a test's seam alone, to act on Dispatch and on
+	// another daemon while Dispatch shows the issue accepted and this daemon does not record it so
+	// yet; nil, the daemon's, tells no one.
+	AfterSignOffStatusWrite func(ctx context.Context, issue string)
+	// AcceptanceRetryWait is how long sign_off and close_root wait before they send their keyed
+	// Dispatch write again under the same key, while Dispatch's answer settles nothing
+	// (dispatch.Unsettled): a key still in flight, whose 409 asks for a second, an outage or a lost
+	// answer. Zero is a second, the daemon's; a test sets less.
+	AcceptanceRetryWait time.Duration
+	// Acceptance judges sign_off and close_root as the workflow records the issue (workflow.Engine),
+	// in a read-only transaction before either route writes its status in Dispatch, so a sign-off
+	// or a close the workflow refuses writes nothing there. Nil, a server built with no workflow,
+	// judges nothing before the write, and the fact's own handlers decide.
+	Acceptance AcceptanceJudge
+	// IssueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
+	// (issuelock.Locks), which the outbox's status rows and the status repair share: sign_off and
+	// close_root hold their issue's lock from their read of Dispatch until their fact commits and
+	// any write back is made (acceptStatus). Nil, a test's server, takes a set of its own, which
+	// serializes this server's acceptances alone.
+	IssueLocks *issuelock.Locks
+	// StatusWriteRead is told of each status write a route makes for its caller (set_status,
+	// release_children, rerun_child: setDispatchStatus) once the route holds the reading it writes
+	// at and before the write goes to Dispatch: the route's name and the issue, on the route's own
+	// context and goroutine, so the write waits for it to return. set_status's reading is the
+	// request's own expectedSequence; each architect route's is its own read of the issue in the
+	// request. It is a test's seam alone, to act on Dispatch between a route's reading and its
+	// write; nil, the daemon's, tells no one.
+	StatusWriteRead func(ctx context.Context, route, issue string)
 	// Pause is the project's pause service (internal/pause's Service), which the four pause and
 	// resume routes act through and whose flag the claim routes read to refuse a turn while the
 	// project is paused (refusedWhilePaused). Nil is a daemon with no workflow, which has no pause:
@@ -310,6 +347,16 @@ type Options struct {
 	// file gives none: the bound in force while no value set while the daemon runs stands, which
 	// the P0 bound routes answer beside the bound they leave in force (p0_bound.go).
 	P0BoundConfigured *int
+	// PodReleases is the store's record of a person's confirmation that the workspace of an issue
+	// pod no path can read may go (store.Store), which the two confirmation routes record through,
+	// in a transaction on Pool that also reads the issue's records (pod_release.go). Nil, or no
+	// Pool, answers both routes 503 POD_RELEASE_UNAVAILABLE.
+	PodReleases PodReleaseConfirmer
+	// IssuePods is the runtime's read of which pod an issue's Sandbox holds now
+	// (runtime.IssuePodReader), which the confirmation routes hold the requested pod to before
+	// anything is recorded: a confirmation is for the issue's pod as it stands. Nil is a runtime that
+	// runs no issue pods, which refuses every confirmation POD_UID_MISMATCH.
+	IssuePods runtime.IssuePodReader
 }
 
 // TreeLifecycles is the store's durable tree barrier (store.Store) as the operator routes use it:
@@ -339,6 +386,17 @@ type ClaimActivityStore interface {
 	PutClaimActivity(ctx context.Context, token claim.Token, generation uint64, activity claim.SessionActivity) (bool, error)
 }
 
+// AcceptanceJudge is the workflow's judgement of the two acts that accept or close an issue
+// (workflow.Engine's SignOffRefusal and CloseRootRefusal), each read in the transaction it is
+// handed and never written: the refusal the act's fact meets as the daemon records the issue now,
+// nil where it is taken, the fences of the architect's request (its claim, generation and run)
+// among it. SignOffRefusal also says whether the sign-off accepts the issue: only such a sign-off
+// writes retro in Dispatch ahead of its fact.
+type AcceptanceJudge interface {
+	SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (refusal *intake.Refusal, accepts bool, err error)
+	CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot) (*intake.Refusal, error)
+}
+
 type server struct {
 	state             StateSource
 	stateTransactions store.TxPool
@@ -346,7 +404,7 @@ type server struct {
 	stateBound  time.Duration
 	consumerLag func(ctx context.Context) []intake.ConsumerLag
 	giveUps     GiveUps
-	callerPod   func(addr netip.Addr) (string, bool)
+	callerPod   func(addr netip.Addr) (runtime.CallerPod, bool)
 	supervisor  Supervisor
 	// awaitStream is Options.AwaitStream (apply).
 	awaitStream func(ctx context.Context, token claim.Token)
@@ -363,6 +421,8 @@ type server struct {
 	controller      ControllerStore
 	// steps is Options.Steps, resolved: the deployment's design-gate steps, nil never.
 	steps []record.DesignStep
+	// deployment is Options.Deployment, resolved: Legion's own roles where none was given.
+	deployment plan.Deployment
 	// watchedWorkflows is Options.WatchedWorkflows as the controller's answers carry it
 	// (WatchedWorkflowsOf), nil never.
 	watchedWorkflows []WatchedWorkflow
@@ -404,12 +464,11 @@ type server struct {
 	prepare     func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
 	unread      func(resolved string) bool
 	await       func(repo, tree, child, parent string) bool
-	roleFor     func(phase.Phase) claim.Role
 	records     record.Store
 	dispatch    dispatch.Client
 	claimReady  func(c supervise.Claim)
 	// handoffCompleted is Options.HandoffCompleted.
-	handoffCompleted func(issue string)
+	handoffCompleted func(issue, task string)
 	// promptAgents and capabilityReported are Options.PromptAgents and Options.CapabilityReported,
 	// releaseRecordStore Options.ReleaseRecords and claimActivity Options.ClaimActivity.
 	promptAgents       []string
@@ -418,12 +477,24 @@ type server struct {
 	roleHoldersChanged func(ctx context.Context, c supervise.Claim) error
 	releaseRecordStore ReleaseRecordStore
 	claimActivity      ClaimActivityStore
-	// gateRead is Options.GateRegistrationRead.
-	gateRead func(ctx context.Context, issue string)
+	// gateRead is Options.GateRegistrationRead, statusWriteRead Options.StatusWriteRead, and
+	// signOffWritten Options.AfterSignOffStatusWrite.
+	gateRead        func(ctx context.Context, issue string)
+	signOffWritten  func(ctx context.Context, issue string)
+	statusWriteRead func(ctx context.Context, route, issue string)
+	// acceptanceRetryWait is Options.AcceptanceRetryWait, a second where it is zero.
+	acceptanceRetryWait time.Duration
+	// acceptance is Options.Acceptance, nil for a server built with no workflow.
+	acceptance AcceptanceJudge
+	// issueLocks is Options.IssueLocks, or a set of the server's own where none was given.
+	issueLocks *issuelock.Locks
 	// pause is Options.Pause, nil for a daemon with no workflow.
 	pause PauseService
 	// p0BoundConfigured is Options.P0BoundConfigured.
 	p0BoundConfigured *int
+	// podReleases and issuePods are Options.PodReleases and Options.IssuePods.
+	podReleases PodReleaseConfirmer
+	issuePods   runtime.IssuePodReader
 	// readiness is Options.Ready: the daemon's readiness latch, which /readyz answers from. nil is
 	// a server that is ready, since a caller that sets no latch is serving already.
 	readiness func() bool
@@ -459,65 +530,75 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if serving == nil {
 		serving = func(recorded ghrepo.Repository) ghrepo.Repository { return recorded }
 	}
+	if opts.Deployment.Roles == nil {
+		opts.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
+	}
 	served := opts.Served
 	if served == nil {
 		served = func(ghrepo.Repository) bool { return false }
 	}
 	s := &server{
-		state:              opts.State,
-		stateTransactions:  opts.StateTransactions,
-		stateBound:         opts.StateReadBound,
-		consumerLag:        opts.ConsumerLag,
-		giveUps:            opts.Intake,
-		callerPod:          opts.CallerPod,
-		supervisor:         opts.Supervisor,
-		awaitStream:        opts.AwaitStream,
-		podUpdateRounds:    opts.PodUpdateRounds,
-		requestPodUpdate:   opts.RequestPodUpdate,
-		bootTokens:         opts.BootTokens,
-		project:            opts.Project,
-		dispatchProject:    opts.DispatchProject,
-		controller:         opts.Controller,
-		steps:              opts.Steps,
-		watchedWorkflows:   WatchedWorkflowsOf(opts.WatchedWorkflows),
-		controllerLaunched: opts.ControllerLaunched,
-		pluginRelaunchable: opts.PluginRelaunchable,
-		noPluginInstall:    opts.NoPluginInstall,
-		backend:            opts.Backend,
-		tokens:             opts.Tokens,
-		served:             served,
-		renames:            opts.RepositoryRenames,
-		serving:            serving,
-		githubAPI:          opts.GitHubAPI,
-		releaser:           opts.Releaser,
-		trees:              opts.Trees,
-		experiments:        opts.Experiments,
-		source:             opts.ExperimentSource,
-		now:                opts.Now,
-		grants:             opts.Grants,
-		pool:               opts.Pool,
-		handlers:           opts.Handlers,
-		prepare:            opts.PrepareRepository,
-		unread:             opts.RepositoryUnread,
-		await:              opts.AwaitRecovery,
-		roleFor:            opts.RoleFor,
-		records:            opts.Record,
-		dispatch:           opts.Dispatch,
-		claimReady:         opts.ClaimReady,
-		handoffCompleted:   opts.HandoffCompleted,
-		promptAgents:       opts.PromptAgents,
-		capabilityReported: opts.CapabilityReported,
-		roleHoldersChanged: opts.RoleHoldersChanged,
-		releaseRecordStore: opts.ReleaseRecords,
-		claimActivity:      opts.ClaimActivity,
-		gateRead:           opts.GateRegistrationRead,
-		pause:              opts.Pause,
-		p0BoundConfigured:  opts.P0BoundConfigured,
-		readiness:          opts.Ready,
-		log:                opts.Log,
-		stopping:           opts.Stopping,
-		drained:            opts.Drained,
-		decisions:          opts.Decisions,
+		state:               opts.State,
+		stateTransactions:   opts.StateTransactions,
+		stateBound:          opts.StateReadBound,
+		consumerLag:         opts.ConsumerLag,
+		giveUps:             opts.Intake,
+		callerPod:           opts.CallerPod,
+		supervisor:          opts.Supervisor,
+		awaitStream:         opts.AwaitStream,
+		podUpdateRounds:     opts.PodUpdateRounds,
+		requestPodUpdate:    opts.RequestPodUpdate,
+		bootTokens:          opts.BootTokens,
+		project:             opts.Project,
+		dispatchProject:     opts.DispatchProject,
+		controller:          opts.Controller,
+		steps:               opts.Steps,
+		deployment:          opts.Deployment,
+		watchedWorkflows:    WatchedWorkflowsOf(opts.WatchedWorkflows),
+		controllerLaunched:  opts.ControllerLaunched,
+		pluginRelaunchable:  opts.PluginRelaunchable,
+		noPluginInstall:     opts.NoPluginInstall,
+		backend:             opts.Backend,
+		tokens:              opts.Tokens,
+		served:              served,
+		renames:             opts.RepositoryRenames,
+		serving:             serving,
+		githubAPI:           opts.GitHubAPI,
+		releaser:            opts.Releaser,
+		trees:               opts.Trees,
+		experiments:         opts.Experiments,
+		source:              opts.ExperimentSource,
+		now:                 opts.Now,
+		grants:              opts.Grants,
+		pool:                opts.Pool,
+		handlers:            opts.Handlers,
+		prepare:             opts.PrepareRepository,
+		unread:              opts.RepositoryUnread,
+		await:               opts.AwaitRecovery,
+		records:             opts.Record,
+		dispatch:            opts.Dispatch,
+		claimReady:          opts.ClaimReady,
+		handoffCompleted:    opts.HandoffCompleted,
+		promptAgents:        opts.PromptAgents,
+		capabilityReported:  opts.CapabilityReported,
+		roleHoldersChanged:  opts.RoleHoldersChanged,
+		releaseRecordStore:  opts.ReleaseRecords,
+		claimActivity:       opts.ClaimActivity,
+		gateRead:            opts.GateRegistrationRead,
+		signOffWritten:      opts.AfterSignOffStatusWrite,
+		statusWriteRead:     opts.StatusWriteRead,
+		acceptanceRetryWait: cmp.Or(opts.AcceptanceRetryWait, time.Second),
+		acceptance:          opts.Acceptance,
+		issueLocks:          cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
+		pause:               opts.Pause,
+		p0BoundConfigured:   opts.P0BoundConfigured,
+		podReleases:         opts.PodReleases,
+		issuePods:           opts.IssuePods,
+		readiness:           opts.Ready,
+		log:                 opts.Log,
+		stopping:            opts.Stopping,
+		drained:             opts.Drained,
+		decisions:           opts.Decisions,
 	}
 	if opts.OperatorToken != "" {
 		s.operatorSet, s.operatorHash = true, sha256.Sum256([]byte(opts.OperatorToken))
@@ -627,6 +708,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/phase/retry", s.phaseRetry},
 		{"POST /legion/v1/signoff", s.signOff},
 		{"POST /legion/v1/roots/close", s.closeRoot},
+		{"POST /legion/v1/defects/report", s.reportDefect},
+		{"POST /legion/v1/defects/withdraw", s.withdrawDefect},
 		{"POST /legion/v1/children/park", s.removedChildRoute},
 		{"POST /legion/v1/children/rerun", s.rerunChild},
 		{"POST /legion/v1/intake/replay", s.intakeReplay},
@@ -635,6 +718,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/project/resume", s.projectResume},
 		{"POST /legion/v1/project/p0-bound", s.projectP0Bound},
 		{"POST /legion/v1/project/p0-bound/clear", s.projectP0BoundClear},
+		{"POST /legion/v1/issues/pod-release-confirmation", s.issuePodReleaseConfirmation},
+		{"GET /legion/v1/issues/pod-release-records", s.podReleaseRecords},
 
 		{"POST /legion/v1/operator/claims", s.operator(s.spawn)},
 		{"GET /legion/v1/operator/claims", s.operator(s.list)},
@@ -653,6 +738,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/project/resume", s.operator(s.operatorProjectResume)},
 		{"POST /legion/v1/operator/project/p0-bound", s.operator(s.operatorProjectP0Bound)},
 		{"POST /legion/v1/operator/project/p0-bound/clear", s.operator(s.operatorProjectP0BoundClear)},
+		{"POST /legion/v1/operator/issues/pod-release-confirmation", s.operator(s.operatorIssuePodReleaseConfirmation)},
+		{"GET /legion/v1/operator/issues/pod-release-records", s.operator(s.podReleaseRecords)},
 
 		// The catch-all answers every unrouted request, including a known path asked for with the
 		// wrong method: "no route" is the whole story the plugin, the operator's CLI, or a proof
@@ -888,26 +975,40 @@ const recordNotFound = "RECORD_NOT_FOUND"
 // `issues.<key>`, for any issue the caller names and not the caller's own alone. It
 // authenticates nobody and places its caller by its address, as the state route does.
 //
-// It builds the project's state exactly as the state route does (projectState) and answers
-// `state.Issues[key]` out of it, rather than asking the store a cheaper question of one issue,
-// because the record must equal the record of that issue inside the whole-project body field for
-// field: `waitingLine` and `slot` come from the project's admission, `check` from its open
-// production checks, `gatedSteps` from the tree's steps (record.TreeSteps: the deployment's, and a
-// criteria row its root registered beside them) and the three memory fields from the tree's draw.
-// None of the six is a fact of the issue's own row. Building the answer from the same value the
-// whole-project body is built from makes that equality hold by construction, and a test holds a
-// later change to it.
+// It builds the record through the state's own projection (StateSource.Record) and answers
+// `state.Issues[key]` out of it, because the record must equal the record of that issue inside the
+// whole-project body field for field: `waitingLine` and `slot` come from the project's admission,
+// `check` from its open production checks, `gatedSteps` from the tree's steps (record.TreeSteps:
+// the deployment's, and a criteria row its root registered beside them) and the three memory
+// fields from the tree's draw. None of the six is a fact of the issue's own row. Building the
+// answer through the projection the whole-project body is built through makes that equality hold
+// by construction, and a test holds a later change to it. What it reads of the claims is only
+// what that entry needs: the project's live claims, the issue's own and its live tree's members'.
+//
+// A caller that states no contract is placed by its pod, from the claims that can name the pod
+// (placingClaims), read in the record's own snapshot; one that states its contract is placed by
+// its header and reads none.
 //
 // An issue the daemon holds no record for is a 404 carrying recordNotFound and the sentence the
 // plugin's own `read_record` answers for an unknown issue today
 // (`packages/pi-shared/src/legion-phase-ops.ts`), so a role reads the same words whichever side
-// found the record missing.
+// found the record missing. A key the store's text rule would change (a percent-encoded NUL, or
+// bytes UTF-8 cannot read) names no issue the store can hold, and is answered that 404 with no
+// read: the store's codec would send it as another key.
 func (s *server) issueRecordRoute(w http.ResponseWriter, r *http.Request) {
-	state, claims, ok := s.projectState(w, r)
+	key := r.PathValue("key")
+	if storetext.Changes(key) {
+		s.writeFailure(w, r, http.StatusNotFound, recordNotFound, "The daemon has no record for "+key)
+		return
+	}
+	var caller *runtime.CallerPod
+	if pod, inPod := s.podOfUnstatedCaller(r); inPod {
+		caller = &pod
+	}
+	state, claims, ok := s.recordState(w, r, key, caller)
 	if !ok {
 		return
 	}
-	key := r.PathValue("key")
 	issue, recorded := state.Issues[key]
 	if !recorded {
 		s.writeFailure(w, r, http.StatusNotFound, recordNotFound, "The daemon has no record for "+key)

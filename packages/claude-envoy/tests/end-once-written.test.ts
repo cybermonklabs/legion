@@ -12,7 +12,6 @@ import { join } from "node:path"
 import { loginLockHeldBy } from "@legion/cipher-client/device-login-file"
 import { type EndableStream, endOnceWritten } from "../hooks/end-once-written"
 
-/** A stream whose `end` calls back in the next task, then runs `after`. */
 function endsLater(after: () => void = () => {}): EndableStream {
   return {
     end: (done) =>

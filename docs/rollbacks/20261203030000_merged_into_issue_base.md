@@ -1,0 +1,15 @@
+20261203030000_merged_into_issue_base adds `pull_requests.merged_into_issue_base` and fills it on existing merges into recorded branches of another issue in the same project and repository; it touches none of the six, so the phase entry block holds over it (see [Rolling back the release that records stacked merges](#rolling-back-the-release-that-records-stacked-merges)).
+
+## Rolling back the release that records stacked merges
+
+Stop every daemon using this database before you run the block with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
+It drops the recorded decision and deletes the version row.
+It keeps the recorded merges, the pending production check waits, and the production checks already opened.
+If you upgrade again, the migration fills the decision from the pull request rows the store holds then.
+
+```sql
+begin;
+alter table pull_requests drop column if exists merged_into_issue_base;
+delete from schema_version where version = 20261203030000;
+commit;
+```

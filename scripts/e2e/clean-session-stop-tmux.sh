@@ -242,7 +242,6 @@ begin() { echo "== $1"; }
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$root/scripts/e2e/lib/omp-home.sh"
 
-# ---- the selection ------------------------------------------------------------------------------
 selected=()
 if [ -z "$wanted" ]; then
   for row in "${checks[@]}"; do selected+=("${row%% *}"); done
@@ -409,7 +408,7 @@ wait_until() {
 # ---- the listener's HTTP surface ------------------------------------------------------------------
 # api sets api_status and writes the body to $answer rather than printing either: a caller that read
 # the status out of a command substitution would lose the body with the subshell.
-api() { # api METHOD PATH
+api() {
   local method=$1 path=$2 slug
   slug=$(printf '%s' "$path" | tr -c '[:alnum:]' '_' | cut -c1-48)
   answer=$evidence/answers/$check$slug.$RANDOM.json
@@ -532,7 +531,6 @@ claim_pane_pid() {
   incarnation_pid "$inc"
 }
 
-# daemon_said PATTERN counts the daemon's log lines matching PATTERN.
 daemon_said() {
   local count
   count=$(grep -c -- "$1" "$evidence/logs/daemon.log" 2>/dev/null) || count=0
@@ -706,7 +704,7 @@ go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/
 while IFS= read -r line; do note "$line"; done < <(
   bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/bin/legion" "$work/bin/envoy-listener"
 ) || fail "lib/built-from.sh could not say what the run built"
-(cd "$root" && bun install --frozen-lockfile) >"$evidence/logs/bun-install.log" 2>&1 ||
+(cd "$root" && bun install --frozen-lockfile --ignore-scripts) >"$evidence/logs/bun-install.log" 2>&1 ||
   fail "bun install failed; see $evidence/logs/bun-install.log"
 
 # The Oh My Pi profile every pane and the daemon's own boot gate run under: this checkout's two
@@ -724,7 +722,7 @@ profile_omp() {
     "$omp_bin" "$@")
 }
 
-install_plugin() { # install_plugin <pi-envoy|pi-legion>
+install_plugin() {
   local package=$1 tarball dest=$work/$1 name version
   tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$package" "$work/pack-$package" \
     2>"$evidence/logs/pack-$package.log") ||

@@ -4,8 +4,8 @@
 // every route that verifies a cluster token against the setting takes a token of each listed
 // audience and judges it as it judges a token of the one audience today, the routes of the
 // cluster's other audiences take none of them, and a list the broker cannot take refuses the
-// start. It also holds discoverVerifiers and natsCalloutBoot, which build those verifiers, to one
-// pod verifier for the whole list beside the NATS auth service's verifier of its own audience.
+// start. It also holds identity/boot's Open, which builds those verifiers, to one pod verifier for
+// the whole list beside the NATS auth service's verifier of its own audience.
 package main
 
 import (
@@ -21,6 +21,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -48,11 +51,11 @@ const (
 // listedPodAudiences is what podAudienceList lists, in its order.
 var listedPodAudiences = []string{podAudienceNew, podAudienceOld}
 
-// clusterToken is account's projected token of audience, signed by cluster with key and bound to
+// audienceToken is account's projected token of audience, signed by cluster with key and bound to
 // the pod uid, or to no pod where uid is empty, as mintPodToken's is. It is issued five seconds
 // ago, as accountToken's is, so the routes that refuse a token living longer than an hour from
 // its issue take it; an expired one was issued twenty minutes ago and expired ten minutes ago.
-func clusterToken(t *testing.T, cluster *oidctest.Issuer, key *oidctest.Key, account, audience, uid string, expired bool) string {
+func audienceToken(t *testing.T, cluster *oidctest.Issuer, key *oidctest.Key, account, audience, uid string, expired bool) string {
 	t.Helper()
 	claims := cluster.Claims(account, audience)
 	claims["iat"] = time.Now().Add(-5 * time.Second).Unix()
@@ -186,10 +189,11 @@ func requireRefusal(t *testing.T, who string, got readerRefusal, want readerWant
 // The token login spends its source address's bucket (a burst of 10) before it verifies the
 // token, and its account's (a burst of 5) once the token verifies, and each broker process holds
 // its own (api.DefaultLauncherLimits). So the broker of the readers makes two token logins, M1's,
-// and M3 runs on a further broker of the same settings on a schema of its own, which makes eight,
+// and M3 runs on a further broker of the same settings on a database of its own, which makes eight,
 // two of them accepted, so that its logins do not move the launcher credential M1's rows hold. A
 // 429 is a failure of the row that meets it (requireRefusal), never a pass or a refusal.
 func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
+	t.Parallel()
 	rig := newEdgeRig(t)
 	nats := natsCalloutEnv(t, "edge-listener/edge-a/PRIV="+edgeListenerAccount)
 	natsAudience := envSetting(t, nats, "BROKER_NATS_K8S_AUDIENCE")
@@ -222,13 +226,13 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 	}
 	tokenOf := func(t *testing.T, account string, kind podTokenKind, uid string) string {
 		t.Helper()
-		return clusterToken(t, rig.cluster, rig.key, account, kind.audience, uid, kind.expired)
+		return audienceToken(t, rig.cluster, rig.key, account, kind.audience, uid, kind.expired)
 	}
 	// The registrar's own sound token of the first listed audience, which M4 holds the
 	// registration route to take, so an M5 row is about the pod's token alone.
 	registrarToken := func(t *testing.T) string {
 		t.Helper()
-		return clusterToken(t, rig.cluster, rig.key, registrarAccount, podAudienceNew, "", false)
+		return audienceToken(t, rig.cluster, rig.key, registrarAccount, podAudienceNew, "", false)
 	}
 
 	// launcher is the daemon's launcher credential as M1's latest token login left it: a login
@@ -254,7 +258,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 		if launcher.CredentialID == "" {
 			t.Fatal("no launcher credential: M1's token logins with a token of a listed audience were refused, so no enrolment reaches the pod's token")
 		}
-		status, code := podclient.Pods{T: t, Base: base, Token: token}.EnrollRefused(launcher, next("example-pod-uid-"), podAccount)
+		status, code := testPods(t, base, token).EnrollRefused(launcher, next("example-pod-uid-"), podAccount)
 		return readerRefusal{status: status, code: code}
 	}
 	const releasePath = "/v1/oauth/exchange/pod-sessions/release"
@@ -270,7 +274,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 	m1 := podTokenReader{
 		name: "M1 enrolment",
 		take: func(t *testing.T, kind podTokenKind) {
-			pods := podclient.Pods{T: t, Base: base, Token: podclient.IssuerTokens(t, rig.cluster, rig.key, kind.audience)}
+			pods := testPods(t, base, podclient.IssuerTokens(t, rig.cluster, rig.key, kind.audience))
 			launcher = pods.LogIn(registrarService, registrarAccount)
 			enrolled[kind.audience] = pods.Enroll(launcher, next("example-pod-uid-"), podAccount)
 		},
@@ -308,7 +312,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 		name: "M4 the registrar's own token",
 		take: func(t *testing.T, kind podTokenKind) {
 			bearer, session := tokenOf(t, registrarAccount, kind, ""), next("example-session-")
-			podToken := clusterToken(t, rig.cluster, rig.key, podAccount, listRegistrationAudience, next("example-pod-uid-"), false)
+			podToken := audienceToken(t, rig.cluster, rig.key, podAccount, listRegistrationAudience, next("example-pod-uid-"), false)
 			if status, body := live.registerPodSession(t, podToken, session, bearer); status != http.StatusOK || body["session"] != session {
 				t.Fatalf("the registration by the registrar's token of %s = %d %v, want 200 naming %s", kind.audience, status, body, session)
 			}
@@ -318,7 +322,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 		},
 		refuse: func(t *testing.T, kind podTokenKind) readerRefusal {
 			bearer, session := tokenOf(t, registrarAccount, kind, ""), next("example-session-")
-			podToken := clusterToken(t, rig.cluster, rig.key, podAccount, listRegistrationAudience, next("example-pod-uid-"), false)
+			podToken := audienceToken(t, rig.cluster, rig.key, podAccount, listRegistrationAudience, next("example-pod-uid-"), false)
 			registered := refusalFromJSON(live.registerPodSession(t, podToken, session, bearer))
 			released := refusalFromJSON(live.postJSON(t, releasePath, map[string]any{"sessions": []string{session}}, bearer))
 			if released.status != registered.status || released.code != registered.code {
@@ -435,13 +439,13 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 	// The pod UID is checked as before.
 	row(m1, "a token of the second listed audience bound to no pod", func(t *testing.T) {
 		got := enrolRefused(t, func(account, _ string) string {
-			return clusterToken(t, rig.cluster, rig.key, account, podAudienceOld, "", false)
+			return audienceToken(t, rig.cluster, rig.key, account, podAudienceOld, "", false)
 		})
 		requireRefusal(t, "an enrolment with a pod token bound to no pod answered", got, podMismatch)
 	})
 	row(m2, "the token of the second listed audience of another pod of the same account", func(t *testing.T) {
 		p := enrolledWith(t, podAudienceOld)
-		got := refusalFromBody(renew(t, p, clusterToken(t, rig.cluster, rig.key, podAccount, podAudienceOld, next("example-pod-uid-"), false)))
+		got := refusalFromBody(renew(t, p, audienceToken(t, rig.cluster, rig.key, podAccount, podAudienceOld, next("example-pod-uid-"), false)))
 		requireRefusal(t, "a renewal with another pod's token answered", got, podMismatch)
 	})
 	for _, member := range members {
@@ -459,10 +463,10 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 			"BROKER_MEMORY_SECRETS_FILE=" + emptyMemoryFile(t),
 		}})
 		requireRefusal(t, "a broker with neither setting answered the daemon's token login",
-			refusalFromBody(tokenLoginAt(t, off.Addr, clusterToken(t, rig.cluster, rig.key, registrarAccount, podAudienceNew, "", false))),
+			refusalFromBody(tokenLoginAt(t, off.Addr, audienceToken(t, rig.cluster, rig.key, registrarAccount, podAudienceNew, "", false))),
 			readerWant{status: http.StatusNotFound, code: "TOKEN_LOGIN_OFF"})
 		requireRefusal(t, "a broker with neither setting answered Dispatch's GET /v1/pending",
-			refusalFromJSON(newPlainBroker(off.Addr).callAs(t, http.MethodGet, pendingPath, clusterToken(t, rig.cluster, rig.key, apiAccount, podAudienceNew, "", false), "", "")),
+			refusalFromJSON(newPlainBroker(off.Addr).callAs(t, http.MethodGet, pendingPath, audienceToken(t, rig.cluster, rig.key, apiAccount, podAudienceNew, "", false), "", "")),
 			readerWant{status: http.StatusUnauthorized, code: "ACCOUNT_TOKENS_OFF"})
 	})
 }
@@ -477,6 +481,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 // both settings' routes. The database it is given is unreachable, so a broker that took the list
 // fails on the host instead of on the setting.
 func TestTheBrokerBinaryRefusesAPodAudienceListAtStart(t *testing.T) {
+	t.Parallel()
 	binary := buildBroker(t)
 	nats := natsCalloutEnv(t, "edge-listener/edge-a/PRIV="+edgeListenerAccount)
 	natsAudience := envSetting(t, nats, "BROKER_NATS_K8S_AUDIENCE")
@@ -519,15 +524,17 @@ func TestTheBrokerBinaryRefusesAPodAudienceListAtStart(t *testing.T) {
 }
 
 // TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart: with
-// BROKER_K8S_OIDC_AUDIENCE listing two audiences and the NATS auth service on, the boot reads the
-// cluster issuer's key set once, through the broker's own issuerKeys, and builds every verifier of
-// the cluster's tokens on that one set (found.K8sKeys), which the issuer then serves once for all
-// of them: the pod verifier takes a token of each listed audience and refuses one of the NATS
-// audience, and the NATS auth service's verifier (natsCalloutBoot's PlatformTokens), which
-// holdRoutes hands the NATS writer hold as its operator's token check, refuses a token of each
-// listed audience and takes one of its own. With neither BROKER_K8S_OIDC_ISSUER nor
-// BROKER_K8S_OIDC_AUDIENCE the boot reads no key set and builds no pod verifier.
+// BROKER_K8S_OIDC_AUDIENCE listing two audiences and the NATS auth service on, the boot
+// (identityboot.Open) reads the cluster issuer once, through the Kubernetes provider's own issuer
+// set, whose issuers it answers, and not through keysFor, and builds every verifier of the
+// cluster's tokens on that one set, which the issuer then serves once for all of them: the pod
+// verifier takes a token of each listed audience and refuses one of the NATS audience, and the
+// NATS auth service's verifier (natscallout.PlatformTokens over the registry's NATS callers),
+// which holdRoutes hands the NATS writer hold as its operator's token check, refuses a token of
+// each listed audience and takes one of its own. With neither BROKER_K8S_OIDC_ISSUER nor
+// BROKER_K8S_OIDC_AUDIENCE the boot reads no key set, holds no issuer and builds no pod verifier.
 func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *testing.T) {
+	t.Parallel()
 	const operatorAccount = "system:serviceaccount:envoy-operator:envoy-operator"
 	cluster := oidctest.New(t)
 	key := cluster.PublishKey(t, "signing-key")
@@ -548,74 +555,68 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 		}
 		return cfg
 	}
-	// readKeys is issuerKeys, the broker's own read of an issuer's key set, recording each issuer
-	// it is asked for and the set it answered.
+	// readKeys is issuerKeys, the broker's own read of an issuer's key set at boot, recording each
+	// issuer it is asked for.
 	var asked []string
-	var read *oidc.Keys
 	readKeys := func(ctx context.Context, issuer string) (*oidc.Keys, error) {
 		asked = append(asked, issuer)
-		keys, err := issuerKeys(ctx, issuer)
-		read = keys
-		return keys, err
+		return issuerKeys(ctx, issuer)
 	}
 
 	t.Run("two listed audiences beside the NATS auth service", func(t *testing.T) {
-		asked, read = nil, nil
+		asked = nil
 		cfg := load(t, []string{"BROKER_K8S_OIDC_ISSUER=" + cluster.URL(), "BROKER_K8S_OIDC_AUDIENCE=" + podAudienceList}, nats)
-		found, err := discoverVerifiers(t.Context(), cfg, readKeys)
+		identities, err := identityboot.Open(t.Context(), cfg.Identity, readKeys)
 		if err != nil {
 			t.Fatal(err)
 		}
-		tokens, err := natsCalloutBoot(t.Context(), cfg, found, readKeys)
-		if err != nil {
-			t.Fatal(err)
+		tokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
+		if want := []oidc.NamedIssuer{{URL: cluster.URL()}}; len(asked) != 0 || !slices.Equal(identities.Issuers, want) {
+			t.Fatalf("the boot read the key sets of %v through keysFor and holds the issuers %v, want no key set read there and %v, the Kubernetes provider's issuer set, which every verifier of the cluster's tokens reads", asked, identities.Issuers, want)
 		}
-		if !slices.Equal(asked, []string{cluster.URL()}) || found.K8sKeys == nil || found.K8sKeys != read {
-			t.Fatalf("the boot read the key sets of %v and holds %p as the cluster's, want the cluster's issuer read once and the set it answered, %p", asked, found.K8sKeys, read)
-		}
-		if found.Pod == nil || tokens.K8s == nil {
-			t.Fatalf("the boot built pod verifier %#v and NATS verifier %#v, want both", found.Pod, tokens.K8s)
+		if identities.Pods == nil || len(tokens.Verifiers) == 0 {
+			t.Fatalf("the boot built pod verifier %#v and %d NATS verifiers, want both", identities.Pods, len(tokens.Verifiers))
 		}
 		hold := holdRoutes(cfg, &store.Store{}, "public", cfg.NATS.Services, tokens, nil)
-		if hold.OperatorToken == nil || hold.OperatorAccount != operatorAccount {
-			t.Fatalf("the NATS writer hold was handed the operator %q and a token check %v, want %s with the NATS auth service's", hold.OperatorAccount, hold.OperatorToken != nil, operatorAccount)
+		if hold.OperatorToken == nil || hold.OperatorAccount.Address != operatorAccount {
+			t.Fatalf("the NATS writer hold was handed the operator %q and a token check %v, want %s with the NATS auth service's", hold.OperatorAccount.Address, hold.OperatorToken != nil, operatorAccount)
 		}
 		mint := func(audience string) string {
-			return clusterToken(t, cluster, key, operatorAccount, audience, "", false)
+			return audienceToken(t, cluster, key, operatorAccount, audience, "", false)
 		}
 		for _, audience := range listedPodAudiences {
-			if claims, err := found.Pod.VerifyAccount(t.Context(), mint(audience)); err != nil || claims.Subject != operatorAccount {
+			if claims, err := identities.Pods.VerifyAccount(t.Context(), mint(audience)); err != nil || claims.Subject != operatorAccount {
 				t.Errorf("the pod verifier answered a token of the listed audience %s %+v, %v; want %s's claims", audience, claims, err, operatorAccount)
 			}
-			if _, _, _, _, err := tokens.Verify(t.Context(), mint(audience)); !errors.Is(err, oidc.ErrAudience) {
+			if _, err := tokens.Verify(t.Context(), mint(audience)); !errors.Is(err, oidc.ErrAudience) {
 				t.Errorf("the NATS auth service's verifier answered a token of the listed audience %s %v, want oidc.ErrAudience", audience, err)
 			}
-			if _, _, _, _, err := hold.OperatorToken(t.Context(), mint(audience)); !errors.Is(err, oidc.ErrAudience) {
+			if _, err := hold.OperatorToken(t.Context(), mint(audience)); !errors.Is(err, oidc.ErrAudience) {
 				t.Errorf("the NATS writer hold's token check answered a token of the listed audience %s %v, want oidc.ErrAudience", audience, err)
 			}
 		}
-		if _, err := found.Pod.VerifyAccount(t.Context(), mint(natsAudience)); !errors.Is(err, oidc.ErrAudience) {
+		if _, err := identities.Pods.VerifyAccount(t.Context(), mint(natsAudience)); !errors.Is(err, oidc.ErrAudience) {
 			t.Errorf("the pod verifier answered a token of the NATS audience %s %v, want oidc.ErrAudience", natsAudience, err)
 		}
-		if account, _, _, _, err := tokens.Verify(t.Context(), mint(natsAudience)); err != nil || account != operatorAccount {
-			t.Errorf("the NATS auth service's verifier answered a token of its own audience %q, %v; want %s", account, err, operatorAccount)
+		if caller, err := tokens.Verify(t.Context(), mint(natsAudience)); err != nil || caller.Account.Address != operatorAccount {
+			t.Errorf("the NATS auth service's verifier answered a token of its own audience %q, %v; want %s", caller.Account.Address, err, operatorAccount)
 		}
-		if account, _, _, _, err := hold.OperatorToken(t.Context(), mint(natsAudience)); err != nil || account != operatorAccount {
-			t.Errorf("the NATS writer hold's token check answered a token of the NATS audience %q, %v; want %s", account, err, operatorAccount)
+		if caller, err := hold.OperatorToken(t.Context(), mint(natsAudience)); err != nil || caller.Account.Address != operatorAccount {
+			t.Errorf("the NATS writer hold's token check answered a token of the NATS audience %q, %v; want %s", caller.Account.Address, err, operatorAccount)
 		}
 		if discovery, sets := cluster.DiscoveryRequests(), cluster.JWKSFetches(); discovery != 1 || sets != 1 {
-			t.Errorf("the issuer served %d discovery documents and %d key sets, want one of each: every verifier reads the one key set the boot read", discovery, sets)
+			t.Errorf("the issuer served %d discovery documents and %d key sets, want one of each: every verifier reads the one issuer set the boot read", discovery, sets)
 		}
 	})
 
 	t.Run("neither setting", func(t *testing.T) {
-		asked, read = nil, nil
-		found, err := discoverVerifiers(t.Context(), load(t), readKeys)
+		asked = nil
+		identities, err := identityboot.Open(t.Context(), load(t).Identity, readKeys)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if found.Pod != nil || found.K8sKeys != nil || len(asked) != 0 {
-			t.Fatalf("with neither setting the boot read the key sets of %v and built pod verifier %#v on %p, want none", asked, found.Pod, found.K8sKeys)
+		if identities.Pods != nil || identities.Issuers != nil || len(asked) != 0 {
+			t.Fatalf("with neither setting the boot read the key sets of %v, holds the issuers %v and built pod verifier %#v, want none", asked, identities.Issuers, identities.Pods)
 		}
 	})
 }

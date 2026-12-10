@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The load probe resolves every task agent and skill Legion's prompts name through the real Oh My
@@ -123,7 +125,7 @@ func installPlugins(t *testing.T, omp string, environ []string, roots ...string)
 
 // The plugins this checkout releases, packed as the release packs them and installed into a
 // pane's profile on the real Oh My Pi. With pi-envoy alone — every session that is not a Legion
-// pane — the probe reads no Legion marker and the Envoy interface at version 7, and the gate
+// pane — the probe reads no Legion marker and the Envoy interface at version 8, and the gate
 // refuses, naming the pi-legion release to install; with both, it reads pi-legion loaded,
 // speaking the interface version pi-envoy publishes, and the gate passes on the skills and agents
 // the two packages ship between them. Only the real bundles show that the symbol strings the probe
@@ -139,9 +141,9 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 		answer  []string
 		refusal string
 	}{
-		{"pi-envoy alone", []string{envoy}, []string{"LEGION_PLUGIN_LOADED=no\n", "LEGION_ENVOY_INTERFACE=7\n"},
+		{"pi-envoy alone", []string{envoy}, []string{"LEGION_PLUGIN_LOADED=no\n", "LEGION_ENVOY_INTERFACE=8\n"},
 			"pi-legion manifest at @MANIFEST could not be read"},
-		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=7\n", "LEGION_ENVOY_INTERFACE=7\n"}, ""},
+		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=8\n", "LEGION_ENVOY_INTERFACE=8\n"}, ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -209,7 +211,9 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 // does so one package after the other.
 func packedPlugin(t *testing.T, name, entry string) string {
 	t.Helper()
-	pkg := filepath.Join("..", "..", "..", name)
+	// The checkout's package (testcheckout), where the job's bun install wrote node_modules and
+	// whose root manifest's workspaces are all there: a runfiles tree holds neither.
+	pkg := testcheckout.In(t, filepath.Join("..", "..", "..", name))
 	path := filepath.Join(pkg, "package.json")
 	committed, err := os.ReadFile(path)
 	if err != nil {

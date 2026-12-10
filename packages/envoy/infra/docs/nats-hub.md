@@ -147,7 +147,8 @@ It refuses:
   listener's own `machineId`: the set names that machine's durable consumer and queue group.
 - `listenerMachineId`: the user of one listener alone, which no session shares, granted
   `ListenerHostPermissions(listenerMachineId)`: the listener's own set, the session consumers'
-  calls included, with a plain `notifications.>` subscribe nothing uses any more. Give it that
+  calls and the task bucket's reads included, with a plain `notifications.>` subscribe nothing
+  uses any more. Give it that
   listener's `machineId`. Use it where the listener's process is the only one holding the seed,
   so it keeps its sessions' consumers; a host whose sessions connect as the same user takes
   `machineId` instead, since a session holding this set could create, pull and delete any
@@ -164,7 +165,18 @@ It refuses:
   broker's `BROKER_NATS_SERVICES` for machine id `<hostname>`, with the same grant
   ([`gcp:Dispatch`'s inputs](../README.md#inputs-1)).
 - `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()` (see
-  [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon.
+  [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon. The set
+  holds no consumer delete, so the server refuses the delete each daemon start sends for the
+  consumer its earlier releases made,
+  `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server`: the server
+  logs a `Publish Violation` naming it, which an `aws:NatsService`'s `auth-error` filter counts
+  into `AuthErrors`; the daemon logs `NATS refused the daemon a permission` at error and
+  `intake: an earlier release's durable consumer's delete was not answered in time` at warn, and
+  starts. A daemon user that should delete that consumer takes `permissions` instead: the set's
+  entries and that delete, for its project.
+
+  The set holds nothing of the task bucket `legion_tasks`, whose one writer is the daemon: the
+  daemon code that writes the bucket brings the daemon's grant.
 - `permissions`: `{publish, subscribe}`, each a `nats:Rules`, an `allow` list and an optional
   `deny` list of subject patterns, for any other client.
 
@@ -214,8 +226,23 @@ other listeners' and Dispatch's included, which is why a user any session shares
 a `machineId` or a `dispatchMachineId` user therefore keeps its own durable alone and refuses
 every registration that asks for consumer delivery `503 no_grant`, so a session registering
 through it is not registered at all and receives nothing until its listener's grant carries the
-session consumers. Every set above subscribes to the role lanes in the queue group every listener
-shares, `envoy-roles`, beside the machine's own, since each user runs a listener.
+session consumers. The same two sets end with the session consumers' selection bucket
+`envoy_session_consumers`'s leader read and key writes, and none of its stream's create or update
+(`natsgrant.KVRecordStore`), so a listener keeps each session's current consumer name there in
+the fresh consumer naming mode and never makes the bucket itself
+([Permission sets](../README.md#permission-sets)). Every set above subscribes to the role lanes in
+the queue group every listener shares, `envoy-roles`, beside the machine's own, since each user
+runs a listener.
+
+`ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, and no
+other set, also hold the reads of the task bucket `legion_tasks`, the delivered copy of each
+Legion daemon's record of each claim's current task: its stream's info, its direct and
+stored-message gets, its watch's consumer create and delete and their flow-control replies, with
+which a listener that gives consumer delivery relays each claim's value to the session holding the
+claim's role. They hold no create, update or write of the bucket, whose one writer is the daemon.
+The bucket is not one of the listener's buckets, so a `machineId`, `dispatchMachineId` or
+`sessionUser` user holds nothing of it. A `daemon: true` user holds nothing of it either: the
+daemon code that writes the bucket brings the daemon's grant.
 
 `nkey` is the public key `envoy-infra seed generate` prints, and the seed stays in the secret
 store it wrote (see [NATS seeds](../README.md#nats-seeds)): a host's listener reads it from there
@@ -472,6 +499,31 @@ secret and writes the seed with `envoy-infra seed generate`, whose printed key i
 (see [Making a seed](../README.md#making-a-seed)). The seed reaches the listener's environment as
 `NATS_NKEY_SEED` through `docker run --env-file`, which Docker reads as root, since the listener's
 image runs as an unprivileged user.
+
+The listener's user holds a grant on the `envoy_listener` bucket (`ListenerPermissions`),
+which is for a machine's delivery lease, the hand-back marks of its stopping pods
+and its delivery ledger.
+No listener opens the bucket yet:
+the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will.
+By a key write, each user may write only its own machine's keys there:
+`lease.listener-<machine id>` (the lease),
+`handback.listener-<machine id>.*` (the lease's hand-back marks)
+and `delivery.listener-<machine id>.*.*` (the delivery ledger)
+(`natsgrant.ListenerState`),
+with the machine id spelled as in the bucket's keys (`bus.ListenerLeaseKey`).
+[Updating a hub](#updating-a-hub) says what the release that adds this grant does to each hub.
+
+The listener's user also holds a grant on the `envoy_last_seen` bucket,
+which is for every session's last-seen record, `seen.*`.
+No listener opens this bucket yet either; the same later listener will.
+Each user may write and read every session's record there (`natsgrant.LastSeen`),
+because a role claim names its holder session and no machine,
+so that listener will read a record across machines.
+A grant acts on subjects alone, so every listener user can still purge either bucket
+with a `Nats-Rollup: all` write to a key it may write
+and change either bucket's configuration through `$JS.API.STREAM.UPDATE`
+(see [Permission sets](../README.md#permission-sets)).
+The same release adds this grant ([Updating a hub](#updating-a-hub)).
 
 ### The listener's broker check
 
@@ -831,6 +883,13 @@ The release that adds `envoy_known_sessions` to `bus.ListenerBuckets()` adds tha
 `DispatchPermissions`, which changes the rendered users of every hub with a `listener`, a
 `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it
 replaces its VM once, with the outage below, and a hub with none of them keeps its VM.
+The release that grants `envoy_listener` and `envoy_last_seen` adds their calls
+(`natsgrant.ListenerState`, `natsgrant.LastSeen`) to `ListenerPermissions`, and so to
+`ListenerHostPermissions`, `WebhookListenerHostPermissions`, `HostPermissions` and
+`DispatchPermissions`, which changes the rendered users of every hub with a `listener`, a
+`machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it
+replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A clustered
+hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that limits Dispatch's lane and GitHub's lane adds a publish deny to every set built
 on the listener grant: `notifications.dispatch.>` and `notifications.github.>` to
 `ListenerPermissions`, `ListenerHostPermissions` and `HostPermissions`, and
@@ -848,11 +907,23 @@ settlements alike, until the input is set. The auth service answers a connection
 sets, deny included, since it and the hub's renderer both read `natsgrant`. It denies GitHub's
 lane to a `listener` entry of `BROKER_NATS_SERVICES`, so list a listener that receives GitHub's
 webhook through it as a `webhook-listener` entry, whose grant publishes that lane.
+The release that adds the fresh consumer names (`ENVOY_CONSUMER_NAMES`) adds the selection bucket
+`envoy_session_consumers`'s calls, with no create or update of its stream, to `ListenerPermissions`,
+and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which changes the
+rendered users of every hub with a `listener` or a `listenerMachineId` user: upgrading such a hub
+to it replaces its VM once, with the outage below, and a hub with neither keeps its VM. A
+clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that adds `listener.senderMessagesPerMinute` and `listener.senderMessageBurst` renders
 neither variable for a hub that sets neither input, so such a hub keeps its VM. Setting, changing
 or removing either input changes the listener's `docker run` command in the cloud-config, so it
 replaces the VM once, with the outage below, and the new VM's listener starts with every sender's
 count full.
+The release that adds the Legion task bucket `legion_tasks` adds the bucket's reads to
+`ListenerPermissions`, and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`,
+while `HostPermissions`, `DispatchPermissions`, `SessionPermissions` and `DaemonPermissions` gain
+nothing of it; that changes the rendered users of every hub with a `listener` or a
+`listenerMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
+and a hub with neither keeps its VM.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
@@ -1789,8 +1860,10 @@ from its first answer, so there the probe passes at that answer. Readiness and l
 hub, which every pod shares, neither takes the one pod out of the Service nor restarts it. Only
 30 seconds of no answer at all takes the pod out of the Service (readiness, every 10 seconds, 3
 failures allowed), and a minute of it restarts the container (liveness, every 10 seconds, 6
-failures allowed). No probe reads `/healthz`, which the listener answers 200 `starting` from its
-first answer, before its `/v1` opens.
+failures allowed). No probe reads `/healthz`, whose status does not say whether `/v1` serves: the
+listener answers it 200 `starting` from its first answer, before its `/v1` opens, or, with
+`ENVOY_CONSUMER_NAMES=fresh`, `503` `not_ready` while the selection bucket refuses every consumer
+call (`startingSelectionHealth` in `cmd/listener`).
 The PodDisruptionBudget `<n>-listener` allows one unavailable pod, so a node drain or an
 Autopilot upgrade moves the pod rather than stalling on it. The pod-down alert below names this
 pod and its container.
@@ -1800,10 +1873,22 @@ pod and its container.
 Each hub pod's `prom-exporter` container runs prometheus-nats-exporter 0.20.2 with the chart's
 arguments (`-connz -routez -subz -varz -prefix=nats -use_internal_server_id -jsz=all` and the
 server's monitoring URL), and Google Managed Prometheus scrapes it through the PodMonitoring `<n>`
-every 30 seconds. The PodMonitoring's one metric relabeling rule drops each series whose name
-matches `nats_consumer_.+` before Managed Prometheus stores it, since each carries a consumer's
+every 30 seconds. The PodMonitoring's metric relabeling drops each series whose name matches
+`nats_consumer_.+` before Managed Prometheus stores it, since each carries a consumer's
 `consumer_name` and `consumer_desc`, which every holder of `monitoring.timeSeries.list` in the
-project could read; `-jsz=streams` would have the exporter serve none of them, but it reads
+project could read, with one exception: it keeps each series whose `consumer_name` is
+`ossv-find-builder` (`natsgrant.OSSVFindDurable`), the durable consumer of `ENVOY_NOTIFICATIONS`
+that the OSS Verify find-index runner reads, whose name carries no project's text, so that an
+alert can read its `nats_consumer_num_pending` and `nats_consumer_num_ack_pending`.
+Relabeling's regular expressions have no negative lookahead, so it is three rules. A `replace`
+writes the label `__tmp_kept_consumer` on each series whose name and `consumer_name`, joined by
+`;`, match `nats_consumer_[^;]+;ossv-find-builder`: a metric name holds no `;`, and a consumer
+name may, so the match is of the whole `consumer_name`, and a consumer whose name only starts or
+ends with `ossv-find-builder`, or holds it beside a `;`, is not marked; a `drop` removes each series
+whose name and `__tmp_kept_consumer` match `nats_consumer_.+;`, every unmarked consumer series;
+and a `labeldrop` removes `__tmp_kept_consumer` and `consumer_desc`, the description a consumer's
+creator chooses, so no kept series carries text its name does not. `-jsz=streams` would have the
+exporter serve no consumer series, but it reads
 `/jsz?streams=true`, which carries no stream configuration, so the exporter would serve no
 `nats_stream_limit_bytes` or `nats_stream_limit_messages` either. Its stream metrics, as the
 local cluster test logged them, are:

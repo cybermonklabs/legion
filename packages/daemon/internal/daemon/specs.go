@@ -24,14 +24,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 var _ supervise.Specs = specs{}
 
 // specs builds the part of every launch the claim does not carry. An operator may retain a
-// one-off prompt under the state directory for the Stage 2 proof; otherwise the Go daemon
+// one-off prompt under the state directory as a test override; otherwise the Go daemon
 // composes the shipped role parts plus its own role-specific instructions. The repository is the
 // one the claim's issue's record names, at the default branch the record names; a runtime that
 // provisions workspaces itself (a Sandbox pod's init containers) provisions the issue's workspace
@@ -40,14 +42,26 @@ type specs struct {
 	stateDir string
 	project  string
 	// instructions is the path of the daemon's copy of the deployment's instructions, "" when the
-	// configuration names none, and copies every copy of an instructions file, which SpawnSpec
-	// reads again before it builds a launch (instructionsCopies.refresh), so an edited file
-	// reaches the next launch. Boot always sets copies; it is nil only in a test whose specs
-	// literal leaves it out, and such a specs launches on whatever the copies hold.
+	// configuration names none, and copies every copy of an instructions file and of a role's
+	// prompt file, which SpawnSpec reads again before it builds a launch
+	// (instructionsCopies.refresh), so an edited file reaches the next launch. Boot always sets
+	// copies; it is nil only in a test whose specs literal leaves it out, and such a specs launches
+	// on whatever the copies hold.
 	instructions string
 	copies       *instructionsCopies
+	// planGuidance is the path of the daemon's copy of the deployment's plan guidance, which copies
+	// refreshes before each launch and an owner's launch reads after its addressing (OwnsPlan); ""
+	// when the deployment sets none.
+	planGuidance string
 	secrets      map[string]string
 	prompts      *prompts.Composer
+	// roleOf is the role of the deployment named name, and whether `roles` defines one
+	// (config.Config.RoleOf): a launch of such a role runs its prompt's copy
+	// (rolePromptPaths) and its model. Boot always sets it; it is nil only in a test whose specs
+	// literal leaves it out, and such a specs knows no role of the deployment.
+	roleOf func(name claim.Role) (config.Role, bool)
+	// rolePromptFiles names the built-in step roles whose launches read a configured prompt copy.
+	rolePromptFiles map[claim.Role]config.RolePromptFile
 	// variants is every arm of a declared experiment the claim's unit was drawn into and that
 	// reaches the claim's role, in the order the project's file declares the experiments, and
 	// the daemon's own copies of the instructions those arms name (launchVariants, over the
@@ -92,6 +106,9 @@ type specs struct {
 	// before it asks identity; nil for a daemon with no workflow and in a test whose specs literal
 	// leaves it out, whose launches read every identity through identity.
 	knownIdentity func(role claim.Role) (runtime.GitIdentity, bool)
+	// deployed is plan.deploymentApps, which a launch's role identities read the claim's own App
+	// over (roleIdentities).
+	deployed appauth.DeploymentApps
 	// log is where a launch says what it carries less of than it would (roleIdentities); nil logs
 	// to slog.Default, as a test's specs literal does.
 	log *slog.Logger
@@ -142,10 +159,31 @@ type specs struct {
 	backend func(claim.Role) runtime.Backend
 	// hostWorkspaces is the runtime leaving each claim's workspace to the daemon's own host
 	// (runtime.Runtime.ProvisionsWorkspaces false: tmux). ensureWorkspace then provisions an
-	// issue's workspace a launch finds missing or not checked out there (outbox.ensureWorkspace,
-	// through the workflow); nil for a daemon with no workflow, whose launches work no repository.
+	// issue's workspace a launch finds missing, not checked out, or still carrying a checkout
+	// marker there (outbox.ensureWorkspace, through the workflow); nil for a daemon with no
+	// workflow, whose launches work no repository.
 	hostWorkspaces  bool
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
+	// ensureReviewClone makes the reviewer's own clone of an issue on the daemon's host, or brings
+	// the one there to head, at every reviewer launch (outbox.ensureReviewClone, through the
+	// workflow), once ensureWorkspace has made sure of the shared clone it is cloned from: the
+	// directory a tmux reviewer works in (reviewerGit). nil for a daemon with no workflow, whose
+	// launches work no repository.
+	ensureReviewClone func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch, head string) error
+	// reviewHead is the head of an issue's pull request as the store records it at the launch, ""
+	// for an issue it records none for (workflowRuntime.reviewHead): the commit a reviewer's launch
+	// is given to review (runtime.SpawnSpec.ReviewHead), at which its own clone stands or its
+	// start is refused (workspace.ProvisionReviewClone), on the daemon's host (ensureReviewClone)
+	// and in a pod's role-init alike. nil for a daemon with no workflow.
+	reviewHead func(ctx context.Context, issue string) (string, error)
+	// mergedHeads is the merged heads an issue's record names at the launch, read from the
+	// daemon's own store (launchMergedHeads, over store.Store.MergedHeads): what a worker's launch
+	// carries (runtime.SpawnSpec.MergedHeads) for the read the Sandbox runtime makes before a
+	// launch's own replacement of the issue's pod (its launchTaken), which leaves each head and its
+	// ancestors out. Boot sets it only under a runtime that makes that read
+	// (runtime.PodWorkspaceReader); under any other, tmux's among them, and in a test whose specs
+	// literal leaves it out, it is nil, and a launch reads and carries no head.
+	mergedHeads func(ctx context.Context, issue string) ([]string, error)
 }
 
 // rolePromptPath is where a claim's role prompt is kept for every launch of it.
@@ -165,10 +203,11 @@ func (s specs) ownersOf(role claim.Role) []string {
 
 // SpawnSpec is the launch's secrets (launchSecrets: the Envoy bearer, the deployment's private-name
 // rule file and the NATS nkey seed, each when the daemon has one), its prompt — the role prompt
-// parts, the addressing sentence, the deployment instructions and the instructions of each arm the
-// claim's unit was drawn into, each file read again first (copies), so a launch carries what the
-// operator's files hold now — and its repository with that repository's default branch, whose
-// workspace is on the daemon's host by then when the runtime leaves workspaces to the daemon
+// parts, the addressing sentence, an owner's plan guidance (OwnsPlan), the deployment instructions
+// and the instructions of each arm the claim's unit was drawn into, each file read again first
+// (copies), so a launch carries what the operator's files hold now — and its repository with that
+// repository's default branch, whose workspace is on the daemon's host by then when the runtime
+// leaves workspaces to the daemon
 // (ensureWorkspace). The controller's launch (controllerSpawnSpec) is its own. Both name the
 // backend the role runs on and are told its prompt part after the role's parts (launchBackend).
 // Plugins carries the plugin pair a stale-plugin relaunch installs (stalePluginInstall), set the
@@ -223,20 +262,37 @@ func (s specs) launchBackend(role claim.Role) (runtime.Backend, string, error) {
 	return backend, s.prompts.Part(info.PromptPart), nil
 }
 
+// OwnsPlan is whether the claim's launch is an owner's, which claim.OwnsPlan decides from its
+// role. It is the one test of an owner's launch: the deployment's plan guidance reaches an owner's
+// prompt and no other. A release whose owner is no longer told by its role alone (an owner that
+// takes a step of its own plan keeps its owner's claim) changes this body; a release that changes
+// which role owns a plan changes claim.OwnsPlan, whose comment names everything that reads it.
+func OwnsPlan(c supervise.Claim) bool {
+	return claim.OwnsPlan(c.Role)
+}
+
 // workerSpawnSpec is SpawnSpec's own build for every claim but the controller's. It is the one
 // launch that may run in an experiment: the arms the claim's unit was drawn into (variants),
 // which decide both the overlays each runtime names last in PI_CONFIG_FILES
 // (runtime.SpawnSpec.Variants) and the instructions its prompt ends with. It is the one launch
 // that may stamp an issue key into its commits too (issueTrailer), since it is the one that
-// works a repository.
+// works a repository. It looks the claim's role up in `roles` once (roleOf): a role the
+// deployment defines runs its prompt's copy and its model, and any other role, which `roles` never
+// names, has the zero role, whose model "" is the profile's own (runtime.SpawnSpec.Model).
 func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
-	promptPaths, err := s.rolePromptPaths(c)
+	var role config.Role
+	defined := false
+	if s.roleOf != nil {
+		role, defined = s.roleOf(c.Role)
+	}
+	promptPaths, err := s.rolePromptPaths(c, defined)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
 	spec := runtime.SpawnSpec{
 		Env:     map[string]string{},
 		Secrets: maps.Clone(s.secrets),
+		Model:   role.Model,
 	}
 	// One read of the record, for the repository the launch works, its default branch and the
 	// correction the next task names beside it (addressingFragment): the three are of one row,
@@ -250,14 +306,35 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		}
 		spec.Repository, spec.DefaultBranch, corrected = read.Repo, read.DefaultBranch, read.Corrected
 	}
+	// The merged heads are read right before the launch, as every other read of the issue's
+	// workspace reads them: a launch that cannot read them fails, as one whose repository cannot be
+	// read does, rather than have its pod's read count a merged pull request's final head as work
+	// the replacement took.
+	if s.mergedHeads != nil {
+		if spec.MergedHeads, err = s.mergedHeads(ctx, c.Issue); err != nil {
+			return runtime.SpawnSpec{}, fmt.Errorf("the merged heads of %s: %w", c.Token, err)
+		}
+	}
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
+	if c.Role == claim.RoleReviewer && s.reviewHead != nil && !spec.Repository.IsZero() {
+		if spec.ReviewHead, err = s.reviewHead(ctx, c.Issue); err != nil {
+			return runtime.SpawnSpec{}, fmt.Errorf("the head %s reviews: %w", c.Token, err)
+		}
+	}
 	// Every launch, not only a claim's first: a claim resumed, relaunched or recovered on this host
 	// may have no workspace here — its issue ran in another runtime's pods before, or its tree's
 	// linger removed it — and a pane cannot start without one. Provisioning checks out the issue's
-	// branch legion/<KEY> when GitHub has it, so whatever the claim pushed is there.
+	// branch legion/<KEY> when GitHub has it, so whatever the claim pushed is there. A reviewer
+	// works in a clone of its own, made from that workspace's shared clone (reviewerGit).
+	var reviewerEnv map[string]string
 	if s.hostWorkspaces && s.ensureWorkspace != nil && !spec.Repository.IsZero() {
 		if err := s.ensureWorkspace(ctx, c.Issue, spec.Repository, spec.DefaultBranch); err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the workspace of %s: %w", c.Token, err)
+		}
+		if c.Role == claim.RoleReviewer {
+			if reviewerEnv, err = s.reviewerGit(ctx, c, spec.Repository, spec.DefaultBranch, spec.ReviewHead); err != nil {
+				return runtime.SpawnSpec{}, err
+			}
 		}
 	}
 	architect, err := s.ownerOf(ctx, c)
@@ -276,6 +353,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		Addressing:                 addressing,
 		DeploymentInstructionsPath: s.instructions,
 	}
+	if OwnsPlan(c) {
+		spec.Prompt.PlanGuidancePath = s.planGuidance
+	}
 	// The arms are read from the record alone: a unit the daemon drew into an arm keeps that
 	// arm's overlays and its instructions while the project's file names them, whatever the
 	// experiment's mode is now — the mode decides which new units are drawn, and only taking the
@@ -292,16 +372,17 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.Variants, spec.Prompt.VariantInstructionsPaths = arms.Variants, arms.Instructions
 	}
 	// The claim's own identity is the six variables its commits carry (GitIdentity.Env), and a
-	// failed mint of it fails the launch. Every role's of claim.Roles is the table the push step of
-	// `legion jj` reads to set the author of a commit a push sends from the role its Legion-Role
-	// trailer names, where the step's rules let it (runtime.RoleIdentitiesVariable): an issue's
-	// roles share one working copy, so a commit's author may be another role's App. The table is
-	// built with the claim's own identity for its own App's roles and with one resolution of the
-	// other App's (roleIdentities); when the other App's identity cannot be resolved, the launch
-	// goes on with a table of its own App's roles alone, and a commit whose trailer names a role
-	// left out keeps its author. A launch whose context ended during that resolution fails, as one
-	// whose context ended during the claim's own mint does: that is no failure of the other App.
-	// The controller's launch (controllerSpawnSpec) asks for no identity and carries no table.
+	// failed mint of it fails the launch. Every role's — Legion's six and each role the deployment
+	// defines — is the table the push step of `legion jj` reads to set the author of a commit a push
+	// sends from the role its Legion-Role trailer names, where the step's rules let it
+	// (runtime.RoleIdentitiesVariable): an issue's roles share one working copy, so a commit's author
+	// may be another role's App. The table is built with the claim's own identity for its own App's
+	// roles and with one resolution of the other App's (roleIdentities); when the other App's
+	// identity cannot be resolved, the launch goes on with a table of its own App's roles alone, and
+	// a commit whose trailer names a role left out keeps its author. A launch whose context ended
+	// during that resolution fails, as one whose context ended during the claim's own mint does:
+	// that is no failure of the other App. The controller's launch (controllerSpawnSpec) asks for no
+	// identity and carries no table.
 	if s.identity != nil {
 		id, err := s.identity(ctx, c.Role, spec.Repository)
 		if err != nil {
@@ -314,28 +395,81 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.Env = id.Env()
 		spec.Env[runtime.RoleIdentitiesVariable] = runtime.RoleIdentities(identities)
 	}
-	// After the git identity, which replaces spec.Env rather than merging into it: the refusal
-	// cooldowns are merged into whatever map the launch holds by then. The stall limits are
-	// merged after the fork, onto every launch (SpawnSpec).
-	passthrough(spec.Env, refusalCooldownVariables...)
+	// After the git identity, which replaces spec.Env rather than merging into it: the reviewer's
+	// git is merged into whatever map the launch holds by then. The stall limits are merged after
+	// the fork, onto every launch (SpawnSpec).
+	maps.Copy(spec.Env, reviewerEnv)
 	return spec, nil
 }
 
+// reviewerGit is a tmux reviewer's own clone and git (workspace/reviewgit.go): its clone of the
+// issue's repository, made or brought to the head the launch gives it (ensureReviewClone), at the
+// directory the tmux runtime starts its pane in (workspace.ReviewLocation), and the environment
+// its git runs under. That is the shim InstallReviewGit writes at each reviewer launch, first on a
+// PATH that is otherwise the daemon's own — the PATH every pane inherits, which the runtime then
+// puts its launcher directory in front of, so the launcher's git wrapper hands each command on to
+// the shim — no global or system configuration, and the GIT_CONFIG pairs every pod's role carries
+// (sandbox.GitConfigPairs), then the fsmonitor off, the hooks at /dev/null and no automatic
+// maintenance (workspace.ReviewGitConfig), which git reads last and so takes. The pod's pairs are
+// there for `legion gh`, which hands the git gh runs only a caller's pairs that are one of those or
+// of workspace.ReviewGitConfig (cmd/legion's ghChildGitConfig): that git, which runs in the
+// reviewer's clone, reads the reviewer's pairs too. A pod's reviewer is told its own by the Sandbox
+// runtime (mainEnvironment), which refuses these names in a spec.
+func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, defaultBranch, head string) (map[string]string, error) {
+	if s.ensureReviewClone != nil {
+		if err := s.ensureReviewClone(ctx, c.Issue, repo, defaultBranch, head); err != nil {
+			return nil, fmt.Errorf("the review clone of %s: %w", c.Token, err)
+		}
+	}
+	git, err := workspace.InstallReviewGit(workspace.ReviewGitDir(s.stateDir))
+	if err != nil {
+		return nil, fmt.Errorf("the reviewer's git of %s: %w", c.Token, err)
+	}
+	return git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs()), nil
+}
+
+// reviewHead is specs.reviewHead: the head of issue's pull request as the store records it now
+// (record.PullRequest's HeadSHA), "" where it records no pull request of the issue, read in a
+// read-only transaction of its own at each reviewer launch, as owningArchitect reads.
+func (w *workflowRuntime) reviewHead(ctx context.Context, issue string) (string, error) {
+	var head string
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		pr, err := w.records.PullRequest(ctx, tx, issue)
+		if err != nil || pr == nil {
+			return err
+		}
+		head = pr.HeadSHA
+		return nil
+	}); err != nil {
+		return "", fmt.Errorf("read the pull request head of %s: %w", issue, err)
+	}
+	return head, nil
+}
+
 // roleIdentities is the table of every role's identity a launch of c carries
-// (runtime.RoleIdentitiesVariable), given own, c's own identity. A role of c's own App takes own,
-// since one App commits as one identity, and asks nothing more. The other App's roles take that
-// App's identity, resolved once for all of them (otherAppIdentity). When it cannot be resolved,
-// the table leaves them out and the daemon logs one warning naming c, that App and the error, so
-// a failed mint of one App's lease fails no launch of the other App's role, and the push step
-// leaves the author of a commit whose trailer names a role left out as it is. A resolution that
-// failed once ctx had ended is the launch's own end rather than the other App's failure: it is
-// the error, and nothing is logged.
+// (runtime.RoleIdentitiesVariable), given own, c's own identity: Legion's roles and each role the
+// deployment defines (s.deployed). A role of c's own App takes own, since one App commits as one
+// identity, and asks nothing more. The other App's roles take that App's identity, resolved once
+// for all of them (otherAppIdentity). When it cannot be resolved, the table leaves them out and
+// the daemon logs one warning naming c, that App and the error, so a failed mint of one App's
+// lease fails no launch of the other App's role, and the push step leaves the author of a commit
+// whose trailer names a role left out as it is. A resolution that failed once ctx had ended is the
+// launch's own end rather than the other App's failure: it is the error, and nothing is logged.
 func (s specs) roleIdentities(ctx context.Context, c supervise.Claim, repository ghrepo.Repository, own runtime.GitIdentity) (map[claim.Role]runtime.GitIdentity, error) {
-	app := appauth.AppRoleFor(c.Role)
-	identities := make(map[claim.Role]runtime.GitIdentity, len(claim.Roles))
+	app, err := appauth.AppRoleFor(c.Role, s.deployed)
+	if err != nil {
+		return nil, err
+	}
+	roles := claim.InRoleOrder(slices.AppendSeq(slices.Clone(claim.Roles), maps.Keys(s.deployed)))
+	identities := make(map[claim.Role]runtime.GitIdentity, len(roles))
 	var others []claim.Role
-	for _, role := range claim.Roles {
-		if appauth.AppRoleFor(role) == app {
+	otherApp := appauth.Implement
+	if app == appauth.Implement {
+		otherApp = appauth.Review
+	}
+	for _, role := range roles {
+		// roles are Legion's and the keys of s.deployed, each of which AppRoleFor answers.
+		if roleApp, _ := appauth.AppRoleFor(role, s.deployed); roleApp == app {
 			identities[role] = own
 		} else {
 			others = append(others, role)
@@ -351,14 +485,14 @@ func (s specs) roleIdentities(ctx context.Context, c supervise.Claim, repository
 			identities[role] = other
 		}
 	case ctx.Err() != nil:
-		return nil, fmt.Errorf("the git identity of the %s App: %w", appauth.AppRoleFor(others[0]), err)
+		return nil, fmt.Errorf("the git identity of the %s App: %w", otherApp, err)
 	default:
 		log := s.log
 		if log == nil {
 			log = slog.Default()
 		}
 		log.Warn("legion launch carries no identity of the other App's roles: its role identities hold its own App's roles alone",
-			"claim", c.Token, "app", appauth.AppRoleFor(others[0]), "error", err)
+			"claim", c.Token, "app", otherApp, "error", err)
 	}
 	return identities, nil
 }
@@ -474,25 +608,6 @@ var stallLimitVariables = []string{
 	"LEGION_STALL_WAITING_MS",
 }
 
-// refusalCooldownVariables are the two numbers a Legion role's model fallback runs on
-// (INFRA-956 R1), in name order: the longest the session stays on the weaker model after a
-// provider's content filter refused a turn, and how long the first such wait is. They ride the
-// same seam as the stall limits, which SpawnSpec merges after the fork, and reach a worker's
-// launch from workerSpawnSpec, which is why they are a list of their own: these are no stall
-// limit, and a list whose name said so would lie. A worker told neither runs on the defaults its
-// plugin holds (packages/pi-shared/src/fallback-cooldown.ts); a live proof sets both to a few
-// seconds.
-//
-// They reach the daemon's own controller as well (controllerSpawnSpec). The controller is a
-// Legion role whose session the same model fallback serves — one chain, one cooldown machine, in
-// the plugin every Oh My Pi role loads (packages/pi-legion/extensions/legion.ts) — so a
-// deployment that shortens the wait for its workers and not for its controller would leave the
-// controller on the weaker model for the default hour.
-var refusalCooldownVariables = []string{
-	"LEGION_REFUSAL_COOLDOWN_MAX_MS",
-	"LEGION_REFUSAL_COOLDOWN_MS",
-}
-
 // stalePluginInstall is spec.Plugins for c's launch (LEGION-164): the daemon's resolved pair,
 // with Contract already api.DaemonAPIVersion, iff the launch runs on Oh My Pi, the runtime is
 // Kubernetes, c has registered a session, and its recorded contract differs from this daemon's —
@@ -539,10 +654,8 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 // told no variant instructions whatever the modes are: an experiment's unit is a tree or an
 // issue of one, and the controller runs in neither.
 //
-// Of the passthrough variables it carries the two refusal cooldowns itself: the model fallback
-// those two bound serves every Legion role, the controller's session among them
-// (refusalCooldownVariables). The stall limits reach it from SpawnSpec, after the fork, as they
-// reach a worker's launch (stallLimitVariables).
+// The stall limits reach it from SpawnSpec, after the fork, as they reach a worker's launch
+// (stallLimitVariables).
 func (s specs) controllerSpawnSpec() (runtime.SpawnSpec, error) {
 	if s.prompts == nil {
 		return runtime.SpawnSpec{}, errors.New("the daemon prompt bundle was not constructed at boot")
@@ -558,10 +671,8 @@ func (s specs) controllerSpawnSpec() (runtime.SpawnSpec, error) {
 	if len(s.watchedWorkflows) > 0 {
 		addressing += " " + WatchedWorkflowsFragment(api.WatchedWorkflowsOf(s.watchedWorkflows))
 	}
-	env := map[string]string{}
-	passthrough(env, refusalCooldownVariables...)
 	return runtime.SpawnSpec{
-		Env:     env,
+		Env:     map[string]string{},
 		Secrets: maps.Clone(s.secrets),
 		Prompt: runtime.PromptParts{
 			RolePromptPaths:            paths,
@@ -571,9 +682,10 @@ func (s specs) controllerSpawnSpec() (runtime.SpawnSpec, error) {
 	}, nil
 }
 
-// rolePromptPaths keeps an explicit operator prompt as a narrow test override. Every ordinary
-// claim uses the role prompts daemon boot snapshotted below its state directory (prompts.New).
-func (s specs) rolePromptPaths(c supervise.Claim) ([]string, error) {
+// rolePromptPaths keeps an explicit operator prompt as a narrow test override. Deployment roles
+// and configured built-in step roles use the daemon's copy of the prompt file. Other roles use
+// their default composition.
+func (s specs) rolePromptPaths(c supervise.Claim, defined bool) ([]string, error) {
 	override := rolePromptPath(s.stateDir, c.Token)
 	if _, err := os.Stat(override); err == nil {
 		return []string{override}, nil
@@ -582,6 +694,12 @@ func (s specs) rolePromptPaths(c supervise.Claim) ([]string, error) {
 	}
 	if s.prompts == nil {
 		return nil, errors.New("the daemon prompt bundle was not constructed at boot")
+	}
+	if defined {
+		return s.prompts.ComposeStep(config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
+	}
+	if _, configured := s.rolePromptFiles[c.Role]; configured {
+		return s.prompts.ComposeStepWithPrompt(c.Role, config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
 	}
 	parts, err := s.prompts.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 	if err != nil {
@@ -638,10 +756,12 @@ func AddressingFragment(project string, c supervise.Claim, repo ghrepo.Repositor
 // the correction stays in the system prompt for the life of the issue, and no claim turns them
 // off: the branch and the pull request of that issue are on the old repository for ever.
 //
-// A correction that left an open pull request behind (RepositoryCorrection.PullRequest) adds two
-// more sentences, which name that pull request and the repository it is open on. They are the
-// whole of what a role is told about it: no notice is sent, and the record is where a role reads
-// the same thing (api.Issue.PullRequest, whose repository is that pull request's own).
+// A correction that left open pull requests behind (RepositoryCorrection.PullRequests) adds, for
+// each of them, a sentence that names it and the repository it is open on, and then one that says
+// the daemon applies none of their GitHub events to the issue. They are the whole of what a role
+// is told about them: no notice is sent, and the state serves none of them, since a pull request a
+// correction left is in neither the issue's set nor its merge (record.Store.LeftPullRequests); it
+// shows the correction itself (api.Issue.RepoBefore).
 func addressingFragment(project string, c supervise.Claim, architect claim.Token, repo ghrepo.Repository, defaultBranch string, owners []string,
 	corrected *RepositoryCorrection) string {
 	owner := "the architect that owns your issue is"
@@ -672,12 +792,13 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 			"the turns, tool calls and subagents of your earlier work are gone, and only what you pushed and committed survives. " + readFirst
 	}
 	if c.AgentResumeGeneration != 0 && c.AgentResumeGeneration == c.Generation {
+		branch := c.Pending.BranchOf(c.Issue)
 		fragment += fmt.Sprintf(" This launch has Oh My Pi resume the session %q by its id itself. The pod's launcher is older than this release and did not read "+
 			"when that session was last written, so its word that your workspace was not recreated was not checked: your workspace may have been recreated "+
 			"since the session last ran. If it was, it holds what was pushed to %s (the repository's default branch if nothing was), and anything you had not "+
 			"pushed is gone. Before you continue, check the workspace against what you remember doing, and read the last handoff recorded on %s again with "+
 			"`dispatch handoff-read --issue %s --phase <word>`; Dispatch keeps it, whatever the workspace holds.",
-			c.Session, claim.IssueBranch(c.Issue), c.Issue, c.Issue)
+			c.Session, branch, c.Issue, c.Issue)
 	}
 	if repo.IsZero() {
 		return fragment
@@ -695,25 +816,31 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 		"Your issue's branch and your issue's pull request are on %s. "+
 		"Your work on this issue is on %s now.",
 		corrected.Before, corrected.At.UTC().Format(time.RFC3339), corrected.Before, repo.String())
-	if corrected.PullRequest == nil {
+	switch len(corrected.PullRequests) {
+	case 0:
 		return fragment
+	case 1:
+		left := corrected.PullRequests[0]
+		return fragment + " " + fmt.Sprintf("The pull request %s#%d is open on %s. "+
+			"The daemon does not apply GitHub events of that pull request to this issue.", left.Repo, left.Number, left.Repo)
 	}
-	return fragment + " " + fmt.Sprintf("The pull request %s#%d is open on %s. "+
-		"The daemon does not apply GitHub events of that pull request to this issue.",
-		corrected.PullRequest.Repo, corrected.PullRequest.Number, corrected.PullRequest.Repo)
+	for _, left := range corrected.PullRequests {
+		fragment += " " + fmt.Sprintf("The pull request %s#%d is open on %s.", left.Repo, left.Number, left.Repo)
+	}
+	return fragment + " The daemon does not apply GitHub events of those pull requests to this issue."
 }
 
 // RepositoryCorrection is what a correction of an issue's repository left on its record
 // (record.Issue.RepoCorrection: the repository the issue left and the moment the daemon applied
-// that correction) and the pull request that correction left open on a repository the issue has
-// left (PullRequest), where the record holds one. A caller holds a correction or nil, and nil is
+// that correction) and the pull requests that correction left open on a repository the issue has
+// left (PullRequests), where the record holds any. A caller holds a correction or nil, and nil is
 // an issue no correction has reached.
 type RepositoryCorrection struct {
 	record.RepositoryCorrection
-	// PullRequest is the issue's recorded pull request while it is open on a repository the
-	// issue no longer works, and nil otherwise: no pull request recorded, one that is merged or
-	// closed, or one on the repository the issue works now.
-	PullRequest *LeftPullRequest
+	// PullRequests is each of the issue's recorded pull requests that is open on a repository the
+	// issue no longer works (record.Store.LeftPullRequests), in the order of their repositories and
+	// numbers, and none otherwise: no pull request recorded there, or each merged or closed.
+	PullRequests []LeftPullRequest
 }
 
 // LeftPullRequest is an issue's open pull request on a repository the issue has left: the
@@ -721,9 +848,9 @@ type RepositoryCorrection struct {
 // moves the issue's record alone, so the pull request's row keeps the repository it was opened
 // on, and the daemon matches every GitHub fact to an issue by the repository the record names
 // now (workflow's ownPullRequest and issueForBranch): no fact of this pull request reaches the
-// issue any more. That is a state a role reads — from the next task (addressingFragment) and
-// from the record (api.Issue.PullRequest beside api.Issue.RepoBefore) — rather than a loss
-// nobody sees.
+// issue any more. It is in neither the issue's set nor its merge, so the state serves none of it
+// (it shows the correction, api.Issue.RepoBefore), and a role reads it from the next task
+// (addressingFragment) rather than losing it unseen.
 type LeftPullRequest struct {
 	Repo   string
 	Number int

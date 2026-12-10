@@ -1,8 +1,6 @@
-import type { Root } from "@milkdown/kit/transformer";
-import { $remark } from "@milkdown/kit/utils";
 import { codes } from "micromark-util-symbol";
 import type { Extension } from "micromark-util-types";
-import type { Processor, Transformer } from "unified";
+import type { Processor } from "unified";
 
 import { htmlFlowStrict } from "./html-flow.js";
 import type { MdastNode } from "./typed-block-drawing.js";
@@ -10,7 +8,7 @@ import type { MdastNode } from "./typed-block-drawing.js";
 /**
  * How this package reads a block of HTML: the construct that opens one (`strictHtmlFlowSyntax`,
  * `htmlFlowStrict` from `./html-flow` in place of micromark's own) and the transform that draws
- * one (`remarkHtmlBlockParagraphs`), with the `$remark` plugin each parse path installs. Both are
+ * one (`remarkHtmlBlockParagraphs`), both plugins of the parse list (./remark-plugins.ts). Both are
  * legion's own, so they live here rather than in the copied `./lib-remark-directive-plugin`
  * (#2507).
  */
@@ -45,11 +43,6 @@ export function remarkStrictHtmlFlow(this: Processor): void {
   data.micromarkExtensions ??= [];
   data.micromarkExtensions.push(strictHtmlFlowSyntax);
 }
-
-export const libraryRemarkHtmlFlowPlugin = $remark(
-  "remarkStrictHtmlFlow",
-  () => remarkStrictHtmlFlow
-);
 
 /**
  * The mdast nodes whose children are phrasing content: an `html` child of one is a tag inside a
@@ -113,8 +106,3 @@ export function remarkHtmlBlockParagraphs() {
     if (tree.children !== undefined) drawHtmlBlocks(tree.children);
   };
 }
-
-export const libraryRemarkHtmlBlockPlugin = $remark(
-  "remarkHtmlBlockParagraphs",
-  () => () => remarkHtmlBlockParagraphs() as unknown as Transformer<Root, Root>
-);

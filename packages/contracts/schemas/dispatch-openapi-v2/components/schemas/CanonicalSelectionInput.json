@@ -1,0 +1,71 @@
+{
+  "properties": {
+    "agreed_verification": {
+      "items": {
+        "$ref": "#/components/schemas/CanonicalAgreedCheck"
+      },
+      "type": "array"
+    },
+    "bindings": {
+      "items": {
+        "$ref": "#/components/schemas/CanonicalBindingInput"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "composition": {
+      "$ref": "#/components/schemas/CanonicalWorkSource"
+    },
+    "composition_issue": {
+      "type": "string"
+    },
+    "dispositions": {
+      "items": {
+        "$ref": "#/components/schemas/CanonicalDispositionInput"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "expected_composition_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "expected_management_revisions": {
+      "additionalProperties": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "operation_id": {
+      "type": "string"
+    },
+    "prepared_state": {},
+    "reservations": {
+      "items": {
+        "$ref": "#/components/schemas/CanonicalReservationChange"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "selected_versions": {
+      "items": {
+        "$ref": "#/components/schemas/CanonicalSourceVersion"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "type": "object"
+}

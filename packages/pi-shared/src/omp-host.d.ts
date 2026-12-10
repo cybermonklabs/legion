@@ -9,7 +9,11 @@ declare module "@oh-my-pi/pi-coding-agent" {
     /** Null exactly when parked or aborted. These are `AgentSession` getters, absent on a build
      *  older than them. The pin's file commands and prompt templates both require descriptions. */
     readonly session: {
-      readonly sessionManager: { getSessionId(): string };
+      readonly sessionManager: {
+        getSessionId(): string;
+        /** The live branch, read when a subagent inherits its parent's answers list. */
+        getBranch?(): readonly unknown[];
+      };
       readonly slashCommands?: readonly { readonly name: string; readonly description: string }[];
       readonly promptTemplates?: readonly { readonly name: string; readonly description: string }[];
       /** The current model; undefined when the session has none selected. */
@@ -196,6 +200,61 @@ declare module "@oh-my-pi/pi-coding-agent/session/session-context" {
   ): { readonly messages: readonly unknown[] };
 }
 
+/**
+ * The host's parser of an internal URL (`internal-urls/parse.ts`), whose result a scheme's
+ * handler reads. The host declares `InternalUrl` in `internal-urls/types.ts`; it is a type alone,
+ * opaque here, declared beside its one reader.
+ */
+declare module "@oh-my-pi/pi-coding-agent/internal-urls/parse" {
+  export interface InternalUrl {
+    readonly href: string;
+  }
+  export function parseInternalUrl(input: string): InternalUrl;
+}
+
+/**
+ * The host's process-wide router of internal URL schemes (`internal-urls/router.ts`). Only what
+ * AskGate asks of it is declared: a scheme's own handler, how that handler declares the scheme's
+ * resources exist, and its `locate`, with the resolve context's fields an extension's context
+ * gives.
+ */
+declare module "@oh-my-pi/pi-coding-agent/internal-urls/router" {
+  import type { InternalUrl } from "@oh-my-pi/pi-coding-agent/internal-urls/parse";
+  export class InternalUrlRouter {
+    /** The process-global router, its built-in handlers registered. */
+    static instance(): InternalUrlRouter;
+    /** The handler registered for `scheme`, in any case. */
+    getHandler(scheme: string):
+      | {
+          /**
+           * The scheme's declared contract (`SchemeSpec` in `internal-urls/types.ts`): its
+           * `backing` (`SchemeBacking`) is `file` where a resource is the file `locate` returns,
+           * the one backing whose URL the bash tool's shell filesystem gives an external command
+           * as a host path (`#backingPath` in `internal-urls/url-filesystem.ts`).
+           */
+          readonly spec: { readonly backing: "file" | "virtual" | "remote" | "device" };
+          /** The file behind `url`, or null where none backs it (`ProtocolHandler.locate`). */
+          locate?(
+            url: InternalUrl,
+            context?: {
+              readonly cwd?: string;
+              readonly sessionFile?: string;
+              readonly sessionId?: string;
+              /** The calling session's `local://` root mapping (`LocalProtocolOptions` in
+               * `internal-urls/local-protocol.ts`). */
+              readonly localProtocolOptions?: {
+                readonly getArtifactsDir?: () => string | null;
+                readonly getSessionId?: () => string | null;
+              };
+              readonly signal?: AbortSignal;
+            },
+            options?: { readonly directory?: boolean; readonly create?: boolean }
+          ): Promise<string | null>;
+        }
+      | undefined;
+  }
+}
+
 /** The host's model client: one-shot completions, as an extension calls a model of its own. */
 declare module "@oh-my-pi/pi-ai" {
   export type Api = string;
@@ -218,7 +277,7 @@ declare module "@oh-my-pi/pi-ai" {
     readonly stopReason: string;
     readonly errorMessage?: string;
     /** The HTTP status of the provider request an `error` stop failed on, where the provider gave
-     * one (`packages/ai/src/types.ts:1524-1525` at the pinned tag). */
+     * one (`AssistantMessage.errorStatus` in `packages/ai/src/types.ts` at the pinned tag). */
     readonly errorStatus?: number;
   }
   export function completeSimple<TApi extends Api>(
@@ -259,31 +318,23 @@ declare module "@oh-my-pi/pi-ai/error" {
   export function isCyberPolicyRefusal(error: unknown): boolean;
 }
 
-/** The host's OpenAI `cyber_policy` hold (`packages/coding-agent/src/session/cyber-policy-closure.ts`
- * of cybermonklabs/oh-my-pi). */
-declare module "@oh-my-pi/pi-coding-agent/session/cyber-policy-closure" {
-  /** Whether `outcome` is OpenAI's own `cyber_policy` refusal, and not a call the hold itself held
-   * after one, whose error names the code too (lines 34-46 at v18.18.6-sami.20261127-055727). */
-  export function isRecordableCyberPolicyRefusal(outcome: unknown): boolean;
-}
-
 declare module "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader" {
   /** Where discovery found an extension: a project's own, the user's, an explicit or configured
    * path, or a host's inline factory. Oh My Pi declares it in `extensibility/extensions/types.ts`
-   * (`ExtensionScope`, line 2687 at v18.18.6-sami.20261127-055727); it is a type alone, so
+   * (`ExtensionScope`, line 2687 at v18.18.6-sami.20261130-161159); it is a type alone, so
    * declaring it here beside its one reader changes nothing at run time. */
   export type ExtensionScope = "project" | "user" | "explicit" | "inline";
   /** One extension discovery found: its module path and the scope it was found at
    * (`ExtensionPathEntry`, `extensibility/extensions/types.ts:2690-2693` at
-   * v18.18.6-sami.20261127-055727). */
+   * v18.18.6-sami.20261130-161159). */
   export interface ExtensionPathEntry {
     readonly path: string;
     readonly scope: ExtensionScope;
   }
   /** Every extension loaded for `cwd`, each found once: the native modules, the hooks and the
    * installed plugins' modules, then the explicit paths, less the disabled
-   * (`extensibility/extensions/loader.ts:804-883` at v18.18.6-sami.20261127-055727). Each is an
-   * entry; v18.18.6-sami.20261123-024918 returned the bare paths. */
+   * (`extensibility/extensions/loader.ts:804-883` at v18.18.6-sami.20261130-161159). Each is an
+   * entry; v18.18.6-sami.20261123-024918 returns the bare paths. */
   export function discoverExtensionPaths(
     explicit: readonly string[],
     cwd: string,
@@ -304,7 +355,7 @@ declare module "@oh-my-pi/pi-coding-agent/task/settings" {
   export const cfgTaskDisabledAgents: { get(settings: Settings): string[] };
 }
 
-/** Our fork's typed-input module (can1357/oh-my-pi#14323); a host without it fails the import. */
+/** Our fork's typed-input module; a host without it fails the import. */
 declare module "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler" {
   export interface UserInputBuiltinCommand {
     readonly name: string;

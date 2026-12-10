@@ -1,16 +1,47 @@
-// Package storetest gives each Postgres-backed broker test a migrated schema of its own on the
+// Package storetest gives each Postgres-backed broker test a migrated database of its own on the
 // BROKER_TEST_DATABASE_URL server, dropped when the test ends. Every broker package's tests run
 // against one server at once, and the poller's passes act on every row of their tables, so tests
-// that shared tables would act on each other's rows; with a schema per test no test can see
+// that shared tables would act on each other's rows; with a database per test no test can see
 // another's rows, in its own package, a sibling package, or a concurrent run of either.
 //
-// The schemas of one test binary are made in a database of that binary's own
-// (testdb.ProcessDatabaseOn), which Main drops after the binary's tests. Every migration takes the
-// broker's advisory lock (store.go's lockAndPin), and Postgres holds an advisory lock for the
-// whole database: with every package's schemas in one database, each migration, a broker's at
-// its boot among them, waited for the migrations of every other package of the run and of every
-// other run on the server. In a database of the binary's own it waits only for its own binary's
-// tests. So a package that uses URL or Open runs its tests through Main.
+// Each test's database is a file copy of a template migrated once per login and migration set on
+// the server (template), so a test pays one create database, not the broker's whole migration set.
+// A database of its own also gives each test its own copy of the broker's database-wide advisory
+// locks: Migrate's lock (store.go's lockAndPin) and the serving beat's (enroll's servingLock). In
+// one shared database, every test's migration, every broker's boot and every beat waited for those
+// of every other test of every package of the run, and the tests of a package could not run at
+// once.
+//
+// The daemon's testpg makes a template of the test binary's own and drops it, and its clones, in
+// the package's TestMain. Dispatch's storetest does the same for a template its package makes of
+// its own (OpenFrom's, a Filled's), but Open's template is its login's on the server, one per
+// login and migration set, as this harness's is. This harness differs from Dispatch's in two
+// ways:
+//   - Nothing drops the template, where a process that builds Dispatch's Open template drops each
+//     other dispatch_shared_v1_ template of its login that no running test process holds, and
+//     never a broker_template_ one: every broker test binary of a run, and of every later run of
+//     the same migration set on that server, that connects as one login copies that login's one
+//     template, so no binary owns it, and none could drop it while another copies it. There is one
+//     template per login and migration set, owned by that login, because Postgres copies a
+//     database only for its owner, for a superuser, or where the database is marked a template,
+//     and a copy keeps its template's owner of schema and tables: another login's template refuses
+//     the copy, and even marked a template it hands the copy a schema and tables that login owns.
+//     CI gives each job a server of its own. A server that outlives runs (a dev box's) keeps one
+//     template per login and migration set, which drop database reclaims when no run is using it.
+//     The name comes from the embedded migration files (store.MigrationsDigest) and the login
+//     alone, so a change to how Migrate applies them that leaves the files as they are reuses the
+//     template the earlier code built; drop it there to build it again.
+//   - A test drops its own database in its own cleanup and waits for the drop's checkpoint, where
+//     Dispatch's drops run in the background and its TestMain waits for them: no package of the
+//     broker needs a TestMain for its databases, so nothing would wait for a drop left running.
+//
+// This harness owns one admin pool per test binary for BROKER_TEST_DATABASE_URL: that login and
+// database outlive the binary. Calls to testdb.DatabaseOn use direct connections so they cannot
+// keep a temporary login or admin database open.
+//
+// A test binary that -timeout ends leaves the databases of the tests it was running behind
+// (broker_test_<hex>), as every harness here does on a kill; on a long-lived server they are
+// dropped by hand when no run is going (docs/testing.md, "A database a Go test creates").
 //
 // It also writes the rows only a database writer other than the broker could (Exec,
 // ForgeRequestSignature, CopyAsOtherKind), for the tests that pin what a release or an
@@ -20,17 +51,20 @@ package storetest
 
 import (
 	"context"
-	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -42,95 +76,348 @@ import (
 // DatabaseURLEnv names the Postgres server the broker's tests run against.
 const DatabaseURLEnv = "BROKER_TEST_DATABASE_URL"
 
-// serverURL is the DatabaseURLEnv server every schema and database here is made on, skipping t
-// when the variable is unset: a run with no server is skipped rather than failed, which is the
-// contract URL, Open and DatabaseURL all state. Every connect to it, and to each URL made from it,
-// waits until the test binary's deadline (testdb.WithConnectDeadline), not pgx's default, which is
-// two minutes in a pool and no bound through pgx.Connect.
+// serverURL is the DatabaseURLEnv server every database here is made on, skipping t when the
+// variable is unset: a run with no server is skipped rather than failed, which is the contract
+// URL, Open and DatabaseURL all state. Every connect to it, and to each URL made from it, waits
+// until the test binary's deadline (testdb.WithConnectDeadline), not pgx's default, which is two
+// minutes in a pool and no bound through pgx.Connect.
 func serverURL(t testing.TB) string {
+	t.Helper()
+	return testdb.WithConnectDeadline(t, rawServerURL(t))
+}
+
+func rawServerURL(t testing.TB) string {
 	t.Helper()
 	raw := os.Getenv(DatabaseURLEnv)
 	if raw == "" {
 		t.Skip(DatabaseURLEnv + " must be set to run Postgres-backed broker tests")
 	}
-	return testdb.WithConnectDeadline(t, raw)
+	return raw
 }
 
-// randomName mints the name of the schema one test gets of its own. It is random rather than
-// derived from t.Name() because two concurrent runs of one test - this package's tests and a
-// sibling package's, against the one server - would otherwise mint the same name and act on each
-// other's rows.
-func randomName(t testing.TB) string {
+var openAdminPool = sync.OnceValues(func() (*testdb.AdminPool, error) {
+	return testdb.OpenAdminPool(os.Getenv(DatabaseURLEnv))
+})
+
+func adminPool(t testing.TB) *testdb.AdminPool {
 	t.Helper()
-	var suffix [8]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		t.Fatalf("random schema name: %v", err)
+	rawServerURL(t)
+	pool, err := openAdminPool()
+	if err != nil {
+		t.Fatalf("open the broker test admin pool: %v", err)
 	}
-	return "broker_test_" + hex.EncodeToString(suffix[:])
+	return pool
 }
 
-// URL creates a fresh schema in the test binary's own database on the DatabaseURLEnv server
-// (testdb.ProcessDatabaseOn: the package comment says why), migrates it, drops it when t ends, and
-// returns a connection string whose connections use that schema. params are extra connection
-// parameters as key=value (e.g. "pool_max_conns=2"). It skips t when DatabaseURLEnv is unset, and
-// fails it when the package's TestMain does not run its tests through Main. The server's login
-// needs CREATEDB.
-func URL(t testing.TB, params ...string) string {
+// testSchema is the schema the template's tables are migrated into, and every clone's connection
+// string names as its search_path.
+const testSchema = "broker_test"
+
+// templates holds, by the server's URL less its connect bound (testdb.ServerKey), which each
+// test's URL carries a value of its own for, the one call (sync.OnceValues) that finds or makes
+// the template of that URL's login and migration set, so a test process asks the server once. A
+// URL of another login is another key, so each login's call finds that login's own template.
+var templates sync.Map
+
+// templateLockKey is the session advisory lock a process takes when it finds no valid template
+// for its login (template). It looks again under the lock because another process may have
+// finished the template in the meantime. If it is still missing or invalid, the process drops
+// any invalid template, sweeps its login's unfinished builds, and builds the template. A database
+// of the template's name appears only through the rename that ends a build, so a valid one is
+// complete and is used without the lock.
+// Every broker test binary of a run, and of every other run on the server, whatever its login,
+// may ask at once.
+// Postgres keeps an advisory lock per database, so the lock is taken on a connection to the
+// server's postgres database (lockDatabase), whatever database the server's URL names, and under
+// the same key for every login: two binaries that name the same server through different
+// databases, or as different logins, take the one lock. Builds are swept per login: the sweep of
+// unfinished builds below drops only builds of its own login. The sweep runs under the server's
+// one template lock, which every build takes, so no other process starts a build while it runs.
+// If a holder never releases the lock, the shared wait (takeTemplateLock) fails naming the lock
+// 30 s before the test binary's deadline, not at go test's alarm.
+const templateLockKey = "envoy broker storetest template"
+
+// lockDatabase is the database of the server templateLockKey is taken in: one every Postgres
+// server has, which the template is never copied from (a database a session is connected to
+// cannot be a template's source, so template1 would be the wrong one).
+const lockDatabase = "postgres"
+
+// template is the name of the database every test's own database is copied from: the template of
+// the server URL's login and migration set, broker_template_<16 hex digits of
+// store.MigrationsDigest>_<loginKey of the login>, owned by that login (a copy of a database
+// another login owns is refused, the package comment says why), migrated once by the first
+// process of that login to ask and left on the server for the next run of the same migration set.
+// It uses that database without the lock when it exists and is valid (datconnlimit <> -2).
+// Otherwise it takes templateLockKey through the shared wait (takeTemplateLock), whose give-up
+// fails t naming the lock, and looks again. If there is still no valid template, it drops any
+// invalid template and sweeps the login's unfinished builds. It builds under a separate name,
+// migrates it and closes it to connections (a database anyone is connected to cannot be copied).
+// Only then does it rename the build to the template's name.
+func template(t testing.TB, raw string) string {
 	t.Helper()
-	raw := testdb.ProcessDatabaseOn(t, serverURL(t), "broker_test_binary")
+	entry, _ := templates.LoadOrStore(testdb.ServerKey(raw), sync.OnceValues(func() (string, error) { return makeTemplate(raw) }))
+	name, err := entry.(func() (string, error))()
+	if err != nil {
+		t.Fatalf("broker test template database: %v", err)
+	}
+	return name
+}
+
+// loginKey is the first 12 hex digits of the SHA-256 of login, the part of the template's name,
+// and of its builds' names, that is the login's own. The login's name itself would not do: it may
+// hold any character and run to 63 bytes, the most a Postgres identifier holds, where its hash
+// keeps both names identifier-safe and bounded: broker_template_<16 hex>_<12 hex> is 45 bytes,
+// and a build's broker_template_build_<12 hex>_<16 hex> (testdb.NewDatabaseName) is 51.
+func loginKey(login string) string {
+	sum := sha256.Sum256([]byte(login))
+	return hex.EncodeToString(sum[:6])
+}
+
+// makeTemplate finds or makes the template of raw's login and migration set, as template says, and
+// answers its name. It has no t: template calls it once per server URL (templates) for every test
+// that asks, so it answers what failed as an error, which template fails its test with, the
+// give-up of its wait for templateLockKey (takeTemplateLock) among them.
+func makeTemplate(raw string) (string, error) {
+	digest, err := store.MigrationsDigest()
+	if err != nil {
+		return "", err
+	}
+	server, err := url.Parse(raw)
+	if err != nil {
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		return "", fmt.Errorf("%s does not parse", DatabaseURLEnv)
+	}
 	ctx := context.Background()
-	schema := randomName(t)
-	admin(t, raw, "create schema "+schema)
-	t.Cleanup(func() { admin(t, raw, "drop schema "+schema+" cascade") })
-
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		t.Fatalf("parse %s: %v", DatabaseURLEnv, err)
+	// The once result is shared by all callers, so its statement deadline belongs to the test
+	// process, not the subtest that first asks for the template.
+	if end, bounded := testwait.MainGiveUpAt(); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		defer cancel()
 	}
-	query := parsed.Query()
-	query.Set("search_path", schema)
-	for _, param := range params {
-		values, err := url.ParseQuery(param)
-		if err != nil {
-			t.Fatalf("connection parameter %q: %v", param, err)
+	conn, err := pgx.Connect(ctx, testdb.DatabaseURL(*server, lockDatabase))
+	if err != nil {
+		return "", fmt.Errorf("connect to the %s database of the template's server: %w", lockDatabase, err)
+	}
+	defer conn.Close(ctx)
+	// The login is the one every database made below is owned by, and every copy is made as.
+	var login string
+	if err := conn.QueryRow(ctx, "select current_user").Scan(&login); err != nil {
+		return "", fmt.Errorf("read the login of the template's server: %w", err)
+	}
+	key := loginKey(login)
+	name := "broker_template_" + digest[:16] + "_" + key
+	builds := "broker_template_build_" + key
+	// An interrupted drop database leaves its row with datconnlimit = -2 (Postgres 16, and 15.4,
+	// 14.9, 13.12, 12.16 and 11.21). find treats that invalid database as missing and returns "".
+	find := func() (string, error) {
+		var exists bool
+		if err := conn.QueryRow(ctx, "select exists (select from pg_database where datname = $1 and datconnlimit <> -2)", name).Scan(&exists); err != nil {
+			return "", fmt.Errorf("look for the template: %w", err)
 		}
-		for key := range values {
-			query.Set(key, values.Get(key))
+		if !exists {
+			return "", nil
+		}
+		return name, nil
+	}
+	// A database of the template's name appears only through the rename that ends a build, so a
+	// valid one is complete and is used without the lock. An interrupted drop leaves an invalid
+	// one, which find skips and the build under the lock replaces.
+	if found, err := find(); err != nil || found != "" {
+		return found, err
+	}
+	if err := takeTemplateLock(conn); err != nil {
+		return "", err
+	}
+	// The lock is the connection's: closing the connection releases it whatever happens below.
+	// Another process of the login may have finished the template between the look above and the
+	// lock.
+	if found, err := find(); err != nil || found != "" {
+		return found, err
+	}
+	drop := func(database string) error {
+		_, err := conn.Exec(ctx, "drop database if exists "+pgx.Identifier{database}.Sanitize()+" with (force)")
+		return err
+	}
+	// No valid template exists under the template lock, so any database of this name was left
+	// invalid by an interrupted drop. Postgres refuses to copy it or connect to it, and its name
+	// would block the final rename.
+	if err := drop(name); err != nil {
+		return "", fmt.Errorf("drop the invalid template %s: %w", name, err)
+	}
+	// A build can remain on the server if its process died before renaming it, a build step failed
+	// while its process lived on, or the connection holding the lock was lost. Sweep only databases
+	// this login owns that bear its builds' name. Only the owner or a superuser can drop a database,
+	// and another login's leftover is that login's to drop when it next builds.
+	rows, err := conn.Query(ctx, `select datname from pg_database
+		where datdba = (select oid from pg_roles where rolname = current_user) and starts_with(datname, $1)`, builds+"_")
+	if err != nil {
+		return "", fmt.Errorf("list unfinished template builds: %w", err)
+	}
+	leftovers, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return "", fmt.Errorf("list unfinished template builds: %w", err)
+	}
+	// testdb.Drop tries again while a session keeps the build, until its context ends. makeTemplate
+	// has no t, so the sweep's drops end where takeTemplateLock's wait gives up, at the test
+	// binary's deadline less the margin (testwait.MainGiveUpAt), and a build a client never stops
+	// reconnecting to fails the test that asked for the template, naming its backends, before go
+	// test's alarm. Under -timeout 0 they have no end, as that wait has none.
+	for _, leftover := range leftovers {
+		if err := testdb.Drop(ctx, conn, leftover); err != nil {
+			return "", fmt.Errorf("drop the unfinished template build %s: %w", leftover, err)
 		}
 	}
-	parsed.RawQuery = query.Encode()
-	dsn := parsed.String()
-
-	st, err := store.Open(ctx, dsn)
+	build, err := testdb.NewDatabaseName(builds)
 	if err != nil {
-		t.Fatalf("open test schema: %v", err)
+		return "", err
+	}
+	if _, err := conn.Exec(ctx, "create database "+build+" strategy file_copy"); err != nil {
+		return "", fmt.Errorf("create the template build: %w", err)
+	}
+	// The migrations run as production's do, with JIT off. Each copy of the template takes the
+	// setting itself (testdb.DatabaseOn), since a copy does not keep its template's settings.
+	if _, err := conn.Exec(ctx, testdb.WithoutJIT(build)); err != nil {
+		return "", fmt.Errorf("turn JIT off in the template build: %w", err)
+	}
+	if err := migrateTemplate(ctx, server, build); err != nil {
+		return "", err
+	}
+	// The terminate ends only client sessions, since the login that builds can be one that is not a
+	// superuser, and Postgres refuses such a login the end of an autovacuum worker, which has no role,
+	// unless it holds pg_signal_autovacuum_worker ("permission denied to terminate process"): a worker
+	// can visit the build its migrations have just filled. The rename below ends those workers itself:
+	// it sends each autovacuum worker in the database SIGTERM and waits up to 5 s for it to end
+	// (RenameDatabase, through CountOtherDBBackends).
+	for _, statement := range []string{
+		"select pg_terminate_backend(pid) from pg_stat_activity where datname = '" + build + "' and pid <> pg_backend_pid() and backend_type = 'client backend'",
+		"alter database " + build + " with allow_connections false",
+		"alter database " + build + " rename to " + name,
+	} {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			return "", fmt.Errorf("finish the template (%s): %w; %s", statement, err, finishFailure(ctx, conn, build, err))
+		}
+	}
+	return name, nil
+}
+
+// finishFailure is what makeTemplate adds to the error of a statement that finishes the build and
+// fails, so that a refusal says whose session it was: Postgres's detail of failure, and each
+// backend still in build other than conn's own, by its type and login, read on conn after the
+// failure. A worker that the rename waited 5 s for and could not end is one such backend.
+// pg_stat_activity shows a backend's type only to a login that has the privileges of its role or of
+// pg_read_all_stats, and an autovacuum worker has no role, so to a login without the privileges of
+// pg_read_all_stats such a worker's type is not visible.
+func finishFailure(ctx context.Context, conn *pgx.Conn, build string, failure error) string {
+	detail := "no detail"
+	var postgres *pgconn.PgError
+	if errors.As(failure, &postgres) && postgres.Detail != "" {
+		detail = "detail: " + postgres.Detail
+	}
+	rows, err := conn.Query(ctx, `select format('%s (login %s)', coalesce(backend_type, 'type not visible'), coalesce(usename, '<none>'))
+		from pg_stat_activity where datname = $1 and pid <> pg_backend_pid() order by pid`, build)
+	if err != nil {
+		return detail + "; the backends still in the build could not be read: " + err.Error()
+	}
+	backends, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return detail + "; the backends still in the build could not be read: " + err.Error()
+	}
+	if len(backends) == 0 {
+		return detail + "; backends still in the build: none"
+	}
+	return detail + "; backends still in the build: " + strings.Join(backends, ", ")
+}
+
+// templateLockWait is what takeTemplateLock's wait waits for, as its give-up names it.
+var templateLockWait = fmt.Sprintf("the template lock (session advisory lock hashtext('%s') on the server's %s database)", templateLockKey, lockDatabase)
+
+// takeTemplateLock takes templateLockKey on conn, makeTemplate's connection to the server's
+// lockDatabase, which then holds it until it closes. makeTemplate has no t, so the wait for the
+// lock goes through the shared wait's form for a helper with none (testwait.ReceiveInHelper),
+// whose one bound is the test binary's deadline less the margin: the lock statement runs on a
+// goroutine of its own, and when the wait gives up the statement is cancelled, and its goroutine
+// has returned, before the wait's give-up is returned. That text names the lock, so the failure of
+// a test behind a process that holds the lock and never gives it back names the lock too, where a
+// wait with no end would run into go test's alarm. A statement that took the lock as the wait
+// gave up leaves it held until makeTemplate closes conn. The server ends a cancelled statement's
+// wait on the cancel request pgx sends from a goroutine of its own once the statement has
+// returned, so a process that exits at once can leave its backend waiting on the server until the
+// holder lets the lock go.
+func takeTemplateLock(conn *pgx.Conn) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	taken := make(chan error, 1)
+	go func() {
+		_, err := conn.Exec(ctx, "select pg_advisory_lock(hashtext($1))", templateLockKey)
+		taken <- err
+	}()
+	err, gaveUp := testwait.ReceiveInHelper("storetest", templateLockWait, taken)
+	if gaveUp != nil {
+		// A cancelled statement returns at once: pgx stops reading and closes conn, so this
+		// receive waits on nothing the server holds.
+		cancel()
+		<-taken
+		return gaveUp
+	}
+	if err != nil {
+		return fmt.Errorf("take the template lock: %w", err)
+	}
+	return nil
+}
+
+// migrateTemplate makes testSchema in the database build and migrates it there, closing every
+// connection it opened before it returns.
+func migrateTemplate(ctx context.Context, server *url.URL, build string) error {
+	conn, err := pgx.Connect(ctx, testdb.DatabaseURL(*server, build))
+	if err != nil {
+		return fmt.Errorf("connect to the template build: %w", err)
+	}
+	_, err = conn.Exec(ctx, "create schema "+testSchema)
+	conn.Close(ctx)
+	if err != nil {
+		return fmt.Errorf("create the template's schema: %w", err)
+	}
+	st, err := store.Open(ctx, testdb.DatabaseURL(*server, build, "search_path="+testSchema))
+	if err != nil {
+		return fmt.Errorf("open the template build: %w", err)
 	}
 	defer st.Close()
 	if err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate test schema: %v", err)
+		return fmt.Errorf("migrate the template build: %w", err)
 	}
-	return dsn
+	return nil
+}
+
+// URL creates a database of the test's own on the DatabaseURLEnv server, a file copy of the
+// migrated template (template), drops it when t ends, and returns a connection string whose
+// connections use its migrated schema (testdb.AdminPool.DatabaseOn). params are extra connection
+// parameters as raw query pairs, key=value (e.g. "pool_max_conns=2"), replacing pairs of that key
+// server's URL holds. It skips t when DatabaseURLEnv is unset. The server's login needs CREATEDB.
+func URL(t testing.TB, params ...string) string {
+	t.Helper()
+	raw := serverURL(t)
+	set := []string{"search_path=" + testSchema}
+	for _, param := range params {
+		if _, err := url.ParseQuery(param); err != nil {
+			t.Fatalf("connection parameter %q: %v", param, err)
+		}
+		set = append(set, param)
+	}
+	name := template(t, raw)
+	return adminPool(t).DatabaseOn(t, name, "broker_test", set...)
 }
 
 // Open is store.Open on a fresh URL(t, params...), closed when t ends.
 func Open(t testing.TB, params ...string) *store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), URL(t, params...))
+	st, err := store.Open(testwait.Context(t), URL(t, params...))
 	if err != nil {
 		t.Fatalf("open test store: %v", err)
 	}
 	t.Cleanup(st.Close)
 	return st
 }
-
-// Main runs the package's tests and then drops the database URL made their schemas in. A package
-// whose tests call URL or Open uses it as its TestMain:
-// func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }.
-func Main(m *testing.M) int { return testdb.Main(m) }
-
-// Run is Main for a package whose TestMain also runs another harness's Main, or runs its tests
-// more than once (testdb.Run).
-func Run(run func() int) int { return testdb.Run(run) }
 
 // RepeatableReadByDefault opens a second pool on st's database whose connections begin every
 // transaction at REPEATABLE READ unless it names a level (default_transaction_isolation), closed
@@ -168,37 +455,14 @@ func PerPodLoginSchema(t testing.TB, st *store.Store) {
 }
 
 // DatabaseURL creates a fresh, UNMIGRATED database on the DatabaseURLEnv server, drops it when t
-// ends, and returns its DSN. URL remains the right helper for everything else: a schema is
-// cheaper than a database and isolates rows just as well. A test needs a database of its own
-// only when what it exercises is per-database rather than per-schema, and two things are.
-// LISTEN/NOTIFY is one: a channel name is a database-wide identifier, so every schema on one
-// server hears every other's notifications on the one channel constant a feature listens to, and
-// a test on a schema would hear a sibling test's sends. The broker's advisory locks are the
-// other: an advisory lock's key is database-wide, so two processes migrating their own schemas of
-// one database still serialize on Migrate's lock, and a test that holds Migrate's lock or a
-// serving beat's lock (enroll's servingLock) while it waits holds up every other test's broker on
-// that database for as long.
-//
-// The DSN is unmigrated because some callers need it so: a LISTEN/NOTIFY test, which reads no
-// table at all, and a test that starts two broker processes against a database neither has
+// ends, and returns its DSN. URL gives each test a database of its own too, already migrated;
+// DatabaseURL is for a test that needs one nothing has migrated: a LISTEN/NOTIFY test, which reads
+// no table at all, and a test that starts two broker processes against a database neither has
 // migrated yet, which is the race those two processes are there to settle. A caller that wants
 // tables runs store.Migrate on it itself.
 func DatabaseURL(t testing.TB) string {
 	t.Helper()
-	return testdb.DatabaseOn(t, serverURL(t), "broker_test")
-}
-
-func admin(t testing.TB, databaseURL, statement string) {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, databaseURL)
-	if err != nil {
-		t.Fatalf("connect to %s: %v", DatabaseURLEnv, err)
-	}
-	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, statement); err != nil {
-		t.Fatalf("%s: %v", statement, err)
-	}
+	return adminPool(t).DatabaseOn(t, "", "broker_test")
 }
 
 // Querier is what AwaitLockWaiters and LockWaitersBehind read through: a pool, or a connection of
@@ -236,8 +500,14 @@ func AwaitLockWaiters(t *testing.T, q Querier, holder pgx.Tx, n int) []uint32 {
 // waits for its waiters through testwait.Until until the shared wait's bound.
 func LockWaitersBehind(t testing.TB, q Querier, pid uint32) []int32 {
 	t.Helper()
+	ctx := t.Context()
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		defer cancel()
+	}
 	var waiting []int32
-	if err := q.QueryRow(context.Background(), `with recursive waiting(pid) as (
+	if err := q.QueryRow(ctx, `with recursive waiting(pid) as (
 			select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))
 			union
 			select a.pid from pg_stat_activity a, waiting w where w.pid = any(pg_blocking_pids(a.pid))

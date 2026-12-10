@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+    The daemon's Dispatch client has three new canonical-work reads.
+    `WorkCapability` reads `GET /api/v2/work-capability`: Dispatch's canonical-work protocol version and entry setting.
+    `IssueWork` reads `GET /api/v2/issues/{key}/work`: the issue's work view.
+    `WorkOperation` reads `GET /api/v2/work-operations/{operation}`: the operation's receipt.
+    `HTTPClient` also has the raw writes of selections, reservations and transitions.
+    A `WorkTransition` names each change it makes: a handover's manager, a `ParentChange` (`WorkParentReparent` or `WorkParentDetach`, from the containing workflow it names as current) and an `AllocationChange`; Dispatch keeps the stored value of each change it leaves nil.
+    These writes do not read the capability.
+    A separate `WorkGuard` reads the capability before each write.
+    It sends the write only when Dispatch answers protocol version 1 with the entry setting on.
+    This change adds no production caller of the guard.
+time: 2026-12-09T17:07:47Z
+custom:
+    Issue: pr8452

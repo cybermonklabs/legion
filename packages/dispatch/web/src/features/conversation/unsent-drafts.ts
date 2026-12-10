@@ -31,6 +31,7 @@ import {
   type SentDraft,
   type SentRequest,
   type StatementAnchor,
+  sameAnchor,
   sameStatement,
 } from "./send-request";
 
@@ -115,20 +116,6 @@ export function sameTarget(
 /** Whether a draft kept at `away` is the one kept for `at`: the same target and the same words. */
 function sameAway(away: AwayDraft, at: AwayAddress): boolean {
   return sameTarget(away, at) && sameAnchor(away.anchor, at.anchor);
-}
-
-/** Whether `a` and `b` name the same words of the same document: the same mark, or, where neither
- *  names one (a closed issue's document, which takes no mark), the same quote at the same reading
- *  of it. A composer with no anchor has none on either side. A kind switch writes the mark again
- *  under a new id, and the margin re-addresses that compose to it, so a draft the compose keeps
- *  is kept under the anchor it shows when it goes. */
-export function sameAnchor(a: ComposerAnchor | undefined, b: ComposerAnchor | undefined): boolean {
-  if (a === undefined || b === undefined) return a === b;
-  return (
-    a.artifact === b.artifact &&
-    a.mark_id === b.mark_id &&
-    (a.mark_id !== undefined || (a.quote === b.quote && a.occurrence === b.occurrence))
-  );
 }
 
 /**
@@ -294,20 +281,21 @@ export function useUnsentDrafts(): UnsentDrafts {
   return unsentDraftsOf(useQueryClient());
 }
 
-/** Who is signed in now, told to every draft store of the page: the composers' drafts and the
- *  ones each keeps by address, which live with `client` (`unsentDraftsOf`), and the asks' answers
- *  and replies (`answer-drafts.ts`, `reply-drafts.ts`). Another person's sign-in forgets every
- *  draft, a lapse keeps them, and the first sign-in takes up what the tab kept for that person
- *  before a reload (`DraftStore.signedIn`). */
+/** Tells the unsent and away stores (`unsentDraftsOf`) and the answer and reply stores who signed in.
+ *  A different login clears their old drafts. A lapse keeps them.
+ *  The first sign-in restores the drafts the tab kept for that login (`DraftStore.signedIn`).
+ *  `liveViewsSignedIn` manages the live view's draft store separately. */
 export function draftStoresSignedIn(client: QueryClient, login: string | undefined): void {
   unsentDraftsOf(client).signedIn(login);
   answerDraftsSignedIn(login);
   replyDraftsSignedIn(login);
 }
 
-/** `login`'s sign-out landed, told to every draft store of the page (`draftStoresSignedIn`):
- *  each forgets every draft of theirs, in the page and in the tab, and takes none until someone
- *  signs in (`DraftStore.signedOut`). */
+/** Tells the stores listed in `draftStoresSignedIn` that `login`'s sign-out landed.
+ *  Each clears that person's drafts from the page and the tab (`DraftStore.signedOut`).
+ *  It takes no new drafts until someone signs in.
+ *  AuthGate tells `liveViewsSignedOut` to clear that person's live drafts separately.
+ */
 export function draftStoresSignedOut(client: QueryClient, login: string): void {
   unsentDraftsOf(client).signedOut(login);
   answerDraftsSignedOut(login);

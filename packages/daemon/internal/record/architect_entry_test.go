@@ -68,8 +68,7 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIs(t *testing.T) 
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
 			runs, err := records.RoleRuns(ctx, tx, []RoleRunKey{
-				{Token: architectToken, Issue: issue.Key, Role: claim.RoleArchitect, Generation: issue.Generation},
-				{Token: testerToken, Issue: issue.Key, Role: claim.RoleTester, Generation: issue.Generation}})
+				RunKey(architectToken, issue, claim.RoleArchitect), RunKey(testerToken, issue, claim.RoleTester)})
 			must(t, err)
 			for _, role := range []struct {
 				role  claim.Role
@@ -102,7 +101,7 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIs(t *testing.T) 
 
 	// The entry its worker took is the claim's own record of the turn that confirmed that task,
 	// and it is read back for the architect as for the tester.
-	claims, err := st.Claims(ctx)
+	claims, err := st.EveryClaimOfProject(ctx, issue.Project)
 	must(t, err)
 	served := map[claim.Token]supervise.Claim{}
 	for _, held := range claims {

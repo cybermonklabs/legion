@@ -13,16 +13,31 @@ The plan is the issue's `plan.md` document (`dispatch artifact` on the issue).
 In this release it holds one `plan_task` block, the issue's one task:
 
 ```markdown
-:::plan_task{#a steps="implementer reviewer"}
+:::plan_task{#a steps="implementer reviewer" size="2h"}
 What the task must deliver. What the steps after the first need to know, since no planner step
-writes it for them. For each step, a fresh agent or the agent of an earlier step, and why.
+writes it for them. For every step, `acceptance:owner` included where the task has it, the agent
+the work needs (for the owner's own `acceptance:owner` step, the owner; for each other step, a
+fresh agent, or the agent of a named earlier step of this or an earlier issue)
+and why: what it knows or must not know (the model or model family it runs on is no reason, and
+neither is what the step does or checks; your own `acceptance:owner` step is yours, not a fresh
+agent's or an earlier step's agent's).
+Where this release cannot start that agent, or its session has ended: that choice, and then what
+Legion does in its place.
 :::
 ```
 
 - Give the block `serves` naming the spec's `requirement` blocks, as a planner's task does, so the issue's coverage counts it.
   A change of `serves` alone changes no task.
 
-- This release gives each role one agent for each issue, the session that role keeps until the issue leaves the workflow.
+- Give the block `size`, the task's estimate: its expected working time, in minutes or hours (`45m`, `2h`, `1h30m`), never in days.
+  A change of `size` alone changes no task.
+
+- List the repository guides the task's change matches by name in `skills` and the agent files of the directories it touches by path in `docs`, as `skill://legion-worker/references/repository-guides.md` says.
+  Read the release's block schema with `curl -fsS "$DISPATCH_URL/api/v1/schema/blocks" | jq '.types[] | select(.name == "plan_task") | .attributes'`.
+  Use attributes where the schema declares them for `plan_task`, or a `Skills:` line and a `Docs:` line in the task text where it does not.
+  The implementer, tester and reviewer read what those fields name.
+
+- This release gives each role one agent for each issue, the session that role keeps after the issue leaves the workflow too.
   It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, because retro rates the plan's steps and the agent that worked each against it.
 
 ## The roles and their order
@@ -37,12 +52,12 @@ The table lists the steps in the order of the default steps:
 | `implementer` | implementation | `implementing` | Required. It also works the retro, and a failed step returns to it unless the failed step names an earlier one. |
 | `tester` | testing | `testing` | Only the implementer records results against the checks, and no other step runs them again, except where a parent's pull request merged before its last round: you, or a subagent you dispatch, then run and record them (`skill://legion-architect/references/acceptance.md`, *The last round*). |
 | `reviewer` | review | `reviewing` | No review: on a base whose rules require an approving review, the merger waits and tells you. |
-| `acceptance:owner` | review | `accepting` | Your step. Without it the last step's pass starts the retro, or holds a parent before it while issues beneath it are in the workflow, and nothing waits for you to read the evidence. |
+| `acceptance:owner` | review | `accepting` | Your step. Without it the last step's pass starts the merger and the retro together, or holds a parent before its merge and its retro while issues beneath it are in the workflow and not in `verifying`, and nothing waits for you to read the evidence. |
 
-Without `acceptance:owner`, retro holds the checks (`skill://legion-retro`), and so does a reviewer step where the task has one.
-A reviewer step approves only once a pass stands for every `before_merge` check at the head.
-And retro's first step sends back a check with no pass standing there, except a `ci_check` whose run has not concluded or cannot be read.
-So on a task with no reviewer step and no `acceptance:owner`, such a check holds the merge only where it is among the checks the base branch requires.
+Without `acceptance:owner`, a reviewer step holds the checks where the task has one: it approves only once a pass stands for every `before_merge` check at the head.
+The retro holds nothing: it runs beside the merge and reports a check with no pass standing, and a requirement it finds unmet, as a defect (`skill://legion-retro`).
+A run that started before this release keeps the retro before the merge, and that retro moves no work back either.
+So on a task with no tester, reviewer or `acceptance:owner` step, a check with no pass standing holds the merge only where it is among the checks the base branch requires.
 
 ## What Legion refuses
 
@@ -77,5 +92,6 @@ The version you give replaces them with your own one block: delete theirs, and p
 ## Reading how plans went
 
 `dispatch steps --issue <KEY>` lists each run of each step of an issue and how it ended.
-`dispatch plans --project <KEY>` lists each finished issue of a project with its plan and how that plan went.
-Read it before you choose the steps of an issue like one that finished.
+`dispatch plans --project <KEY>` lists the 20 newest finished issues of a project that have a plan or a rating, each with its plan's source and steps, its retro's ratings, its time and its count of failed steps, under a header that counts them and every finished issue.
+`dispatch plans --project <KEY> --since <time>` lists every finished issue of that window, those with no plan too.
+Read how the plans of finished issues went before you choose the steps of an issue like one that finished.

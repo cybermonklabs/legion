@@ -13,8 +13,6 @@
 // DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api
 
-//ci:reads packages/contracts/schemas/dispatch-openapi*.json TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero globs and reads each committed document (the path built runtime-relative ../../../../..)
-
 import (
 	"context"
 	"encoding/json"
@@ -22,14 +20,13 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -183,7 +180,7 @@ func requireP0IssueKept(t *testing.T, database *store.Store, key string, before 
 // lacks the p0 scope, and a message that names p0. The message's words are the server's.
 func requireP0Refusal(t *testing.T, response *httptest.ResponseRecorder) {
 	t.Helper()
-	requireRefused(t, response, http.StatusForbidden, codeScopeRequired)
+	requireRefused(t, response, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
 	if got, want := response.Header().Get("WWW-Authenticate"), `Bearer error="insufficient_scope", scope="`+model.ScopeP0+`"`; got != want {
 		t.Errorf("the refusal's challenge = %q, want %q", got, want)
 	}
@@ -238,15 +235,13 @@ type p0IssueWrite struct {
 	send func(t *testing.T, rig *legionStatusRig, credential p0Credential, from *int)
 }
 
-// p0IssueWrites are the requests of TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero, by
-// the operation, as "METHOD path", that each one sends. Each operation of a committed OpenAPI
-// document whose request body takes a priority has its requests here, or its reason in
-// p0PriorityFilters.
-var p0IssueWrites = map[string]p0IssueWrite{
-	"POST /api/v1/issues": {from: []*int{nil}, send: func(t *testing.T, rig *legionStatusRig, credential p0Credential, _ *int) {
+// p0Create is the create of an issue at priority 0 under the path prefix of one version
+// (/api/v1 or /api/v2), which both answer with the issue alike.
+func p0Create(prefix string) p0IssueWrite {
+	return p0IssueWrite{from: []*int{nil}, send: func(t *testing.T, rig *legionStatusRig, credential p0Credential, _ *int) {
 		t.Helper()
 		title := rig.title()
-		response := credential.send(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		response := credential.send(t, http.MethodPost, prefix+"/issues", map[string]any{
 			"project": brokerTestProject, "title": title, "priority": 0, "force": true,
 		})
 		switch credential.p0 {
@@ -265,8 +260,12 @@ var p0IssueWrites = map[string]p0IssueWrite{
 				t.Errorf("%s as the create made it: %s, want priority 0", key, made)
 			}
 		}
-	}},
-	"PATCH /api/v1/issues/{key}": {from: []*int{nil, new(2)}, send: func(t *testing.T, rig *legionStatusRig, credential p0Credential, from *int) {
+	}}
+}
+
+// p0Patch is the change of an issue's priority to 0 under the path prefix of one version.
+func p0Patch(prefix string) p0IssueWrite {
+	return p0IssueWrite{from: []*int{nil, new(2)}, send: func(t *testing.T, rig *legionStatusRig, credential p0Credential, from *int) {
 		t.Helper()
 		fields := map[string]any{}
 		if from != nil {
@@ -274,9 +273,20 @@ var p0IssueWrites = map[string]p0IssueWrite{
 		}
 		key := rig.personIssue(t, fields).Key
 		before := readP0Issue(t, rig.database, key)
-		response := credential.send(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"priority": 0})
+		response := credential.send(t, http.MethodPatch, prefix+"/issues/"+key, map[string]any{"priority": 0})
 		rig.requireP0Answer(t, credential, key, before, response)
-	}},
+	}}
+}
+
+// p0IssueWrites are the requests of TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero, by
+// the operation, as "METHOD path", that each one sends. Each operation of a committed OpenAPI
+// document whose request body takes a priority has its requests here, or its reason in
+// p0PriorityFilters.
+var p0IssueWrites = map[string]p0IssueWrite{
+	"POST /api/v1/issues":        p0Create("/api/v1"),
+	"PATCH /api/v1/issues/{key}": p0Patch("/api/v1"),
+	"POST /api/v2/issues":        p0Create("/api/v2"),
+	"PATCH /api/v2/issues/{key}": p0Patch("/api/v2"),
 }
 
 // p0PriorityFilters are the operations whose request body takes a priority that is no issue's,
@@ -285,37 +295,28 @@ var p0IssueWrites = map[string]p0IssueWrite{
 var p0PriorityFilters = map[string]string{
 	"POST /api/v1/me/inbox/dismiss": "its priority is a filter of the Inbox rows the dismissal reaches, and no issue's priority",
 	"POST /api/v1/me/inbox/read":    "its priority is a filter of the Inbox rows the mark-all reaches, and no issue's priority",
+	"PATCH /api/v2/me/marks":        "its priority is a filter of the Inbox threads its {filter, set} form marks, and no issue's priority",
 }
 
 // openAPIMethods are the keys of an OpenAPI path item that name an operation.
 var openAPIMethods = []string{"get", "put", "post", "delete", "options", "head", "patch", "trace"}
 
-// committedOpenAPIDocuments reads every committed dispatch-openapi*.json beside
-// OpenAPIDocumentPath, by its path from the repository root, and fails unless
-// OpenAPIDocumentPath is among them.
+// committedOpenAPIDocuments assembles both versions' committed entries.
 func committedOpenAPIDocuments(t *testing.T) map[string]map[string]any {
 	t.Helper()
-	// From this package to the repository root, which OpenAPIDocumentPath is written from.
-	root := filepath.Join("..", "..", "..", "..", "..")
-	paths, err := filepath.Glob(filepath.Join(root, filepath.Dir(filepath.FromSlash(OpenAPIDocumentPath)), "dispatch-openapi*.json"))
-	if err != nil {
-		t.Fatalf("glob the committed OpenAPI documents: %v", err)
-	}
+	paths := []string{OpenAPIDocumentPath, OpenAPIV2DocumentPath}
 	documents := map[string]map[string]any{}
 	for _, path := range paths {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
+		version := apiV1
+		if path == OpenAPIV2DocumentPath {
+			version = apiV2
 		}
+		raw := committedOpenAPIOf(t, version)
 		var document map[string]any
 		if err := json.Unmarshal(raw, &document); err != nil {
 			t.Fatalf("decode %s: %v", path, err)
 		}
-		name, err := filepath.Rel(root, path)
-		if err != nil {
-			t.Fatalf("name %s from the repository root: %v", path, err)
-		}
-		documents[filepath.ToSlash(name)] = document
+		documents[path] = document
 	}
 	if _, read := documents[OpenAPIDocumentPath]; !read {
 		t.Fatalf("read %v, which does not hold %s", slices.Sorted(maps.Keys(documents)), OpenAPIDocumentPath)
@@ -501,10 +502,10 @@ func TestARefusedP0WriteWritesNothingElseOfItsRequest(t *testing.T) {
 		if _, err := replaceDocumentText(rig.database, rig.served.deps.Docs, issue.PrimaryArtifactID,
 			"Context\n\n:::ask{#p0-close urgency=\"high\" multiple=\"false\"}\nShip it now?\n:::\n",
 			model.Actor{Kind: "user", ID: brokerTestPerson}); err != nil {
-			t.Fatalf("rig: a person types a decision block into %s's spec: %v", issue.Key, err)
+			t.Fatalf("rig: a person types an ask block into %s's spec: %v", issue.Key, err)
 		}
 		before := readP0Issue(t, rig.database, issue.Key)
-		versions := specVersionCount(t, rig.database, issue.PrimaryArtifactID)
+		versions := uploadedVersionCount(t, rig.database, issue.PrimaryArtifactID)
 		askEvents := func() int64 {
 			return countRows(t, rig.database, `select count(*) from events where issue_key = $1 and type like 'ask.%'`, issue.Key)
 		}
@@ -512,7 +513,7 @@ func TestARefusedP0WriteWritesNothingElseOfItsRequest(t *testing.T) {
 		refused := shared.send(t, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "done", "priority": 0})
 		requireP0Refusal(t, refused)
 		requireP0IssueKept(t, rig.database, issue.Key, before)
-		if after := specVersionCount(t, rig.database, issue.PrimaryArtifactID); after != versions {
+		if after := uploadedVersionCount(t, rig.database, issue.PrimaryArtifactID); after != versions {
 			t.Errorf("the refused close left %s's document with %d versions, want the %d it had: it settled the document", issue.Key, after, versions)
 		}
 		if after := askEvents(); after != asked {

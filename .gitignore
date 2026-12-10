@@ -114,6 +114,7 @@ web_modules/
 
 # TypeScript cache
 *.tsbuildinfo
+packages/dispatch/.tsbuild/
 
 # Optional npm cache directory
 .npm
@@ -135,8 +136,8 @@ web_modules/
 
 # Output of 'npm pack'
 *.tgz
-# The nats chart gcp:ClusteredNatsHub's live test renders, vendored at the version the component pins.
-!packages/envoy/infra/gcp/testdata/nats-2.15.1.tgz
+# The upstream Helm archive the envoy-infra provider embeds for the NATS hub.
+!packages/envoy/infra/internal/natschart/nats-*.tgz
 # The nats chart packages/envoy/loadtest/cluster/render-nats.sh renders manifests/nats.yaml from,
 # vendored at the version it pins so that no render downloads it.
 !packages/envoy/loadtest/cluster/nats-*.tgz
@@ -171,11 +172,15 @@ packages/*/dist/
 # rest of the package, and `npm pack` reads package.json's "files" list rather than git, so an
 # ignored path is packed all the same.
 packages/claude-envoy/legion/
-# The Dispatch API's TypeScript types. `bun install` renders them from
-# packages/contracts/schemas/dispatch-openapi.json (the root package.json's postinstall), so two
-# branches that each add a route never edit one generated file. Only type checks read the module:
-# dispatch-api.ts re-exports it with `export type *`, so no bundle and no `bun` run loads it.
+# The Dispatch API's TypeScript types, one module per API version. The developer root
+# postinstall assembles the documents from committed per-path/component entries and
+# renders these modules; CI's --ignore-scripts installs use explicit producers.
+# Only type checks read the modules; Bun erases their type-only exports.
 packages/contracts/src/dispatch-api.generated.ts
+packages/contracts/src/dispatch-api-v2.generated.ts
+# OpenAPI aggregates are assembled from the committed per-path/component entries.
+packages/contracts/schemas/dispatch-openapi.json
+packages/contracts/schemas/dispatch-openapi-v2.json
 
 # Gatsby files
 .cache/
@@ -288,8 +293,6 @@ packages/dispatch/e2e/row-map.md
 # The blob report `--reporter=blob` writes, which the CI legs send to $RUNNER_TEMP through
 # PLAYWRIGHT_BLOB_OUTPUT_DIR and a run by hand leaves here (.github/workflows/dispatch-browser.yaml).
 packages/dispatch/blob-report/
-# The second dashboard build two-process browser runs serve (`bun run e2e:multiprocess`)
-packages/dispatch/web/dist-b/
 
 .superpowers/sdd/
 
@@ -313,3 +316,12 @@ packages/pi-envoy/extensions/.smoke-base-*.ts
 
 # Python bytecode (scripts/e2e/lib/as-role.py and any other script run or imported locally).
 __pycache__/
+
+# The quality report's command, which the lint job's step "Build the quality report" writes with
+# `go -C tools/quality/cmd/quality build .` (.github/ci-notes/ci.md#the-quality-report-in-the-lint-job).
+/tools/quality/cmd/quality/quality
+
+# Linked worktrees some setups keep at the repository root. Untracked, they made `git add -A`
+# stage whole checkouts, and biome, which reads this file (biome.json's vcs.useIgnoreFile),
+# walked every file in them on each run.
+/.worktrees/

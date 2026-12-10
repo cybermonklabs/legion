@@ -27,8 +27,9 @@ func (w *Watcher) boundFor(maxAge time.Duration) time.Duration {
 }
 
 // Servable reports whether the copy can be served: nil once a read has completed and the copy
-// either follows its bucket or stopped following it no longer ago than the stale bound (2 minutes,
-// or half the stream's MaxAge when that is shorter), and ErrRefilling otherwise. It reads the
+// either follows its bucket or stopped following it no longer ago than the stale bound (2 minutes
+// unless WithStaleBound set another, or half the stream's MaxAge when that is shorter), and
+// ErrRefilling otherwise. It reads the
 // watcher's state only, never the cache, so a caller may ask it under the cache's mutex.
 func (w *Watcher) Servable() error {
 	w.mu.RLock()
@@ -59,14 +60,33 @@ func (w *Watcher) servable() error {
 // refuses every read. Callers bound ctx, whose error it returns when ctx ends first: a bucket can
 // be unreachable.
 func (w *Watcher) WaitComplete(ctx context.Context) error {
+	return w.waitFor(ctx, func() bool { return w.servable() == nil })
+}
+
+// WaitFollowing blocks until the copy follows its bucket (Following), and then returns nil: a caller
+// that must answer from a copy a read has confirmed since the copy last stopped following, not from
+// one served through a stale episode, waits on this rather than on WaitComplete
+// (cistore.VerifyWatch's listing, right after a repair or a re-read began a read). It returns early,
+// as WaitComplete does, on the current watcher's terminal error (Err) and on a stop, and with ctx's
+// error when ctx ends first.
+func (w *Watcher) WaitFollowing(ctx context.Context) error {
+	return w.waitFor(ctx, func() bool { return w.following })
+}
+
+// waitFor is WaitComplete's and WaitFollowing's wait: it blocks until ready, read under mu, holds,
+// and then returns nil. Each reading takes ready together with the current watcher's terminal error
+// (Err), the stop and the channel wakeComplete closes, under mu, so no wake-up between the reading
+// and the wait is lost. The error is read first, then ready, then the stop, after which the watcher
+// arms nothing; ctx's error is returned when ctx ends first.
+func (w *Watcher) waitFor(ctx context.Context, ready func() bool) error {
 	for {
 		w.mu.RLock()
-		err, stopped, servable, changed := w.err, w.stopped, w.servable(), w.completeChanged
+		err, stopped, done, changed := w.err, w.stopped, ready(), w.completeChanged
 		w.mu.RUnlock()
 		switch {
 		case err != nil:
 			return err
-		case servable == nil:
+		case done:
 			return nil
 		case stopped:
 			return fmt.Errorf("%s watcher stopped before a read of its bucket completed", w.name)
@@ -79,10 +99,10 @@ func (w *Watcher) WaitComplete(ctx context.Context) error {
 	}
 }
 
-// wakeComplete wakes every WaitComplete waiter, which then reads the state the caller changed.
-// The caller holds mu for writing, so a waiter that took the channel before this reading of the
-// state is woken, and one that takes it after reads the new state with the channel that replaces
-// the closed one.
+// wakeComplete wakes every waiter of WaitComplete and WaitFollowing (waitFor), which then reads the
+// state the caller changed. The caller holds mu for writing, so a waiter that took the channel
+// before this reading of the state is woken, and one that takes it after reads the new state with
+// the channel that replaces the closed one.
 func (w *Watcher) wakeComplete() {
 	close(w.completeChanged)
 	w.completeChanged = make(chan struct{})
@@ -95,6 +115,109 @@ func (w *Watcher) Following() bool {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	return w.following
+}
+
+// Progress is what one WaitCaughtUp barrier found: whether the copy caught up to the bucket
+// stream's LastSeq as read at the barrier's start, the highest stream sequence the current read
+// had applied, and that LastSeq.
+type Progress struct {
+	CaughtUp bool
+	Applied  uint64
+	LastSeq  uint64
+}
+
+// WaitCaughtUp reads the bucket's stream once (bus.KeyValue.ReadStreamState, bounded by
+// bus.RequestTimeout and ctx), then waits at most bound for the current read to have applied a
+// record at or past the stream's LastSeq, reporting whether it caught up together with the read's
+// applied sequence and LastSeq. The bound uses WithAfterFunc (time.AfterFunc by default), so a
+// test fires it through the watcher's timer seam. A bound of 0 or less arms no timer and answers
+// at the first reading.
+//
+// What it proves: on CaughtUp, the copy is on the same stream incarnation the read answered for
+// and either that stream held no messages (Msgs == 0, so no manifest can name a chunk) or the
+// current read reached LastSeq: it completed at a Read.LastSeq at or past it (which covers a tail
+// message since purged or expired whose revision no scan delivers), or the current watcher, since
+// its watch installed, handed Cache.Apply a record at or past it. Only that read's own progress
+// counts, since every install starts applied again at 0. A watcher delivers in stream order, so
+// once that read has completed too (Following, which the caller checks), every record the bucket
+// stored up through LastSeq is in the copy, or a later record of its key.
+//
+// The one window left is a record stored after the current read's own stream read, past its
+// Read.LastSeq, that reached the copy before the current watcher delivered it: one a write site
+// applied, which the read's marks keep (Copy.BeginRead names the gaps they miss), or one the
+// replaced watcher delivered before the install, which the read can sweep until the current
+// watcher delivers it. Neither counts toward applied, so a barrier whose LastSeq reaches such a
+// record waits for the current watcher's own delivery of it.
+//
+// What it does not prove: it does not prove the copy still follows its bucket (the caller checks
+// Following before and after), nor that no record landed after the stream read, nor that the copy
+// has no lag once WaitCaughtUp returns. It reports behind (CaughtUp false, nil error) when the
+// stream read names a stream other than the one the watcher reads (as confirmStream compares),
+// when a new epoch installs during the wait, or when bound passes before applied reaches LastSeq;
+// a read installed in the same epoch during the wait starts applied again, and the wait goes on
+// for that read's progress. It returns the stream read's error when that read fails, and
+// ctx.Err() when ctx ends the wait.
+func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progress, error) {
+	state, err := w.KV().ReadStreamState(ctx)
+	if err != nil {
+		return Progress{}, err
+	}
+	expired := bound <= 0
+	var passed <-chan struct{}
+	if !expired {
+		fired := make(chan struct{}, 1)
+		timer := w.after(bound, notify(fired))
+		defer timer.Stop()
+		passed = fired
+	}
+	w.mu.Lock()
+	epoch := w.epoch
+	for {
+		progress := Progress{Applied: w.applied, LastSeq: state.LastSeq}
+		switch {
+		case w.epoch != epoch || w.stream.IsZero() || !state.Created.Equal(w.stream):
+			w.mu.Unlock()
+			return progress, nil
+		case state.Msgs == 0 || progress.Applied >= state.LastSeq:
+			w.mu.Unlock()
+			progress.CaughtUp = true
+			return progress, nil
+		case expired:
+			w.mu.Unlock()
+			return progress, nil
+		}
+		if w.appliedChanged == nil {
+			w.appliedChanged = make(chan struct{})
+		}
+		changed := w.appliedChanged
+		w.mu.Unlock()
+		select {
+		case <-changed:
+		case <-passed:
+			expired = true
+		case <-ctx.Done():
+			return progress, ctx.Err()
+		}
+		w.mu.Lock()
+	}
+}
+
+// wakeApplied wakes every WaitCaughtUp waiter, under mu. appliedChanged is created only when a
+// waiter blocks, so steady-state Apply calls allocate nothing.
+func (w *Watcher) wakeApplied() {
+	if w.appliedChanged != nil {
+		close(w.appliedChanged)
+		w.appliedChanged = nil
+	}
+}
+
+// advanceApplied raises applied to seq for a record of the current epoch and wakes every
+// WaitCaughtUp waiter, under mu.
+func (w *Watcher) advanceApplied(epoch, seq uint64) {
+	if epoch == w.epoch && seq > w.applied {
+		w.applied = seq
+		w.wakeApplied()
+	}
 }
 
 // Disconnected says the connection the watcher reads through was lost. nats.go reconnects forever
@@ -121,12 +244,22 @@ func (w *Watcher) Disconnected() {
 // it: the current generation's scan has ended or never began, and no re-read (of a timed-out scan,
 // or of a recreated bucket a read of its stream found) is armed. Such a copy is repaired by nothing
 // but a Rewatch, for instance when the reconnect hook's Rewatch failed while the old watcher
-// survived, so the listener's self-health check reads it as a watcher to rebuild. A stopped watcher
-// needs nothing.
+// survived, so the listener's self-health check reads it as a watcher to rebuild. A watcher with a
+// re-read backoff that retired its read while the re-read waits (retire) needs one too once its
+// connection is closed: nats.go never opens a closed connection again, so the re-read would only
+// meet it, and no subscription is left whose end would record the close. Only such a watcher has no
+// subscription and no error while a re-read is armed, so a watcher with no backoff, the listener's
+// caches among them, needs a read only in the first case. A stopped watcher needs nothing.
 func (w *Watcher) NeedsRead() bool {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
-	return !w.stopped && !w.following && !w.reading && w.rereadTimer == nil
+	if w.stopped || w.following {
+		return false
+	}
+	if !w.reading && w.rereadTimer == nil {
+		return true
+	}
+	return w.err == nil && w.watcher == nil && w.rereadTimer != nil && connectionClosed(w.kv, nil)
 }
 
 // stopFollowing records that the copy no longer follows its bucket, under mu: the read under way,

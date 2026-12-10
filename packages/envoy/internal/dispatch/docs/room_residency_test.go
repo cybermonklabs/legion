@@ -34,11 +34,11 @@ import (
 // versions and peers come and go around it.
 //
 // Reads: the socket's admission check, `/text`, a version's capture (`POST /versions`) and a read
-// outside any transaction (docTree) read the resident room as of one moment under its lock - its
-// replica brought up to date (readLive) or a copy (snapshotDocument) - never its live tree halfway
-// through a write, which they would read as a tree outside the schema - the socket closed with
-// documentSchemaCloseCode, the read or the version answered 409 with the repair. Under -race the
-// direct walk of the live tree is also a data race with the writer.
+// outside any transaction (docTree) read the resident room inside one live-document read
+// (crdt.Doc.View), never its live tree halfway through a write, which they would read as a tree
+// outside the schema - the socket closed with documentSchemaCloseCode, the read or the version
+// answered 409 with the repair. Under -race the direct walk of the live tree is also a data race
+// with the writer.
 //
 // Writes: a peer joins and leaves over and over, so the room's last peer leaves while the writer
 // is inside its Server.Apply. The room must not be evicted under that write (roomIdleTimeout):
@@ -423,13 +423,14 @@ func (w *roomLoads) count() int {
 	return w.loads
 }
 
-// The room's update observer renders a copy of the room brought up to date under the room's lock
-// (renderedReplica), never the live tree. ygo fires the observer once the transaction has released
-// the document's lock, so another writer can be integrating into the live tree while a render walks
-// it: the torn walk reads a healthy document as one outside the schema, logs a false "updated
-// document outside Proof schema" WARN, and counts the update as a content change it may not have
-// been. Two writers stand in for two browser peers (ygo applies a peer's update in that peer's
-// goroutine and fires the observer there), and a third is the service projecting comment records.
+// The room's commit note classifies each commit under the document's write lock (roomRendering),
+// never walking the live tree unlocked from an update observer. ygo fires the observer once the
+// transaction has released the document's lock, so another writer can be integrating into the live
+// tree while an unlocked render walks it: the torn walk reads a healthy document as one outside the
+// schema, logs a false "updated document outside Proof schema" WARN, and counts the update as a
+// content change it may not have been. Two writers stand in for two browser peers (ygo applies a
+// peer's update in that peer's goroutine and fires the observer there), and a third is the service
+// projecting comment records.
 // Under -race the walk of the live tree is a data race with the other writers.
 func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 	// Not parallel: its fixed 2 s window gets too few projections beside other tests: 198 peer
@@ -540,30 +541,32 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 	t.Logf("%d peer writes and %d projections", writes.Load(), projections.Load())
 }
 
-// A room's reads walk the replica its update observer keeps (readLive), and the replica goes with
-// the room, in the collection that takes the room's document: it holds a whole copy of the
-// document, so a listing that held it past the room would keep that copy for a collection more
-// for every room the server evicts, and one that outlived the room would keep it for good.
-func TestAnEvictedRoomsReplicaGoesWithIt(t *testing.T) {
+// A room's rendering state (roomRendering) goes with the room, in the collection that takes the
+// room's document: nothing in the strong instance listing refers to it, its log, its fragment or
+// an element, so after a Blocks read, an edit and eviction, weak pointers to the old document and
+// its rendering state are nil after collection and a replacement room never reads them.
+func TestAnEvictedRoomsRenderingGoesWithIt(t *testing.T) {
 	// Not parallel: it forces collections of the whole process (runtime.GC, in its wait for the
 	// evicted room's document to be collected).
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
-	// A write the room's update observer sees, which makes its replica. The room is resident first,
-	// so the write forks it and its publish is a commit of the room's: a write to a document no
-	// room holds publishes into none (publishLiveWrite), and a transaction that changes nothing
-	// commits nothing.
 	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := service.Blocks(ctx, artifactID); err != nil {
+		t.Fatalf("read blocks before edit: %v", err)
 	}
 	if err := joinedProjectMark(service, artifactID, "projection", MarkRecord{
 		Kind: "comment", By: "user:bob", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), Text: "note",
 	}, model.Actor{Kind: "user", ID: "bob"}); err != nil {
 		t.Fatal(err)
 	}
-	key, replica := listedReplica(t, service, artifactID)
+	if _, err := service.Blocks(ctx, artifactID); err != nil {
+		t.Fatalf("read blocks after edit: %v", err)
+	}
+	key, rendering := listedRendering(t, service, artifactID)
 
 	if err := service.Evict(ctx, artifactID); err != nil {
 		t.Fatal(err)
@@ -572,38 +575,48 @@ func TestAnEvictedRoomsReplicaGoesWithIt(t *testing.T) {
 		runtime.GC()
 		return key.Value() == nil
 	})
-	if replica.Value() != nil {
-		t.Fatal("the collection that took the evicted room's document kept its replica")
+	if rendering.Value() != nil {
+		t.Fatal("the collection that took the evicted room's document kept its rendering state")
 	}
 	waitFor(t, 30*time.Second, "the evicted room's listing to go", func() bool {
-		_, listed := service.replicas.Load(key)
+		_, listed := service.renderings.Load(key)
 		return !listed
 	})
+
+	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
+		t.Fatalf("reload the replacement room: %v", err)
+	}
+	replacement := service.srv.GetDoc(artifactID)
+	if replacement == nil {
+		t.Fatal("the replacement room is not resident")
+	}
+	if service.renderingOf(replacement) == nil {
+		t.Fatal("the replacement room lists no rendering state")
+	}
+	if _, err := service.Blocks(ctx, artifactID); err != nil {
+		t.Fatalf("read blocks on replacement room: %v", err)
+	}
 }
 
-// listedReplica is the resident room's document and the replica listed for its reads, each held
-// weakly, as the listing holds them, once the replica has checked that it holds a copy.
-func listedReplica(t *testing.T, service *Service, artifactID string) (weak.Pointer[crdt.Doc], weak.Pointer[renderedReplica]) {
+// listedRendering is the resident room's document and its rendering state, each held weakly as the
+// listing holds them, once the room's update log has drained.
+func listedRendering(t *testing.T, service *Service, artifactID string) (weak.Pointer[crdt.Doc], weak.Pointer[roomRendering]) {
 	t.Helper()
 	live := service.srv.GetDoc(artifactID)
 	key := weak.Make(live)
-	listed, ok := service.replicas.Load(key)
+	listed, ok := service.renderings.Load(key)
 	if !ok {
-		t.Fatal("the written room lists no replica")
+		t.Fatal("the written room lists no rendering state")
 	}
-	replica := listed.(weak.Pointer[renderedReplica])
-	resident := replica.Value()
+	rendering := listed.(weak.Pointer[roomRendering])
+	resident := rendering.Value()
 	if resident == nil {
-		t.Fatal("the written room's replica went while the room is resident")
+		t.Fatal("the written room's rendering state went while the room is resident")
 	}
-	waitFor(t, 10*time.Second, "the written room's replica to hold a copy", func() bool {
-		if resident.hold() == nil {
-			return false
-		}
-		resident.mu.Unlock()
-		return true
+	waitFor(t, 10*time.Second, "the written room's log to drain", func() bool {
+		return resident.log.Pending() == 0
 	})
-	return key, replica
+	return key, rendering
 }
 
 // A room's load leaves behind what it read of the durable history (roomLoads), and that record
@@ -648,11 +661,11 @@ func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
 	})
 }
 
-// A tree a read of a resident room returns is its reader's to change. The read walks the replica
-// the room's update observer keeps (readLive), which every later read walks too, so a tree that held the
-// replica's own mark attributes or attribute values would carry its reader's edit into the next
-// read: a link reading back with the target the reader wrote, an answered ask with the choice it
-// wrote.
+// A tree a read of a resident room returns is its reader's to change, and a later change to the
+// room's own values changes no tree a read returned. Each read takes an owned snapshot inside
+// crdt.Doc.View (liveTree), so it owns its attribute values and mark slices. This test uses
+// encodable []any lists. TestReadsInAViewEqualTheLockingReads in pmdoc checks native []string
+// ownership without encoding.
 func TestEditingALiveReadsTreeChangesNoLaterRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -663,10 +676,10 @@ Which transport should we expose?
 * REST: Matches the existing platform
 :::
 
-see [link](https://a.example/) here
+See [link](https://example.com/) for details.
 `)
 	ctx := context.Background()
-	// The ask is answered as settlement answers it.
+	// Apply edits the live document directly, then encodes the update.
 	if err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		ask := doc.GetXmlFragment(fragmentName).Children()[0].(*crdt.YXmlElement)
 		transact(func(txn *crdt.Transaction) {
@@ -676,42 +689,69 @@ see [link](https://a.example/) here
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// The answer's update made the room's replica, which the reads walk.
-	before, err := service.Text(ctx, artifactID)
+	// A commit in the room sets a list under an attribute pmdoc does not declare.
+	if err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+		paragraph := doc.GetXmlFragment(fragmentName).Children()[1].(*crdt.YXmlElement)
+		transact(func(txn *crdt.Transaction) {
+			paragraph.SetAttributeValue(txn, "futureList", []any{"carried before"})
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	live := service.srv.GetDoc(artifactID)
+	tree, err := service.liveTree(live)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tree, err := service.liveTree(artifactID, service.srv.GetDoc(artifactID))
+	selected, ok := pmdoc.AskOf(tree.Children[0]).Selected()
+	if !ok || !slices.Equal(selected, []string{"REST"}) {
+		t.Fatalf("first read selected = %v, want [REST]", selected)
+	}
+	selected[0] = "GraphQL"
+	link := tree.Children[1].Children[1]
+	if len(link.Marks) != 1 || link.Marks[0].Type != "link" {
+		t.Fatalf("first read's link marks = %v, want one link", link.Marks)
+	}
+	link.Marks[0].Attrs.Core = pmdoc.LinkAttrs{Href: pmdoc.Some("https://edited.example/")}
+	after, err := service.liveTree(live)
 	if err != nil {
 		t.Fatal(err)
 	}
-	edited := 0
-	var edit func(*pmdoc.Node)
-	edit = func(node *pmdoc.Node) {
-		if selected, ok := node.Attrs["selected"].([]any); ok && len(selected) > 0 {
-			selected[0] = "GraphQL"
-			edited++
-		}
-		for _, mark := range node.Marks {
-			if mark.Type == "link" {
-				mark.Attrs["href"] = "https://mutated.example/"
-				edited++
-			}
-		}
-		for _, child := range node.Children {
-			edit(child)
-		}
+	got, _ := pmdoc.AskOf(after.Children[0]).Selected()
+	if !slices.Equal(got, []string{"REST"}) {
+		t.Errorf("later read selected = %v after editing the first read, want [REST]", got)
 	}
-	edit(tree)
-	if edited != 2 {
-		t.Fatalf("edited %d values of the read's tree, want the ask's choice and the link's target", edited)
+	if got := after.Children[1].Children[1].Marks[0].Attrs.Core.(pmdoc.LinkAttrs).Href.Value(); got != "https://example.com/" {
+		t.Errorf("later read link = %q after editing the first read, want the original", got)
 	}
-	after, err := service.Text(ctx, artifactID)
+
+	// The undeclared list is private to pmdoc. Change the room's own value in place, under the
+	// document's write lock in a transaction that commits nothing, and check that the tree already
+	// returned does not see the change.
+	if err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+		paragraph := doc.GetXmlFragment(fragmentName).Children()[1].(*crdt.YXmlElement)
+		transact(func(*crdt.Transaction) {
+			paragraph.GetAttributeValues()["futureList"].([]any)[0] = "carried after"
+		})
+	}); err != nil && !errors.Is(err, ygws.ErrNoChanges) {
+		t.Fatal(err)
+	}
+	var list []any
+	if err := service.readLive(live, func(view *crdt.ApplyView, fragment *crdt.YXmlFragment) {
+		value, _ := view.XMLAttribute(view.XMLChildren(fragment)[1].(*crdt.YXmlElement), "futureList")
+		list, _ = value.([]any)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0] != "carried after" {
+		t.Fatalf("the room holds futureList %v, want the value changed in place", list)
+	}
+	token, err := after.TokenJSON()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after != before {
-		t.Fatalf("once a read's tree was edited the room reads\n%s\nwant\n%s", after, before)
+	if !strings.Contains(string(token), `"futureList":["carried before"]`) {
+		t.Errorf("earlier read lost the list it read before the room's value changed: %s", token)
 	}
 }
 
@@ -1159,12 +1199,14 @@ func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 		t.Skip("the child process runs the case, not this test")
 	}
 	// The child reports at the end of the parked trial's own guard, thirty seconds of it (the
-	// commit's ten, ten more for a late commit, ten for the close), with its own storetest
-	// template migration and database clone before that, and storetest's drop of that clone
+	// commit's ten, ten more for a late commit, ten for the close), with its storetest look for
+	// the server's template, which this process's TestMain already found or made, and its
+	// database clone before that, and storetest's drop of that clone
 	// after it: the parked commit's connection is still open on the clone, so the plain drop is
 	// answered 55006 and tried again for dropWindow, 15 s, before the drop is forced
 	// (storetest's dropDatabase), and Main waits for that drop before the binary exits
-	// (storetest.Run). Both measurements take it in: 54.56 s in this package's issue pod
+	// (storetest.Run). Both measurements take it in, with a template migration of the child's own
+	// besides, which it no longer makes: 54.56 s in this package's issue pod
 	// under -race and six busy loops on two CPUs, 47.75 s plain. The deadline is three times
 	// that worst measurement, so a slow runner cannot turn a reporting child into this row's red,
 	// and it is minutes below the deadline of any run that holds this package (the -timeout
@@ -1172,14 +1214,15 @@ func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 	// that truly wedges ends in this row's own failure rather than in the parent run's panic.
 	const childDeadline = 180 * time.Second
 	// -test.timeout arms only around the tests (testing.go, M.Run's startAlarm and stopAlarm), so
-	// the deadline above watches none of what the child does after them: storetest.Run's drops,
-	// the clone's and its template's, which start together once the tests return and which Run
-	// waits for up to its bound (testdb.TeardownDeadline: testdb.TeardownGrace, 30 s, past the
-	// child's -timeout, counted from the start of its tests), then the leak report. A child stuck
+	// the deadline above watches none of what the child does after them: storetest.Run's wait for
+	// the clone's drop, which the test's cleanup started, up to its bound
+	// (testdb.TeardownDeadline: testdb.TeardownGrace, 30 s, past the child's -timeout, counted
+	// from the start of its tests), its listing of the server's templates under that bound, then
+	// the leak report. A child stuck
 	// in one of those would hold this row until the run that holds this package reached its own
 	// deadline, which is the end this row exists to prevent, so the child is bounded from here too.
 	// The margin over childDeadline is what that teardown is worth: the 15 s the plain drop is
-	// retried for and the forced drop behind it, with the template's drop beside them, which a
+	// retried for and the forced drop behind it, which a
 	// minute covers with room to spare; Run's own bound, 30 s past childDeadline and its read of
 	// what the drops wait on, ends inside it too, while leaving this row minutes inside the
 	// shortest run that holds the package.

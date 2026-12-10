@@ -1,0 +1,32 @@
+{
+  "properties": {
+    "assigned_allocation": {
+      "type": "string"
+    },
+    "containing_workflow_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "manager_claim": {
+      "type": "string"
+    },
+    "manager_claim_issue": {
+      "type": "string"
+    },
+    "manager_session": {
+      "type": "string"
+    },
+    "source": {
+      "$ref": "#/components/schemas/CanonicalWorkSource"
+    },
+    "source_writer": {
+      "type": "string"
+    },
+    "view_issue": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

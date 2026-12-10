@@ -1,10 +1,18 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, waitForElementToBeRemoved, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  waitForElementToBeRemoved,
+  within,
+} from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { MemoryRouter, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
@@ -14,6 +22,7 @@ import type {
   ArchitectureTreeIssue,
   ArchitectureTreeSource,
 } from "../../api/types";
+import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { writesOf } from "../writes/write-store";
@@ -142,22 +151,50 @@ function fixture(overrides: Partial<ArchitectureTree> = {}): ArchitectureTree {
   };
 }
 
+const ARCHITECTURE = "/projects/CORE/architecture";
+/** The entry beneath the page in every row's history: a row tells a move that pushed an entry
+ *  from one that replaced the page's own by where the probe's Back lands. */
+const SENTINEL = "/sentinel";
+
+/** The address the page stands on and how the router came onto it (`POP` for the first load and
+ *  for Back and Forward), with the browser's Back and Forward as two buttons. */
 function LocationProbe() {
   const location = useLocation();
-  return <output data-testid="location">{location.search}</output>;
+  const navigate = useNavigate();
+  const navigationType = useNavigationType();
+  return (
+    <>
+      <output data-testid="pathname">{location.pathname}</output>
+      <output data-testid="location">{location.search}</output>
+      <output data-testid="navigation-type">{navigationType}</output>
+      <button onClick={() => navigate(-1)} type="button">
+        Back
+      </button>
+      <button onClick={() => navigate(1)} type="button">
+        Forward
+      </button>
+    </>
+  );
 }
 
-function renderPane(tree: ArchitectureTree, search = "") {
+/** The page on `tree` at `search`; `inMain` draws it in the shell's main content, as the app
+ *  shell draws it. */
+function renderPane(
+  tree: ArchitectureTree,
+  search = "",
+  { inMain = false }: { inMain?: boolean } = {}
+) {
   const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(tree);
   const syncArchitectureSource = spyOn(api, "syncArchitectureSource");
   const patchIssue = answerIssuePatches();
   const getIssue = spyOn(api, "getIssue");
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = <ArchitecturePage project="CORE" />;
   const view = render(
-    <MemoryRouter initialEntries={[`/projects/CORE/architecture${search}`]}>
+    <MemoryRouter initialEntries={[SENTINEL, `${ARCHITECTURE}${search}`]} initialIndex={1}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          <ArchitecturePage project="CORE" />
+          {inMain ? <main>{page}</main> : page}
           <LocationProbe />
         </KeymapProvider>
       </QueryClientProvider>
@@ -212,6 +249,19 @@ test("the header reads the source and scope, and root rows carry bars, counts, a
     expect(legion.classList.contains("border-dashed")).toBe(false);
   } finally {
     pane.restore();
+  }
+});
+
+test("?view=toString opens the default view, as an unknown view does", async () => {
+  for (const search of ["?view=nonsense", "?view=toString"]) {
+    const pane = renderPane(fixture(), search);
+    try {
+      await screen.findByTestId("architecture-scope");
+      expect(screen.queryByText("Pointing at retired components"), search).not.toBeInTheDocument();
+      expect(screen.getByRole("list", { name: "Components" })).toBeInTheDocument();
+    } finally {
+      pane.restore();
+    }
   }
 });
 
@@ -291,6 +341,36 @@ test("j/k rove the rows, l/h descend and ascend, Enter opens a parent's children
   }
 });
 
+// An Architecture row is a row of its list. A refetch that takes the row holding the focus away -
+// a sync that dropped its component - is a loss the reader did not cause, so with the page in the
+// shell's main content, as the shell draws it, the focus goes into no other row: the reader's next
+// key acts on no component they did not pick.
+test("a row a refetch takes away from under the focus hands it to no other row", async () => {
+  const roots = ["Alpha", "Bravo", "Charlie"].map((title) =>
+    component({ id: title.toLowerCase(), title })
+  );
+  const pane = renderPane(fixture({ components: roots }), "", { inMain: true });
+  try {
+    const list = await screen.findByRole("list", { name: "Components" });
+    const title = within(rowFor("Bravo")).getByRole("link", { name: "Bravo" });
+    act(() => title.focus());
+
+    pane.getArchitecture.mockResolvedValue(
+      fixture({ components: roots.filter((root) => root.id !== "bravo") })
+    );
+    await act(async () => {
+      await pane.queryClient.refetchQueries();
+    });
+    await waitFor(() => expect(title).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+
+    expect(document.activeElement?.closest("[data-component-row]") ?? null).toBeNull();
+    expect(within(list).getByRole("article", { name: /^Charlie,/ })).toBeInTheDocument();
+  } finally {
+    pane.restore();
+  }
+});
+
 test("the details list open work first by status then activity, fold the done issues, mark attachments, and show code & definition", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "?component=web");
@@ -332,6 +412,16 @@ test("the details list open work first by status then activity, fold the done is
       expect(screen.getByRole("heading", { level: 2, name: "Legion" })).toBeTruthy()
     );
     expect(within(screen.getByTestId("component-details")).getAllByText("in web")).toHaveLength(2);
+  } finally {
+    pane.restore();
+  }
+});
+
+test("a component without prose shows the empty description", async () => {
+  const pane = renderPane(fixture(), "?component=server");
+  try {
+    const details = await screen.findByTestId("component-details");
+    expect(within(details).getByText("No description in the model.")).toBeTruthy();
   } finally {
     pane.restore();
   }
@@ -845,6 +935,39 @@ test("Retired: the re-attach picker starts from the issue's surviving live compo
   }
 });
 
+// The scope line's retired toggle: off, it says so and no list of retired links is drawn; a press
+// turns it on and draws the issues that point at retired components under the components, and a
+// second press turns it off again.
+test("the retired toggle turns the list of issues pointing at retired components on, and a second press turns it off", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(
+    fixture({
+      retired_links: [{ ids: ["legacy-ui"], key: "CORE-2", status: "in_progress", title: "Two" }],
+      totals: { ...fixture().totals, retired_links: 1 },
+    })
+  );
+  try {
+    await screen.findByRole("list", { name: "Components" });
+    const toggle = screen.getByRole("button", { name: "1 issue points at retired components" });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByTestId("retired-list")).not.toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("location").textContent).toBe("?view=retired");
+    const list = screen.getByTestId("retired-list");
+    expect(within(list).getByText("Pointing at retired components")).toBeTruthy();
+    expect(within(list).getByText("retired: legacy-ui")).toBeTruthy();
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("location").textContent).toBe("");
+    expect(screen.queryByTestId("retired-list")).not.toBeInTheDocument();
+  } finally {
+    pane.restore();
+  }
+});
+
 test("the no-tracked-work link filters the tree to those components, wherever they sit", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture());
@@ -858,6 +981,545 @@ test("the no-tracked-work link filters the tree to those components, wherever th
     expect(within(rows[0] as HTMLElement).getByText("Legion / Dispatch")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Clear filter" }));
     expect(rowFor("Legion")).toBeTruthy();
+  } finally {
+    pane.restore();
+  }
+});
+
+/** Where the opened component's details stand on the page, how tall they are, and how tall the
+ *  window is: happy-dom lays nothing out and scrolls nothing, so the rectangle the placement
+ *  measures and the page's own scroll are stated here (`features/doc/readers-place.ts`). The
+ *  page's placing port is `documentElement.clientHeight` - the window less a horizontal
+ *  scrollbar, and there is none here - which happy-dom lays out as 0 and the row states with
+ *  the window's height. */
+const DETAILS_TOP = 900;
+const DETAILS_HEIGHT = 200;
+const WINDOW_HEIGHT = 800;
+
+test("the opened component's details being brought into view is the page's own move", async () => {
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  const innerHeight = window.innerHeight;
+  const scrollBy = window.scrollBy;
+  let scrolled = 0;
+  Object.defineProperty(window, "scrollY", { configurable: true, get: () => scrolled });
+  Object.defineProperty(window, "innerHeight", {
+    configurable: true,
+    value: WINDOW_HEIGHT,
+    writable: true,
+  });
+  const pagePort = Object.getOwnPropertyDescriptor(document.documentElement, "clientHeight");
+  Object.defineProperty(document.documentElement, "clientHeight", {
+    configurable: true,
+    get: () => WINDOW_HEIGHT,
+  });
+  window.scrollBy = ((_x: number, y: number) => {
+    scrolled += y;
+  }) as typeof window.scrollBy;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const details = this.getAttribute("data-testid") === "component-details";
+    const top = details ? DETAILS_TOP - scrolled : 0;
+    const height = details ? DETAILS_HEIGHT : 0;
+    return { bottom: top + height, height, top } as DOMRect;
+  });
+  const pane = renderPane(fixture(), "?component=web");
+
+  try {
+    await screen.findByTestId("component-details");
+
+    // The details of the component the address names open below the fold, and the page brings
+    // them into view. That is the page moving what it draws, written through the one call that
+    // records it (`placeInView`, `features/doc/readers-place.ts`), which measures what the
+    // browser's own `scrollIntoView({ block: "nearest" })` would do - the panel is shorter than
+    // the window, so its bottom edge comes to the bottom of the window and no further - so a
+    // landing correction watching the page goes on watching (`refocus-when-settled.ts`).
+    await waitFor(() => expect(window.scrollY).toBe(DETAILS_TOP + DETAILS_HEIGHT - WINDOW_HEIGHT));
+    expect(thePageLeftItThere(null)).toBe(true);
+
+    // The reader scrolls the page themselves, and the correction stops.
+    scrolled = 80;
+    expect(thePageLeftItThere(null)).toBe(false);
+  } finally {
+    pane.restore();
+    rect.mockRestore();
+    window.scrollBy = scrollBy;
+    window.innerHeight = innerHeight;
+    if (pagePort === undefined) {
+      Reflect.deleteProperty(document.documentElement, "clientHeight");
+    } else {
+      Object.defineProperty(document.documentElement, "clientHeight", pagePort);
+    }
+    if (scrollY === undefined) {
+      Reflect.deleteProperty(window, "scrollY");
+    } else {
+      Object.defineProperty(window, "scrollY", scrollY);
+    }
+  }
+});
+
+// The pane's address, `?component=` and `?view=`, and what it leaves in the history. A move to
+// another component is navigation and pushes one entry, so Back goes up to the level the reader
+// came from; a change of the view alone is a filter and replaces the page's own entry, so Back
+// leaves the page (the rule at the head of `lib/page-address.ts`). Each row starts on the page
+// over the `SENTINEL` entry.
+
+/** Where the probe says the page stands. */
+function standing(): { navigation: string | null; pathname: string | null; search: string | null } {
+  return {
+    navigation: screen.getByTestId("navigation-type").textContent,
+    pathname: screen.getByTestId("pathname").textContent,
+    search: screen.getByTestId("location").textContent,
+  };
+}
+
+/** The page at `search`, come onto by `navigation`. */
+const onPage = (search: string, navigation: string) => ({
+  navigation,
+  pathname: ARCHITECTURE,
+  search,
+});
+
+/** Back from the page's own entry, where only a replaced entry lands. */
+const AT_SENTINEL = { navigation: "POP", pathname: SENTINEL, search: "" };
+
+async function back(user: UserEvent): Promise<void> {
+  await user.click(screen.getByRole("button", { name: "Back" }));
+}
+
+const rowLabels = () =>
+  within(screen.getByRole("list", { name: "Components" }))
+    .getAllByRole("article")
+    .map((row) => row.getAttribute("aria-label"));
+
+/** The page at `search` on the fixture with `CORE-4`, a child of `CORE-2`, counted under
+ *  `server` alone, and with the issue read answering `CORE-4` as the one child of `CORE-2`: the
+ *  expanded children of `CORE-2` in the details of `web` draw it `elsewhere · server`. */
+function renderServerChild(search: string) {
+  const pane = renderPane(
+    fixture({
+      components: (fixture().components ?? []).map((one) =>
+        one.id === "server"
+          ? { ...one, issues: [issue({ key: "CORE-4", parent: "CORE-2" })], own_total: 1, total: 1 }
+          : one
+      ),
+    }),
+    search
+  );
+  pane.getIssue.mockResolvedValue({
+    children: [
+      {
+        active_at: "2026-09-17T00:00:00Z",
+        external_links: [],
+        key: "CORE-4",
+        status: "todo",
+        subtree_done: 0,
+        subtree_total: 1,
+        title: "Title of CORE-4",
+      },
+    ],
+  } as never);
+  return pane;
+}
+
+/** Expands the children of `CORE-2` on `renderServerChild`'s details of `web`, and finds the
+ *  link of the child counted under `server`. */
+async function elsewhereLink(user: UserEvent): Promise<HTMLElement> {
+  await screen.findByTestId("work-CORE-2");
+  await user.click(screen.getByRole("button", { name: "Expand children of CORE-2" }));
+  return screen.findByRole("link", { name: "elsewhere · server" });
+}
+
+/** Clicks `link` with the Control key held, and says whether the browser would follow it: the
+ *  click reaches the document with its default untouched. The default is stopped there, so no
+ *  click leaves the test's page. */
+async function controlClickFollows(user: UserEvent, link: HTMLElement): Promise<boolean> {
+  const followed: boolean[] = [];
+  const record = (event: Event) => {
+    followed.push(!event.defaultPrevented);
+    event.preventDefault();
+  };
+  document.addEventListener("click", record);
+  try {
+    await user.keyboard("{Control>}");
+    await user.click(link);
+    await user.keyboard("{/Control}");
+  } finally {
+    document.removeEventListener("click", record);
+  }
+  return followed.length === 1 && followed[0] === true;
+}
+
+test("?component=legion&view=retired opens on the level of legion with the retired list", async () => {
+  const pane = renderPane(fixture(), "?component=legion&view=retired");
+  try {
+    await screen.findByTestId("retired-list");
+    expect(screen.getByRole("navigation", { name: "Component level" }).textContent).toBe(
+      "All components/Legion"
+    );
+    expect(rowLabels()).toEqual(["Dispatch, 1/3 issues done", "GitHub, external"]);
+    expect(screen.queryByTestId("component-details")).not.toBeInTheDocument();
+    expect(standing()).toEqual(onPage("?component=legion&view=retired", "POP"));
+  } finally {
+    pane.restore();
+  }
+});
+
+test.each([
+  ["none", "not-architectural-list", "hiring, not code"],
+  ["retired", "retired-list", "Pointing at retired components"],
+  ["unassigned", "unassigned-list", "Unassigned"],
+])(
+  "?view=%s opens on that side list and leaves the address as it came",
+  async (view, list, words) => {
+    const pane = renderPane(fixture(), `?view=${view}`);
+    try {
+      // The Not architectural rows draw their reasons through the Markdown engine, so the row
+      // waits for the words of each list rather than for the list alone.
+      expect(await within(await screen.findByTestId(list)).findAllByText(words)).not.toHaveLength(
+        0
+      );
+      expect(standing()).toEqual(onPage(`?view=${view}`, "POP"));
+    } finally {
+      pane.restore();
+    }
+  }
+);
+
+test("?view=no-work opens on the no-tracked-work filter and leaves the address as it came", async () => {
+  const pane = renderPane(fixture(), "?view=no-work");
+  try {
+    await screen.findByRole("list", { name: "Components" });
+    expect(rowLabels()).toEqual(["Dispatch server, no tracked work"]);
+    expect(screen.getByRole("navigation", { name: "Component level" }).textContent).toBe(
+      "Components with no tracked workClear filter"
+    );
+    expect(standing()).toEqual(onPage("?view=no-work", "POP"));
+  } finally {
+    pane.restore();
+  }
+});
+
+test("?view=bogus opens on the default view and leaves the address as it came", async () => {
+  const pane = renderPane(fixture(), "?view=bogus");
+  try {
+    await screen.findByRole("list", { name: "Components" });
+    expect(rowLabels()).toEqual(["Legion, 1/3 issues done", "Docs, 2/2 issues done"]);
+    expect(screen.getByRole("navigation", { name: "Component level" }).textContent).toBe(
+      "All components"
+    );
+    for (const list of ["not-architectural-list", "retired-list", "unassigned-list"]) {
+      expect(screen.queryByTestId(list), list).not.toBeInTheDocument();
+    }
+    expect(standing()).toEqual(onPage("?view=bogus", "POP"));
+  } finally {
+    pane.restore();
+  }
+});
+
+test("a click on the chevron of legion pushes one entry naming the component alone, and Back returns to the address before", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "?x=1&x=2");
+  try {
+    await screen.findByRole("list", { name: "Components" });
+    await user.click(screen.getByRole("link", { name: "Open the components inside Legion" }));
+    expect(standing()).toEqual(onPage("?component=legion", "PUSH"));
+    await back(user);
+    expect(standing()).toEqual(onPage("?x=1&x=2", "POP"));
+  } finally {
+    pane.restore();
+  }
+});
+
+test("l on the row of legion pushes one entry that keeps the other parameters, and Back returns to the address before", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "?x=1&x=2");
+  try {
+    await screen.findByRole("list", { name: "Components" });
+    await user.click(rowFor("Legion"));
+    await user.keyboard("l");
+    await waitFor(() => expect(rowFor("Dispatch")).toHaveFocus());
+    expect(standing()).toEqual(onPage("?x=1&x=2&component=legion", "PUSH"));
+    await back(user);
+    expect(standing()).toEqual(onPage("?x=1&x=2", "POP"));
+  } finally {
+    pane.restore();
+  }
+});
+
+test("h pushes one entry up a level that keeps the other parameters and drops the view, and Back returns to the address before", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "?x=1&x=2&component=legion&view=unassigned");
+  try {
+    await screen.findByTestId("unassigned-list");
+    await user.keyboard("h");
+    await waitFor(() => expect(rowFor("Legion")).toHaveFocus());
+    expect(standing()).toEqual(onPage("?x=1&x=2", "PUSH"));
+    await back(user);
+    expect(standing()).toEqual(onPage("?x=1&x=2&component=legion&view=unassigned", "POP"));
+  } finally {
+    pane.restore();
+  }
+});
+
+test("a click on the crumb All components pushes one entry with no query, and Back returns to the component", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "?component=legion");
+  try {
+    await screen.findByRole("list", { name: "Components" });
+    await user.click(
+      within(screen.getByRole("navigation", { name: "Component level" })).getByRole("link", {
+        name: "All components",
+      })
+    );
+    expect(standing()).toEqual(onPage("", "PUSH"));
+    await back(user);
+    expect(standing()).toEqual(onPage("?component=legion", "POP"));
+  } finally {
+    pane.restore();
+  }
+});
+
+test("turning Unassigned on replaces the entry, so Back leaves the page", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "?component=legion");
+  try {
+    await screen.findByRole("list", { name: "Components" });
+    await user.click(screen.getByRole("button", { name: "1 unassigned" }));
+    expect(standing()).toEqual(onPage("?component=legion&view=unassigned", "REPLACE"));
+    await back(user);
+    expect(standing()).toEqual(AT_SENTINEL);
+  } finally {
+    pane.restore();
+  }
+});
+
+test("turning Unassigned off replaces the entry, so Back leaves the page", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "?component=legion&view=unassigned");
+  try {
+    await screen.findByTestId("unassigned-list");
+    await user.click(screen.getByRole("button", { name: "1 unassigned" }));
+    expect(standing()).toEqual(onPage("?component=legion", "REPLACE"));
+    await back(user);
+    expect(standing()).toEqual(AT_SENTINEL);
+  } finally {
+    pane.restore();
+  }
+});
+
+test("Clear filter replaces the entry, so Back leaves the page", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "?view=no-work");
+  try {
+    await screen.findByRole("list", { name: "Components" });
+    await user.click(screen.getByRole("button", { name: "Clear filter" }));
+    expect(standing()).toEqual(onPage("", "REPLACE"));
+    await back(user);
+    expect(standing()).toEqual(AT_SENTINEL);
+  } finally {
+    pane.restore();
+  }
+});
+
+test("Forward after the chevron's Back returns to the component", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "?x=1&x=2");
+  try {
+    await screen.findByRole("list", { name: "Components" });
+    await user.click(screen.getByRole("link", { name: "Open the components inside Legion" }));
+    await back(user);
+    expect(standing()).toEqual(onPage("?x=1&x=2", "POP"));
+    await user.click(screen.getByRole("button", { name: "Forward" }));
+    expect(standing()).toEqual(onPage("?component=legion", "POP"));
+  } finally {
+    pane.restore();
+  }
+});
+
+test("the crumbs and a row's title link to the address of their component alone", async () => {
+  const pane = renderPane(fixture(), "?component=dispatch");
+  try {
+    const rows = await screen.findByRole("list", { name: "Components" });
+    const crumbs = screen.getByRole("navigation", { name: "Component level" });
+    expect(within(crumbs).getByRole("link", { name: "All components" })).toHaveAttribute(
+      "href",
+      ARCHITECTURE
+    );
+    expect(within(crumbs).getByRole("link", { name: "Legion" })).toHaveAttribute(
+      "href",
+      `${ARCHITECTURE}?component=legion`
+    );
+    expect(within(rows).getByRole("link", { name: "Dispatch web" })).toHaveAttribute(
+      "href",
+      `${ARCHITECTURE}?component=web`
+    );
+  } finally {
+    pane.restore();
+  }
+});
+
+test("a chevron links to the address of its component alone", async () => {
+  const pane = renderPane(fixture());
+  try {
+    await screen.findByRole("list", { name: "Components" });
+    expect(screen.getByRole("link", { name: "Open the components inside Legion" })).toHaveAttribute(
+      "href",
+      `${ARCHITECTURE}?component=legion`
+    );
+  } finally {
+    pane.restore();
+  }
+});
+
+test("a dependency in the details links to the address of its component alone", async () => {
+  const pane = renderPane(fixture(), "?component=web&x=1");
+  try {
+    const details = await screen.findByTestId("component-details");
+    expect(within(details).getByRole("link", { name: "Dispatch server" })).toHaveAttribute(
+      "href",
+      `${ARCHITECTURE}?component=server`
+    );
+  } finally {
+    pane.restore();
+  }
+});
+
+test("a child counted elsewhere links to the address of its component alone", async () => {
+  const user = userEvent.setup();
+  const pane = renderServerChild("?component=web");
+  try {
+    expect(await elsewhereLink(user)).toHaveAttribute("href", `${ARCHITECTURE}?component=server`);
+  } finally {
+    pane.restore();
+  }
+});
+
+test.each<
+  [
+    string,
+    string,
+    (search: string) => { restore: () => void },
+    (user: UserEvent) => Promise<HTMLElement>,
+    string,
+  ]
+>([
+  [
+    "the chevron of legion",
+    "?x=1&x=2",
+    (search) => renderPane(fixture(), search),
+    async () => {
+      await screen.findByRole("list", { name: "Components" });
+      return screen.getByRole("link", { name: "Open the components inside Legion" });
+    },
+    `${ARCHITECTURE}?component=legion`,
+  ],
+  [
+    "the dependency link Dispatch server",
+    "?component=web",
+    (search) => renderPane(fixture(), search),
+    async () =>
+      within(await screen.findByTestId("component-details")).getByRole("link", {
+        name: "Dispatch server",
+      }),
+    `${ARCHITECTURE}?component=server`,
+  ],
+  [
+    "the link elsewhere · server",
+    "?component=web",
+    renderServerChild,
+    elsewhereLink,
+    `${ARCHITECTURE}?component=server`,
+  ],
+])(
+  "a click with Control held on %s is left to the browser, and the address stays as it was",
+  async (_kind, search, open, find, href) => {
+    const user = userEvent.setup();
+    const pane = open(search);
+    try {
+      const link = await find(user);
+      expect(await controlClickFollows(user, link)).toBe(true);
+      expect(standing()).toEqual(onPage(search, "POP"));
+      expect(link).toHaveAttribute("href", href);
+    } finally {
+      pane.restore();
+    }
+  }
+);
+
+test("a click on a dependency pushes one entry naming that component alone, and Back returns to the address before", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "?component=web&x=1");
+  try {
+    const details = await screen.findByTestId("component-details");
+    await user.click(within(details).getByRole("link", { name: "Dispatch server" }));
+    expect(standing()).toEqual(onPage("?component=server", "PUSH"));
+    await back(user);
+    expect(standing()).toEqual(onPage("?component=web&x=1", "POP"));
+  } finally {
+    pane.restore();
+  }
+});
+
+test("a click on a child counted elsewhere pushes one entry naming that component, and Back returns to the address before", async () => {
+  const user = userEvent.setup();
+  const pane = renderServerChild("?component=web");
+  try {
+    await user.click(await elsewhereLink(user));
+    expect(standing()).toEqual(onPage("?component=server", "PUSH"));
+    await back(user);
+    expect(standing()).toEqual(onPage("?component=web", "POP"));
+    // The details of `web` open again with the children of CORE-2 expanded.
+    expect(await screen.findByRole("link", { name: "elsewhere · server" })).toBeTruthy();
+  } finally {
+    pane.restore();
+  }
+});
+
+test("a click on the title of the selected leaf while a view is on changes only the view, and replaces the entry", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "?component=web&view=unassigned");
+  try {
+    await screen.findByTestId("unassigned-list");
+    await user.click(
+      within(screen.getByRole("list", { name: "Components" })).getByRole("link", {
+        name: "Dispatch web",
+      })
+    );
+    expect(standing()).toEqual(onPage("?component=web", "REPLACE"));
+    await back(user);
+    expect(standing()).toEqual(AT_SENTINEL);
+  } finally {
+    pane.restore();
+  }
+});
+
+test("l on the row of the component the address names changes only the view, and replaces the entry", async () => {
+  const user = userEvent.setup();
+  const base = fixture();
+  const pane = renderPane(
+    fixture({
+      components: [
+        ...(base.components ?? []),
+        component({ id: "ops", title: "Ops" }),
+        component({ id: "ops-db", parent: "ops", title: "Ops database" }),
+      ],
+    }),
+    "?component=ops&view=no-work"
+  );
+  try {
+    await screen.findByRole("list", { name: "Components" });
+    expect(rowLabels()).toEqual([
+      "Dispatch server, no tracked work",
+      "Ops, no tracked work",
+      "Ops database, no tracked work",
+    ]);
+    await user.click(rowFor("Ops"));
+    await user.keyboard("l");
+    await waitFor(() => expect(rowFor("Ops database")).toHaveFocus());
+    expect(standing()).toEqual(onPage("?component=ops", "REPLACE"));
+    await back(user);
+    expect(standing()).toEqual(AT_SENTINEL);
   } finally {
     pane.restore();
   }

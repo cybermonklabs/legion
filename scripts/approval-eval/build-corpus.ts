@@ -82,7 +82,6 @@ Environment:
 Exit status: 0 when the corpus was built, 1 when it holds no case, 2 when the build could not
 run.`;
 
-/** The event types a later script may read back from a kept walk. */
 const KEPT_TYPES: Readonly<Record<string, true>> = {
   "ask.opened": true,
   "ask.edited": true,
@@ -204,7 +203,6 @@ export interface ReserveList {
   issues: number;
 }
 
-/** The shape of the corpus, by kind and by verdict, and how many cases the reserve holds. */
 export interface Counts {
   total: number;
   byKind: Record<CaseKind, number>;
@@ -213,7 +211,6 @@ export interface Counts {
   reserved: number;
 }
 
-/** The flags as `parseArgs` reads them, before their rules are checked. */
 interface Flags {
   person: string;
   out: string;
@@ -326,11 +323,6 @@ function hourPacificOf(at: Date): number {
   return Number.isFinite(hour) ? hour % 24 : Number.NaN;
 }
 
-/**
- * The corpus in the order it is written, each case carrying what it could have turned on: how
- * much the person had already answered that day, the hour where they were, and what this
- * document had already been told.
- */
 function withConfounds(seeds: readonly CaseSeed[]): CaseRow[] {
   const ordered = [...seeds].sort(
     (left, right) =>
@@ -402,7 +394,6 @@ export function countsOf(
   return counts;
 }
 
-/** What a build may do with the reserve: a read carries the claim run it is (`claimRunOf`). */
 export type BuildAccess =
   | Exclude<ReserveAccess, { kind: "refused" | "read" }>
   | { kind: "read"; reference: string; claimRun: string };
@@ -448,7 +439,6 @@ export async function writeCorpus(
   return reserve;
 }
 
-/** What the report says the build did with the reserved cases. */
 function reserveLine(reserve: SnapshotReserve): string {
   if (reserve.leftOut) {
     return `${reserve.cases}, left out of corpus.jsonl, so no command and no reader meets them (reserve.ts)`;
@@ -491,7 +481,6 @@ function report(
   ].join("\n");
 }
 
-/** Version 3's list as a build took it, with what `snapshot.json` records of it. */
 export interface TakenList {
   listed: ReadonlySet<string>;
   record: ReserveList;
@@ -574,7 +563,6 @@ async function build(flags: Flags): Promise<number> {
     through,
     onPage: (events) => {
       for (const event of events) {
-        // Taken once the walk has read every event through the list's own, before any after it.
         if (list === null && event.id > RESERVE_LIST_THROUGH) {
           list = takeReserveList(trees, askRoots);
         }
