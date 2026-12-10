@@ -142,3 +142,11 @@ var subscribeFieldClasses = map[string]subscribeFieldClass{
 	"delivery.resume.stream_id": fieldNoChange,
 	"delivery.resume.seq":       fieldNoChange,
 }
+
+// registrationMemorySize is how many distinct sessions the listener's memory of full registrations
+// holds: each session whose registration it keeps, and each session for which a full registration
+// left a cause generation behind, counted once, whether or not that registration is still running.
+// It is what bounds that memory by the sessions still registered with this listener.
+//
+// This build keeps no registration and no generation: it answers 0.
+func (d *listenerDeps) registrationMemorySize() int { return 0 }

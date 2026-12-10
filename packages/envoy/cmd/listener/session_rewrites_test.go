@@ -78,8 +78,16 @@ type rewriteRig struct {
 
 func newRewriteRig(t *testing.T, url string, owns, proxied bool) *rewriteRig {
 	t.Helper()
+	return newRewriteRigWith(t, url, owns, proxied, causeRigConfig{})
+}
+
+// newRewriteRigWith is newRewriteRig with cfg asked of its cause rig beside what the rewrite rig
+// sets itself: its session handle's wrapper, and where the row proxies it, its connections' proxies
+// and read bounds.
+func newRewriteRigWith(t *testing.T, url string, owns, proxied bool, cfg causeRigConfig) *rewriteRig {
+	t.Helper()
 	r := &rewriteRig{sends: &bucketWriteProbe{}}
-	cfg := causeRigConfig{sessionOptions: []session.SessionRegistryOption{session.WithSessionBucketWrap(r.sends.wrap)}}
+	cfg.sessionOptions = append(cfg.sessionOptions, session.WithSessionBucketWrap(r.sends.wrap))
 	if proxied {
 		r.client, r.interests = testnats.StartProxy(t, url), testnats.StartProxy(t, url)
 		cfg.clientURL, cfg.interestURL = r.client.URL(), r.interests.URL()

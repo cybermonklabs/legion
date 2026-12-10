@@ -260,6 +260,10 @@ type causeRigConfig struct {
 	// where a row freezes the registry's reads apart from the main client; empty keeps the
 	// registry on the main client's connection.
 	interestURL string
+	// deliveryURL is where the rig's session-consumer connection goes, a relay of the server where
+	// a row drops one of its consumer calls (testnats.StartUnansweredRelayOn); empty is the server
+	// itself.
+	deliveryURL string
 	// relayClock controls receipt and retry deadlines without shortening production durations.
 	relayClock *clocktest.Fake
 	// grantNow replaces the clock of the delivery's no-grant backoff where set.
@@ -289,7 +293,11 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 		interests = testnats.Connect(t, cfg.interestURL)
 	}
 	harness := newListenerDeliveryHarnessOver(t, client, interests, cfg.storeOptions, cfg.sessionOptions...)
-	consumers := newSessionConsumerRigOnHarness(t, harness, url, url, nil, nil)
+	deliveryURL := url
+	if cfg.deliveryURL != "" {
+		deliveryURL = cfg.deliveryURL
+	}
+	consumers := newSessionConsumerRigOnHarness(t, harness, url, deliveryURL, nil, nil)
 	met := metrics.New()
 	counters := newProductionCheckCounters(met)
 	consumers.deps.checkCounters = counters
@@ -1267,6 +1275,47 @@ func plantConsumerRecreated(t *testing.T) {
 	s := newCauseSession(t, "recreated", "notifications.team.causes")
 	c.keep(t, s)
 	ctx := testwait.Context(t)
+	unanswered := c.recreateAtFloor(t, s, relayClock)
+	awaitPulled(t, c.a.consumers, []string{s.id})
+	answer := c.register(t, s, "the registration after the relay's restart created the consumer again at a new start", wantFullPath)
+	if answer.Delivery == nil || answer.Delivery.ConsumerStart != unanswered {
+		t.Errorf("the full registration after the restart answered %s, want consumer_start %d", answer.raw, unanswered)
+	}
+	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
+
+	b := c.second(t, causeRigConfig{})
+	js := c.js(t)
+	var deleted atomic.Bool
+	b.hooks.afterRepairPlan.set(func(string) {
+		if deleted.CompareAndSwap(false, true) {
+			if err := js.DeleteConsumer(bus.Stream, s.consumer); err != nil {
+				t.Errorf("delete the consumer of %s under the second listener's repair: %v", s.id, err)
+			}
+		}
+	})
+	b.postOK(t, "/v1/interests/subscribe", s.encoded(t, s.body))
+	b.hooks.afterRepairPlan.set(nil)
+	if !deleted.Load() {
+		t.Fatalf("the plant did not take: the second listener's registration of %s made no repair", s.id)
+	}
+	if _, err := c.a.consumers.Info(ctx, s.id); err != nil {
+		t.Fatalf("the plant did not take: the second listener's repair left %s no consumer: %v", s.id, err)
+	}
+	c.register(t, s, "the registration after a second listener's repair created the consumer again", wantFullPath)
+	awaitPulled(t, c.a.consumers, []string{s.id})
+	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
+}
+
+// recreateAtFloor has the relay of s on rig A, whose relay clock is relayClock, create its consumer
+// again at a new start, as its restart at the ack floor does after a pause on an unanswered frame
+// that follows an answered one: a stand-in of the session answers one frame and leaves the next
+// unanswered, the relay pauses once that frame's receipt wait passes and restarts once its first
+// backoff does, and the restart creates the consumer at the unanswered frame's sequence. The
+// stand-in then answers the frame the restart sends again, and the call returns once the consumer
+// has acknowledged it, answering that sequence, the consumer's new start.
+func (c *causeCase) recreateAtFloor(t *testing.T, s *causeSession, relayClock *clocktest.Fake) uint64 {
+	t.Helper()
+	ctx := testwait.Context(t)
 	var answering atomic.Bool
 	answering.Store(true)
 	standIn := startSessionStandIn(t, c.url, s.id, func(frame relayedFrame) []string {
@@ -1309,34 +1358,7 @@ func plantConsumerRecreated(t *testing.T) {
 		standIn.reply(replayed, reply)
 	}
 	acked(unanswered)
-	awaitPulled(t, c.a.consumers, []string{s.id})
-	answer := c.register(t, s, "the registration after the relay's restart created the consumer again at a new start", wantFullPath)
-	if answer.Delivery == nil || answer.Delivery.ConsumerStart != unanswered {
-		t.Errorf("the full registration after the restart answered %s, want consumer_start %d", answer.raw, unanswered)
-	}
-	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
-
-	b := c.second(t, causeRigConfig{})
-	js := c.js(t)
-	var deleted atomic.Bool
-	b.hooks.afterRepairPlan.set(func(string) {
-		if deleted.CompareAndSwap(false, true) {
-			if err := js.DeleteConsumer(bus.Stream, s.consumer); err != nil {
-				t.Errorf("delete the consumer of %s under the second listener's repair: %v", s.id, err)
-			}
-		}
-	})
-	b.postOK(t, "/v1/interests/subscribe", s.encoded(t, s.body))
-	b.hooks.afterRepairPlan.set(nil)
-	if !deleted.Load() {
-		t.Fatalf("the plant did not take: the second listener's registration of %s made no repair", s.id)
-	}
-	if _, err := c.a.consumers.Info(ctx, s.id); err != nil {
-		t.Fatalf("the plant did not take: the second listener's repair left %s no consumer: %v", s.id, err)
-	}
-	c.register(t, s, "the registration after a second listener's repair created the consumer again", wantFullPath)
-	awaitPulled(t, c.a.consumers, []string{s.id})
-	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
+	return unanswered
 }
 
 // The consumer deleted and created again by another listener: a second listener's session reaper
