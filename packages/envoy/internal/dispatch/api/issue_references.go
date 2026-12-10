@@ -109,7 +109,7 @@ func (s *server) issueReferenceMembers(
 		}
 		members = append(members, model.ReferenceMember{
 			Artifact: *artifact,
-			Kind:     closureMember.Kind,
+			Kind:     "lens",
 			Address:  closureMember.Address,
 			Depth:    closureMember.Depth,
 			Via:      closureMember.Via,
