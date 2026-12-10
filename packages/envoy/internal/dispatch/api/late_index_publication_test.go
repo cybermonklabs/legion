@@ -15,13 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
-	// Serial: the negative control calls a test hook in package docs.
+	t.Parallel()
 	for _, arm := range []string{"forms-drain", "block-index-drain"} {
 		t.Run(arm, func(t *testing.T) {
+			t.Parallel()
 			handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held(), documentClock: clocktest.Held()})
 			service := deps.Docs.(*docs.Service)
 			createReferenceAPIProject(t, handler, "CORE")
@@ -66,7 +66,7 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 					versionEvent := latestArtifactEventID(t, database, holder.Key, versionType, document.ID, version)
 					cause := versionEvent
 					if kind == "unrecorded version" {
-						publicationExec(t, database, `delete from events where id = $1`, versionEvent)
+						legionExec(t, database, `delete from events where id = $1`, versionEvent)
 						cause = graphstore.NoEvent
 					}
 					if got := blockIndexVersion(t, database, document.ID); got != nil {
@@ -74,13 +74,20 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 					}
 					var oldSeq *int64
 					var oldTupleCount int
+					mentionTuples := func() int {
+						var total int
+						if err := database.Pool.QueryRow(ctx, `select count(*) from graph_tuples where from_id in (select node_address from block_refs where artifact_id = $1) and kind = 'mentions'`, document.ID).Scan(&total); err != nil {
+							t.Fatal(err)
+						}
+						return total
+					}
 					if kind == "published tuple" || kind == "unpublished tuple" {
 						if err := database.Pool.QueryRow(ctx, `select source_seq from block_refs where artifact_id = $1 and to_id = $2`, document.ID, targetKey).Scan(&oldSeq); err != nil {
 							t.Fatal(err)
 						}
-						publicationExec(t, database, `update block_refs set source_seq = null where artifact_id = $1`, document.ID)
+						legionExec(t, database, `update block_refs set source_seq = null where artifact_id = $1`, document.ID)
 						if kind == "unpublished tuple" {
-							publicationExec(t, database, `update refs set source_seq = null where from_kind = 'artifact' and from_id = $1`, document.ID)
+							legionExec(t, database, `update refs set source_seq = null where from_kind = 'artifact' and from_id = $1`, document.ID)
 							var tuple graphstore.Tuple
 							if err := database.Pool.QueryRow(ctx, `select node_kind, node_address, kind, to_kind, to_id, created_at from block_refs where artifact_id = $1 and to_id = $2`, document.ID, targetKey).Scan(&tuple.FromKind, &tuple.FromID, &tuple.Kind, &tuple.ToKind, &tuple.ToID, &tuple.At); err != nil {
 								t.Fatal(err)
@@ -99,9 +106,7 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 							}
 							cause = graphstore.NoEvent
 						}
-						if err := database.Pool.QueryRow(ctx, `select count(*) from graph_tuples where from_id in (select node_address from block_refs where artifact_id = $1) and kind = 'mentions'`, document.ID).Scan(&oldTupleCount); err != nil {
-							t.Fatal(err)
-						}
+						oldTupleCount = mentionTuples()
 					}
 					beforeRows := readArtifactRefRows(t, database, document.ID)
 					if first {
@@ -165,11 +170,7 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 						t.Fatal("full read lost the mention")
 					}
 					var publicationID int64
-					var payload struct {
-						ArtifactID     string `json:"artifact_id"`
-						Version        int    `json:"version"`
-						VersionEventID *int64 `json:"version_event_id"`
-					}
+					var payload model.ReferencesPublishedEventPayload
 					var issue, artifact, project *string
 					var notify bool
 					var actor model.Actor
@@ -184,7 +185,7 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 					if err := database.Pool.QueryRow(ctx, `select count(*) from events where type = 'references.published' and payload->>'artifact_id' = $1`, document.ID).Scan(&publications); err != nil || publications != 1 {
 						t.Fatalf("late pass appended %d publication events for its fresh document, want one: %v", publications, err)
 					}
-					if cause == 0 && kind == "unrecorded version" {
+					if kind == "unrecorded version" {
 						if payload.VersionEventID != nil {
 							t.Fatalf("unrecorded version payload has event %d", *payload.VersionEventID)
 						}
@@ -268,12 +269,8 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 						t.Fatalf("read %d block tuples for %d full-read mentions", count, len(full.Edges))
 					}
 					if kind == "published tuple" {
-						var count int
-						if err := database.Pool.QueryRow(ctx, `select count(*) from graph_tuples where from_id in (select node_address from block_refs where artifact_id = $1) and kind = 'mentions'`, document.ID).Scan(&count); err != nil {
-							t.Fatal(err)
-						}
-						if count != oldTupleCount {
-							t.Fatalf("published tuple was reasserted: %d tuples, had %d", count, oldTupleCount)
+						if currentTuples := mentionTuples(); currentTuples != oldTupleCount {
+							t.Fatalf("published tuple was reasserted: %d tuples, had %d", currentTuples, oldTupleCount)
 						}
 					}
 					if want == 1 {
@@ -282,13 +279,6 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 				})
 			}
 		})
-	}
-}
-
-func publicationExec(t *testing.T, database *store.Store, statement string, args ...any) {
-	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
-		t.Fatal(err)
 	}
 }
 

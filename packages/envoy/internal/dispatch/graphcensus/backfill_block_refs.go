@@ -116,8 +116,10 @@ func readBlockRefRows(ctx context.Context, database *store.Store, after []any) (
 
 // BlockRefRowsStatement is readBlockRefRows' selection: at most $5 of the block references naming
 // no node whose two ends fit the store's bound and whose document is not retired
-// (refs.DocumentRetired), past the key ($1, $2, $3, $4), in key order, each with its source_seq, or
-// $6, the store's sentinel, where it has none, and whether its block's node stands.
+// (refs.DocumentRetired), past the key ($1, $2, $3, $4), in key order, with its source_seq and
+// whether its block's node stands. The ninth column is its tuple's cause: a references.published
+// row takes the payload's version_event_id, or $6, the sentinel; another row takes source_seq,
+// or the sentinel where it has none. The cause probes events by its primary key.
 //
 // It leaves a retired document's rows out because the batch writes nothing of them: a walk that
 // listed them would take their documents' owner locks on every run only to read them retired, or

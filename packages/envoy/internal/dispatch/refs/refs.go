@@ -325,6 +325,11 @@ func QueueStamp(b *store.WriteBatch, fromKind, fromID string) {
 	queueStamp(b, fromKind, fromID, nil)
 }
 
+// QueueStampAt queues Stamp with the literal eventID for a test control.
+func QueueStampAt(b *store.WriteBatch, fromKind, fromID string, eventID int64) {
+	queueStamp(b, fromKind, fromID, &eventID)
+}
+
 // queueStamp queues Stamp's statements with eventID, or with store.LatestEventID when it is nil.
 func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 	refsID, refsArgs := store.LatestEventID, []any{fromKind, fromID}

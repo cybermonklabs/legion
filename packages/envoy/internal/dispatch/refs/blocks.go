@@ -352,7 +352,10 @@ type BlockIndexing struct {
 	// between an ask and a decision holds the same pair, which hangs on another node now. Each
 	// carries the node it hangs on after the move, which queueBlockRefs writes into its row.
 	rehomed []indexedLink
-	held    BlockIndex
+	// copied is each surviving null-stamped link that took its newest tuple's positive
+	// publication position, which queueCopied writes into its row.
+	copied []indexedLink
+	held   BlockIndex
 	// stated is what the pass states in the node and tuple store, held for the event that causes
 	// the write (graphstore.Uncaused).
 	stated graphstore.Uncaused

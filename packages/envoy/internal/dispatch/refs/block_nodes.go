@@ -577,19 +577,14 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 		written[pair.key()] = struct{}{}
 	}
 	indexed := make(map[blockPairKey]indexedLink, len(index.links))
-	var heldTargets map[Target]bool
-	if b.publicationSeq != nil && len(index.links) > 0 {
-		heldTargets = make(map[Target]bool, len(index.links))
-	}
 	var tuples []graphstore.UncausedTuple
 	var kept []indexedLink
 	needsPublicationRead := false
+	stillHeld := 0
 	for _, link := range index.links {
 		indexed[link.key()] = link
-		if heldTargets != nil {
-			heldTargets[link.target] = true
-		}
 		if _, still := written[link.key()]; still {
+			stillHeld++
 			needsPublicationRead = needsPublicationRead || b.publicationSeq != nil && link.named && link.sourceSeq == nil
 			continue
 		}
@@ -619,10 +614,17 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 	// A target held by any block before this pass is not a document-to-block move, including a
 	// block the pass deletes and a link of a kind other than mentions.
 	var cited map[Target]citedRef
-	if (b.firstIndexing || b.publicationSeq != nil) && len(b.pairs) > 0 {
+	var heldTargets map[Target]bool
+	if (b.firstIndexing || b.publicationSeq != nil) && stillHeld < len(written) {
 		var err error
 		if cited, err = documentRefs(ctx, q, b.artifactID); err != nil {
 			return nil, nil, err
+		}
+		if b.publicationSeq != nil && len(index.links) > 0 {
+			heldTargets = make(map[Target]bool, len(index.links))
+			for _, link := range index.links {
+				heldTargets[link.target] = true
+			}
 		}
 	}
 	var publications map[blockPairKey]blockPublication
@@ -639,6 +641,9 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 		if already && b.publicationSeq != nil && link.sourceSeq == nil {
 			publication, asserted := publications[link.key()]
 			link.sourceSeq = publication.sequence
+			if link.sourceSeq != nil && *link.sourceSeq > 0 {
+				b.copied = append(b.copied, link)
+			}
 			if link.sourceSeq == nil && *b.publicationSeq != graphstore.NoEvent {
 				link.sourceSeq = b.publicationSeq
 				if link.named && asserted {
@@ -666,7 +671,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 		_, address := pair.from(b.refKey)
 		fits := graphstore.AddressFits(address) && graphstore.AddressFits(pair.target.ID)
 		link = indexedLink{blockPair: pair, createdAt: b.versionAt, named: fits}
-		if ref, found := cited[pair.target]; found && (b.publicationSeq == nil || !heldTargets[pair.target]) {
+		if ref, found := cited[pair.target]; found && !heldTargets[pair.target] {
 			if b.firstIndexing {
 				link.createdAt = ref.createdAt
 			}
@@ -755,17 +760,15 @@ type blockPublication struct {
 }
 
 // blockPublications reads only this document's null-stamped rows that name nodes, with the
-// newest asserted tuple each projects. Only a late pass with such a row needs this read;
-// request indexing keeps its existing reads and each indexedLink keeps only its row's fields.
+// newest asserted tuple each projects. Only a late pass with such a row needs this read.
 func blockPublications(ctx context.Context, q store.Queryer, artifactID string) (map[blockPairKey]blockPublication, error) {
 	rows, err := q.Query(ctx, `
 		select b.block_id, b.kind, b.to_kind, b.to_id, newest.legacy_source_seq, newest.source_event
 		from block_refs b
 		cross join lateral (`+graphstore.CurrentTupleRead(
-		`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`,
+		blockRefTupleRelation,
 		`t.legacy_source_seq, t.source_event, t.asserted`,
-		`t.from_kind = b.node_kind and t.from_id = b.node_address and t.kind = b.kind
-		 and t.to_kind = b.to_kind and t.to_id = b.to_id and t.to_kind <> 'value'`)+`
+		blockRefTupleFilter)+`
 		) newest
 		where b.artifact_id = $1 and b.source_seq is null and b.node_kind is not null and newest.asserted
 	`, artifactID)
@@ -819,7 +822,7 @@ func documentRefs(ctx context.Context, q store.Queryer, artifactID string) (map[
 // assertedLink is the tuple a block_refs row projects, dated from the row's created_at. A
 // request's unstamped row takes its event as both cause and publication. A late index supplies
 // the publication independently and keeps the indexed version's event as the cause.
-func (b BlockIndexing) assertedLink(link indexedLink, writer model.Actor) graphstore.UncausedTuple {
+func (b *BlockIndexing) assertedLink(link indexedLink, writer model.Actor) graphstore.UncausedTuple {
 	fromKind, address := link.from(b.refKey)
 	return graphstore.UncausedTuple{
 		Tuple: graphstore.Tuple{
@@ -855,6 +858,7 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 	if b.publicationSeq != nil {
 		sourceSeqs = make([]*int64, len(pairs))
 		for i, link := range b.held.links[len(b.held.links)-len(pairs):] {
+			// Leave LatestEvent rows null so the publication stamp fills their positions.
 			if link.sourceSeq != nil && *link.sourceSeq > 0 {
 				sourceSeqs[i] = link.sourceSeq
 			}
@@ -910,18 +914,7 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		where block_refs.to_types is distinct from excluded.to_types
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, b.version, b.versionAt, b.firstIndexing, toTypes, BlockNodeKind, MaxBlockNodeBytes,
 		nodeKinds, nodeAddresses, sourceSeqs)
-	if b.publicationSeq != nil {
-		// A named row can already be published by its tuple even when the row lacks its stamp.
-		// Copy that position without appending a tuple or changing any provenance column.
-		batch.Queue(fmt.Sprintf("copy published block mention positions of %s", b.artifactID), `
-			update block_refs r set source_seq = p.source_seq
-			from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::bigint[])
-			     as p (block_id, kind, to_kind, to_id, source_seq)
-			where r.artifact_id = $1 and r.block_id = p.block_id and r.kind = p.kind
-			  and r.to_kind = p.to_kind and r.to_id = p.to_id
-			  and r.source_seq is null and p.source_seq is not null
-		`, b.artifactID, blockIDs, kinds, toKinds, toIDs, sourceSeqs)
-	}
+	b.queueCopied(batch)
 	b.queueRehomed(batch)
 	if !b.namesSurvivingRows {
 		return
@@ -936,6 +929,30 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		  and (p.node_kind is not null or octet_length($7 || '#' || r.block_id) <= $8)
 		  and octet_length(r.to_id) <= $8
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, BlockNodeKind, b.refKey, MaxBlockNodeBytes, nodeKinds, nodeAddresses)
+}
+
+// queueCopied copies the positive tuple publication of each surviving row that lacked its stamp.
+// It changes source_seq alone and queues nothing when no row took such a position.
+func (b BlockIndexing) queueCopied(batch *store.WriteBatch) {
+	if len(b.copied) == 0 {
+		return
+	}
+	blockIDs := make([]string, len(b.copied))
+	kinds := make([]string, len(b.copied))
+	toKinds := make([]string, len(b.copied))
+	toIDs := make([]string, len(b.copied))
+	sourceSeqs := make([]int64, len(b.copied))
+	for i, link := range b.copied {
+		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = link.blockID, link.kind, link.target.Kind, link.target.ID
+		sourceSeqs[i] = *link.sourceSeq
+	}
+	batch.Queue(fmt.Sprintf("copy published block mention positions of %s", b.artifactID), `
+		update block_refs r set source_seq = p.source_seq
+		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::bigint[])
+		     as p (block_id, kind, to_kind, to_id, source_seq)
+		where r.artifact_id = $1 and r.block_id = p.block_id and r.kind = p.kind
+		  and r.to_kind = p.to_kind and r.to_id = p.to_id and r.source_seq is null
+	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, sourceSeqs)
 }
 
 // queueRehomed queues the move of each surviving row whose pair hangs on another node now

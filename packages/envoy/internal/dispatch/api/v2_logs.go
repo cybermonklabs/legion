@@ -49,8 +49,8 @@ func listRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 // The position fields of this file's logs (R5; a post's corrections read correctionPosition,
-// v2_threads.go): an owner's events by seq, the global log by id, the references by the source_seq
-// of the event that introduced each mention, and the caller's dismissed threads by when each was
+// v2_threads.go): an owner's events by seq, the global log by id, the references by source_seq,
+// each mention's publication position, and the caller's dismissed threads by when each was
 // dismissed, ties broken by the thread's id.
 var (
 	seqPosition       = positionField{Field: "seq", Type: positionInteger}

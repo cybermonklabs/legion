@@ -1198,10 +1198,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if err != nil {
 		return false, false, err
 	}
-	publicationSeq := graphstore.LatestEvent
-	if control, _ := ctx.Value(versionPublicationForTest{}).(bool); control {
-		publicationSeq = eventID
-	}
+	publicationSeq := latePublicationSequence(ctx, eventID)
 	_, stated, err := s.indexRenderedVersion(queued, tx, document.id, version, versionAt, markdown, blocks, nil, nil, &publicationSeq)
 	if err != nil {
 		return false, false, err
@@ -1218,7 +1215,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		}, func(event model.Event) { published = event }); err != nil {
 			return err
 		}
-		stampReferencesPublished(b, document.id, publicationSeq)
+		queueLatePublication(b, document.id, publicationSeq)
 		graphstore.QueueCaused(b, stated, eventID)
 		return nil
 	}); err != nil {
@@ -1265,25 +1262,4 @@ func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifac
 		return graphstore.NoEvent, fmt.Errorf("read the event that recorded version %d of %s: %w", version, artifactID, err)
 	}
 	return eventID, nil
-}
-
-// stampReferencesPublished publishes every still-unlisted row of this document, of any
-// version. Known positions were kept or copied while the index was queued. Only source_seq
-// changes here; creation and excerpt provenance are independent of publication.
-func stampReferencesPublished(b *store.WriteBatch, artifactID string, publicationSeq int64) {
-	if publicationSeq == graphstore.NoEvent {
-		return
-	}
-	position := store.LatestEventID
-	if publicationSeq != graphstore.LatestEvent {
-		position = strconv.FormatInt(publicationSeq, 10)
-	}
-	b.Queue("publish the block mentions of "+artifactID, `
-		update block_refs set source_seq = `+position+`
-		where artifact_id = $1 and source_seq is null
-	`, artifactID)
-	b.Queue("publish the references of "+artifactID, `
-		update refs set source_seq = `+position+`
-		where from_kind = 'artifact' and from_id = $1 and source_seq is null
-	`, artifactID)
 }

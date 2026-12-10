@@ -159,7 +159,7 @@ var (
 // reads too (TestEveryStoreWriteCallSiteIsListed). Among them are the node writes a projection row
 // follows (Write, QueueWrite, QueueNodes) and the append of what a write stated under its event
 // (Caused, QueueCaused), which records a link's legacy_source_seq independently of its cause
-// when a late index's stampReferencesPublished publishes it at that transaction's own event.
+// when a late index's refs.QueueStamp publishes it at that transaction's own event.
 var storeWriters = func() []string {
 	var calls []string
 	for _, name := range graphstoretest.WriteFunctions() {

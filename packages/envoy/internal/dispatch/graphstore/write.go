@@ -325,9 +325,10 @@ func Caused(ctx context.Context, tx pgx.Tx, write Uncaused, event int64) error {
 // a second node write per node for one column, and the upsert's own guard would refuse it, since
 // nothing else about the node moved.
 //
-// Each tuple is stated under event as the append binds it, read from write where it stands when
-// the write phase sends the statements, rather than copied here: a version's block index holds a
-// tuple a block. The writer does not change write after this call, and a tuple that cannot be
+// Each tuple is stated under event as the append binds it, unless KeepsCause preserves its own
+// SourceEvent. It is read from write where it stands when the write phase sends the statements,
+// rather than copied here: a version's block index holds a tuple a block.
+// The writer does not change write after this call, and a tuple that cannot be
 // encoded fails Send rather than this call, which answers nothing (QueueWrite).
 //
 // A held tuple that states a node's state or visibility at a value that attribute does not take

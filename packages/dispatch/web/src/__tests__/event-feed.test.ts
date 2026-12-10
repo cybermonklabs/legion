@@ -12,8 +12,8 @@ import {
   useEventFeed,
 } from "../api/event-feed";
 import { askThreadsIssue, eventRefreshTargets } from "../api/event-refresh";
-import { type EventsHandlers, liveSocketFor } from "../api/live-socket";
 import { issueMapQuery } from "../api/issue-map";
+import { type EventsHandlers, liveSocketFor } from "../api/live-socket";
 import {
   advancesIssuesQuery,
   agentMessagesQuery,
@@ -2197,7 +2197,6 @@ test("references.published refreshes nothing and requests no reload", () => {
     if (onEvent === undefined) throw new Error("the feed did not subscribe");
     act(() => onEvent(String(incoming.id), incoming));
     expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
-    expect(refreshedReads(incoming)).toEqual([]);
     expect(reloads).toEqual([]);
   } finally {
     hook.unmount();

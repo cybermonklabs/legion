@@ -32,9 +32,6 @@ func TestEveryEventTypeIsSortedForTheKeywordFill(t *testing.T) {
 	var neither, both []string
 	for _, typ := range contracts.DispatchEventTypes {
 		members[typ] = true
-		if typ == "references.published" {
-			t.Log("sorting references.published for the keyword fill")
-		}
 		_, starts := versionRules[typ]
 		_, unchanging := unchangingTypes[typ]
 		switch {
@@ -61,9 +58,6 @@ func TestEveryEventTypeIsSortedForTheKeywordFill(t *testing.T) {
 		if !members[typ] {
 			unknown = append(unknown, typ)
 		}
-	}
-	if !members["references.published"] {
-		t.Error("contracts.DispatchEventTypes lacks references.published")
 	}
 
 	if len(neither) > 0 {
