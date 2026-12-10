@@ -1,8 +1,8 @@
 -- 20261203203221_artifact_version_text_functions.up.sql — SQL accessor functions and trigger
 -- updates for stored document version forms.
 --
--- Only create function and create or replace function statements, so the pre-deploy census
--- exempts the migration from the table-size limit and no lock is taken on artifact_versions.
+-- Only create function and create or replace function statements, so no lock is taken on
+-- artifact_versions.
 --
 -- Each function reads a version's form from artifact_version_forms (20261203203220) by the version
 -- row's id: a version row whose markdown is not null is a whole row whatever its form row holds, one

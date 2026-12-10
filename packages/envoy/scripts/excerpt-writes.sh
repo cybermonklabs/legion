@@ -22,6 +22,7 @@
 # MarkStaleExcerpts as the previous build runs it on that schema at a rollback.
 #
 #   scripts/excerpt-writes.sh --base <commit> --head <commit> [--scale <f>] [--large]
+#   scripts/excerpt-writes.sh --repair --base <commit> --head <commit> --scale 1
 #   scripts/excerpt-writes.sh --registration-check <database url>
 #
 # Both commits are commits of the clone it runs in. --scale (default 1) is the seed's
@@ -173,10 +174,32 @@
 # result table again, under a line naming its columns, and exits 0 only when every step ran. A
 # failure of any step, a test failure among them, exits non-zero after printing the table as far
 # as it got and naming the step that failed; the logs stay under the scratch disk.
+#
+# Repair mode (--repair) uses the same isolated PostgreSQL 18, durability/memory settings, BASE
+# seed, builds and real upload endpoint. BASE must be a modern build: after its boot the database
+# must hold the freshness, whole-document owed and forms tables (reference_excerpt_freshness,
+# reference_excerpt_owed, refs_forms_owed), or the run fails. Health, database drain state and
+# quiet counters replace the historical schema/marking-log assumptions.
+# Each side independently creates 50 resolved citations in separate blocks, edits an uncited
+# paragraph (U), edits one cited block (C), then appends citation 51 in its own block (N).
+# A clone-local INSERT/UPDATE trigger records all ten columns, including no-value UPDATEs, before
+# any request. Sequence cursors attribute work by the artifact refs primary keys, not block edges
+# or changed xmin. The table reports insert, excerpt, source_seq-only, other/no-value and total
+# UPDATE counts beside untouched whole-table counter deltas, stats_reset and DB/UTC sample times.
+# Raw SQL/HTTP commands, requests, replies, stderr and exit statuses stay under repair-evidence
+# and are printed to the Job log. Real successful/empty/refused replies and isolated audit
+# controls must pass before measurement. No failed or empty numeric reply becomes a zero.
+# Tokens, versions, in-request block indexing, exact target/cut sets, freshness, debt and
+# provenance are checked for each request. U must update nothing, C one excerpt, and N must keep
+# the same insertion and exact event stamp while HEAD does fewer UPDATEs than BASE. Creation
+# must likewise lose its ready excerpt UPDATEs. BASE's N is the saving criterion's negative
+# control. This is no forecast of a production window.
+# Repair mode writes no day of versions and invokes only the explicit repair insertion-plan
+# branch of TestExcerptStatementPlans after both servers stop. Its SQL and fixtures roll back.
 set -euo pipefail
 
 usage() {
-  printf 'usage: %s --base <commit> --head <commit> [--scale <f>] [--large]\n' "$0" >&2
+  printf 'usage: %s --base <commit> --head <commit> [--scale <f>] [--large | --repair]\n' "$0" >&2
   printf '       %s --registration-check <database url>\n' "$0" >&2
   exit 2
 }
@@ -185,6 +208,7 @@ base=''
 head=''
 scale=1
 large=0
+repair=0
 registration_url=''
 while (($# > 0)); do
   case "$1" in
@@ -192,17 +216,21 @@ while (($# > 0)); do
     --head) head="${2:?--head takes a commit}"; shift 2 ;;
     --scale) scale="${2:?--scale takes a number}"; shift 2 ;;
     --large) large=1; shift ;;
+    --repair) repair=1; shift ;;
     --registration-check) registration_url="${2:?--registration-check takes a database URL}"; shift 2 ;;
     *) usage ;;
   esac
 done
 if [[ -n "$registration_url" ]]; then
-  [[ -z "$base" && -z "$head" ]] && ((large == 0)) || usage
+  [[ -z "$base" && -z "$head" ]] && ((large == 0 && repair == 0)) || usage
 else
   [[ -n "$base" && -n "$head" ]] || usage
 fi
 [[ "$scale" =~ ^[0-9]+([.][0-9]+)?$ ]] || usage
-readonly large
+if ((repair)); then
+  ((large == 0)) && [[ "$scale" == 1 ]] || usage
+fi
+readonly large repair
 
 fail() {
   printf 'excerpt-writes: %s\n' "$*" >&2
@@ -212,7 +240,58 @@ fail() {
 # sql runs one statement on the measured database, in a psql session of its own, and prints its
 # rows unaligned, one value per line.
 sql() {
-  psql "$database_url" -X -A -t -q -v ON_ERROR_STOP=1 -c "$1"
+  if ((repair)); then
+    local evidence
+    evidence="$(mktemp -d "$scratch/repair-evidence/sql.XXXXXX")"
+    repair_sql_capture "$evidence" "$1" || return $?
+    cat "$evidence/stdout"
+  else
+    psql "$database_url" -X -A -t -q -v ON_ERROR_STOP=1 -c "$1"
+  fi
+}
+
+# These wrappers keep raw protocol evidence separate from the parsed value returned to a caller.
+# The only DSN they record is this driver's password-free, isolated loopback database URL.
+repair_evidence() {
+  local dir=$1 part
+  printf 'excerpt-writes: raw response evidence %s\n' "$dir" >&2
+  for part in command request status http headers stdout stderr; do
+    [[ ! -f "$dir/$part" ]] || { printf '%s:\n' "$part" >&2; cat "$dir/$part" >&2; printf '\n' >&2; }
+  done
+}
+
+repair_sql_capture() {
+  local dir=$1 query=$2 status=0
+  mkdir -p "$dir"
+  printf '%q ' psql "$database_url" -X -A -t -q -v ON_ERROR_STOP=1 -c "$query" >"$dir/command"
+  printf '\n' >>"$dir/command"
+  psql "$database_url" -X -A -t -q -v ON_ERROR_STOP=1 -c "$query" >"$dir/stdout" 2>"$dir/stderr" || status=$?
+  printf '%s\n' "$status" >"$dir/status"
+  repair_evidence "$dir"
+  return "$status"
+}
+
+repair_http() {
+  local method=$1 path=$2 payload=$3 answer=$4 dir="$4.evidence" code status=0
+  local command=(curl -sS --fail-with-body --max-time 600 -X "$method" -H "X-Dispatch-User: $person")
+  mkdir -p "$dir"
+  if [[ -n "$payload" ]]; then
+    command+=(-H 'Content-Type: application/json' --data-binary "@$payload")
+    cp "$payload" "$dir/request"
+  fi
+  command+=(-D "$dir/headers" -o "$answer" -w '%{http_code}' "$url$path")
+  printf '%q ' "${command[@]}" >"$dir/command"
+  printf '\n' >>"$dir/command"
+  code="$("${command[@]}" 2>"$dir/stderr")" || status=$?
+  printf '%s\n' "$status" >"$dir/status"
+  printf '%s\n' "$code" >"$dir/http"
+  [[ ! -f "$answer" ]] || cp "$answer" "$dir/stdout"
+  repair_evidence "$dir"
+  # A transport failure, including a truncated 2xx body, must not look like a successful upload.
+  if ((status != 0)) && [[ "$code" == 2?? ]]; then
+    code=000
+  fi
+  printf '%s' "$code"
 }
 
 # table_present prints 1 where the measured database holds the table public.<name>, 0 where it
@@ -316,6 +395,7 @@ readonly database_url="$server/$database?sslmode=disable"
 readonly person='excerpt-writes@example.test'
 readonly issue='SEED1-1'
 readonly results="$scratch/excerpt-writes.tsv"
+readonly repair_columns=$'side\tBASE\tHEAD\tcommit\tcase\tartifact\tversion\tinserts\texcerpt_updates\tsource_seq_only_updates\tother_updates\tno_value_updates\ttotal_updates\tn_tup_upd\tn_tup_hot_upd\tn_dead_tup\tdatabase\tstats_reset\tbefore_db_utc\tafter_db_utc\tbefore_client_utc\tafter_client_utc\taudit_cursor_before\taudit_cursor_after\tsource_event\tversion_source_time'
 export LEGION_TESTPG_DIR="$scratch/testpg"
 export LEGION_TEST_PG_DSN="$server/legion_test?sslmode=disable"
 export GOCACHE="$scratch/go-build"
@@ -323,6 +403,9 @@ export GOTMPDIR="$scratch/go-tmp"
 export GOMODCACHE="$scratch/go-mod"
 export GOTOOLCHAIN=auto
 mkdir -p "$LEGION_TESTPG_DIR" "$GOCACHE" "$GOTMPDIR" "$GOMODCACHE" "$scratch/bin" "$scratch/trees"
+if ((repair)); then
+  mkdir -p "$scratch/repair-evidence"
+fi
 : >"$results"
 
 current_step='starting'
@@ -348,7 +431,11 @@ cleanup() {
     end_server || printf 'excerpt-writes: the %s server had not exited %s s after its SIGTERM and was killed\n' "$server_side" "$stop_bound" >&2
   fi
   printf '\nexcerpt-writes: the result table\n'
-  printf 'side\tcommit\tutc\tversion\trows_written\tn_tup_upd\tn_tup_hot_upd\tn_dead_tup\n'
+  if ((repair)); then
+    printf '%s\n' "$repair_columns"
+  else
+    printf 'side\tcommit\tutc\tversion\trows_written\tn_tup_upd\tn_tup_hot_upd\tn_dead_tup\n'
+  fi
   cat "$results" 2>/dev/null
   if ((postgres_started)); then
     legion-testpg stop >/dev/null 2>&1 || printf 'excerpt-writes: the Postgres server did not stop\n' >&2
@@ -582,6 +669,10 @@ stop_server() {
 # to answer, and prints the HTTP code, 000 where curl failed.
 upload_code() {
   local key=$1 payload=$2 answer=$3 code
+  if ((repair)); then
+    repair_http POST "/api/v1/issues/$key/artifacts" "$payload" "$answer"
+    return
+  fi
   code="$(curl -sS -o "$answer" -w '%{http_code}' --max-time 600 -X POST \
     -H "X-Dispatch-User: $person" -H 'Content-Type: application/json' \
     --data-binary "@$payload" "$url/api/v1/issues/$key/artifacts")" || code=000
@@ -599,7 +690,16 @@ post_document() {
 # document_token is the token of the document's latest version, which the next upload names as
 # its precondition.
 document_token() {
-  local token
+  local token code evidence
+  if ((repair)); then
+    evidence="$(mktemp -d "$scratch/repair-evidence/token-$server_side.XXXXXX")"
+    code="$(repair_http GET "/api/v1/issues/$issue/artifacts/$document_slug/text" '' "$evidence/body")"
+    [[ "$code" == 2?? ]] || fail "the fresh token read answered $code"
+    jq -e 'type == "object" and (.markdown | type == "string") and (.token | type == "string" and length > 0)' \
+      "$evidence/body" >/dev/null || fail "the fresh token read held no markdown/token"
+    jq -r '.token' "$evidence/body"
+    return
+  fi
   token="$(curl -fsS --max-time 60 -H "X-Dispatch-User: $person" \
     "$url/api/v1/issues/$issue/artifacts/$document_slug/text" | jq -r '.token // empty')"
   [[ -n "$token" ]] || fail "GET /api/v1/issues/$issue/artifacts/$document_slug/text answered no token"
@@ -619,6 +719,9 @@ document_text() {
   fi
   for key in "${issue_keys[@]}"; do
     index=$((index + 1))
+    if ((repair && index == 51 && version < 4)); then
+      break
+    fi
     if ((index == 1 && version >= 3)); then
       printf 'Paragraph %d, which version 3 edited, cites dispatch://%s.\n\n' "$index" "$key"
     else
@@ -1065,6 +1168,444 @@ plans() {
   grep -q "reference excerpts: .*: the $side text, " "$output" ||
     fail "TestExcerptStatementPlans printed no row of the $side side; $output holds its output"
 }
+
+# Repair-only protocol controls run against real PostgreSQL and real HTTP servers. The empty
+# SQL reply is deliberately not a count; the HTTP empty reply is the artifact list of a project
+# made for it, never the 404 of a missing owner or document.
+repair_sql_controls() {
+  local dir="$scratch/repair-evidence/sql-controls" status=0
+  repair_sql_capture "$dir/success" "select jsonb_build_object('major', current_setting('server_version_num')::int / 10000,
+    'database', current_database(), 'read_at', clock_timestamp())"
+  jq -e --arg db "$database" 'type == "object" and .major == 18 and .database == $db and (.read_at | type == "string")' \
+    "$dir/success/stdout" >/dev/null || fail "repair measurement requires a real PostgreSQL 18 response"
+  repair_sql_capture "$dir/empty" "select id from artifacts where false"
+  [[ ! -s "$dir/empty/stdout" ]] || fail "the real empty SQL control returned rows"
+  repair_sql_capture "$dir/refused" "select 1 / 0" || status=$?
+  ((status != 0)) && [[ -s "$dir/refused/stderr" && ! -s "$dir/refused/stdout" ]] ||
+    fail "the refused SQL control did not preserve its failure and empty stdout"
+}
+
+repair_http_controls() {
+  local dir="$scratch/repair-evidence/http-$server_side" code empty_project="EXR${server_side^^}"
+  mkdir -p "$dir"
+  code="$(repair_http GET "/api/v1/issues/$issue/artifacts" '' "$dir/success.body")"
+  [[ "$code" == 200 ]] && jq -e 'type == "array" and length > 0' "$dir/success.body" >/dev/null ||
+    fail "the real successful HTTP control was not a nonempty artifact list"
+  # The empty owner is a project each side creates here, outside all measured windows, under a
+  # key of its own (EXRBASE, EXRHEAD). A new issue cannot serve: its create always writes its
+  # spec.md. A missing owner answers 404, not an empty list. The create names no
+  # default_assignee, so the server stores this driver's person, whom header identity has
+  # recorded as signed in. No text of the seeded documents is copied or uploaded.
+  jq -n --arg key "$empty_project" --arg name "Excerpt repair empty-result control $server_side" \
+    '{key: $key, name: $name}' >"$dir/empty-project.json"
+  code="$(repair_http POST /api/v1/projects "$dir/empty-project.json" "$dir/empty-project.body")"
+  [[ "$code" == 201 ]] || fail "the HTTP empty-result fixture create answered $code"
+  jq -e --arg key "$empty_project" '.key == $key' "$dir/empty-project.body" >/dev/null ||
+    fail "the empty-result fixture create did not answer project $empty_project"
+  [[ "$(sql "select count(*) from projects where key = '$empty_project'")" == 1 ]] ||
+    fail "the empty-result fixture is not a real project"
+  [[ "$(sql "select count(*) from artifacts where project_key = '$empty_project'")" == 0 ]] ||
+    fail "the empty-result fixture already holds an artifact"
+  code="$(repair_http GET "/api/v1/projects/$empty_project/artifacts" '' "$dir/empty.body")"
+  [[ "$code" == 200 ]] && jq -e 'type == "array" and length == 0' "$dir/empty.body" >/dev/null ||
+    fail "the real empty HTTP control was not a 200 empty artifact list"
+  code="$(repair_http GET "/api/v1/issues/$issue/artifacts/excerpt-repair-does-not-exist/text" '' "$dir/refused.body")"
+  [[ "$code" == 404 && "$(cat "$dir/refused.body.evidence/status")" == 22 ]] &&
+    jq -e 'type == "object" and (.code | type == "string")' "$dir/refused.body" >/dev/null ||
+    fail "the real refused HTTP control was not a captured curl failure/404"
+  code="$(repair_http GET /healthz '' "$dir/health.body")"
+  [[ "$code" == 200 ]] || fail "the $server_side server ceased to be healthy during protocol controls"
+}
+
+repair_install_audit() {
+  local columns
+  columns="$(sql "select string_agg(attname, ',' order by attname) from pg_attribute
+    where attrelid = 'refs'::regclass and attnum > 0 and not attisdropped")"
+  [[ "$columns" == created_at,excerpt_block_id,excerpt_text,excerpt_version,from_id,from_kind,kind,source_seq,to_id,to_kind ]] ||
+    fail "refs columns changed; update the repair audit, which inspected '$columns'"
+  sql "$(cat <<'SQL'
+create table excerpt_repair_audit (
+  seq bigserial primary key,
+  operation text not null,
+  from_kind text not null, from_id text not null, to_kind text not null, to_id text not null,
+  changed_columns text[] not null,
+  old_row jsonb, new_row jsonb not null,
+  database_at timestamptz not null default clock_timestamp()
+);
+create function excerpt_repair_record() returns trigger language plpgsql as $$
+declare
+  cols text[] := array[]::text[];
+  col text;
+  previous jsonb;
+  current_row jsonb := to_jsonb(new);
+begin
+  if tg_op = 'UPDATE' then previous := to_jsonb(old); end if;
+  foreach col in array array['from_kind', 'from_id', 'to_kind', 'to_id', 'kind', 'created_at',
+                            'source_seq', 'excerpt_block_id', 'excerpt_text', 'excerpt_version']
+  loop
+    if tg_op = 'INSERT' or previous->col is distinct from current_row->col then
+      cols := array_append(cols, col);
+    end if;
+  end loop;
+  insert into excerpt_repair_audit
+    (operation, from_kind, from_id, to_kind, to_id, changed_columns, old_row, new_row)
+  values (tg_op, new.from_kind, new.from_id, new.to_kind, new.to_id, cols, previous, current_row);
+  return null;
+end $$;
+create trigger excerpt_repair_record after insert or update on refs
+  for each row execute function excerpt_repair_record();
+SQL
+  )"
+}
+
+# This control runs on a private ask-shaped row so no document reconciler can find it. Rollback
+# removes both the row and its audit records. A no-value UPDATE is still one UPDATE.
+repair_audit_controls() {
+  local dir="$scratch/repair-evidence/audit-controls"
+  mkdir -p "$dir"
+  sql "begin;
+    insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version)
+      values ('ask', 'excerpt-repair-audit-control', 'issue', '$issue', 1);
+    update refs set kind = kind where from_kind = 'ask' and from_id = 'excerpt-repair-audit-control';
+    update refs set source_seq = 1 where from_kind = 'ask' and from_id = 'excerpt-repair-audit-control';
+    select jsonb_agg(to_jsonb(a) order by seq) from excerpt_repair_audit a
+      where from_kind = 'ask' and from_id = 'excerpt-repair-audit-control';
+    rollback" >"$dir/audit.json"
+  repair_attribute "$dir/audit.json" >"$dir/counts.json"
+  jq -e '.inserts == 1 and .excerpt_updates == 0 and .source_seq_only_updates == 1 and
+    .other_updates == 1 and .no_value_updates == 1 and .total_updates == 2' "$dir/counts.json" >/dev/null ||
+    fail "the real audit controls did not distinguish a no-value UPDATE from a source_seq-only UPDATE"
+  printf 'excerpt-writes: real audit controls: %s\n' "$(cat "$dir/counts.json")"
+}
+
+repair_attribute() {
+  jq -e '
+    if type != "array" then error("audit reply is not an array") else . end |
+    reduce .[] as $r
+      ({inserts: 0, excerpt_updates: 0, source_seq_only_updates: 0, other_updates: 0, no_value_updates: 0, total_updates: 0};
+       if $r.operation == "INSERT" then .inserts += 1
+       elif $r.operation == "UPDATE" and ($r.changed_columns | type) == "array" then
+         .total_updates += 1 |
+         if $r.changed_columns == ["source_seq"] then .source_seq_only_updates += 1
+         elif ($r.changed_columns | length) > 0 and
+           ($r.changed_columns - ["excerpt_version", "excerpt_block_id", "excerpt_text"] | length) == 0
+         then .excerpt_updates += 1
+         else .other_updates += 1 |
+           if $r.changed_columns == [] then .no_value_updates += 1 else . end
+         end
+       else error("audit reply holds an unknown operation or missing columns") end)' \
+    "$1"
+}
+
+repair_cursor() {
+  local cursor
+  cursor="$(sql "select coalesce(max(seq), 0) from excerpt_repair_audit")"
+  [[ "$cursor" =~ ^[0-9]+$ ]] || fail "the audit cursor was '$cursor', not an integer"
+  printf '%s\n' "$cursor"
+}
+
+# The samples are raw table-wide counters, with no background/attribution subtraction. JSON
+# retains SQL null (including stats_reset), and no empty or failed reply can satisfy its shape.
+repair_sample() {
+  local client_at
+  client_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+  sql "select jsonb_build_object('database', current_database(),
+    'database_utc', to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
+    'client_utc', '$client_at', 'stats_reset', d.stats_reset,
+    'n_tup_upd', r.n_tup_upd, 'n_tup_hot_upd', r.n_tup_hot_upd, 'n_dead_tup', r.n_dead_tup)
+    from pg_stat_user_tables r cross join pg_stat_database d
+    where r.schemaname = 'public' and r.relname = 'refs' and d.datname = current_database()"
+}
+
+# Match DriftedExcerptsAt: old recorders may leave settled owed rows, and documents without
+# mentions have nothing to record. Its scalar source-key probe avoids a hashed all-refs scan.
+repair_boot() {
+  local state deadline=$((SECONDS + drain_bound))
+  forms_table="$(table_present refs_forms_owed)"
+  owed_table="$(table_present reference_excerpt_owed)"
+  freshness_table="$(table_present reference_excerpt_freshness)"
+  ((freshness_table == 1 && owed_table == 1 && forms_table == 1)) ||
+    fail "repair mode needs the modern BASE's freshness, whole-document owed and forms tables"
+  while :; do
+    state="$(sql "select
+      (select count(*) from document_block_versions where version is null or store_owed_at is not null) || ' ' ||
+      (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null) || ' ' ||
+      (select count(*) from reference_excerpt_owed o
+        where o.version > coalesce((select f.version from reference_excerpt_freshness f where f.artifact_id = o.artifact_id), 0)
+          and (select 1 from refs m where m.from_kind = 'artifact' and m.from_id = o.artifact_id::text limit 1) is not null) || ' ' ||
+      (select count(*) from refs_forms_owed where kind = 'artifact')")"
+    [[ "$state" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]] ||
+      fail "the real boot drain state was '$state', not four counts"
+    [[ "$state" != '0 0 0 0' ]] || break
+    kill -0 "$server_pid" 2>/dev/null || fail "the $server_side server exited during boot drains"
+    ((SECONDS < deadline)) || fail "the $server_side boot did not settle its actual database state: $state"
+    sleep "$poll_seconds"
+  done
+  settle "after actual database drains on the $server_side server (no marking-log requirement)"
+}
+
+repair_targets() {
+  jq --argjson version "$1" '
+    .[:(if $version >= 4 then 51 else 50 end)] | to_entries |
+    map({to_kind: "issue", to_id: .value,
+      text: (if $version >= 3 and .key == 0 then
+        "Paragraph \(.key + 1), which version 3 edited, cites dispatch://\(.value)."
+      else "Paragraph \(.key + 1) cites dispatch://\(.value)." end)}) |
+    sort_by(.to_kind, .to_id)
+  ' "$scratch/repair-keys.json"
+}
+
+# Read the artifact primary keys themselves. The join to its block index checks the cut against
+# the actual cited block; it is not an inbound graph query that could hide the artifact edge.
+repair_snapshot() {
+  local version=$1 predicate
+  if ((version == 1)); then
+    predicate="type = 'artifact.created' and payload->'artifact'->>'id' = '$document_id'"
+  else
+    predicate="type = 'artifact.version' and payload->>'artifact_id' = '$document_id'
+      and payload->'version'->>'number' = '$version'"
+  fi
+  sql "select jsonb_build_object(
+    'refs', coalesce((select jsonb_agg(to_jsonb(r) || jsonb_build_object('xmin', r.xmin::text,
+      'block_excerpt', b.excerpt, 'block_target', exists (select from block_refs br
+        where br.artifact_id = '$document_id'::uuid and br.block_id = r.excerpt_block_id
+          and br.to_kind = r.to_kind and br.to_id = r.to_id and br.kind = 'mentions'))
+      order by r.to_kind, r.to_id)
+      from refs r left join document_blocks b on b.artifact_id = '$document_id'::uuid and b.block_id = r.excerpt_block_id
+      where r.from_kind = 'artifact' and r.from_id = '$document_id'), '[]'::jsonb),
+    'latest_version', (select max(number) from artifact_versions where artifact_id = '$document_id'::uuid),
+    'version_at', (select created_at from artifact_versions where artifact_id = '$document_id'::uuid and number = $version),
+    'block_version', (select version from document_block_versions where artifact_id = '$document_id'::uuid),
+    'store_owed', (select store_owed_at is not null from document_block_versions where artifact_id = '$document_id'::uuid),
+    'freshness', (select version from reference_excerpt_freshness where artifact_id = '$document_id'::uuid),
+    'owed', (select count(*) from reference_excerpt_owed o where o.artifact_id = '$document_id'::uuid
+      and o.version > coalesce((select f.version from reference_excerpt_freshness f where f.artifact_id = o.artifact_id), 0)),
+    'forms', (select count(*) from refs_forms_owed where kind = 'artifact' and id = '$document_id'::uuid),
+    'events', (select count(*) from events where issue_key = '$issue' and $predicate),
+    'event', (select jsonb_build_object('id', id, 'type', type, 'created_at', created_at)
+      from events where issue_key = '$issue' and $predicate order by id desc limit 1))"
+}
+
+repair_validate_snapshot() {
+  local version=$1 snapshot=$2 targets=$3 expected
+  expected=$((version >= 4 ? 51 : 50))
+  jq -e --arg id "$document_id" --argjson version "$version" --argjson expected "$expected" --slurpfile targets "$targets" '
+    type == "object" and .latest_version == $version and .block_version == $version and
+    .store_owed == false and .freshness == $version and .owed == 0 and .forms == 0 and
+    .events == 1 and (.event.id | type == "number" and . > 0) and
+    (.version_at | type == "string") and (.refs | length) == $expected and
+    ([.refs[] | {to_kind, to_id}] == [$targets[0][] | {to_kind, to_id}]) and
+    ([.refs[].excerpt_block_id] | unique | length) == $expected and
+    all(.refs[]; .from_kind == "artifact" and .from_id == $id and .kind == "mentions" and
+      (.excerpt_version | type == "number" and . > 0 and . <= $version) and
+      (.excerpt_block_id | type == "string" and length > 0) and
+      (.excerpt_text | type == "string") and .block_target == true and .block_excerpt == .excerpt_text) and
+    ([.refs[] | {to_kind, to_id, text: .excerpt_text}] == $targets[0])
+  ' "$snapshot" >/dev/null || fail "version $version failed its exact target, cut, event, block-index, freshness or owed-state check ($snapshot)"
+}
+
+repair_write() {
+  local side=$1 commit=$2 version=$3 label=$4
+  local prefix="$scratch/measure-repair-$1/v$3" token='' number rendered cursor after event
+  step "repair $side: $label (exact version $version)"
+  if ((version > 1)); then
+    token="$(document_token)"
+    repair_snapshot "$document_version" >"$prefix.before-state.json"
+  fi
+  document_text "$version" >"$prefix.md"
+  repair_targets "$version" >"$prefix.targets.json"
+  if ((version == 1)); then
+    jq -n --arg name "$document_name" --rawfile content "$prefix.md" '{name: $name, content: $content}' >"$prefix.json"
+  else
+    jq -n --arg name "$document_name" --rawfile content "$prefix.md" --arg token "$token" \
+      '{name: $name, content: $content, precondition: {document: $token}}' >"$prefix.json"
+  fi
+  repair_sample >"$prefix.before-sample.json"
+  cursor="$(repair_cursor)"
+  if ((version == 4)); then
+    jq -e --arg newkey "${issue_keys[50]}" '
+      all(.refs[]; .to_kind != "issue" or .to_id != $newkey)
+    ' "$prefix.before-state.json" >/dev/null ||
+      fail "N requires ${issue_keys[50]} to be absent from the saved before-state"
+  fi
+  post_document "$prefix.json" "$prefix.answer"
+  number="$(jq -er '.version.number | numbers' "$prefix.answer")" || fail "the upload named no numeric version"
+  [[ "$number" == "$version" ]] || fail "the $label upload answered version $number, expected exactly $version"
+  if ((version == 1)); then
+    document_id="$(jq -er '.artifact.id | strings' "$prefix.answer")" || fail "creation named no artifact id"
+    document_slug="$(jq -er '.artifact.slug | strings | select(length > 0)' "$prefix.answer")" || fail "creation named no slug"
+    [[ "$document_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+      fail "creation named an invalid artifact id"
+  else
+    jq -e --arg id "$document_id" --arg slug "$document_slug" '.artifact.id == $id and .artifact.slug == $slug' \
+      "$prefix.answer" >/dev/null || fail "the upload moved the measured artifact's identity"
+  fi
+  # Take this immediately after the request, before calling any drain or quiet-window helper.
+  rendered="$(sql "select version from document_block_versions where artifact_id = '$document_id'::uuid")"
+  printf '%s\n' "$rendered" >"$prefix.in-request-block-version"
+  [[ "$rendered" == "$version" ]] || fail "the $label upload was not rendered in its request (block version '$rendered')"
+  repair_snapshot "$version" >"$prefix.immediate-state.json"
+  jq -e --argjson version "$version" '
+    .latest_version == $version and .block_version == $version and
+    (.freshness | type == "number" and . > 0 and . <= $version)
+  ' "$prefix.immediate-state.json" >/dev/null || fail "the in-request state held no valid version/freshness"
+  document_version=$version
+  drain "$version"
+  settle "repair $side after $label, including drains"
+  repair_sample >"$prefix.after-sample.json"
+  repair_snapshot "$version" >"$prefix.after-state.json"
+  repair_validate_snapshot "$version" "$prefix.after-state.json" "$prefix.targets.json"
+  jq -e --slurpfile immediate "$prefix.immediate-state.json" '
+    .refs == $immediate[0].refs and .freshness >= $immediate[0].freshness
+  ' "$prefix.after-state.json" >/dev/null || fail "drains moved the already-rendered $label artifact cuts/stamps or moved freshness backwards"
+  after="$(repair_cursor)"
+  sql "select coalesce(jsonb_agg(to_jsonb(a) order by seq), '[]'::jsonb) from excerpt_repair_audit a
+    where seq > $cursor and seq <= $after and
+      ((from_kind = 'artifact' and from_id = '$document_id') or
+       (old_row->>'from_kind' = 'artifact' and old_row->>'from_id' = '$document_id'))" >"$prefix.audit.json"
+  repair_attribute "$prefix.audit.json" >"$prefix.counts.json"
+  event="$(jq -er '.event.id | numbers' "$prefix.after-state.json")"
+  jq -e --arg id "$document_id" --slurpfile targets "$prefix.targets.json" '
+    all(.[]; .from_kind == "artifact" and .from_id == $id and .to_kind == "issue" and
+      (.to_id as $id | any($targets[0][]; .to_id == $id)))
+  ' "$prefix.audit.json" >/dev/null || fail "the request changed a refs primary key or an unexpected target"
+  if ((version == 1 || version == 4)); then
+    jq -e --argjson event "$event" --argjson version "$version" --slurpfile state "$prefix.after-state.json" '
+      all(.[] | select(.operation == "INSERT"); .new_row.source_seq == null and
+        .new_row.created_at == $state[0].version_at) and
+      all(.[] | select(.operation == "UPDATE" and .changed_columns == ["source_seq"]);
+        .old_row.source_seq == null and .new_row.source_seq == $event) and
+      all($state[0].refs[] | select($version == 1 or .to_id == $newkey);
+        .source_seq == $event and .created_at == $state[0].version_at and .excerpt_version == $version)
+    ' --arg newkey "${issue_keys[50]}" "$prefix.audit.json" >/dev/null ||
+      fail "creation/new-mention provenance was not exactly the version's event and source time"
+  fi
+  if ((version > 1)); then
+    # All survivor stamps/timestamps and all unedited cuts, including SQL null versus empty,
+    # must remain byte-for-byte equal. C may change only the first target's excerpt columns.
+    jq -e --arg first "${issue_keys[0]}" --argjson version "$version" --slurpfile before "$prefix.before-state.json" '
+      .freshness > $before[0].freshness and
+      all($before[0].refs[]; . as $old |
+        any($after[0].refs[]; .to_kind == $old.to_kind and .to_id == $old.to_id and
+          (if $version == 3 and .to_id == $first then
+             del(.xmin, .excerpt_version, .excerpt_block_id, .excerpt_text, .block_excerpt) ==
+               ($old | del(.xmin, .excerpt_version, .excerpt_block_id, .excerpt_text, .block_excerpt)) and
+             .excerpt_version == 3 and .excerpt_text != $old.excerpt_text
+           else . == $old end)))
+    ' --slurpfile after "$prefix.after-state.json" "$prefix.after-state.json" >/dev/null ||
+      fail "the $label request moved a survivor cut/stamp or failed to advance document freshness"
+  fi
+  case "$label" in
+    create) jq -e '.inserts == 50 and .source_seq_only_updates == 50 and .other_updates == 0' "$prefix.counts.json" >/dev/null ;;
+    U) jq -e '.inserts == 0 and .total_updates == 0' "$prefix.counts.json" >/dev/null ;;
+    C) jq -e '.inserts == 0 and .excerpt_updates == 1 and .total_updates == 1' "$prefix.counts.json" >/dev/null ;;
+    N) jq -e '.inserts == 1 and .source_seq_only_updates == 1 and .other_updates == 0' "$prefix.counts.json" >/dev/null ;;
+  esac || fail "the $side $label UPDATE/INSERT components failed: $(cat "$prefix.counts.json")"
+  jq -en --arg side "$side" --arg base "$base_sha" --arg head "$head_sha" --arg commit "$commit" \
+    --arg label "$label" --arg id "$document_id" --argjson version "$version" \
+    --argjson cursor "$cursor" --argjson after "$after" --slurpfile b "$prefix.before-sample.json" \
+    --slurpfile a "$prefix.after-sample.json" --slurpfile c "$prefix.counts.json" --slurpfile s "$prefix.after-state.json" '
+    def sample: type == "object" and (.database | type == "string") and has("stats_reset") and
+      (.database_utc | type == "string") and (.client_utc | type == "string") and
+      all(.n_tup_upd, .n_tup_hot_upd, .n_dead_tup; type == "number" and . >= 0);
+    if ($b | length) != 1 or ($a | length) != 1 or ($b[0] | sample | not) or ($a[0] | sample | not) or
+      $a[0].database != $b[0].database or $a[0].stats_reset != $b[0].stats_reset or
+      $a[0].n_tup_upd < $b[0].n_tup_upd or $a[0].n_tup_hot_upd < $b[0].n_tup_hot_upd or
+      $a[0].database_utc < $b[0].database_utc or $after < $cursor
+    then error("missing/failed/reset/nonmonotone raw statistics sample") else
+      [$side, $base, $head, $commit, $label, $id, $version, $c[0].inserts, $c[0].excerpt_updates,
+       $c[0].source_seq_only_updates, $c[0].other_updates, $c[0].no_value_updates, $c[0].total_updates,
+       ($a[0].n_tup_upd - $b[0].n_tup_upd), ($a[0].n_tup_hot_upd - $b[0].n_tup_hot_upd),
+       ($a[0].n_dead_tup - $b[0].n_dead_tup), $a[0].database, ($a[0].stats_reset | tojson),
+       $b[0].database_utc, $a[0].database_utc, $b[0].client_utc, $a[0].client_utc,
+       $cursor, $after, $s[0].event.id, $s[0].version_at] | @tsv end
+  ' -r >"$prefix.result.tsv" || fail "the real raw samples were not valid comparable statistics"
+  cat "$prefix.result.tsv" >>"$results"
+  printf 'excerpt-writes: result\t%s\n' "$(cat "$prefix.result.tsv")"
+}
+
+repair_measure() {
+  local side=$1 commit=$2
+  mkdir -p "$scratch/measure-repair-$side"
+  document_name="excerpt-writes-repair-$side.md"
+  document_id='' document_slug='' document_version=0
+  repair_write "$side" "$commit" 1 create
+  repair_write "$side" "$commit" 2 U
+  repair_write "$side" "$commit" 3 C
+  repair_write "$side" "$commit" 4 N
+}
+
+repair_compare() {
+  local version
+  # BASE's measured components are the negative control of the saving criterion: at creation
+  # (version 1) and at the new citation N (version 4), BASE must still make the ready excerpt
+  # UPDATEs (50 and 1) that HEAD must not make, with the same inserts and source_seq-only stamps
+  # on both sides and fewer total UPDATEs on HEAD.
+  for version in 1 4; do
+    jq -en --argjson version "$version" \
+      --slurpfile b "$scratch/measure-repair-base/v$version.counts.json" \
+      --slurpfile h "$scratch/measure-repair-head/v$version.counts.json" '
+      $b[0].inserts == $h[0].inserts and
+      $b[0].source_seq_only_updates == $h[0].source_seq_only_updates and
+      $b[0].other_updates == 0 and $h[0].other_updates == 0 and
+      $b[0].excerpt_updates == (if $version == 1 then 50 else 1 end) and
+      $h[0].excerpt_updates == 0 and $h[0].total_updates < $b[0].total_updates
+    ' >/dev/null || fail "HEAD did not remove the ready excerpt UPDATEs at version $version with unchanged insertion/stamp multiplicity"
+  done
+  printf 'excerpt-writes: BASE N negative control fails HEAD strict saving, as required; HEAD saved ready excerpt UPDATEs without omitting provenance\n'
+}
+
+repair_plans() {
+  local output="$scratch/plans-repair.log" MEASUREMENT_DSN=$database_url
+  local -a statuses
+  step "explain actual production generic/ready insertions with bound values and forced generic plans"
+  if (cd "$head_tree/packages/envoy" &&
+    DISPATCH_BENCH_DATABASE_URL="$MEASUREMENT_DSN" DISPATCH_EXCERPT_REPAIR_PLANS=1 \
+      go test -count=1 -v -run '^TestExcerptStatementPlans$' ./internal/dispatch/refs/) 2>&1 | tee "$output"; then
+    statuses=("${PIPESTATUS[@]}")
+  else
+    statuses=("${PIPESTATUS[@]}")
+  fi
+  ((statuses[0] == 0 && statuses[1] == 0)) ||
+    fail "the repair insertion-plan check/evidence capture failed (statuses ${statuses[*]})"
+  local name mode
+  for name in generic-insert ready-insert; do
+    for mode in bound forced-generic; do
+      grep -q "reference excerpts: repair $name $mode full EXPLAIN" "$output" ||
+        fail "the repair plan check emitted no full $name $mode plan"
+    done
+  done
+}
+
+if ((repair)); then
+  step "repair protocol controls, audit and 51 distinct resolved seed keys; BASE=$base_sha HEAD=$head_sha"
+  repair_sql_controls
+  sql "select jsonb_agg(key order by key) from
+    (select key from issues where key <> '$issue' order by key limit 51) keys" >"$scratch/repair-keys.json"
+  jq -e 'type == "array" and length == 51 and (unique | length) == 51 and
+    all(.[]; type == "string" and test("^[A-Z][A-Z0-9]*-[0-9]+$"))' "$scratch/repair-keys.json" >/dev/null ||
+    fail "the real seed did not supply 51 distinct resolved issue keys"
+  mapfile -t issue_keys < <(jq -r '.[]' "$scratch/repair-keys.json")
+  printf 'excerpt-writes: key 51, added only by N, is %s; all keys: %s\n' "${issue_keys[50]}" "$(cat "$scratch/repair-keys.json")"
+  repair_install_audit
+  repair_audit_controls
+  start_server base
+  repair_boot
+  repair_http_controls
+  settle "after BASE protocol controls, outside measured windows"
+  repair_measure base "$base_sha"
+  stop_server
+  start_server head
+  repair_boot
+  repair_http_controls
+  settle "after HEAD protocol controls, outside measured windows"
+  repair_measure head "$head_sha"
+  stop_server
+  repair_compare
+  repair_plans
+  step "done (repair local measurement only; production threshold and window are unchanged)"
+  exit 0
+fi
 
 # 4. The base side.
 step "start the base server"

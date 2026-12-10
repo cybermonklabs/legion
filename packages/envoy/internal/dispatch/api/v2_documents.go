@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -232,9 +233,9 @@ type artifactV2 struct {
 	// stored markdown is Markdown, else the newest version. The token is the write's concurrency key.
 	Markdown *string `json:"markdown,omitempty"`
 	// MarkdownTree is the tree Markdown is shown as, for a caller that sent `Dispatch-Trees: 1`.
-	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
-	Token        *string           `json:"token,omitempty"`
-	Version      *int              `json:"version,omitempty"`
+	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
+	Token        *string                  `json:"token,omitempty"`
+	Version      *int                     `json:"version,omitempty"`
 	// Unsettled is false where Version's stored markdown is Markdown, and true when Markdown equals
 	// no stored version's markdown: the document holds edits no version holds yet (a room's
 	// unsettled typing), or its newest version was rendered by an older build; Version is then the

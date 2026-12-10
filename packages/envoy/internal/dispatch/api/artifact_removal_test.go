@@ -190,8 +190,9 @@ func everyArtifactKey(t *testing.T, database *store.Store) []artifactColumn {
 }
 
 // everyArtifactIDColumn is every uuid column of the catalogue whose name ends in artifact_id.
-// Several of those carry no foreign key on purpose, so that the pre-deploy census does not size
-// the table a key would point at, and they are the reason this reading stands beside the keys.
+// Several of those carry no foreign key on purpose, so that a migration that adds the column
+// takes no lock on the large table a key would point at, and they are the reason this reading
+// stands beside the keys.
 func everyArtifactIDColumn(t *testing.T, database *store.Store) []artifactColumn {
 	t.Helper()
 	const where = `

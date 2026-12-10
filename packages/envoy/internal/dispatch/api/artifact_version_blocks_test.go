@@ -20,11 +20,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // versionBlocksAnswer is what a version read with ?blocks=true answers, as a reader of the plan
@@ -569,7 +571,7 @@ func versionBlocksProcess(t *testing.T, database *store.Store) (http.Handler, fu
 		once.Do(func() {
 			end()
 			background.Wait()
-			if err := service.Shutdown(context.Background()); err != nil {
+			if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 				t.Errorf("shut down the process's document service: %v", err)
 			}
 		})

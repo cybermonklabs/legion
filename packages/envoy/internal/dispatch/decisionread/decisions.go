@@ -1,4 +1,4 @@
-// Package decisionread answers a decision node of the store in model.Decision's shape. A
+// Package decisionread answers a decision node of the store in displaymodel.Decision's shape. A
 // decision is one node: an agent's is a
 // `decision` block node, and a person's is the answered ask's own `ask` node. This package is the
 // one reader of what every read of a decision answers about it - its words, their text sum, the
@@ -29,6 +29,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -51,7 +52,7 @@ func TextSum(text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Decisions answers each of nodes the store holds as a decision, in model.Decision's shape and in
+// Decisions answers each of nodes the store holds as a decision, in displaymodel.Decision's shape and in
 // the order of nodes, reading for the person or session who: every statement binds the
 // visibility predicate of the registry (refs.VisibleRow, refs.VisibleKind), so a node, or a spec
 // node a decision shaped, that who may not see is absent. Each answer names its node in NodeKind
@@ -107,8 +108,8 @@ func TextSum(text string) string {
 // A node whose stored value does not parse - an uncertainty or a replaced outside its type, or
 // words that do not read back - is left out and logged, and the read goes on with the others. A
 // failure of the store fails the read. TextTree is left for the caller's own reader.
-func Decisions(ctx context.Context, q store.Queryer, who model.Actor, nodes []Node) ([]model.Decision, error) {
-	decisions := []model.Decision{}
+func Decisions(ctx context.Context, q store.Queryer, who model.Actor, nodes []Node) ([]displaymodel.Decision, error) {
+	decisions := []displaymodel.Decision{}
 	if len(nodes) == 0 {
 		return decisions, nil
 	}
@@ -185,7 +186,7 @@ type staleBasis struct {
 // each leave the link as it is: the read marks nothing it cannot read. A version that holds no
 // such block gives no words, which differ from those the block holds now. stood[i] is
 // decisions[i]'s basis.
-func markStale(ctx context.Context, q store.Queryer, versions *walker, decisions []model.Decision, stood []staleBasis) error {
+func markStale(ctx context.Context, q store.Queryer, versions *walker, decisions []displaymodel.Decision, stood []staleBasis) error {
 	type waiting struct{ decision, link int }
 	var asked []waiting
 	var documents []string
@@ -507,12 +508,12 @@ func (node heldNode) isDecision() bool {
 		node.kind == refs.BlockNodeKind && node.supertag == refs.DecisionSupertag && node.state != graphstore.StateGone
 }
 
-// decision is node, a decision (isDecision), in model.Decision's shape, with the values it holds
+// decision is node, a decision (isDecision), in displaymodel.Decision's shape, with the values it holds
 // (facts) and its links, or the error that says which stored value of it does not parse. Its
 // words and the version they last changed in come from one walk (walker.changed), whose words
 // as they stand are the basis its links' Stale compares (markStale).
-func (node heldNode) decision(ctx context.Context, versions *walker, facts []fact, links []model.DecisionLink) (model.Decision, staleBasis, error) {
-	decision := model.Decision{
+func (node heldNode) decision(ctx context.Context, versions *walker, facts []fact, links []model.DecisionLink) (displaymodel.Decision, staleBasis, error) {
+	decision := displaymodel.Decision{
 		NodeKind: node.kind, NodeID: node.id,
 		BlockID: node.blockID, Asks: []string{}, Links: links,
 	}
@@ -545,7 +546,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 		changed, err := versions.changed(ctx, node, pmdoc.TypeWaitsOnPerson)
 		switch {
 		case err != nil && !errors.Is(err, errUnreadable):
-			return model.Decision{}, staleBasis{}, err
+			return displaymodel.Decision{}, staleBasis{}, err
 		case err != nil && node.rowVersion != nil:
 			decision.ChangedVersion = *node.rowVersion
 		case err == nil:
@@ -558,7 +559,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 		basis.isType = isDecisionType
 		changed, err := versions.changed(ctx, node, isDecisionType)
 		if err != nil {
-			return model.Decision{}, staleBasis{}, err
+			return displaymodel.Decision{}, staleBasis{}, err
 		}
 		if changed.block != nil {
 			decision.Text = changed.words
@@ -598,7 +599,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 				decision.Replaced = true
 			case "false":
 			default:
-				return model.Decision{}, staleBasis{}, fmt.Errorf("replaced holds %q, which is no bool", held.toID)
+				return displaymodel.Decision{}, staleBasis{}, fmt.Errorf("replaced holds %q, which is no bool", held.toID)
 			}
 		case refs.ValueUncertainty:
 			switch held.toID {
@@ -606,7 +607,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 			case "high":
 				decision.Unsure = true
 			default:
-				return model.Decision{}, staleBasis{}, fmt.Errorf("uncertainty holds %q, which is none of low, medium and high", held.toID)
+				return displaymodel.Decision{}, staleBasis{}, fmt.Errorf("uncertainty holds %q, which is none of low, medium and high", held.toID)
 			}
 		}
 	}
