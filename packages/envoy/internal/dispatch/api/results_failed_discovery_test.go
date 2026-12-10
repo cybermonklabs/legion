@@ -29,11 +29,15 @@ import (
 // and Dispatch's own read of the heads it stores at the commit failing each leave open whether
 // that commit heads a pull request of the issue. So the result is not known, and neither is the
 // answer of each `before_merge` check whose heads that read could have added to, while each head
-// the check already names keeps the state its own results give it. A deleted fork's pull request,
-// whose every read names no head repository, is attributed from every source it will have and
-// leaves nothing open. A read whose GitHub answer came back and whose store of it failed answers
-// from that answer, and a read cancelled while it held a commit's claim lets the claim go, so the
-// next read asks GitHub at once.
+// the check already names keeps the state its own results give it. The pull request the read
+// missed may also be the issue's merge, so an `after_merge` or `default_branch` check of an issue
+// with no known merge reads every result and its pass not known, keeping each basis it names, and
+// one of an issue with a known merge reads not known each result of the repository whose read
+// failed. A closed pull request that never merged is neither a head nor a merge, and leaves
+// nothing open. A deleted fork's pull request, whose every read names no head repository, is
+// attributed from every source it will have and leaves nothing open. A read whose GitHub answer
+// came back and whose store of it failed answers from that answer, and a read cancelled while it
+// held a commit's claim lets the claim go, so the next read asks GitHub at once.
 
 // The commits of the results whose pull requests a row's reads ask GitHub for: two of parityRepo
 // and one of parityLinkedRepo, each the head of no pull request Dispatch stores when it is
@@ -74,7 +78,11 @@ var (
 // at a commit no basis names, reads unknown for read_failed, never other_commit; each result at a
 // head stands there; and each `before_merge` check whose heads the discovery could add to reads
 // unknown for read_failed, from yes and from no alike, each subject keeping its own state. The rows
-// named controls hold the answers no failed discovery changes.
+// of an `after_merge` or `default_branch` check (d1, m1) hold the branch rule: with no known merge
+// a failed discovery in any repository leaves every result and the pass unknown for read_failed
+// and keeps every basis, and with a known merge only the results of the repository whose discovery
+// failed read unknown, the pass following the newest result that counts. The rows named controls
+// hold the answers no failed discovery changes.
 func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 	// Not parallel: its row of checks CI proves writes a ci_repo under the next release's manifest (useTheNextReleasesManifest, pmdoc.UseManifestForTest), which swaps pmdoc's schema manifest for the whole process; that row runs alone, and the others run beside each other after it.
 	appKey := fixtureAppPEM(t)
@@ -132,6 +140,247 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			rig.wantStands(t, read, "k1", passAtLinked, notKnownResult+" of "+parityLinkedRepo)
 			notKnown(t, rig, read, head)
 		})
+	})
+
+	// branchRig is a rig of project whose issue's Verification document holds k1 and d1, and whose
+	// own repository's GitHub carries every commit on every branch it is asked about.
+	branchRig := func(t *testing.T, project string) *discoveryRig {
+		t.Helper()
+		rig := newDiscoveryRig(t, appKey, project)
+		rig.upload(t, parityBeforeMergeCheck+"\n"+parityDefaultBranchCheck)
+		rig.stack.github.answersCompare(func(string, string) (int, string) { return http.StatusOK, "behind" })
+		return rig
+	}
+	// trunkPass is the name of d1's pass at a commit of the own repository's default branch, and
+	// linkedTrunkPass of d1's pass at a commit of parityLinkedRepo.
+	const (
+		trunkPass       = "d1's pass at a commit of the own default branch"
+		linkedTrunkPass = "d1's pass at a commit of the linked repository"
+	)
+
+	for _, row := range []struct {
+		name, verification, check string
+		// bases is what the check still compares with, and nothing the reason it gives where it
+		// compares with nothing.
+		bases   []string
+		nothing string
+	}{
+		{"default_branch with no known merge keeps its default branch and reads unknown for read_failed when commit-pulls exhausts its 502 retries", parityDefaultBranchCheck, "d1", []string{"branch main"}, ""},
+		{"after_merge with no known merge compares with nothing for read_failed instead of not_merged when commit-pulls exhausts its 502 retries", parityAfterMergeCheck, "m1", nil, model.ReasonReadFailed},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+				rig := newDiscoveryRig(t, appKey, "FDB")
+				rig.upload(t, parityBeforeMergeCheck+"\n"+row.verification)
+				rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+				const branchPass = "the branch check's pass before the missed merge"
+				rig.record(t, branchPass, row.check, "pass", secondUnheadedCommit)
+				rig.stack.github.answersCompare(func(base, head string) (int, string) {
+					if base == "main" && head == secondUnheadedCommit {
+						return http.StatusOK, "behind"
+					}
+					return http.StatusOK, "diverged"
+				})
+				// The merge happened after the results were recorded, and no webhook taught
+				// Dispatch its row. The failed discovery hides it from this read too.
+				merged := strings.Replace(parityOpenPull(62, unheadedCommit, rig.issue),
+					`"state":"open","merged":false`,
+					fmt.Sprintf(`"state":"closed","merged":true,"merged_at":"2026-11-20T12:00:00Z","merge_commit_sha":%q`, mergeCommit), 1)
+				rig.stack.github.answersPulls(func(string) string { return merged })
+				rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
+
+				read, asked := rig.read(t, caller, "the read whose failed discovery hides the issue's merge")
+				wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), pageAttempts)
+				wantComparedWith(t, read, row.check, row.bases...)
+				if nothing := checkOf(t, read, row.check).ComparedNothing; nothing != row.nothing {
+					t.Errorf("%s compares with nothing for %q, want %q", row.check, nothing, row.nothing)
+				}
+				rig.wantStands(t, read, row.check, branchPass, notKnownResult)
+				wantPass(t, read, row.check, notKnownPass)
+			})
+		})
+	}
+
+	t.Run("default_branch with no known merge reads its own result unknown for read_failed naming no repository when a linked discovery exhausts its 502 retries", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig := branchRig(t, "FDP")
+			rig.linksTools(t)
+			rig.recordLinked(t)
+			rig.record(t, trunkPass, "d1", "pass", secondUnheadedCommit)
+			rig.github.answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryBadGateway)
+
+			read, asked := rig.read(t, caller, "the read whose linked discovery may hide the issue's first merge")
+			wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), pageAttempts)
+			wantComparedWith(t, read, "d1", "branch main")
+			rig.wantStands(t, read, "d1", trunkPass, notKnownResult)
+			wantPass(t, read, "d1", notKnownPass)
+		})
+	})
+
+	t.Run("default_branch with no known merge and no result reads its pass unknown for read_failed when commit-pulls exhausts its 502 retries", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig := branchRig(t, "FDN")
+			rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+			rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
+
+			read, asked := rig.read(t, caller, "the read whose failed discovery may hide the issue's first merge")
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), pageAttempts)
+			wantComparedWith(t, read, "d1", "branch main")
+			wantPass(t, read, "d1", notKnownPass)
+		})
+	})
+
+	t.Run("control: with no known merge and an own discovery that exhausts its 502 retries, a default_branch result of a linked repository the App cannot see keeps repository_unreadable naming it", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig := branchRig(t, "FDU")
+			rig.linksTools(t)
+			rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+			rig.recordOfLinked(t, linkedTrunkPass, "d1", linkedUnheadedCommit)
+			rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
+			// The App loses parityLinkedRepo: GitHub answers its read 404.
+			rig.github.answer(parityLinkedCall(parityRepository), discoveryAnswer{status: http.StatusNotFound, body: `{"message":"Not Found"}`})
+
+			read, asked := rig.read(t, caller, "the read of a linked repository the App cannot see")
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), pageAttempts)
+			rig.wantStands(t, read, "d1", linkedTrunkPass,
+				model.CommitUnknown+" ("+model.ReasonRepositoryUnreadable+") of "+parityLinkedRepo)
+		})
+	})
+
+	t.Run("control: a read that names a commit answers the branch check for that commit alone and asks GitHub for no commit's pull requests, under the fault that leaves a default read not known", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig := branchRig(t, "FDA")
+			rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+			rig.record(t, trunkPass, "d1", "pass", secondUnheadedCommit)
+			rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
+
+			read, asked := rig.readAt(t, caller, secondUnheadedCommit, "the read at the commit of d1's pass")
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
+			wantAsked(t, asked, pullsKey(parityRepo, secondUnheadedCommit), 0)
+			named := fmt.Sprintf("commit %.7s", secondUnheadedCommit)
+			wantComparedWith(t, read, "d1", named)
+			rig.wantStands(t, read, "d1", trunkPass, model.CommitAtBasis+" "+named)
+			rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitOtherCommit)
+			wantPass(t, read, "d1", model.PassStandsYes)
+		})
+	})
+
+	t.Run("control: default_branch with a known own merge keeps its own at_basis and yes when a linked discovery exhausts its 502 retries", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig := branchRig(t, "FDK")
+			writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 51, headCommit, rig.issue, "main", mergeCommit)
+			rig.linksTools(t)
+			rig.recordLinked(t)
+			const branchPass = "the own default-branch pass holding the known merge"
+			rig.record(t, branchPass, "d1", "pass", mergeCommit)
+			rig.github.answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryBadGateway)
+
+			read, asked := rig.read(t, caller, "the read whose linked discovery cannot change the own merge")
+			wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), pageAttempts)
+			rig.wantStands(t, read, "d1", branchPass, model.CommitAtBasis+" branch main")
+			wantPass(t, read, "d1", model.PassStandsYes)
+		})
+	})
+
+	t.Run("default_branch with a known own merge reads unknown for read_failed naming no repository when an own discovery exhausts its 502 retries", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig := branchRig(t, "FDO")
+			writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 51, headCommit, rig.issue, "main", mergeCommit)
+			rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+			const branchPass = "the own default-branch pass whose merge set could grow"
+			rig.record(t, branchPass, "d1", "pass", mergeCommit)
+			rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
+
+			read, asked := rig.read(t, caller, "the read whose own discovery could change the own merge set")
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), pageAttempts)
+			rig.wantStands(t, read, "d1", branchPass, notKnownResult)
+			wantPass(t, read, "d1", model.PassStandsUnknown+" (not_placed)")
+		})
+	})
+
+	t.Run("default_branch with a known own merge reads a result of a linked repository unknown for read_failed naming it when that repository's discovery exhausts its 502 retries", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig := branchRig(t, "FDJ")
+			writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 51, headCommit, rig.issue, "main", mergeCommit)
+			rig.linksTools(t)
+			rig.recordLinked(t)
+			rig.recordOfLinked(t, linkedTrunkPass, "d1", linkedUnheadedCommit)
+			rig.github.answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryBadGateway)
+
+			read, asked := rig.read(t, caller, "the read whose linked discovery could change the linked merge set")
+			wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), pageAttempts)
+			rig.wantStands(t, read, "d1", linkedTrunkPass, notKnownResult+" of "+parityLinkedRepo)
+			wantPass(t, read, "d1", model.PassStandsUnknown+" (not_placed)")
+		})
+	})
+
+	t.Run("default_branch with known merges in its own and a linked repository, and an own discovery that exhausts its 502 retries", func(t *testing.T) {
+		t.Parallel()
+		// The linked repository's merge: pull request 10 of parityLinkedRepo, headed at
+		// linkedMergedHead, merged into main as linkedMergeCommit, which that repository's main
+		// carries.
+		const (
+			linkedMergedHead  = "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5"
+			linkedMergeCommit = "c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6"
+		)
+		const (
+			ownPass    = "d1's pass at the own merge commit"
+			linkedPass = "d1's pass at the linked merge commit"
+		)
+		for _, row := range []struct {
+			name             string
+			ownNewest, fault bool
+			// own is where d1's own result stands, and pass d1's answer to the gate's question.
+			own, pass string
+		}{
+			{"an affected own result newer than a linked result at its basis leaves the pass unknown for not_placed", true, true, notKnownResult, model.PassStandsUnknown + " (not_placed)"},
+			{"an affected own result older than a linked result at its basis leaves the linked result's yes", false, true, notKnownResult, model.PassStandsYes},
+			{"control: with no failed discovery both results stand at their bases and the linked result's yes stands", false, false, model.CommitAtBasis + " branch main", model.PassStandsYes},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+					rig := branchRig(t, "FDM")
+					database := rig.stack.rig.database
+					writeKnownMergeOnBase(t, database, parityRepo, 51, headCommit, rig.issue, "main", mergeCommit)
+					rig.stack.github.linksTo(parityLinked{
+						held:     []string{linkedMergedHead, linkedMergeCommit},
+						states:   map[int]string{10: "merged"},
+						branches: map[string][]string{"main": {linkedMergeCommit}},
+					})
+					linkPullRequests(t, rig.stack.rig.handler, rig.issue, "https://github.com/"+parityLinkedRepo+"/pull/10")
+					writeKnownMergeOnBase(t, database, parityLinkedRepo, 10, linkedMergedHead, "", "main", linkedMergeCommit)
+					rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+					// A results read lists a check's results newest first by the time each
+					// recording transaction began (results_rows.go), so the one recorded last is
+					// the newest.
+					if row.ownNewest {
+						rig.recordOfLinked(t, linkedPass, "d1", linkedMergeCommit)
+						rig.record(t, ownPass, "d1", "pass", mergeCommit)
+					} else {
+						rig.record(t, ownPass, "d1", "pass", mergeCommit)
+						rig.recordOfLinked(t, linkedPass, "d1", linkedMergeCommit)
+					}
+					if row.fault {
+						rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
+					}
+
+					read, _ := rig.read(t, caller, "the read of d1's results in both repositories")
+					wantComparedWith(t, read, "d1", "branch main", "branch main of "+parityLinkedRepo)
+					rig.wantStands(t, read, "d1", ownPass, row.own)
+					rig.wantStands(t, read, "d1", linkedPass, model.CommitAtBasis+" branch main of "+parityLinkedRepo)
+					wantPass(t, read, "d1", row.pass)
+				})
+			})
+		}
 	})
 
 	t.Run("commit-pulls of the issue's own commit answers 500 while the linked repository's discovery answers, so the linked result reads unknown for read_failed and names no repository, since its own repository's read answered", func(t *testing.T) {
@@ -429,6 +678,40 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			wantPass(t, read, "k1", model.PassStandsNo, head+": yes", past+": no (no_result)")
 			wantPass(t, read, "k3", model.PassStandsNo, head+": no (fail)", past+": no (no_result)")
 		})
+	})
+
+	t.Run("a closed unmerged pull request with unread commit messages changes no answer and leaves no read_failed", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			name, head string
+		}{
+			{"headed past the result's commit", pastHeadCommit},
+			{"headed at the result's commit", unheadedCommit},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+					rig, head := newDiscoveryIssue(t, appKey, false)
+					rig.recordUnheaded(t)
+					baseline, _ := rig.read(t, discoveryReadOnly, "the read before GitHub names the closed pull request")
+					closed := strings.Replace(parityOpenPullTitled(62, row.head, "Tidy the build"),
+						`"state":"open"`, `"state":"closed"`, 1)
+					rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered("["+closed+"]"))
+					rig.github.answer(messagesKey(parityRepo, 62), discoveryServerError)
+
+					read, asked := rig.read(t, caller, "the read whose discovery names the closed unmerged pull request")
+					wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
+					wantAsked(t, asked, messagesKey(parityRepo, 62), 1)
+					keptAnswer(t, rig, read, head)
+					if got, want := rig.summary(read), rig.summary(baseline); got != want {
+						t.Errorf("the closed pull request changed the answer:\n%s\nwant the answer without it:\n%s", got, want)
+					}
+					if summary := rig.summary(read); strings.Contains(summary, model.ReasonReadFailed) {
+						t.Errorf("the closed pull request left read_failed in %s", summary)
+					}
+				})
+			})
+		}
 	})
 
 	t.Run("control: a row at the result's commit", func(t *testing.T) {
@@ -1130,9 +1413,17 @@ func (r *discoveryRig) linksTools(t *testing.T) {
 // parityLinkedRepo.
 func (r *discoveryRig) recordLinked(t *testing.T) {
 	t.Helper()
-	r.record(t, passAtLinked, "k1", "pass", linkedUnheadedCommit)
-	if repo := storedCommitRepo(t, r.stack.rig.database, model.CheckResult{ID: r.ids[passAtLinked]}); repo == nil || *repo != parityLinkedRepo {
-		t.Fatalf("%s is stored as of %v, want %s", passAtLinked, repo, parityLinkedRepo)
+	r.recordOfLinked(t, passAtLinked, "k1", linkedUnheadedCommit)
+}
+
+// recordOfLinked records a pass of check at commit, a commit parityLinkedRepo holds and the
+// issue's own repository does not, as the result named name, and fails the test unless the record
+// stores it as of parityLinkedRepo.
+func (r *discoveryRig) recordOfLinked(t *testing.T, name, check, commit string) {
+	t.Helper()
+	r.record(t, name, check, "pass", commit)
+	if repo := storedCommitRepo(t, r.stack.rig.database, model.CheckResult{ID: r.ids[name]}); repo == nil || *repo != parityLinkedRepo {
+		t.Fatalf("%s is stored as of %v, want %s", name, repo, parityLinkedRepo)
 	}
 }
 
@@ -1176,8 +1467,15 @@ var linkedRepositoryAnswered = discoveryAnswered(fmt.Sprintf(`{"full_name":%q,"d
 // it made of the stand-in, by key.
 func (r *discoveryRig) read(t *testing.T, caller discoveryCaller, what string) (issueResults, map[string]int) {
 	t.Helper()
+	return r.readAt(t, caller, noCommitNamed, what)
+}
+
+// readAt is read at the commit at names (`?at=`), and with no commit named where at is
+// noCommitNamed.
+func (r *discoveryRig) readAt(t *testing.T, caller discoveryCaller, at, what string) (issueResults, map[string]int) {
+	t.Helper()
 	before := r.github.snapshot()
-	response := testwait.Receive(t, what, r.start(t, t.Context(), caller))
+	response := testwait.Receive(t, what, r.startAt(t, t.Context(), caller, at))
 	read := r.finish(t, response, caller, what)
 	asked := r.github.since(before)
 	t.Logf("%s, by %s, asked GitHub %v", what, caller.who, asked)
@@ -1189,8 +1487,19 @@ func (r *discoveryRig) read(t *testing.T, caller discoveryCaller, what string) (
 // landed, and answers where its response arrives.
 func (r *discoveryRig) start(t *testing.T, ctx context.Context, caller discoveryCaller) <-chan *httptest.ResponseRecorder {
 	t.Helper()
+	return r.startAt(t, ctx, caller, noCommitNamed)
+}
+
+// startAt is start at the commit at names (`?at=`), and with no commit named where at is
+// noCommitNamed.
+func (r *discoveryRig) startAt(t *testing.T, ctx context.Context, caller discoveryCaller, at string) <-chan *httptest.ResponseRecorder {
+	t.Helper()
 	settleAndQuiesce(t, r.stack.rig, r.stack.documentClock)
-	request := r.caller.presenting(t, http.MethodGet, "/api/v1/issues/"+r.issue+"/results", caller.token, nil).WithContext(ctx)
+	path := "/api/v1/issues/" + r.issue + "/results"
+	if at != noCommitNamed {
+		path += "?at=" + at
+	}
+	request := r.caller.presenting(t, http.MethodGet, path, caller.token, nil).WithContext(ctx)
 	response := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answer := httptest.NewRecorder()
@@ -1257,6 +1566,15 @@ func wantPass(t *testing.T, read issueResults, check, want string, subjects ...s
 	slices.Sort(subjects)
 	if got := subjectTexts(stands); !slices.Equal(got, subjects) {
 		t.Errorf("%s names the subjects %q, want %q", check, got, subjects)
+	}
+}
+
+// wantComparedWith asserts what check compares with, each basis in short (parityBasisName), in
+// the order the answer names them.
+func wantComparedWith(t *testing.T, read issueResults, check string, want ...string) {
+	t.Helper()
+	if got := parityBases(checkOf(t, read, check)); !slices.Equal(got, want) {
+		t.Errorf("%s compares with %q, want %q", check, got, want)
 	}
 }
 
