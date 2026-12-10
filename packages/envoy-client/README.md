@@ -422,21 +422,21 @@ answers its URL and the agent bearer token it minted for the run. Among the test
 `src/__tests__/design-gate-advice.live.test.ts` proves the design-gate clause end to end,
 `src/__tests__/moved-approval-advice.live.test.ts` proves the moved-approval line of a document
 write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's
-`--mention`, `src/__tests__/result-role.live.test.ts` proves that a recorded result stores the
-role its session holds on the issue, not the role the call names, and what the CLI prints of it,
-and `src/__tests__/typed-block-insert.live.test.ts` proves that `dispatch doc-edit`'s insert
-anchored on a paragraph of a requirement lands inside that requirement; each is the real CLI
-writing to that server, the server's record and the client's sentence together. They share
-`test/dispatch-cli-live.ts` (also imported by relative path, not a package export), which holds the
-real CLI's `docEdit`, `docEditOps` (one edit of the operations a row names) and `read`, `runAs`
-(one run of the CLI as the session a row names, with its exit status and both streams),
-`holdRoles` (an issue's role holders, published as the Legion daemon publishes them), the
-person's and the machine's writes, and the issue and document a row writes about; each file keeps
-the constants and the sentences that are its own. The CLI each row runs is this checkout's entry
-`bin/dispatch.ts`, or the built `dispatch` whose absolute path `DISPATCH_CLI_ENTRY` names, such as
-another tree's build for a negative control. A test that uses this stack runs only with
-`LEGION_E2E_DISPATCH_STACK=1`, and it needs `DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`; with
-the variable set it fails rather than skips. So, to run them here:
+`--mention`, `src/__tests__/result-role.live.test.ts` proves that the CLI sends no role, that a
+recorded result stores the role its session holds on the issue and not a role the request names,
+and what the CLI prints of it, and `src/__tests__/typed-block-insert.live.test.ts` proves that
+`dispatch doc-edit`'s insert anchored on a paragraph of a requirement lands inside that
+requirement; each is the real CLI writing to that server, the server's record and the client's
+sentence together. They share `test/dispatch-cli-live.ts` (also imported by relative path, not a
+package export), which holds the real CLI's `docEdit`, `docEditOps` (one edit of the operations a
+row names) and `read`, `runAs` (one run of the CLI as the session a row names, with its exit status
+and both streams), `holdRoles` (an issue's role holders, published as the Legion daemon publishes
+them), the person's and the machine's writes, and the issue and document a row writes about; each
+file keeps the constants and the sentences that are its own. The CLI each row runs is this
+checkout's entry `bin/dispatch.ts`, or the built `dispatch` whose absolute path
+`DISPATCH_CLI_ENTRY` names, such as another tree's build for a negative control. A test that uses
+this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it needs `DISPATCH_TEST_DATABASE_URL`
+and `go` on `PATH`; with the variable set it fails rather than skips. So, to run them here:
 
 ```sh
 cd packages/envoy-client
@@ -973,71 +973,90 @@ It prints no hint if an existing subscription covers the issue or if the client 
 `dispatch-first.ts` reads the `dispatch-first` skill from a plugin's staged `skills/` and wraps it in
 `DISPATCH_FIRST_MARKER`, the text pi-envoy and claude-envoy inject into a session with Dispatch.
 
-Every `POST` and `PATCH` of `DispatchClient` carries one key. Each JSON and multipart call mints a
+Every `POST` and `PATCH` of `DispatchClient` carries one key.
+Each JSON and multipart call mints a
 `crypto.randomUUID()` `Idempotency-Key` per `POST` and `PATCH` call, once (`#writeCall`), or uses
 the key its caller gives (`docEdit` and a project's upload take one, and an empty key names
 nothing: [`docs/write-answers.md`](docs/write-answers.md)), and sends it on every attempt: the
 write's own attempts, the re-send after `401 BROKER_TOKEN_NOT_ACTIVE`, and each retry after an old
-build's answer of no route. So Dispatch runs the write once however many attempts reach it and
+build's answer of no route.
+So Dispatch runs the write once however many attempts reach it and
 answers a repeat from that run without running it again
 (`packages/envoy/cmd/dispatch/README.md`, "Keyed writes", says with what); a `GET`, `PUT` or
 `DELETE` carries none, the `DELETE` of `deleteComment` and `deleteMessage` included, and is sent
 again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request
 runs, and a `GET` also after `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`, each time once the
-answer's `Retry-After` passes, three sends at most. No Dispatch request follows a redirect
+answer's `Retry-After` passes, three sends at most.
+No Dispatch request follows a redirect
 (`redirect: "manual"`): Dispatch's API
 answers none, and followed, a 301, 302 or 303 turns a write's `POST` into a `GET` whose 2xx would
 read as the write's answer, while a 307 or 308 sends it again to another origin without its
-credential. The body is encoded once
+credential.
+The body is encoded once
 for the whole call, a multipart form under a boundary of its own, since a retry whose bytes differ
-from the first attempt's is a different request to Dispatch and its key is refused. A transport
+from the first attempt's is a different request to Dispatch and its key is refused.
+A transport
 failure, any 5xx, a 408, a 429 and Dispatch's `409 KEY_IN_FLIGHT` (`retriesUnderKey`, the rule
 the page shares from `@legion/contracts`) are asked again under that key, `DISPATCH_WRITE_RETRY`'s
 pace: at most five attempts, 1, 2, 4 and 8 s apart, a longer `Retry-After` waited instead, and no
-attempt started more than 30 s after the first. An attempt that goes 20 s without progress before
+attempt started more than 30 s after the first.
+An attempt that goes 20 s without progress before
 its answer begins (`silenceMs`) is cut off and asked again the same way, so a write Dispatch is
 slow to finish is answered `409 KEY_IN_FLIGHT` and then replayed rather than waited on for the
-whole deadline. Progress is a read of the body: a body of a megabyte or more goes out as a stream
+whole deadline.
+Progress is a read of the body: a body of a megabyte or more goes out as a stream
 read 64 KiB at a time, with its `Content-Length`, and each read restarts the bound; a smaller body
-leaves in one write. The bound counts those reads, not the bytes that leave. Bun's fetch reads the
+leaves in one write.
+The bound counts those reads, not the bytes that leave.
+Bun's fetch reads the
 next 64 KiB only once the connection's buffers have room for it, and they hold megabytes, so on a
 slow line the reads come seconds apart and the last read comes while megabytes are still to go.
 An attempt is cut off when its next read takes longer than `silenceMs`, or when the rest of its
 bytes and Dispatch's answer after its last read take longer together, and either can happen while
-the upload is still going out. Measured in build pods
+the upload is still going out.
+Measured in build pods
 against a stand-in Dispatch that reads at a fixed rate, with the 20 s bound: at 128 KiB/s an
 upload was cut off 20 s after its last read, 0.88 MiB of its 12 MiB short of the stand-in, and at
-64 KiB/s 20 s after a read part way through, 9.88 MiB short. Once an attempt was cut off for
-silence or answered `409 KEY_IN_FLIGHT`, Dispatch may still be running the write, and its keyed
-layer finishes that run whatever the client does, so the write keeps asking every 3 s at most
-(`inFlightPauseMs`; a longer `Retry-After` is still waited),
-with no attempt started more than 55 s after the first (`inFlightWithinMs`), until the run's stored
-answer comes back: a write that takes Dispatch 50 s, or two silent attempts in a row, still ends in
-its answer. An upload (a body of a megabyte or more) keeps the five-attempt schedule, since each
-repeat sends its whole body again. No attempt of any write starts more than 55 s after the client
-was made, since its 60 s deadline counts from there; a caller with a bound of its own names it as
-the client's `deadlineMs`, and an `inFlightWithinMs` inside it, as `dispatch result --project`
-does (`ResultBound`). The credential is given that budget less the request's reserve
-(`#credentialSignal`), so a request's wait on a broker credential's trade ends inside it; the
-trade itself runs under its own 30 s bound, and goes on for every other request that shares it.
-The numbers come from the 3,612 `dispatch`
-write commands that succeeded between 2026-10-31 21:00Z and 2026-11-02 07:30Z, each timed whole
-(p50 1.8 s, p95 19.6 s, p99 45.5 s). All of it sits inside the call's own 60 s deadline, so a
-Dispatch that is down holds a `dispatch` command, and the session waiting on it, no longer than
-that.
+64 KiB/s 20 s after a read part way through, 9.88 MiB short.
+Once a small write's attempt was cut off for silence or answered `409 KEY_IN_FLIGHT`, Dispatch may still be running it.
+The client asks every 3 s at most until 55 s after construction (`inFlightPauseMs`, `inFlightWithinMs`), then every 10 s (`runPauseMs`), honoring a longer `Retry-After`.
+It asks until Dispatch's run limit and one lease after the attempt that could have started the run: 10 minutes plus 60 s (`IDEMPOTENCY_RUN_LIMIT_MS`, `IDEMPOTENCY_LEASE_MS` in `@legion/contracts`).
+That window is read once, so repeated silence never extends it.
+The default 60 s deadline extends once to the first run window's end and one silence interval for the final answer.
+Later requests on that client share the same finite deadline, including the owner read or next write of a multi-step command.
+Neither a later request nor another run wait renews it.
+For each write that waits, the `dispatch` command prints one line on stderr saying that it waits, under which key and for how long at most.
+It says the write is still running only after Dispatch answered `409 KEY_IN_FLIGHT`; after silence alone it says it may still be running.
+A body of a megabyte or more keeps the five-attempt schedule, since each repeat sends it whole again: an upload, and a call that stores nothing with such a body, such as the round trip of text near a megabyte or of a file of about 768 KiB or more, which goes as base64 inside JSON.
+A call that stores nothing with a body under a megabyte, such as a conversion, a related-item check or a dry run, keeps only the in-flight asking: once an attempt may still be running it asks every 3 s at most until 55 s, with no run window, no deadline extension and no run-wait notice.
+Without evidence of a running write, no ask starts more than 55 s after the client was made.
+
+A caller's named `deadlineMs` or `signal` still ends the wait.
+In-process delivery replies and AskGate records name a minute of their own (`DISPATCH_IN_PROCESS_DEADLINE_MS`), and accept clients a 10 s deadline of their own, rather than holding an agent's turn or delivery queue for a whole server run.
+At a deadline a write in the run wait throws `DispatchWriteUnsettledError` with `running` set, naming its key and saying it is still running on Dispatch, or may be after silence alone.
+The same request under that key collects the outcome once Dispatch's run ends.
+Callers post no replacement error reply over a reply that may still be running.
+`dispatch result --project` also sets `runWithinMs: 0`, preserving its final reserve (`ResultBound`).
+The credential gets the remaining budget less the request's reserve (`#credentialSignal`).
+Its trade still runs under its own 30 s bound for other requests that share it.
+The original retry and silence values come from 3,612 successful `dispatch` write commands timed whole between 2026-10-31 21:00Z and 2026-11-02 07:30Z (p50 1.8 s, p95 19.6 s, p99 45.5 s).
 How a write ends is one transition table (`write-outcome.ts`, `writeStep`), and the write
-loop (`#write`) decides nothing else. A write is in one of two states: nothing sent, or may have
-landed. An attempt may have landed when it got a 5xx, a 408 (`mayHaveReachedServer`: a hop in
+loop (`#sendWrite`) decides nothing else.
+A write is in one of two states: nothing sent, or may have landed.
+An attempt may have landed when it got a 5xx, a 408 (`mayHaveReachedServer`: a hop in
 front of Dispatch can answer 408 after it forwarded the write) or `409 KEY_IN_FLIGHT`, was cut off
 for silence (an upload's included), failed in transport after it went out (a reset after Dispatch
 read it), its answer's body broke off or was ended by the deadline or the caller's stop, or it was
 ended by either while it was in flight; a refused connection, a name that did not resolve and a
-429 reached nothing. Every answer's body is read inside its attempt, so a 2xx settles only once its
-body is read whole. From "may have landed", only a 2xx Dispatch wrote, read whole (not an empty,
+429 reached nothing.
+Every answer's body is read inside its attempt, so a 2xx settles only once its body is read whole.
+From "may have landed", only a 2xx Dispatch wrote, read whole (not an empty,
 untyped or non-JSON one; a bodiless 204 or 205 is one; not one that names no key back or another
-request's), `409 KEY_COMMITTED` (a landing) or a final refusal settles the write. Dispatch's keyed
+request's), `409 KEY_COMMITTED` (a landing) or a final refusal settles the write.
+Dispatch's keyed
 layer names exactly the request's key back on every answer it gives a keyed write, so only an
-answer that does can settle it. A final refusal is one of these:
+answer that does can settle it.
+A final refusal is one of these:
 
 - an answer marked `Idempotency-Replayed: ?1`: Dispatch's stored answer, or a recovery replay;
 - `422 KEY_REUSED`. Every attempt of one call sends the
@@ -1056,19 +1075,21 @@ answer that does can settle it. A final refusal is one of these:
   that answer for the key.
 
 An echoed 401 settles nothing either: the keyed layer releases the key on it, and it can come
-after the handler committed, so the write may have landed (`uncommitted-401`). A refusal made
+after the handler committed, so the write may have landed (`uncommitted-401`).
+A refusal made
 before the key claim echoes no key (a 401, a 403, a 413, `400 REQUEST_BODY_UNREADABLE`), and
-neither does a build without the keyed layer, so each leaves the write unsettled. The key decides
+neither does a build without the keyed layer, so each leaves the write unsettled.
+The key decides
 only how a final answer reads; every retry goes regardless.
-Each clause holds only once every replica runs `b1c42d1d7d` (below). Every resend starts within
-55 s of the first attempt, far below the 24 h `IdempotencyKeyTTL`
-(`packages/envoy/internal/contracts/generated.go`), after which Dispatch deletes a key and claims
-a later request under it fresh. A 2xx that is no answer of Dispatch
+Each clause holds only once every replica runs `b1c42d1d7d` (below).
+Even the run wait is far shorter than the 24 h `IdempotencyKeyTTL` (`packages/envoy/internal/contracts/generated.go`), after which Dispatch deletes a key and claims a later request under it fresh.
+A 2xx that is no answer of Dispatch
 settles nothing from either state: one whose body is empty or not typed JSON (a captive portal's
 200 page; every Dispatch write answers JSON, or a bodiless 204 or 205), whatever key it names back,
 and one that names no key back, or another request's key, whatever its body (a proxy's page, a
 gateway's own JSON 201), since every answer the keyed layer gives a keyed write names its key back
-(`foreign-2xx`). Every other end — a 3xx,
+(`foreign-2xx`).
+Every other end — a 3xx,
 a page something in Dispatch's place wrote, a refusal Dispatch's auth made before its keyed layer
 ran (a 401, `403 READ_ONLY_TOKEN`, a second `401 BROKER_TOKEN_NOT_ACTIVE`), a credential that
 cannot present, no route to the end, the deadline, the caller's stop, or no attempt or time left,
@@ -1077,25 +1098,33 @@ write's key as its `key`.
 Before anything may have landed, a write that ends is told that event's own error: the refusal (a
 3xx included, which says nothing reached Dispatch), the transport's failure (a refused connection
 on every attempt is told as Dispatch being unreachable), the credential's, the deadline's or the
-stop's. A credential whose trade goes on (the broker credential's fail-fast `TradeRetryingError`)
+stop's.
+A credential whose trade goes on (the broker credential's fail-fast `TradeRetryingError`)
 is presented again on the write's pacing, and before anything may have landed a deadline or a stop
 that ends the wait after it ends the write with that credential's error (after a landing, the write
 is unsettled with the deadline's or the stop's own); a trade still unanswered, a pod's registration
 still pending (each told only once the credential has waited out its share of the deadline) and a
-credential refused for good end the write at once. A write presents as one identity. Dispatch keys
+credential refused for good end the write at once.
+A write presents as one identity.
+Dispatch keys
 a write per login, the person or the service and never the session (`requestKeyLogin`), so a repeat
-as another person or as the machine is a new key there and could run the write twice. The client's
+as another person or as the machine is a new key there and could run the write twice.
+The client's
 pin is stricter than that key on purpose: an identity is the session and the broker variables the
 client was made from as well as the sign-in it trades (`RequestCredential.identity`), since the
-client cannot tell whether another session trades as the same person. So once an attempt may have
+client cannot tell whether another session trades as the same person.
+So once an attempt may have
 landed, a presentation as another identity (a sign-out, a sign-in, a session switch) is never sent,
 and the write ends unsettled with its key; before that, a repeat reaches no handler and goes as the
-new identity. One change no identity sees is the broker binding another person to the same sign-in
-between two trades of one write; the broker does not do that today. When the write ends unsettled,
+new identity.
+One change no identity sees is the broker binding another person to the same sign-in between two trades of one write; the broker does not do that today.
+When the write ends unsettled,
 the error says Dispatch finishes an attempt it received, and to read the write back before sending
-it again, since a new command sends it under a new key. A call that writes nothing (the markdown
-round trip, the related search, a result's dry run) never leaves "nothing sent", so it keeps its
-own answers.
+it again, since a new command sends it under a new key; a write whose deadline ended while
+Dispatch may still run it (`running`) says instead that the same request under its key collects
+the outcome.
+A call that writes nothing (the markdown round trip, the related search, a result's dry run)
+never leaves "nothing sent", so it keeps its own answers.
 
 The write-state table (`write-outcome.ts`) uses declared answer rows (`dispatch-write-rows.ts`). Each POST or PATCH declares the row its callers read and whether it stores anything. The markdown round trip, related-item check and result dry run store nothing. A successful answer is usable only when the table settles on it (it names this call's key back, and its body, read whole, is JSON or a bodiless 204 or 205) and it matches the row; extra members from a newer server are allowed. Such a 2xx proves commitment even when its JSON is not the row, or it carries no body where the row needs one: it is `DispatchWriteLandedError` with `ANSWER_LOST`, not a retry. An echoed `KEY_COMMITTED` or replayed `ANSWER_NOT_KEPT` is also a landing. A non-storing route instead reports `DispatchAnswerMissingError`. A 2xx without the matching key cannot settle a storing write.
 

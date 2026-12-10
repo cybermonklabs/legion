@@ -179,6 +179,8 @@ var notRolePublishers = map[record.OutboxKind]string{
 	record.OutboxKindClaimRelease:             "releases the issue's Dispatch claim (releaseClaim)",
 	record.OutboxKindMergeQueueRead:           "reads a pull request on GitHub once it left the merge queue and applies the read (mergeQueueRead, merge_queue_removal.go); the message it can lead to is a merge_queue_removal row",
 	record.OutboxKindConflictConfirm:          conflictConfirmPublishesNothing,
+	record.OutboxKindPullRequestLinkRead:      "reads a linked pull request on GitHub and applies the answer as a fact (pullRequestLinkRead); it publishes no role message",
+	record.OutboxKindPullRequestBranchRead:    "reads open pull requests on the issue's task branches on GitHub and applies the answer as a fact (pullRequestBranchRead); it publishes no role message",
 	record.OutboxKindDesignChanges:            "reads Dispatch for what changed in an approved design and queues the starts that tell it (designChanges)",
 	record.OutboxKindCloseRead:                "reads the checks and children of an issue for the judge of its close (closeRead)",
 	record.OutboxKindMergeRead:                "reads whether a closed issue's work merged and applies it as a fact (mergeRead)",

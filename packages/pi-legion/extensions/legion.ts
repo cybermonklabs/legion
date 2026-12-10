@@ -131,9 +131,9 @@ export function setLegionStallProcessesForTests(
   stallProcessHost = host ?? createStallProcesses;
 }
 
-// The host the claim session's capability report measures through: Oh My Pi's own modules and
-// the pane's `dispatch` and `gh`. A test substitutes a fake, since the production host reaches
-// modules that exist only inside Oh My Pi's bundle and runs the pane's commands.
+// The host the claim session's capability report measures through: `ompCapabilityHost`. A test
+// substitutes a fake, since the production host reaches modules that exist only inside Oh My Pi's
+// bundle and runs the pane's commands.
 let capabilityHost: () => CapabilityHost = ompCapabilityHost;
 export function setLegionCapabilityHostForTests(host: () => CapabilityHost): void {
   capabilityHost = host;
