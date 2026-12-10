@@ -167,6 +167,8 @@ interface Registration {
   binding: KeyBinding;
   chords: readonly (readonly KeyCombo[])[];
   scope: KeymapScope;
+  /** Each of `chords` as text (`chordText`), which the prefix index files the binding under. */
+  texts: readonly { prefixes: readonly string[]; whole: string }[];
 }
 
 const MODIFIER_KEYS: Record<string, true> = {
@@ -259,16 +261,19 @@ function holdsMeta(combo: KeyCombo, isMac: boolean): boolean {
   return combo.meta || (combo.mod && isMac);
 }
 
+/** A press as text: whether it holds Alt, Shift, Ctrl and Cmd on the platform (`holdsControl`,
+ *  `holdsMeta`), each as `1` or `0`, then its lower-cased key. The flags take a fixed four
+ *  characters, so two presses have one text exactly when they are one key press (`sameCombo`). */
+function pressText(combo: KeyCombo, isMac: boolean): string {
+  const held = [combo.alt, combo.shift, holdsControl(combo, isMac), holdsMeta(combo, isMac)];
+  return `${held.map(Number).join("")}${combo.key.toLowerCase()}`;
+}
+
 /** Whether two combos are one key press on the platform, as `matchesCombo` reads a press: on a
- *  Mac `$mod+k` is `Meta+k` and not `Control+k`, and elsewhere the other way round. */
+ *  Mac `$mod+k` is `Meta+k` and not `Control+k`, and elsewhere the other way round. It compares
+ *  their texts (`pressText`): the same key, whatever its case, with the same modifiers held. */
 function sameCombo(a: KeyCombo, b: KeyCombo, isMac: boolean): boolean {
-  return (
-    a.key.toLowerCase() === b.key.toLowerCase() &&
-    a.alt === b.alt &&
-    a.shift === b.shift &&
-    holdsControl(a, isMac) === holdsControl(b, isMac) &&
-    holdsMeta(a, isMac) === holdsMeta(b, isMac)
-  );
+  return pressText(a, isMac) === pressText(b, isMac);
 }
 
 /** Whether the presses of `shorter` begin `longer` (`g` begins `g i`) on the platform. */
@@ -284,23 +289,19 @@ function isStrictPrefix(
 }
 
 /** A chord as text, so that two chords are one key sequence on the platform exactly when their
- *  texts are equal, as `sameCombo` reads each press: a press is whether it holds Alt, Shift, Ctrl
- *  and Cmd (`holdsControl`, `holdsMeta`), each as `1` or `0`, then its lower-cased key, and a
- *  space joins the presses, since `register` splits a chord's keys on spaces. `beginnings` are
- *  the texts of the chord's first presses short of the whole (`g` of `g i`). */
+ *  texts are equal: the text of each press (`pressText`), joined by a space, which no key name
+ *  holds since `register` splits a chord's keys on spaces. `prefixes` are the texts of the
+ *  chord's first presses short of the whole (`g` of `g i`). */
 function chordText(
   chord: readonly KeyCombo[],
   isMac: boolean
-): { beginnings: string[]; whole: string } {
-  const presses = chord.map((combo) => {
-    const held = [combo.alt, combo.shift, holdsControl(combo, isMac), holdsMeta(combo, isMac)];
-    return `${held.map((on) => (on ? "1" : "0")).join("")}${combo.key.toLowerCase()}`;
-  });
-  const beginnings: string[] = [];
+): { prefixes: string[]; whole: string } {
+  const presses = chord.map((combo) => pressText(combo, isMac));
+  const prefixes: string[] = [];
   for (let length = 1; length < presses.length; length += 1) {
-    beginnings.push(presses.slice(0, length).join(" "));
+    prefixes.push(presses.slice(0, length).join(" "));
   }
-  return { beginnings, whole: presses.join(" ") };
+  return { prefixes, whole: presses.join(" ") };
 }
 
 /** The attribute every open panel's element carries (`AnchoredPanel` writes it): what tells the
@@ -474,15 +475,11 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
   const strict = options.strict ?? false;
 
   const registrations: Registration[] = [];
-  // The registered bindings by `chordText`, which `checkPrefixConflicts` reads: `byChord` holds
-  // each registration under the text of each of its chords, and `byPrefix` under the text of each
-  // beginning of one short of the whole.
+  // The registered bindings by their chords' texts (`Registration.texts`), which
+  // `checkPrefixConflicts` reads: `byChord` holds each registration under the whole text of each
+  // of its chords, and `byPrefix` under each of their prefixes.
   const byChord = new Map<string, Set<Registration>>();
   const byPrefix = new Map<string, Set<Registration>>();
-  // Each registration's number in the order of `registrations`, which `push` appends to and
-  // `splice` keeps.
-  const sequenceOf = new Map<Registration, number>();
-  let nextSequence = 0;
   const scopes: KeymapScope[] = [];
   const listeners = new Set<() => void>();
   let pending: KeyPress[] = [];
@@ -514,20 +511,19 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     console.error(message);
   };
 
-  /** Where the index holds `registration`: the text of each of its chords in `byChord`,
-   *  and of each beginning of one in `byPrefix`. */
+  /** Where the index files `registration`, read alike to file it and to take it out. */
   const entriesOf = (registration: Registration) =>
-    registration.chords.flatMap((chord) => {
-      const { beginnings, whole } = chordText(chord, isMac);
-      const prefixes = beginnings.map((text) => ({ map: byPrefix, text }));
-      return [{ map: byChord, text: whole }, ...prefixes];
-    });
+    registration.texts.flatMap(({ prefixes, whole }) => [
+      { map: byChord, text: whole },
+      ...prefixes.map((text) => ({ map: byPrefix, text })),
+    ]);
 
   /** Reports each pair of chords where one is a strict prefix of the other: a chord of a binding
    *  of `incoming`, and one of each other binding, registered or incoming, in the order a compare
    *  of every pair meets them. It compares a candidate only with the registered bindings the
-   *  index finds for its chords: an ask card registers some 20 bindings with the same keys on
-   *  every card, and a compare with every registered binding grew as the square of the cards. */
+   *  index finds for its chords, so a register call costs what can conflict with it, not every
+   *  registered binding, since an ask card registers some 20 bindings with the same keys on every
+   *  card. */
   const checkPrefixConflicts = (incoming: readonly Registration[]) => {
     const reportPrefixes = (candidate: Registration, other: Registration) => {
       for (const chord of candidate.chords) {
@@ -544,20 +540,22 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       }
     };
     for (const candidate of incoming) {
-      // The registered bindings with a chord that begins one of the candidate's or extends it.
+      // The registered bindings with a chord that is a prefix of one of the candidate's or extends
+      // it. Each conflicts with the candidate, so the scan of `registrations` below runs only where
+      // a report follows.
       const near = new Set<Registration>();
-      for (const chord of candidate.chords) {
-        const { beginnings, whole } = chordText(chord, isMac);
-        for (const beginning of beginnings) {
-          for (const other of byChord.get(beginning) ?? []) near.add(other);
+      for (const { prefixes, whole } of candidate.texts) {
+        for (const prefix of prefixes) {
+          for (const other of byChord.get(prefix) ?? []) near.add(other);
         }
         for (const other of byPrefix.get(whole) ?? []) near.add(other);
       }
       // As a compare of every pair meets them: the registered ones in their order, then incoming.
-      const registered = [...near].sort(
-        (left, right) => (sequenceOf.get(left) as number) - (sequenceOf.get(right) as number)
-      );
-      for (const other of registered) reportPrefixes(candidate, other);
+      if (near.size > 0) {
+        for (const other of registrations) {
+          if (near.has(other)) reportPrefixes(candidate, other);
+        }
+      }
       for (const other of incoming) {
         if (other !== candidate) reportPrefixes(candidate, other);
       }
@@ -784,16 +782,13 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       };
     },
     register(scope, bindings) {
-      const incoming = bindings.map((binding) => ({
-        binding,
-        chords: keysOf(binding).map((keys) => keys.trim().split(/\s+/).map(parseCombo)),
-        scope,
-      }));
+      const incoming = bindings.map((binding) => {
+        const chords = keysOf(binding).map((keys) => keys.trim().split(/\s+/).map(parseCombo));
+        return { binding, chords, scope, texts: chords.map((chord) => chordText(chord, isMac)) };
+      });
       checkPrefixConflicts(incoming);
       registrations.push(...incoming);
       for (const registration of incoming) {
-        sequenceOf.set(registration, nextSequence);
-        nextSequence += 1;
         for (const { map, text } of entriesOf(registration)) {
           const filed = map.get(text) ?? new Set<Registration>();
           filed.add(registration);
@@ -805,7 +800,6 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
           const index = registrations.indexOf(registration);
           if (index !== -1) {
             registrations.splice(index, 1);
-            sequenceOf.delete(registration);
             for (const { map, text } of entriesOf(registration)) {
               const filed = map.get(text);
               filed?.delete(registration);

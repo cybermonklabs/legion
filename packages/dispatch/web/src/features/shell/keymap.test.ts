@@ -371,10 +371,13 @@ test("a sequence once unregistered is no prefix conflict for a binding registere
 
 test("two bindings of one register call throw in strict mode when one sequence begins the other", () => {
   const { keymap } = harness();
-  const go = binding("g", "g");
-  const inbox = binding("go-inbox", "g i");
 
-  expect(() => keymap.register("global", [go.definition, inbox.definition])).toThrow(/prefix/);
+  expect(() =>
+    keymap.register("global", [
+      binding("g", "g").definition,
+      binding("go-inbox", "g i").definition,
+    ])
+  ).toThrow(/prefix/);
 });
 
 test("an open dialog masks every scope beneath it and its own bindings still fire", () => {
