@@ -39,6 +39,9 @@ export interface DraftStore<D = string> {
    *  tells every field holding that key. An empty draft, as defined by `DraftKind`, forgets it.
    *  A draft that says what the key already holds is no write. */
   set(key: string, next: SetStateAction<D>): void;
+  /** Updates a draft kept for `login`, even before the next sign-in takes it up. Never changes
+   *  another person's entry or claims their draft as the signed-in person's. */
+  updateKept(login: string, key: string, update: (draft: D) => D): void;
   /** Who is signed in now: `login`, or no one (`undefined`: the session lapsed). A draft is the
    *  person's who typed it, and the store outlives the shell, which another person signed in
    *  from another tab arrives in: their sign-in forgets every draft, the ones the tab keeps with
@@ -378,6 +381,32 @@ export function draftStore<D>(
     },
     reset,
     set,
+    updateKept: (login, key, update) => {
+      if (owner === login) {
+        set(key, update);
+        return;
+      }
+      if (storage === undefined) return;
+      const entry = `${prefix}${key}`;
+      const kept = readEntry(storage, entry);
+      if (!keptDraftShape(kept) || kept.login !== login) return;
+      const current = kind.parse(kept.text, kept);
+      if (current === undefined) return;
+      const next = update(current);
+      if (kind.same(current, next)) return;
+      if (kind.isEmpty(next)) {
+        removeEntry(storage, entry);
+        return;
+      }
+      try {
+        storage.setItem(
+          entry,
+          JSON.stringify({ ...kept, ...kind.fields?.(next), text: kind.kept(next) })
+        );
+      } catch {
+        // The existing entry remains intact if the tab refuses this update.
+      }
+    },
     signedIn: (login) => {
       if (login === undefined || login === owner) return;
       if (owner !== undefined) reset();

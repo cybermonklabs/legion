@@ -95,8 +95,8 @@ export function answerDraft(askId: string): string {
   return store.read(askId).text;
 }
 
-/** A change of the words lets a held pick go; a question back stays held while the words differ
- *  only in surrounding whitespace, which its send trims. The same words are no write. */
+/** A real change of the words lets a held pick go; a question back and a held pick stay held while
+ *  the words differ only in surrounding whitespace, which a send trims. */
 function withText(current: AnswerDraft, next: SetStateAction<string>): AnswerDraft {
   const text = nextOf(next, current.text);
   if (text === current.text) return current;
@@ -104,7 +104,12 @@ function withText(current: AnswerDraft, next: SetStateAction<string>): AnswerDra
   // that state on whitespace-only edits too; a real edit releases either kind of hold.
   const questionBack =
     text.trim() === (current.questionBack ?? current.text).trim() ? current.questionBack : "";
-  return { ...current, held: false, questionBack, text };
+  return {
+    ...current,
+    held: current.held && text.trim() === current.text.trim(),
+    questionBack,
+    text,
+  };
 }
 
 /** The ask's draft text and its setter; the component re-renders whenever any form changes the
@@ -159,11 +164,13 @@ export function markAnswerQuestionBack(askId: string, words: string): void {
   );
 }
 
-/** Releases only the question back this landing or discard refers to, never a newer one. */
-export function clearAnswerQuestionBack(askId: string, sent: string): void {
-  store.set(askId, (current) =>
-    current.questionBack?.trim() === sent.trim() ? { ...current, questionBack: "" } : current
-  );
+/** Releases only the question back this landing or discard refers to, never a newer one. A
+ *  sign-in page can name the owner before that person's draft has been taken up. */
+export function clearAnswerQuestionBack(askId: string, sent: string, login?: string): void {
+  const clear = (current: AnswerDraft): AnswerDraft =>
+    current.questionBack?.trim() === sent.trim() ? { ...current, questionBack: "" } : current;
+  if (login === undefined) store.set(askId, clear);
+  else store.updateKept(login, askId, clear);
 }
 
 /** Lets an ask's words go once a write of them lands, only while its text is still the text sent:

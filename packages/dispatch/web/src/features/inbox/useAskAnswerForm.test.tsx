@@ -14,6 +14,7 @@ import type { Ask, Comment } from "../../api/types";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { KeptWrites } from "../writes/KeptWrites";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
@@ -1285,6 +1286,56 @@ test("discarding a kept question back from Pending changes releases the hold on 
   }
 });
 
+test("discarding a kept question back on the sign-in page releases its draft after signing in", async () => {
+  answerDraftsSignedIn("alice");
+  const open = answeredAsk({ answer: null, state: "open" });
+  const before = signedInClient();
+  const beforeWrites = writesOf(before);
+  beforeWrites.holdFor("alice");
+  const first = render(keyedPage(before, open));
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await askBackWithB("Ship", "Which region?");
+    await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
+    key = beforeWrites.rows()[0]?.key ?? "";
+    kept = keptWriteOf(key);
+  } finally {
+    first.unmount();
+    beforeWrites.clear();
+  }
+  // A reload onto the sign-in page has not yet told the draft store who is signed in.
+  reloadAnswerDrafts();
+  const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  const { client, writes } = reloadWith(key, kept);
+  act(() => writes.signedIn(undefined));
+  const page = render(
+    <QueryClientProvider client={client}>
+      <KeptWrites />
+    </QueryClientProvider>
+  );
+  try {
+    const list = await screen.findByRole("region", { name: "Kept changes" });
+    await userEvent.setup().click(within(list).getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Kept changes" })).toBeNull());
+    act(() => {
+      answerDraftsSignedIn("alice");
+      writes.signedIn("alice");
+    });
+    page.rerender(keyedPage(client, open));
+    const answer = await screen.findByRole("button", { name: "Answer" });
+    expect(answer).not.toHaveAttribute("aria-disabled");
+    await userEvent.setup().click(answer);
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(answerAsk.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({ selected: ["Ship"], text: "Which region?" })
+    );
+  } finally {
+    act(() => writes.clear());
+    page.unmount();
+  }
+});
+
 // A question back from `b` that the reader stopped past SEND_DEADLINE_MS may have been sent:
 // while the box still holds its words they are that question back's, and Answer refuses them
 // over the pick, until its Retry lands, under the question back's own key.
@@ -1761,6 +1812,60 @@ async function heldAfterAnEdit() {
   );
   return { answerAsk, card, client, open, posted, view };
 }
+
+/** Whitespace does not change the answer being held; a real edit gives the words back to the
+ * reader, so the action asks back again. */
+async function heldThroughWhitespace(
+  card: ReturnType<typeof within>,
+  answerAsk: ReturnType<typeof answerAskAnswers>,
+  posted: ReturnType<typeof answerIssueComments>,
+  priorAnswers: number
+): Promise<void> {
+  const user = userEvent.setup();
+  const box = card.getByLabelText("Your answer");
+  await user.click(box);
+  for (const key of [" ", "{Enter}"]) {
+    await user.keyboard(key);
+    const answer = card.getByRole("button", { name: "Answer" });
+    expect(answer).toHaveAttribute("aria-disabled", "true");
+    expect(card.queryByRole("button", { name: "Ask back" })).toBeNull();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(answerAsk).toHaveBeenCalledTimes(priorAnswers);
+    expect(posted).not.toHaveBeenCalled();
+  }
+  await user.keyboard(" changed");
+  expect(card.getByRole("button", { name: "Ask back" })).toBeInTheDocument();
+}
+
+test("a pick held after an edit stays held over trailing whitespace until the words change", async () => {
+  const { answerAsk, card, client, posted, view } = await heldAfterAnEdit();
+  try {
+    await heldThroughWhitespace(card, answerAsk, posted, 1);
+  } finally {
+    writesOf(client).clear();
+    view.unmount();
+  }
+});
+
+test("an old-format answer draft stays held over trailing whitespace until the words change", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const answerAsk = answerAskAnswers();
+  const posted = answerIssueComments();
+  reloadAnswerDrafts();
+  window.sessionStorage.setItem(
+    `dispatch.draft:answer:${open.id}`,
+    JSON.stringify({ login: "alice", text: "Ship it today.", version: 1 })
+  );
+  answerDraftsSignedIn("alice");
+  const client = signedInClient();
+  const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />, client);
+  try {
+    await heldThroughWhitespace(within(view.container), answerAsk, posted, 0);
+  } finally {
+    writesOf(client).clear();
+    view.unmount();
+  }
+});
 
 // What lets a held pick go is the reader's own act: a pick, or a change of the words. The same
 // words written back - a field that writes its text again, say - are no act, so the action stays
