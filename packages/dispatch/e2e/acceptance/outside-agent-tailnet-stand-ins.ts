@@ -11,9 +11,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gitBinary } from "@legion/test-fixtures/version-control-tools";
-
 import { shellQuote } from "@legion/envoy-client/shell-quote";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 import { closedPort } from "./host-fixtures";
 import {
   copyLeg,
