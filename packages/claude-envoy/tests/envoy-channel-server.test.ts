@@ -21,7 +21,6 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { settled } from "@legion/test-fixtures/wait"
 import type { Server, Subprocess } from "bun"
 import { nkeys } from "nats"
 import { z } from "zod"
@@ -68,6 +67,7 @@ import {
   openDelivery,
   recordingClient,
   sessionOptions,
+  settledWithState,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
@@ -2137,14 +2137,6 @@ test("the user-turn router's Dispatch client trades under the session's id", asy
 })
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
-
-/** `promise`'s value, waited on until the row's deadline (`settled`), which names `what` when it
- *  gives up: that failure, or the promise's own, ends with what `state` reports then. */
-function settledWithState<T>(what: string, promise: Promise<T>, state: () => string): Promise<T> {
-  return settled(what, promise).catch((error: unknown) => {
-    throw new Error(`${String(error)}; ${state()}`, { cause: error })
-  })
-}
 
 async function runChannelServer(
   env: Readonly<Record<string, string>> & { readonly HOME: string },

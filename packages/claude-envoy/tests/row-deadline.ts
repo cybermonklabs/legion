@@ -5,7 +5,8 @@
  * `ROW_GUARD_MS` is the default of the files that set `setDefaultTimeout(ROW_GUARD_MS)` and the
  * default guard of `untilTheGuard`, `beforeTheGuard` and `exitBeforeTheGuard`. The slowest measured
  * row took 39.7 s with its whole file on one CPU shared by 200 busy loops. The open-asks scan
- * passes its row's `SCAN_ROW_LIMIT_MS` to `untilTheGuard` instead (`./hook-wait-sites.ts`).
+ * row passes its `SCAN_ROW_LIMIT_MS` (`./open-asks-hook.test.ts`) to `untilTheGuard` instead,
+ * through `waitSites` (`./hook-wait-sites.ts`).
  *
  * These waits give up `NAMED_BEFORE_GUARD_MS` before their guard, counted from `rowStarted`, and
  * `beforeTheGuard` names the fact it waited for and what the child wrote. In a row on the
@@ -49,7 +50,8 @@ export function collected(stream: ReadableStream<Uint8Array>): {
  *  from the row's start: the timeout to hand a step that names itself when it gives up (the timer
  *  of `beforeTheGuard`, a spawn's `timeout`), so it fails by its own name where Bun's line would
  *  name nothing. `guardMs` is `ROW_GUARD_MS` unless the caller names another, such as the
- *  open-asks scan row's `SCAN_ROW_LIMIT_MS` (`./hook-wait-sites.ts`). */
+ *  open-asks scan row's `SCAN_ROW_LIMIT_MS` (`./open-asks-hook.test.ts`), which `waitSites`
+ *  (`./hook-wait-sites.ts`) passes on. */
 export function untilTheGuard(guardMs: number = ROW_GUARD_MS): number {
   return Math.max(0, rowStartedAt + guardMs - NAMED_BEFORE_GUARD_MS - performance.now())
 }

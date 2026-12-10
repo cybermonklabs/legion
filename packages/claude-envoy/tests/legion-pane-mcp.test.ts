@@ -7,14 +7,13 @@ import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
-import { settled } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import pkg from "../package.json" with { type: "json" }
 import { PHASE_HOOK_TOOL_NAME } from "../src/legion-phase-hook"
 import { waitFor } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
-import { connectedBeforeTheDeadline, pastTheDeadline, toolAnswer } from "./mcp-connect"
+import { connectedBeforeTheDeadline, toolAnswer, toolList } from "./mcp-connect"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
@@ -45,7 +44,7 @@ async function daemonFixture(name: string): Promise<Record<string, unknown>> {
 // (`./transpiler-cache.ts`): a start that writes that cache into an empty HOME is what failed the
 // other server rows (`envoy-channel-mcp.test.ts`). The row runs on the command's guard: each wait
 // on the server ends at the row's deadline (`waitFor`), and so do the waits for its `initialize`
-// and for each MCP request's answer (`connectedBeforeTheDeadline`, `settled`, `toolAnswer`), whose
+// and for each MCP request's answer (`connectedBeforeTheDeadline`, `toolList`, `toolAnswer`), whose
 // requests time out just past that deadline (`pastTheDeadline`, `./mcp-connect.ts`), so each wait
 // names its fact before the request's own timeout would.
 test("a Legion pane's server registers on its transcript, claims its role, serves the legion tool and delivers through the inbox", async () => {
@@ -163,10 +162,7 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
 
   try {
     await connectedBeforeTheDeadline(client, transport, () => stderr)
-    const { tools } = await settled(
-      "the server's tool list",
-      client.listTools(undefined, { timeout: pastTheDeadline() }),
-    )
+    const { tools } = await toolList(client)
     expect(tools.map(({ name }) => name)).toEqual([
       ...envoyToolSpecs.map(({ name }) => name),
       "legion",

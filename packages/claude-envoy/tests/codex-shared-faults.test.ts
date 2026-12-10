@@ -831,7 +831,7 @@ describe("a shared owner's standby startup failures", () => {
         return seen
       },
       // The call's own signal ends a second past the row's deadline (`pastTheDeadline`), so the
-      // poll or `settled` that waits on it gives up first, naming its fact.
+      // `waitFor` poll or `waitSettled` that waits on it gives up first, naming its fact.
       whoami: () =>
         callSharedCodexTool(
           join(stateDirectory, "codex-servers", String(process.pid)),

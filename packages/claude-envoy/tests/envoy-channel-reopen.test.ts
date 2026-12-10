@@ -203,8 +203,6 @@ test(
       const registered = run.deliveries.length
 
       server.kill("SIGTERM")
-      // Waits to the row's deadline: a server the stop does not end fails here, naming its exit,
-      // with its stderr, before the runner's timeout would.
       const exited = await serverExit(run, "the server's exit after SIGTERM")
       expect(exited).toBe(0)
       // Everything it wrote, before reading what it did not write.

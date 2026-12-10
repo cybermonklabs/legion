@@ -475,6 +475,18 @@ export async function waitFor(
   }
 }
 
+/** `promise`'s value, waited on until the row's deadline (`waitSettled`), which names `what` when
+ *  it gives up: that failure, or the promise's own, ends with what `state` reports then. */
+export function settledWithState<T>(
+  what: string,
+  promise: Promise<T>,
+  state: () => string,
+): Promise<T> {
+  return waitSettled(what, promise).catch((error: unknown) => {
+    throw new Error(`${String(error)}; ${state()}`, { cause: error })
+  })
+}
+
 /**
  * `client` with a record of what the session asked of it, for a `waitFor` that times out to
  * report: how each role claim ended, the holder the last `getRole` answered, the calls still

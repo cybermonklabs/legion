@@ -12,7 +12,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { waitFor } from "./channel-session-harness"
 import { startFakeMod } from "./fake-mod"
 import { FakeNatsServer } from "./fake-nats-server"
-import { connectedBeforeTheDeadline, pastTheDeadline, toolAnswer } from "./mcp-connect"
+import { connectedBeforeTheDeadline, pastTheDeadline, toolAnswer, toolList } from "./mcp-connect"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 import { natsGate } from "./nats-gate"
 import { ROW_TIMEOUT_MS } from "./reopen-server"
@@ -181,10 +181,7 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
     await connectedBeforeTheDeadline(client, transport, stderr)
     await untilStarted()
 
-    const { tools } = await settled(
-      "the server's tool list",
-      client.listTools(undefined, { timeout: pastTheDeadline() }),
-    )
+    const { tools } = await toolList(client)
     expect(tools.map(({ name }) => name)).toEqual(envoyToolSpecs.map(({ name }) => name))
     // Nothing until the mod connects: without one no message reaches the model at all.
     expect(advertised.length).toBeGreaterThan(0)

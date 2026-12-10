@@ -9,10 +9,9 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { DeliveryRequest } from "@legion/envoy-client/transport"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
-import { settled } from "@legion/test-fixtures/wait"
 import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
 import { processStarted } from "../src/session-identity"
-import { waitFor } from "./channel-session-harness"
+import { settledWithState, waitFor } from "./channel-session-harness"
 import { type FakeMod, startFakeMod } from "./fake-mod"
 import { FakeNatsServer } from "./fake-nats-server"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
@@ -81,9 +80,7 @@ export function serverExit(
   run: Pick<ReopenServer, "server" | "stderr">,
   what: string,
 ): Promise<number> {
-  return settled(what, run.server.exited).catch((error: unknown) => {
-    throw new Error(`${String(error)}; its stderr: ${run.stderr()}`, { cause: error })
-  })
+  return settledWithState(what, run.server.exited, () => `its stderr: ${run.stderr()}`)
 }
 
 /** The file in a Codex server's state directory that every `codex queue` call wrote to. */

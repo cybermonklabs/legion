@@ -2,12 +2,13 @@ import { LONGEST_TIMER_MS, settled, timeLeft } from "@legion/test-fixtures/wait"
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import type { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 
-/** How far past the row's deadline an MCP request's own timeout lands (`pastTheDeadline`). */
+/** How far past the row's deadline a request's own timeout lands (`pastTheDeadline`). */
 const PAST_THE_DEADLINE_MS = 1_000
 
 /**
- * The timeout to give an MCP request that a shared wait (`until`'s probe, or `settled`) waits on:
- * a second past the row's deadline, so the wait gives up first and names its fact. A request whose
+ * The timeout to give a request that a shared wait (`until`'s probe, or `settled`) waits on (an
+ * MCP request's `timeout`, or the `AbortSignal.timeout` of a shared Codex tool call): a second
+ * past the row's deadline, so the wait gives up first and names its fact. A request whose
  * timeout is the deadline itself (`timeLeft()`) races it, and when the SDK's timer wins the row
  * fails naming only "MCP error -32001: Request timed out". The SDK's own default, 60 s, would end
  * a request that a loaded host still answers inside the row's deadline. It is capped as
@@ -48,4 +49,12 @@ export function toolAnswer(
   params: Parameters<Client["callTool"]>[0],
 ) {
   return settled(what, client.callTool(params, undefined, { timeout: pastTheDeadline() }))
+}
+
+/** The server's tool list, waited on as `toolAnswer` waits on a tool call's answer. */
+export function toolList(client: Client) {
+  return settled(
+    "the server's tool list",
+    client.listTools(undefined, { timeout: pastTheDeadline() }),
+  )
 }
