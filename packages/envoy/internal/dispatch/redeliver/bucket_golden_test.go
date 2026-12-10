@@ -231,15 +231,15 @@ func requireGoldenOutcomes(t *testing.T, step string, report redeliver.Report, w
 }
 
 // bucketValues is every key the state bucket holds with its value, read through the scan every
-// listing of the bucket goes through (kvwatch.ScanExistingKeys). A deleted key is left out, as a
-// Get answers none for it.
+// listing of the bucket goes through (kvwatch.ScanExistingKeys). A deleted key is left out, as the
+// scan hands its visitor no delete or purge marker.
 func (h *harness) bucketValues() map[string][]byte {
 	h.t.Helper()
 	held := map[string][]byte{}
 	if _, err := kvwatch.ScanExistingKeys(context.Background(), h.state, jetstream.AllKeys, "redelivery state", kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
 		held[entry.Key] = slices.Clone(entry.Value)
 		return nil
-	}, jetstream.IgnoreDeletes()); err != nil {
+	}); err != nil {
 		h.t.Fatalf("read the state bucket: %v", err)
 	}
 	return held
