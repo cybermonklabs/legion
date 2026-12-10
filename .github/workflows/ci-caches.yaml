@@ -194,7 +194,8 @@ jobs:
           KEY: ${{ steps.go-notices.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-notices-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy: the listener and natsd, one leg per runner its readers use.
+  # go-envoy: the listener and natsd, and on x64 the module sources of the darwin vet's tagged
+  # tests, one leg per runner its readers use.
   # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet
   envoy:
     if: (inputs.only || 'all') == 'all'
@@ -203,7 +204,9 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    # Cold: 61 s and 48 s a leg (probe run 45375660275). 10 is about nine times the cold.
+    # Cold: 61 s and 48 s a leg (probe run 45375660275), measured before the x64 leg listed the
+    # darwin tag sets' dependencies; 10 was about nine times that cold. The x64 leg with the listing
+    # has no measured time yet.
     timeout-minutes: 10
     outputs:
       # The key each leg saved, named by family and architecture as the daemon job's are.
@@ -241,6 +244,22 @@ jobs:
       # has a family of its own, go-envoy-darwin-vet.
       - name: Build the listener and natsd of the envoy module
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
+        working-directory: packages/envoy
+
+      # The darwin vet's readers run on ubuntu-24.04: listing every darwin tag set's tagged-test
+      # dependencies puts those module sources in the entry, which the listener and natsd build does
+      # not reach. No vet, so no darwin objects. The listing's own build-cache writes go to a cache
+      # of this step's own, outside every saved path.
+      # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet
+      - name: Extract the module sources of every darwin tag set's tests
+        if: runner.arch == 'X64'
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-hydration
+        run: |
+          flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
+          while IFS= read -r flag; do
+            GOOS=darwin GOARCH=arm64 go list -deps -test "$flag" ./... >/dev/null
+          done <<< "$flags"
         working-directory: packages/envoy
 
       # No go vet in this fill, on purpose (PR #5289): it more than doubled the saved entry.
