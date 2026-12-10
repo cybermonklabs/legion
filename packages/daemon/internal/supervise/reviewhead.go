@@ -16,8 +16,9 @@ import (
 // issue's pull request now (Deps.ReviewHead) is not the head the reviewer's launch gave it, the
 // process is replaced, on the same session, by a launch that reads the record's head
 // (ReviewHeadMoved, relaunchAtReviewHead), and what was held for it goes to the process that
-// launch starts, once it is ready. That launch refuses to start the reviewer where its clone
-// cannot stand at the head (workspace.ProvisionReviewClone).
+// launch starts, once it is ready. Where that launch cannot bring the clone to the head
+// (workspace.ProvisionReviewClone), it starts the reviewer all the same and tells it why
+// (workspace.ReviewCloneErrorEnv), so the reviewer can repair the clone or make its own.
 //
 // The relaunch goes through the launch path every replacement takes (replaceProcess): it is paced
 // as every launch is (reserveWake), a held suspension ends it in a suspension, and the process it

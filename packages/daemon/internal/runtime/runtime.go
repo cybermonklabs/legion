@@ -997,8 +997,9 @@ func (k Known) Validate() error {
 // neither. Backend is the harness the process runs (`worker_backends`,
 // Backends); "" is Oh My Pi (Of). ReviewHead is the commit a reviewer's launch is given to review,
 // the head of the issue's pull request the daemon records (internal/daemon's specs reads it): a
-// pod's reviewer is told it as workspace.ReviewHeadEnv, and its role-init refuses to start it
-// where its own clone cannot stand there (workspace.ProvisionReviewClone); "" for every other
+// pod's reviewer is told it as workspace.ReviewHeadEnv, and its role-init brings its own clone
+// there (workspace.ProvisionReviewClone), or, where it cannot, starts the reviewer all the same
+// and tells it why (workspace.ReviewCloneErrorEnv); "" for every other
 // role and for a reviewer whose issue the daemon records no head for. The tmux runtime ignores
 // it: the daemon makes a tmux reviewer's clone itself, at that head, before the launch. It is the
 // head of this launch alone: a reviewer whose record's head has moved since is started again, on

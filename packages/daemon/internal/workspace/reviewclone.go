@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
@@ -26,6 +27,37 @@ import (
 // ReviewRequestFor. A role-init of an image from before it reads no such variable, and a daemon
 // from before it sets none, which ReviewRequestFor reads as no head given.
 const ReviewHeadEnv = "LEGION_REVIEW_HEAD"
+
+// ReviewCloneErrorEnv names the variable that tells a reviewer's shim why its review clone could
+// not be provisioned (ProvisionReviewClone): a pod's role-init sets it in the environment it starts
+// the shim with (internal/launcher), and the tmux daemon sets it in the reviewer's launch
+// (internal/daemon's specs). The reviewer starts all the same, in what stands at its
+// LEGION_WORKSPACE: the clone as it was before the provision, or an empty directory where there was
+// none. The shim puts the error and that directory before the first task it hands the agent, so
+// the reviewer can repair the clone or make its own there (internal/shim). It is unset where the
+// clone stands on the head.
+const ReviewCloneErrorEnv = "LEGION_REVIEW_CLONE_ERROR"
+
+// reviewCloneErrorBytes is the most bytes of a provision's error ReviewCloneErrorEnv carries
+// (ReviewCloneError).
+const reviewCloneErrorBytes = 8 << 10
+
+// ReviewCloneError is err's text as ReviewCloneErrorEnv carries it: its first reviewCloneErrorBytes
+// bytes, cut where a character starts and ended with "…" where it was cut. A failed command's error
+// holds the command's whole standard error, and Linux refuses to start a program whose environment
+// holds a string over 128 KiB, so an unbounded value could stop the shim's start that the variable
+// exists to keep. The log that names the failure holds the whole error.
+func ReviewCloneError(err error) string {
+	text := err.Error()
+	if len(text) <= reviewCloneErrorBytes {
+		return text
+	}
+	end := reviewCloneErrorBytes
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end] + "…"
+}
 
 // ReviewRequestFor is the request a pod reviewer's role-init makes or refreshes its own clone with
 // (internal/launcher): dir, its LEGION_WORKSPACE, must be the ReviewLocation of issue's workspace in
@@ -122,9 +154,9 @@ func ReviewRootOf(dir string) (string, error) {
 // that another role's git writes at that moment as git reads any repository it shares. Log, when
 // set, is told each stale lock a refresh removes, each review clone made again because it named
 // another object store, because its head is only at origin, because it holds more commits than
-// its bound, because jj could not update its stale working copy or because its exclude file could
-// not be written, and each bound past which a provision fetches no tree that jj's reads of the
-// review would read (reviewTreeCommits).
+// its bound, because its exclude file could not be written or because its refresh failed any other
+// way, jj's update of a stale working copy among them, and each bound past which a provision
+// fetches no tree that jj's reads of the review would read (reviewTreeCommits).
 type ReviewRequest struct {
 	Clone, Dir           string
 	Repo                 ghrepo.Repository
@@ -289,8 +321,9 @@ const oldReviewStagingPrefix = ".review-"
 // jj finds stale is updated (`jj workspace update-stale`), since a provision cut off after its jj
 // recorded an operation and before it updated the working copy leaves one, which `jj new` refuses;
 // and `jj new <head>` puts the working copy on the head, leaving what the reviewer wrote there
-// before in a change of its own. Five such clones are made again instead, each with a line to
-// request.Log. One whose object store names another (objects/info/alternates, which on the tmux
+// before in a change of its own. A clone that cannot be brought to the head is made again
+// instead, each with a line to request.Log that names why. One whose object store names another
+// (objects/info/alternates, which on the tmux
 // runtime any pane can write, every pane running as one user; remakeNamingAnotherStore) is removed
 // first, so it neither reaches the reviewer nor stops every start of it after. One whose head the
 // shared clone does not hold, where request.Origin is to fetch it (errHeadOnlyAtOrigin), is made
@@ -300,13 +333,19 @@ const oldReviewStagingPrefix = ".review-"
 // (reviewCommitBound), as a clone of an earlier release's does (errOverReviewBound), is made again
 // beside it and replaces it once whole, its history bounded from its first fetch, and where the new
 // clone is over the bound too the provision is refused, leaving the clone there as it was.
-// One whose stale working copy jj cannot update (errStaleWorkingCopy), as where @ was moved to a
-// commit whose files the clone lacks, which jj reads and never fetches, is made again beside it
-// and replaces it once whole. One whose .git/info/exclude the refresh cannot write `.codegraph/`
+// One whose .git/info/exclude the refresh cannot write `.codegraph/`
 // into, whatever the error (errExcludeUnwritable), such as a symlink or a fifo the reviewer left
 // there, is made again beside it the same way rather than refused at every start of the reviewer
-// after, since a new clone's exclude file is git's own; what the reviewer wrote in the old clone
-// goes with it.
+// after, since a new clone's exclude file is git's own. One whose refresh fails any other way is
+// made again beside it the same way, with the refresh's error in its line: one whose stale working
+// copy jj cannot update (errStaleWorkingCopy), as where @ was moved to a commit whose files the
+// clone lacks, which jj reads and never fetches, and one that git or jj can no longer read or
+// write as it stands, such as a clone whose configuration the reviewer broke, which would
+// otherwise stop every start of the reviewer after. Where the refresh failed because the
+// provision's context ended, the error is answered and nothing is made, since a new clone would
+// fail the same way. Where the new clone beside it cannot be made either, the old clone stays as
+// it was, and the provision is refused with the new clone's error. What the reviewer wrote in a
+// clone made again goes with it.
 // Whichever way a clone comes to the head, the HEAD of the clone at Dir, the clone the reviewer
 // starts in, is then read once that clone is in place, and a clone that stands anywhere but the
 // head is refused, naming both commits (requireReviewHead): a clone a provision of the same
@@ -399,16 +438,17 @@ func provisionReviewClone(ctx context.Context, run Runner, request ReviewRequest
 			if request.Log != nil {
 				request.Log(fmt.Sprintf("review clone %s: %v; a clone is made again beside it, its history bounded from its first fetch, and replaces it once whole", request.Dir, err))
 			}
-		case errors.Is(err, errStaleWorkingCopy):
-			if request.Log != nil {
-				request.Log(fmt.Sprintf("review clone %s: %v; a clone is made again beside it, and replaces it once whole", request.Dir, err))
-			}
 		case errors.Is(err, errExcludeUnwritable):
 			if request.Log != nil {
 				request.Log(fmt.Sprintf("review clone %s: %v; a clone is made again beside it, whose exclude file is git's own, and replaces it once whole", request.Dir, err))
 			}
-		default:
+		case ctx.Err() != nil:
 			return "", err
+		default:
+			// errStaleWorkingCopy, and every failure the cases above do not name.
+			if request.Log != nil {
+				request.Log(fmt.Sprintf("review clone %s: %v; a clone is made again beside it, and replaces it once whole", request.Dir, err))
+			}
 		}
 	}
 	if !complete || err != nil {

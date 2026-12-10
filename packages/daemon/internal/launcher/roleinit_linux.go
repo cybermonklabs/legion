@@ -122,15 +122,20 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 // role's own namespace once it is built, and makes it the directory the shim starts in. A
 // reviewer whose LEGION_WORKSPACE is its own clone of the issue (workspace.ReviewLocation of the
 // issue's workspace on the same volume) makes that clone from the issue's shared clone, or brings
-// the one there to the head the daemon gives it (workspace.ReviewHeadEnv), refusing to start
-// where the clone cannot stand there, with the first compiled git and jj on its PATH, the image's
-// own and never their wrappers (workspace.ProvisionReviewClone). Each of those git and jj
+// the one there to the head the daemon gives it (workspace.ReviewHeadEnv), with the first compiled
+// git and jj on its PATH, the image's own and never their wrappers (workspace.ProvisionReviewClone).
+// Each of those git and jj
 // commands starts in the role's own unprivileged user namespace, as the role's shim does
 // (enterRoleUserNamespace), where the covers role-init made are locked: the clone's configuration
 // and the reviewer's home are the reviewer's to write, and a command either names runs with no
 // power over the mounts that hide every other role's credentials. This runs as the reviewer's
 // role-init, after the launcher has answered the start, so the wait counts against the
 // registration deadline a launching role is given, which holds the pod's provisioning bound.
+// Where the clone cannot be provisioned, the reviewer starts all the same, since it can repair a
+// clone or make its own: role-init logs the error, makes the directory where the failed provision
+// left none, and hands the shim the error (workspace.ReviewCloneErrorEnv), which the shim puts
+// before the reviewer's first task. Only a provision cut off by role-init's own stop still fails
+// the start, since the role is then stopping.
 // The provisioning makes its jj home in TMPDIR, which in a pod is on the issue's volume, and the
 // reviewer can be the first role a new pod starts, before any shim has made that directory, so
 // the reviewer's role-init first makes the scratch directories its environment names, as the
@@ -163,14 +168,27 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 			return fmt.Errorf("the reviewer's own clone: %w", err)
 		}
 		run := workspace.NewRunnerEntering(roleSetupStarter, workspace.CommandTimeout, tools, enterRoleUserNamespace(0))
-		head, err := workspace.ProvisionReviewClone(ctx, run, request)
-		if err != nil {
-			return fmt.Errorf("the reviewer's own clone: %w", err)
+		if head, failed := workspace.ProvisionReviewClone(ctx, run, request); failed == nil {
+			// The pod's roles log is where a production check reads the commit the reviewer starts
+			// on, so the line names the full commit, read in the clone itself after the check. Its
+			// shape is its own: the refusal of a clone on another commit reads "stands on X, not on Y".
+			request.Log(fmt.Sprintf("review clone %s verified at %s, the head under review, read in that clone", request.Dir, head))
+		} else {
+			if ctx.Err() != nil {
+				return fmt.Errorf("the reviewer's own clone: %w", failed)
+			}
+			request.Log(fmt.Sprintf("review clone %s could not be provisioned; the reviewer starts in what stands there and is told why: %v", request.Dir, failed))
+			// A failed first provision leaves nothing at dir (makeReviewClone renames a clone
+			// into place only once whole), and the shim needs a directory to start in. 0o700 is
+			// the mode of every directory the provision makes there.
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return fmt.Errorf("the reviewer's own clone: make %s for the reviewer to start in: %w", dir, err)
+			}
+			// The shim starts with role-init's environment (runRoleShim).
+			if err := os.Setenv(workspace.ReviewCloneErrorEnv, workspace.ReviewCloneError(failed)); err != nil {
+				return fmt.Errorf("the reviewer's own clone: tell the shim its provision failed: %w", err)
+			}
 		}
-		// The pod's roles log is where a production check reads the commit the reviewer starts
-		// on, so the line names the full commit, read in the clone itself after the check. Its
-		// shape is its own: the refusal of a clone on another commit reads "stands on X, not on Y".
-		request.Log(fmt.Sprintf("review clone %s verified at %s, the head under review, read in that clone", request.Dir, head))
 	case cfg.Role != string(claim.RoleReviewer):
 		// A workspace outside a state directory's layout has no reviews directory beside it, and
 		// no reviewer's clone the layout could name.

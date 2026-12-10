@@ -167,14 +167,16 @@ type specs struct {
 	// ensureReviewClone makes the reviewer's own clone of an issue on the daemon's host, or brings
 	// the one there to head, at every reviewer launch (outbox.ensureReviewClone, through the
 	// workflow), once ensureWorkspace has made sure of the shared clone it is cloned from: the
-	// directory a tmux reviewer works in (reviewerGit). nil for a daemon with no workflow, whose
-	// launches work no repository.
+	// directory a tmux reviewer works in (reviewerGit). A clone it cannot provision refuses no
+	// launch: the reviewer starts in what stands there and is told why (reviewerGit). nil for a
+	// daemon with no workflow, whose launches work no repository.
 	ensureReviewClone func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch, head string) error
 	// reviewHead is the head of an issue's pull request as the store records it at the launch, ""
 	// for an issue it records none for (workflowRuntime.reviewHead): the commit a reviewer's launch
-	// is given to review (runtime.SpawnSpec.ReviewHead), at which its own clone stands or its
-	// start is refused (workspace.ProvisionReviewClone), on the daemon's host (ensureReviewClone)
-	// and in a pod's role-init alike. nil for a daemon with no workflow.
+	// is given to review (runtime.SpawnSpec.ReviewHead), at which its own clone is made to stand
+	// (workspace.ProvisionReviewClone), on the daemon's host (ensureReviewClone) and in a pod's
+	// role-init alike, or else the reviewer is told why it does not (workspace.ReviewCloneErrorEnv).
+	// nil for a daemon with no workflow.
 	reviewHead func(ctx context.Context, issue string) (string, error)
 	// mergedHeads is the merged heads an issue's record names at the launch, read from the
 	// daemon's own store (launchMergedHeads, over store.Store.MergedHeads): what a worker's launch
@@ -415,17 +417,46 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 // of workspace.ReviewGitConfig (cmd/legion's ghChildGitConfig): that git, which runs in the
 // reviewer's clone, reads the reviewer's pairs too. A pod's reviewer is told its own by the Sandbox
 // runtime (mainEnvironment), which refuses these names in a spec.
+//
+// A clone that cannot be provisioned refuses no launch, since the reviewer can repair a clone or
+// make its own: the daemon logs a warning naming the claim, the clone and the error, makes the
+// clone's directory where the failed provision left none, since the tmux runtime starts the pane
+// in it (internal/runtime/tmux's workspaceDir), and tells the reviewer the error
+// (workspace.ReviewCloneErrorEnv), which its shim puts before its first task. A provision cut off
+// because the launch's context ended is the launch's own end, and is its error.
 func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, defaultBranch, head string) (map[string]string, error) {
+	var failed error
 	if s.ensureReviewClone != nil {
 		if err := s.ensureReviewClone(ctx, c.Issue, repo, defaultBranch, head); err != nil {
-			return nil, fmt.Errorf("the review clone of %s: %w", c.Token, err)
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("the review clone of %s: %w", c.Token, err)
+			}
+			failed = err
 		}
 	}
 	git, err := workspace.InstallReviewGit(workspace.ReviewGitDir(s.stateDir))
 	if err != nil {
 		return nil, fmt.Errorf("the reviewer's git of %s: %w", c.Token, err)
 	}
-	return git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs()), nil
+	env := git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs())
+	if failed != nil {
+		dir, err := workspace.ReviewLocation(s.stateDir, repo, c.Issue)
+		if err != nil {
+			return nil, fmt.Errorf("the review clone of %s: %w", c.Token, err)
+		}
+		log := s.log
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Warn("legion launch starts the reviewer without its review clone at the head: the reviewer is told why",
+			"claim", c.Token, "dir", dir, "error", failed)
+		// 0o700 is the mode of every directory the provision makes there.
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("the review clone of %s: make %s for the reviewer to start in: %w", c.Token, dir, err)
+		}
+		env[workspace.ReviewCloneErrorEnv] = workspace.ReviewCloneError(failed)
+	}
+	return env, nil
 }
 
 // reviewHead is specs.reviewHead: the head of issue's pull request as the store records it now

@@ -40,14 +40,19 @@ type reviewStagePlan struct{ Self, Mount, Path string }
 // (LEGION_REVIEW_HEAD), and starts the reviewer's shim in it, though it is the first role on the
 // volume and no shim has yet made the TMPDIR on the volume that every role is told; the next start
 // of the reviewer brings the clone to the new head it is given, though another role moved the
-// shared clone's record of the issue's branch elsewhere; and a start at a head the shared clone
-// does not hold, which the stage, with no network of its own, cannot fetch from GitHub either, is
-// refused before the shim runs, naming the head, and leaves the clone there as it was. Each start
-// that makes the clone or brings it to its head logs the head it verified in that clone, so a
-// production check reads it from the pod's log; the refused start logs none. Every other
+// shared clone's record of the issue's branch elsewhere. A start at a head the shared clone does
+// not hold, which the stage, with no network of its own, cannot fetch from GitHub either, cannot
+// provision the clone, and the reviewer starts all the same: role-init logs the error, which names
+// the head, and starts the shim in the clone as it was, on the head before, with the error in the
+// shim's environment (workspace.ReviewCloneErrorEnv); the shims of the starts whose clone stood on
+// the head are told no error. Each start that makes the clone or brings it to its head logs the
+// head it verified in that clone, so a production check reads it from the pod's log; the start
+// whose provision failed logs none. Every other
 // role's role-init covers the volume's reviews directory with an empty filesystem of the role's
 // own and starts the role in the issue's workspace: the role sees no clone there, and what it
-// writes there never reaches the volume.
+// writes there never reaches the volume. Last, with the clone removed, a start at that head
+// provisions nothing, and role-init makes the clone's directory, empty, and starts the shim there,
+// told the error too.
 func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 	requireRoleNamespaces(t)
 	self, err := os.Executable()
@@ -91,28 +96,46 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 		{"agent-reviewer head", report["stage first"], "the reviewer's clone stands on the head it is given"},
 		{"stage reviewer2 status", "0", "the reviewer's next role-init brought its clone to the new head"},
 		{"agent-reviewer2 head", report["stage second"], "the reviewer's next start reviews the head it is given, not the shared clone's moved record"},
-		{"stage reviewer3 status", "none", "a start at a head neither the shared clone nor a reachable origin holds is refused before the shim runs"},
-		{"stage review-kept", "present", "the reviewer's clone is still on the volume after the refused start and the other roles ran"},
+		{"stage reviewer3 status", "0", "a start whose clone cannot be provisioned at a head neither the shared clone nor a reachable origin holds still runs the reviewer's shim"},
+		{"agent-reviewer3 pwd", report["stage review"], "the shim of a start whose provision failed starts in the reviewer's clone"},
+		{"agent-reviewer3 head", report["stage second"], "a provision that failed leaves the clone where it stood"},
+		{"stage review-kept", "present", "the reviewer's clone is still on the volume after the start whose provision failed and the other roles ran"},
+		{"stage reviewer4 status", "0", "a start with no clone at all, and none that can be made, still runs the reviewer's shim"},
+		{"agent-reviewer4 pwd", report["stage review"], "role-init makes the clone's directory for the shim to start in"},
 	} {
 		if got, ok := report[want.key]; !ok || got != want.value || got == "" {
 			t.Errorf("%s = %q, want %q: %s\n%s", want.key, got, want.value, want.why, output)
 		}
 	}
-	if pwd, ran := report["agent-reviewer3 pwd"]; ran {
-		t.Errorf("the reviewer's shim ran in %s at a head the shared clone does not hold\n%s", pwd, output)
+	third := report["stage third"]
+	for _, label := range []string{"agent-reviewer3", "agent-reviewer4"} {
+		if told := report[label+" clone-error"]; third == "" || !strings.Contains(told, "the head under review "+third) {
+			t.Errorf("%s was told the review clone error %q, want the provision's error naming the head under review %s\n%s", label, told, third, output)
+		}
 	}
-	if third := report["stage third"]; third == "" || !strings.Contains(string(output), "the head under review "+third) {
-		t.Errorf("the refused start names no head under review %q\n%s", third, output)
+	for _, label := range []string{"agent-reviewer", "agent-reviewer2"} {
+		if told, ok := report[label+" clone-error"]; ok {
+			t.Errorf("%s, whose clone stands on the head, was told the review clone error %q\n%s", label, told, output)
+		}
+	}
+	if head, ok := report["agent-reviewer4 head"]; ok {
+		t.Errorf("the reviewer's shim with no clone at all reads a HEAD %s where it starts, want the empty directory role-init made\n%s", head, output)
 	}
 	review := report["stage review"]
+	failedLine := "role-init: the reviewer's own clone: review clone " + review + " could not be provisioned"
+	if !slices.ContainsFunc(strings.Split(string(output), "\n"), func(line string) bool {
+		return strings.HasPrefix(line, failedLine) && strings.Contains(line, "the head under review "+third)
+	}) {
+		t.Errorf("the role's log holds no line %q naming the head under review %s\n%s", failedLine, third, output)
+	}
 	for _, start := range []struct{ name, head string }{{"first", report["stage first"]}, {"second", report["stage second"]}} {
 		want := "role-init: the reviewer's own clone: review clone " + review + " verified at " + start.head + ", the head under review, read in that clone\n"
 		if review == "" || start.head == "" || !strings.Contains(string(output), want) {
 			t.Errorf("the %s start logged no line %q\n%s", start.name, want, output)
 		}
 	}
-	if third := report["stage third"]; third != "" && strings.Contains(string(output), " verified at "+third) {
-		t.Errorf("the refused start logged that its clone was verified at %s\n%s", third, output)
+	if third != "" && strings.Contains(string(output), " verified at "+third) {
+		t.Errorf("the start whose provision failed logged that its clone was verified at %s\n%s", third, output)
 	}
 	for _, role := range []string{"tester", "implementer"} {
 		for _, want := range []struct{ key, value, why string }{
@@ -132,7 +155,8 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 // TestReviewStageHelper is the issue pod's roles container: a roles directory, a fixed root and a
 // home on a memory filesystem of its own, and an issue volume whose shared clone holds the
 // issue's branch at origin and whose workspace is the issue's. It runs the reviewer's role-init
-// twice, the branch moving between them, then the tester's, and reports what it can see.
+// three times, the branch moving between them, then the tester's and the implementer's, then the
+// reviewer's once more with its clone removed, and reports what it can see.
 func TestReviewStageHelper(t *testing.T) {
 	encoded := os.Getenv(reviewStageEnv)
 	if encoded == "" {
@@ -325,12 +349,17 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		fmt.Printf("stage %s-planted=%s\n", role, presence(filepath.Join(workspace.ReviewRoot(state), "planted-by-agent-"+role)))
 	}
 	fmt.Printf("stage review-kept=%s\n", presence(filepath.Join(review, ".jj")))
-	return nil
+	// The reviewer's clone goes, and the next start at the head no origin the stage reaches holds
+	// can make none.
+	if err := workspace.RemoveReviewClone(review); err != nil {
+		return err
+	}
+	return generation("reviewer", "agent-reviewer4", review, third)
 }
 
 // TestReviewAgentHelper is a role's shim in the review stage: it reports the directory it starts
-// in, the head of the clone there, how many entries the reviews directory shows it, and whether it
-// could write there.
+// in, the head of the clone there, the review clone error its environment holds, on one line, how
+// many entries the reviews directory shows it, and whether it could write there.
 func TestReviewAgentHelper(t *testing.T) {
 	label, reviews, ok := strings.Cut(os.Getenv(reviewAgentEnv), " ")
 	if !ok {
@@ -343,6 +372,9 @@ func TestReviewAgentHelper(t *testing.T) {
 	}
 	if head, err := (fixturegit.Runner{TB: t, Env: os.Environ()}).Try(cwd, "git", "rev-parse", "HEAD"); err == nil {
 		fmt.Printf("%s head=%s\n", label, strings.TrimSpace(head))
+	}
+	if told, ok := os.LookupEnv(workspace.ReviewCloneErrorEnv); ok {
+		fmt.Printf("%s clone-error=%s\n", label, strings.ReplaceAll(told, "\n", " "))
 	}
 	entries, err := os.ReadDir(reviews)
 	fmt.Printf("%s reviews=%d\n", label, len(entries))

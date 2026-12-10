@@ -2,9 +2,12 @@ package shim
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -206,6 +209,13 @@ func describedArgs(jj, dir string) []string {
 // which name the command and its exit or its timeout, with jj's standard error: the daemon decides
 // what a failed adoption means. A shim without LEGION_WORKSPACE was not started by a runtime, and
 // refuses; a PATH without jj refuses naming jj and the PATH searched (openWorkspace).
+//
+// A reviewer whose review clone could not be provisioned (workspace.ReviewCloneErrorEnv) can start
+// in an empty LEGION_WORKSPACE, which holds no working copy to adopt. The daemon sends no phase
+// task whose adoption failed (internal/supervise's adopt), so every adoption there would keep from
+// the reviewer the task that tells it to make its clone. So an adoption in LEGION_WORKSPACE itself
+// that holds no .jj, with that variable set, adopts nothing and answers ok, with a line to the
+// log. Once the reviewer has made a jj clone there, its adoption runs as any other.
 func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 	env := append(slices.Clone(s.cfg.Env), "JJ_USER="+request.JJUser, "JJ_EMAIL="+request.JJEmail)
 	budget := time.Duration(request.TimeoutMs) * time.Millisecond
@@ -218,6 +228,12 @@ func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 	dir, err := s.adoptionDir(opened.ctx, budget, jj, opened.dir, request.Branch)
 	if err != nil {
 		return err
+	}
+	if dir == opened.dir && shimwire.EnvValue(s.cfg.Env, workspace.ReviewCloneErrorEnv) != "" {
+		if _, err := os.Lstat(filepath.Join(dir, ".jj")); errors.Is(err, fs.ErrNotExist) {
+			s.log.Printf("[worker-shim] adopted nothing: %s holds no review clone to adopt in, since its provision failed, and the reviewer is told so with its first task", dir)
+			return nil
+		}
 	}
 	run := func(stdin []byte, args ...string) (string, error) { return opened.runIn(dir, stdin, args...) }
 	described, err := run(nil, describedArgs(jj, dir)...)

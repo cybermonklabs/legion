@@ -2113,6 +2113,47 @@ func TestAReviewCloneWhoseJJWorkingCopyIsStaleIsBroughtToTheNextHead(t *testing.
 	}
 }
 
+// A review clone whose refresh fails in a way no case of ProvisionReviewClone names is made again
+// beside it and stands on the head, rather than refused at every later provision until someone
+// removes it. Here the reviewer broke the clone's .git/config: a line git cannot read stands at
+// its top, so the refresh's first git that reads the clone's configuration fails. A git read in
+// the clone fails the same way before the provision, else this test broke nothing. The provision
+// at the next head stands the clone made again on that head, and logs a line that names the clone,
+// git's refusal of the line, and that the clone is made again.
+func TestAReviewCloneWhoseRefreshFailsAnyOtherWayIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	review := f.request.Dir
+	f.provision(t, f.request)
+	config := filepath.Join(review, ".git", "config")
+	body, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, append([]byte("[[[ a line git cannot read\n"), body...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if read, err := f.setup.Try(review, f.git, "rev-parse", "HEAD"); err == nil || !strings.Contains(read, "bad config line") {
+		t.Fatalf("git rev-parse HEAD in the review clone after its configuration was broken = %v\n%s\nwant git's refusal of the bad line, else this test broke nothing", err, read)
+	}
+
+	f.request.Head = f.commit(t, "base\nfirst\nsecond\n")
+	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+	var logged []string
+	f.request.Log = func(line string) { logged = append(logged, line) }
+	if _, err := ProvisionReviewClone(context.Background(), f.run, f.request); err != nil {
+		t.Fatalf("a provision at %s of a review clone whose configuration git cannot read: %v", f.request.Head, err)
+	}
+	if at := f.setup.Run(review, f.git, "rev-parse", "HEAD"); at != f.request.Head {
+		t.Fatalf("the review clone made again stands on %s, want the head given %s", at, f.request.Head)
+	}
+	if !slices.ContainsFunc(logged, func(line string) bool {
+		return strings.HasPrefix(line, "review clone "+review+": ") && strings.Contains(line, "bad config line") && strings.Contains(line, "made again")
+	}) {
+		t.Errorf("the provision logged %q, want a line naming the clone %s, git's refusal of its bad configuration line, and that the clone is made again", logged, review)
+	}
+}
+
 // codegraphLines is the exclude file at path and how many of its lines are `.codegraph/`: "" and
 // 0 where there is no file.
 func codegraphLines(t *testing.T, path string) (string, int) {

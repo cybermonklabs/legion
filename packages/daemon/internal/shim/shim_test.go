@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // The fake OMP child is this test binary, re-executed with fakeOMPEnv set: a Go program that
@@ -1669,6 +1670,73 @@ func TestAdoptWorkingCopyRunsTheSharedMetaeditAndAnswersTheDaemon(t *testing.T) 
 	}
 }
 
+// A reviewer whose review clone could not be provisioned (workspace.ReviewCloneErrorEnv) can start
+// in an empty LEGION_WORKSPACE, and the daemon sends no phase task whose adoption failed. So the
+// shim answers the adoption there ok without running jj, and logs why, so the task that tells the
+// reviewer to make its clone reaches it. The jj here fails, as a jj fails in a directory with no
+// repository. The controls run the same adoption with that same jj: a shim told no such error, and
+// one told the error whose LEGION_WORKSPACE holds a .jj, as once the reviewer has made its own
+// clone there. Each runs jj and answers its failure, as any other adoption does.
+func TestAdoptionInTheEmptyWorkspaceOfAReviewerWhoseCloneFailedAdoptsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		told, jj  bool
+		adoptedOK bool
+	}{
+		{name: "told the error, with no .jj", told: true, adoptedOK: true},
+		{name: "control: told no error, with no .jj"},
+		{name: "control: told the error, with a .jj", told: true, jj: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := fakeJJ(t)
+			path := socketPath(t)
+			daemon := listen(t, path)
+			child := newOMP(t)
+			cfg := config(t, path, child)
+			dir := t.TempDir()
+			if tc.jj {
+				if err := os.Mkdir(filepath.Join(dir, ".jj"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg.Env = append(fixtureenv.Isolated(t.TempDir()), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
+				"FAKE_OMP_LOG="+child.log, "FAKE_JJ_RECORD="+record, "FAKE_JJ_MODE=fail", "LEGION_WORKSPACE="+dir)
+			if tc.told {
+				cfg.Env = append(cfg.Env, workspace.ReviewCloneErrorEnv+"=the shared clone records no branch")
+			}
+			sh := run(t, cfg, newClock())
+			p := daemon.accept(t)
+			p.open(t)
+
+			request := shimwire.AdoptWorkingCopy{ID: "a1", JJUser: "legion-reviewer[bot]", JJEmail: "reviewer@example.test", TimeoutMs: 5000}
+			p.send(t, request)
+			got, ok := p.next(t).(shimwire.AdoptWorkingCopyResult)
+			if !ok || got.ID != request.ID || got.OK != tc.adoptedOK {
+				t.Fatalf("the shim answered %#v, want a result for %s with ok=%v", got, request.ID, tc.adoptedOK)
+			}
+			invocation, err := os.ReadFile(record)
+			if tc.adoptedOK {
+				if err == nil {
+					t.Fatalf("jj ran in the empty workspace of a reviewer whose clone failed: %s", invocation)
+				}
+				if sh.log.count("adopted nothing: "+dir) != 1 {
+					t.Fatalf("the shim did not log once that it adopted nothing in %s; log:\n%s", dir, sh.log)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("jj never ran: %v", err)
+			}
+			if !strings.Contains(got.Error, "the working copy is stale") {
+				t.Fatalf("the result's error %q does not carry jj's failure", got.Error)
+			}
+			if n := sh.log.count("adopted nothing"); n != 0 {
+				t.Fatalf("the shim logged that it adopted nothing %d times; log:\n%s", n, sh.log)
+			}
+		})
+	}
+}
+
 // An older daemon still asks a pod's shim for the push check it ran before it replaced the pod,
 // in a frame of a type this shim no longer knows. The shim passes that line to OMP unchanged, as
 // it does every frame that is not its own. OMP refuses it as a command it does not know, and an
@@ -2231,6 +2299,72 @@ func TestARepeatedDeliveryReachesOMPOnceAndIsAnsweredLocally(t *testing.T) {
 	}
 	if !reflect.DeepEqual(prompts, []string{"r1", "r4"}) {
 		t.Fatalf("OMP was prompted with %v, want [r1 r4]: d1 once, d2 once", prompts)
+	}
+}
+
+// A reviewer whose review clone could not be provisioned is told so with its first task: the shim
+// puts a note that names the error (workspace.ReviewCloneErrorEnv) and the clone's directory
+// (LEGION_WORKSPACE) before the message of the first prompt it forwards to OMP, under that prompt's
+// own id and deliveryId, and forwards the next prompt as the daemon sent it. The control is a shim
+// told no error, which forwards both prompts as the daemon sent them.
+func TestTheFirstTaskOfAReviewerWhoseCloneFailedNamesTheError(t *testing.T) {
+	const failure = "review clone of acme/widgets: the head under review is no commit of the shared clone"
+	for _, tc := range []struct {
+		name string
+		told bool
+	}{
+		{name: "told the error", told: true},
+		{name: "control: told no error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			env := []string{"LEGION_WORKSPACE=" + dir}
+			if tc.told {
+				env = append(env, workspace.ReviewCloneErrorEnv+"="+failure)
+			}
+			path := socketPath(t)
+			daemon := listen(t, path)
+			child := newOMP(t, env...)
+			run(t, config(t, path, child), newClock())
+			p := daemon.accept(t)
+			p.open(t)
+
+			sent := []shimwire.Prompt{
+				{ID: "r1", DeliveryID: "d1", Message: "review the pull request"},
+				{ID: "r2", DeliveryID: "d2", Message: "the next task"},
+			}
+			for _, prompt := range sent {
+				p.send(t, prompt)
+				p.expect(t, shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
+				p.expect(t, shimwire.AgentStart{})
+				p.expect(t, shimwire.AgentEnd{})
+			}
+			var prompts []shimwire.Prompt
+			for _, frame := range child.received(t) {
+				if prompt, ok := frame.(shimwire.Prompt); ok {
+					prompts = append(prompts, prompt)
+				}
+			}
+			if len(prompts) != 2 {
+				t.Fatalf("OMP was prompted %d times (%#v), want twice", len(prompts), prompts)
+			}
+			first := prompts[0]
+			if first.ID != sent[0].ID || first.DeliveryID != sent[0].DeliveryID {
+				t.Errorf("OMP's first prompt carries id %q and deliveryId %q, want the daemon's %q and %q", first.ID, first.DeliveryID, sent[0].ID, sent[0].DeliveryID)
+			}
+			note, kept := strings.CutSuffix(first.Message, sent[0].Message)
+			switch {
+			case !kept:
+				t.Errorf("OMP's first prompt reads %q, want it to end with the daemon's message %q", first.Message, sent[0].Message)
+			case tc.told && (!strings.Contains(note, failure) || !strings.Contains(note, dir)):
+				t.Errorf("OMP's first prompt opens with %q, want a note naming the error %q and the clone's directory %s", note, failure, dir)
+			case !tc.told && note != "":
+				t.Errorf("OMP's first prompt opens with %q before the daemon's message, want nothing from a shim told no error", note)
+			}
+			if prompts[1] != sent[1] {
+				t.Errorf("OMP's second prompt is %#v, want the daemon's %#v unchanged", prompts[1], sent[1])
+			}
+		})
 	}
 }
 

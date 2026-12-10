@@ -171,9 +171,11 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 // workspaceDir is where spec's agent works, under the daemon's state directory: the issue's jj
 // workspace the daemon provisioned (WorkspaceDir), or, for the reviewer, the reviewer's own clone
 // of the issue the daemon made at `<state_dir>/reviews/<owner>/<repo>/<issue>`
-// (workspace.ReviewLocation), which no other role's pane works in (workspace/reviewgit.go), each
-// of which must exist; for a configuration with no repository, `<state_dir>/workspaces/<issue>`,
-// made here; and for the controller, which works no checkout, `<state_dir>/controller`, made here.
+// (workspace.ReviewLocation), which no other role's pane works in (workspace/reviewgit.go), or the
+// directory the daemon made there where it could not provision that clone (internal/daemon's
+// reviewerGit), each of which must exist; for a configuration with no repository,
+// `<state_dir>/workspaces/<issue>`, made here; and for the controller, which works no checkout,
+// `<state_dir>/controller`, made here.
 func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	if spec.Role == claim.RoleController {
 		dir := filepath.Join(r.stateDir, controllerWindow)

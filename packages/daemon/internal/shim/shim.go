@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/subreaper"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
@@ -209,7 +210,8 @@ type Config struct {
 // the shim exits 143 as that signal would have. The error is the shim's own failure to start
 // the child, never the child's.
 func Run(ctx context.Context, cfg Config) (int, error) {
-	s := &shim{cfg: cfg, clock: cfg.Clock, grace: cfg.Grace, stopGrace: cfg.StopGrace, childExited: make(chan struct{}), started: time.Now(), children: subreaper.NewGuard()}
+	s := &shim{cfg: cfg, clock: cfg.Clock, grace: cfg.Grace, stopGrace: cfg.StopGrace, childExited: make(chan struct{}), started: time.Now(), children: subreaper.NewGuard(),
+		reviewCloneNote: reviewCloneNote(cfg.Env)}
 	if s.clock == nil {
 		s.clock = realClock{}
 	}
@@ -263,6 +265,10 @@ type shim struct {
 	out       outbox
 	// totals is what the shim counted of its launch's calls, which the daemon reads (totals.go).
 	totals totals
+	// reviewCloneNote is what the first prompt fromDaemon forwards to the agent carries before
+	// its message (reviewCloneNote), "" once that prompt is forwarded and in a shim whose review
+	// clone was provisioned. Only fromDaemon reads and clears it, on the connection's one reader.
+	reviewCloneNote string
 	// stateSizeLogged logs the size of the harness's first answer to a get_state of the shim's
 	// own, once (ownAnswer).
 	stateSizeLogged sync.Once
@@ -487,8 +493,48 @@ func (s *shim) fromDaemon(line []byte) {
 	}
 	s.order.Unlock()
 	if forward {
+		if prompt, ok := frame.(shimwire.Prompt); ok && s.reviewCloneNote != "" {
+			line = s.noted(line, prompt)
+		}
 		s.toChild(line)
 	}
+}
+
+// reviewCloneNote is what the shim puts before the first task it hands the agent where env says
+// the review clone could not be provisioned (workspace.ReviewCloneErrorEnv): where the clone is,
+// LEGION_WORKSPACE, the error, and what the reviewer is to do. "" where the variable is unset or
+// empty. The agent reads it, so it is in short, plain sentences.
+func reviewCloneNote(env []string) string {
+	failure := shimwire.EnvValue(env, workspace.ReviewCloneErrorEnv)
+	if failure == "" {
+		return ""
+	}
+	dir := shimwire.EnvValue(env, "LEGION_WORKSPACE")
+	return "Note from Legion: your review clone at " + dir + " is not at the head under review. " +
+		"Legion could not make the clone or update it. The error is:\n\n" + failure + "\n\n" +
+		"Before you review, repair the clone at " + dir + ", or make a new clone there.\n\n"
+}
+
+// noted is line, a prompt the daemon sent, with s.reviewCloneNote put before its message, which it
+// then clears, so no later prompt carries it. Every other member of the frame, its id and
+// deliveryId among them, stays as the daemon wrote it. A line it cannot write again goes on as it
+// came, which is logged, and the note waits for the next prompt.
+func (s *shim) noted(line []byte, prompt shimwire.Prompt) []byte {
+	var members map[string]json.RawMessage
+	err := json.Unmarshal(line, &members)
+	if err == nil {
+		members["message"], err = json.Marshal(s.reviewCloneNote + prompt.Message)
+	}
+	var noted []byte
+	if err == nil {
+		noted, err = json.Marshal(members)
+	}
+	if err != nil {
+		s.log.Printf("[worker-shim] could not put the review clone's note before the prompt %s: %v", prompt.ID, err)
+		return line
+	}
+	s.reviewCloneNote = ""
+	return noted
 }
 
 func frameType(line []byte) string {
