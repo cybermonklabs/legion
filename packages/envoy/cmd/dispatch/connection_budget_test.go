@@ -288,15 +288,15 @@ func TestOnlyAConnectionRefusedForWantOfASlotReadsAsAServerOutOfConnections(t *t
 		out          bool
 	}{
 		{
-			name:   "a leased pass's due time, whose nanoseconds hold 53300",
+			name:   "a leased pass's due time, whose nanoseconds hold " + pgerrcode.TooManyConnections,
 			output: `time=2026-12-09T18:39:07.979Z level=INFO msg="dispatch duty: leased pass skipped" lease=document-compaction due=2026-12-09T18:39:07.841533005Z period=2026-12-09T18:00:00Z`,
 		},
 		{
-			name:   "an artifact id that holds 53300",
+			name:   "an artifact id that holds " + pgerrcode.TooManyConnections,
 			output: `time=2026-12-09T18:39:29.656Z level=INFO msg="dispatch: request" method=GET route=/api/v1/artifacts/{id}/text path=/api/v1/artifacts/6fcbda5b-fb97-479d-8628-da5653300d22/text caller_kind=user caller=alice status=200`,
 		},
 		{
-			name:   "a port and a count that hold 53300",
+			name:   "a port and a count that hold " + pgerrcode.TooManyConnections,
 			output: `time=2026-12-09T18:39:29.656Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} host=127.0.0.1:53300 status=200 elapsed_ms=86 bytes=1533004`,
 		},
 		{
