@@ -99,11 +99,11 @@ func TestMigrationsDirAppliesTheDirectorysVersions(t *testing.T) {
 	if err := os.CopyFS(dir, os.DirFS(source)); err != nil {
 		t.Fatalf("copy migration files: %v", err)
 	}
-	// Remove the last three versions and any companion files, as in an older checkout.
+	// Remove the last three versions and their rollback scripts, as in an older checkout.
 	keep := len(migrations) - 3
 	for _, migration := range migrations[keep:] {
 		stem := strings.TrimSuffix(migration.Name, ".up.sql")
-		for _, suffix := range []string{".up.sql", ".down.sql", ".census.sql"} {
+		for _, suffix := range []string{".up.sql", ".down.sql"} {
 			if err := os.Remove(filepath.Join(dir, stem+suffix)); err != nil && !os.IsNotExist(err) {
 				t.Fatalf("remove %s%s: %v", stem, suffix, err)
 			}

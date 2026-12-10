@@ -19,7 +19,7 @@ import (
 
 // LockTimeout bounds every lock wait of every transactional migration a production runner applies,
 // and of the runner's own statements: it is the zero Locking's Timeout (Locking), which the package
-// functions Exec, ExecNonTransactional, Pin, PinSession and Census run under. A non-transactional
+// functions Exec, ExecNonTransactional, Pin and PinSession run under. A non-transactional
 // migration's concurrent index build or drop, and the drop of a build's leftover, wait under
 // IndexBuildLockTimeout instead. A migration's statements take locks production's reads and
 // writes queue behind - ALTER TABLE takes ACCESS EXCLUSIVE, which conflicts with a plain read -
@@ -35,7 +35,7 @@ import (
 const LockTimeout = 5 * time.Second
 
 // FirstLockTimeout bounds the runner's SHARE UPDATE EXCLUSIVE first lock on each existing table a
-// transactional migration locks in a mode an autovacuum blocks (firstLockTables), which
+// transactional migration locks in a mode an autovacuum blocks (FirstLockTables), which
 // Locking.Exec takes before the migration's own statements run, under its Locking's
 // firstLockTimeout, min(Locking.Timeout, FirstLockTimeout): 2 s in production, shorter only under a
 // test's shorter Timeout. Two seconds is longer than production's deadlock_timeout (1 s), so
@@ -87,6 +87,16 @@ const FirstLockTimeout = 2 * time.Second
 // build or drop goes on, up to the app container's startup probe of 30 minutes
 // (packages/envoy/infra/gcp/dispatch_kube.go).
 const IndexBuildLockTimeout = 5 * time.Minute
+
+// MigrationStatementTimeout bounds each statement of a transactional migration a runner applies,
+// and of the runner's own statements in that migration's transaction: Pin sets it
+// transaction-local beside lock_timeout, and a migration that needs longer raises its own bound
+// with SET LOCAL statement_timeout, which reviewers and the migration linter can see. A statement
+// in the runner's transaction keeps its locks until that transaction ends, so this stops an
+// unexpected long scan or rewrite from holding a table for an hour while leaving room for ordinary
+// migrations on a busy database. A non-transactional concurrent build or drop gets no statement
+// bound: it can run longer on a large table, and it holds no lock that stops ordinary writes.
+const MigrationStatementTimeout = 5 * time.Minute
 
 // IndexBuildMaintenanceWorkMem is the maintenance_work_mem a concurrent index build runs with, set
 // for its session alone (SetIndexBuildMemory): a non-transactional migration's
@@ -142,10 +152,10 @@ const lockNotAvailable = "55P03"
 // queryCanceled is the SQLSTATE Postgres cancels a statement with on a statement_timeout or a
 // cancel signal. The lock watch's own cancel of a wait past its attempt's cut (budgetCut) ends the
 // statement with it, as a statement_timeout does, and watchExec tells the two apart
-// (isStatementTimeout). The census in this package reads it too.
+// (isStatementTimeout).
 const queryCanceled = "57014"
 
-// Locking is the lock discipline a runner applies its migrations under and a census reads them
+// Locking is the lock discipline a runner applies its migrations
 // under: Timeout, the lock_timeout each lock wait of a transactional migration and of the runner's
 // own statements runs under; IndexBuildTimeout, the lock_timeout each lock wait of a
 // non-transactional migration's concurrent index build or drop, and of the drop of a build's
@@ -158,20 +168,20 @@ const queryCanceled = "57014"
 // lock_timeout is a method of Locking and reads its Timeout or its IndexBuildTimeout, and the
 // exported package function of the same name runs the zero Locking,
 // which is production's: LockTimeout and IndexBuildLockTimeout, retried within
-// LockTimeoutRetryBudget, on clock.Real(). So a caller that holds one Locking gives its runner and
-// its census the same bounds. A test gives a shorter Timeout or IndexBuildTimeout, which Postgres
-// counts as it counts production's, a shorter RetryBudget, so that a runner whose every attempt
-// times out gives up within the test, and a clocktest.Fake, on which the runner's timers fire only
-// where the test moves it: a lock watch on a fake that the test never moves never reads, so it
-// never dials, and the cut never comes there.
+// LockTimeoutRetryBudget, on clock.Real(). So a caller that holds one Locking gives each of its
+// runner's calls the same bounds. A test gives a shorter Timeout or IndexBuildTimeout, which
+// Postgres counts as it counts production's, a shorter RetryBudget, so that a runner whose every
+// attempt times out gives up within the test, and a clocktest.Fake, on which the runner's timers
+// fire only where the test moves it: a lock watch on a fake that the test never moves never reads,
+// so it never dials, and the cut never comes there.
 //
 // A Timeout or an IndexBuildTimeout is zero, which is LockTimeout or IndexBuildLockTimeout, or else
-// a whole number of milliseconds from 1 to 2147483647 (maxLockTimeout). Pin, PinSession, Exec,
-// ExecNonTransactional and Census refuse a Locking that holds any other with an error before they
+// a whole number of milliseconds from 1 to 2147483647 (maxLockTimeout). Pin, PinSession, Exec and
+// ExecNonTransactional refuse a Locking that holds any other with an error before they
 // set or start anything, and never round it or lower it (timeoutRefusal), because Postgres takes
 // lock_timeout in whole milliseconds, reads 0 as no bound at all and refuses one above
 // 2147483647 ms, and so that the lock_timeout Postgres runs under is the bound a LockTimeoutError
-// and the census's refusal name. Written in whole milliseconds, as lock_timeout takes it, a bound
+// names. Written in whole milliseconds, as lock_timeout takes it, a bound
 // under a millisecond would be 0, no bound on any lock wait at all, and one of 1.5 ms would have
 // Postgres give up at 1 ms while its errors said 1.5ms. One above 2147483647 ms would fail only
 // when Postgres refused it, after PinSession had already reset the session's search_path.
@@ -183,13 +193,12 @@ const queryCanceled = "57014"
 // holder. budgetCut, which a run's Exec and ExecNonTransactional read, does not check it.
 type Locking struct {
 	// Timeout is the lock_timeout the runner sets for each transactional migration and for its own
-	// statements, and the census for its own reads: zero is LockTimeout, and otherwise it is a
+	// statements: zero is LockTimeout, and otherwise it is a
 	// whole number of milliseconds from 1 to 2147483647. Every other Timeout is refused, never
 	// rounded or lowered, as the type's doc says.
 	Timeout time.Duration
 	// IndexBuildTimeout is the lock_timeout ExecNonTransactional sets for a concurrent index build
-	// or drop and for the drop of a build's INVALID leftover, and the bound the census judges a
-	// non-transactional migration's lock holders against: zero is IndexBuildLockTimeout, and
+	// or drop and for the drop of a build's INVALID leftover: zero is IndexBuildLockTimeout, and
 	// otherwise it is a whole number of milliseconds from 1 to 2147483647. Every other
 	// IndexBuildTimeout is refused exactly as a Timeout is.
 	IndexBuildTimeout time.Duration
@@ -266,12 +275,12 @@ var errUnpinnableTimeout = fmt.Errorf("a Locking's Timeout and IndexBuildTimeout
 // timeoutRefusal is why Postgres cannot take l's Timeout or l's IndexBuildTimeout as lock_timeout,
 // nil where it can take both: each is zero, which is LockTimeout or IndexBuildLockTimeout, or a
 // whole number of milliseconds from 1 to 2147483647 (maxLockTimeout). Every entry point that reads
-// either (Pin, PinSession, Exec through Pin, ExecNonTransactional and Census) returns it first,
+// either (Pin, PinSession, Exec through Pin and ExecNonTransactional) returns it first,
 // before it sends a statement, begins a transaction, reads a setting or starts a watch, so a
 // Locking with one bound Postgres cannot take is refused whichever bound the call would use. None
 // of them rounds a bound instead: rounded down, a bound under a millisecond is 0, which Postgres
 // reads as no bound at all, and a bound rounded either way would have Postgres wait under another
-// bound than the one a LockTimeoutError and the census's refusal name. None of them lowers a bound
+// bound than the one a LockTimeoutError names. None of them lowers a bound
 // above 2147483647 ms to it either, for that same reason.
 func (l Locking) timeoutRefusal() error {
 	name, refused := "Timeout", l.Timeout
@@ -307,8 +316,7 @@ func (l Locking) timeoutSetting() string {
 
 // indexBuildTimeout is l's IndexBuildTimeout, IndexBuildLockTimeout where it is zero: the
 // lock_timeout of a concurrent index build or drop and of the drop of a build's leftover
-// (ExecNonTransactional), and the bound the census judges a non-transactional migration's lock
-// holders against.
+// (ExecNonTransactional).
 func (l Locking) indexBuildTimeout() time.Duration {
 	return cmp.Or(l.IndexBuildTimeout, IndexBuildLockTimeout)
 }
@@ -338,24 +346,24 @@ func millisecondsSetting(d time.Duration) string {
 // setting is a run-time parameter and the value given to it.
 type setting struct{ name, value string }
 
-// textSettings are the settings under which Postgres reads a text as the census reads it. The
-// census's parser, libpg_query, reads with standard_conforming_strings on, backslash_quote at its
-// default and UTF-8 text, and offers no way to change any of them. Its scanner (scanSQL) reads
-// with standard_conforming_strings on, and so does Load's check of a census (censusTokens). Each
-// setting below changes, when it differs, how Postgres reads the same bytes:
+// textSettings are the settings under which Postgres reads a text as libpg_query and this
+// package's scanner read it. libpg_query reads with standard_conforming_strings on,
+// backslash_quote at its default and UTF-8 text, and offers no way to change any of them. The
+// scanner (scanSQL) reads with standard_conforming_strings on. Each setting below changes, when
+// it differs, how Postgres reads the same bytes:
 //
 //   - standard_conforming_strings on: off, a backslash in a plain '…' literal escapes the quote
-//     after it, so the literal runs on to the next quote, and a text the census reads as one
+//     after it, so the literal runs on to the next quote, and a text the parser reads as one
 //     statement can hold a second statement for the server;
 //   - backslash_quote safe_encoding, the default: off, Postgres refuses the \' of an E'…' literal
 //     (SQLSTATE 22P06), which the parser reads as an escaped quote;
 //   - client_encoding UTF8: Postgres converts a text's bytes from the client encoding before it
-//     scans them, and the census reads the text as UTF-8, as pgx sends it. In SJIS, the last byte
+//     scans them, and the parser reads the text as UTF-8, as pgx sends it. In SJIS, the last byte
 //     of a UTF-8 character and a backslash after it can be one character, so that backslash
 //     escapes nothing.
 //
-// Postgres's scanner (scan.l) takes no other setting: escape_string_warning only warns. Exec,
-// ExecNonTransactional and Census set the three before the text runs, transaction-local or for the
+// Postgres's scanner (scan.l) takes no other setting: escape_string_warning only warns. Exec and
+// ExecNonTransactional set the three before the text runs, transaction-local or for the
 // session, so each applies whatever a session SET left on a pooled connection, a connection option
 // or a database default says. Each site takes them from this list, so the sites cannot drift.
 var textSettings = []setting{
@@ -373,18 +381,17 @@ func withTextSettings(settings ...setting) []setting {
 // without its schema. search_path lists the schemas a lookup searches, and its default, "$user",
 // public, starts with the schema named for the session user, which session_authorization sets.
 // role sets the current user, whose privileges decide which of those schemas a lookup can use.
-// A migration's text can change each of them with no SET that the census reads: stored code can
+// A migration's text can change each of them with no SET of its own: stored code can
 // call set_config(name, value, false) in a column default, a check constraint, a domain's check
 // or default, a view's query, a rule and more places that the catalog holds, and the runner
 // applies the next migration on the same pooled connection. On PostgreSQL 18.6 a column default
 // that called set_config put a schema first in the search_path, and the next migration's added
-// column took a domain of that schema in place of the enum that the census read, and Postgres
-// rewrote the table. Pin and Census set each of them, transaction-local, and PinSession for the
+// column took a domain of that schema in place of the enum the migration meant, and Postgres
+// rewrote the table. Pin sets each of them, transaction-local, and PinSession for the
 // session, to the value that RESET gives it: the value of a connection option, the role's
 // default or the database's default, and never of a session SET.
-// So a migration resolves its names as the census resolved them, whatever an earlier migration
-// did to the session, while the census and the runner sign in as one login with the same
-// connection options. SET … TO DEFAULT gives each its value inside the server, so no value is
+// So a migration resolves its names as it would on a new connection, whatever an earlier
+// migration did to the session. SET … TO DEFAULT gives each its value inside the server, so no value is
 // written into the text, and pg_settings, where a select could read the values, does not list
 // session_authorization or role. session_authorization comes first: setting it makes the session
 // user the current user and ends a SET ROLE, and role and "$user" both depend on it. Each site
@@ -407,8 +414,11 @@ func resetText(set string) string {
 	return text.String()
 }
 
-// pinSettings are the settings that Pin and PinSession give with set_config once resetSettings
-// have their reset values: lock_timeout at l's Timeout, then the text settings.
+// pinSettings are the settings PinSession gives with set_config once resetSettings have their
+// reset values: lock_timeout at l's Timeout, then the text settings. ExecNonTransactional reads
+// each one's value before it pins the session and gives it back on return. They leave
+// statement_timeout unchanged; Pin builds its own list, which adds statement_timeout for the
+// transaction alone.
 func (l Locking) pinSettings() []setting {
 	return withTextSettings(setting{"lock_timeout", l.timeoutSetting()})
 }
@@ -644,10 +654,10 @@ func RetryVersionTableLockTimeouts(ctx context.Context, table string, attempt fu
 // around it), as RetryLockTimeouts runs a migration: again after the same pauses on l's Clock,
 // while it fails with a lock timeout (SQLSTATE 55P03) and what its budget has spent, plus the
 // next pause, fits within l's RetryBudget, and no pause has woken past it. A boot that starts
-// while a pg_dump or a census holds a lock on the table then waits the holder out, within the
-// same budget a migration has, rather than fail on its first wait. The last attempt's error comes
-// back, wrapped with the number of attempts, so a timeout that persists still reads as one and not
-// as a refusal.
+// while a pg_dump holds a lock on the table then waits the holder out, within the same budget a
+// migration has, rather than fail on its first wait. The last attempt's error comes back, wrapped
+// with the number of attempts, so a timeout that persists still reads as one and not as a
+// refusal.
 func (l Locking) RetryVersionTableLockTimeouts(ctx context.Context, table string, attempt func(context.Context) error) error {
 	return l.retryLockTimeouts(ctx, "a runner's step on its version table", "table", table, func(err error) bool {
 		var lockTimeout *LockTimeoutError
@@ -754,19 +764,21 @@ func attemptsMade(n int) string {
 	return strconv.Itoa(n) + " attempts"
 }
 
-// Pin is the zero Locking's Pin, production's: lock_timeout at LockTimeout.
+// Pin is the zero Locking's Pin, production's: lock_timeout at LockTimeout and statement_timeout at
+// MigrationStatementTimeout.
 func Pin(ctx context.Context, tx pgx.Tx) error {
 	return Locking{}.Pin(ctx, tx)
 }
 
 // Pin gives tx, until it ends, the settings under which a runner applies a migration and records
 // it: session_authorization, role and search_path at the values that RESET gives them
-// (resetSettings), so a name resolves as the census resolves it, then, in one select,
-// lock_timeout at l's Timeout and the text settings (textSettings). Exec pins the migration's own
-// statements with it. A runner also pins its own statements on its version table with it, since
-// the connection its transaction runs on can carry a session that an earlier migration's stored
-// code changed: a check whether a migration is applied that resolved the version table under such
-// a session could read another schema's table of that name.
+// (resetSettings), so a name resolves as it would on a new connection, then, in one select,
+// lock_timeout at l's Timeout, statement_timeout at MigrationStatementTimeout and the text
+// settings (textSettings). Exec pins the migration's own statements with it. A runner also pins
+// its own statements on its version table with it, since the connection its transaction runs on
+// can carry a session that an earlier migration's stored code changed: a check whether a migration
+// is applied that resolved the version table under such a session could read another schema's
+// table of that name.
 func (l Locking) Pin(ctx context.Context, tx pgx.Tx) error {
 	return l.pin(ctx, tx, true)
 }
@@ -776,11 +788,12 @@ func PinSession(ctx context.Context, conn *pgx.Conn) error {
 	return Locking{}.PinSession(ctx, conn)
 }
 
-// PinSession gives conn's session the settings that Pin gives a transaction, for a runner that
-// applies a migration outside a transaction (ExecNonTransactional) and records it on the same
-// connection. Nothing gives the session its earlier values back: a caller that keeps using conn
-// reads them first, as ExecNonTransactional does, or closes conn when it is done, as Dispatch's
-// runner does.
+// PinSession gives conn's session the reset values and lock and text settings that Pin gives a
+// transaction, for a runner that applies a migration outside a transaction
+// (ExecNonTransactional) and records it on the same connection. These seven settings leave
+// statement_timeout unchanged. Nothing gives the session its earlier values back: a caller that
+// keeps using conn reads them first, as ExecNonTransactional does, or closes conn when it is done,
+// as Dispatch's runner does.
 func (l Locking) PinSession(ctx context.Context, conn *pgx.Conn) error {
 	return l.pin(ctx, conn, false)
 }
@@ -827,24 +840,31 @@ type execer interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 }
 
-// pin sets resetSettings to their reset values, then l's pinSettings, for the current transaction
-// alone when local is true and for the session when it is false. It refuses a Timeout that
-// Postgres cannot take (timeoutRefusal) before it sends anything, so a refused Pin or PinSession
-// leaves the transaction or the session as it found it.
+// pin sets resetSettings to their reset values, then Pin's settings for the current transaction
+// alone when local is true, or PinSession's settings for the session when it is false. It refuses
+// a Timeout that Postgres cannot take (timeoutRefusal) before it sends anything, so a refused Pin
+// or PinSession leaves the transaction or the session as it found it.
 func (l Locking) pin(ctx context.Context, db execer, local bool) error {
 	if err := l.timeoutRefusal(); err != nil {
 		return err
 	}
 	reset := resetSession
+	var settings []setting
 	if local {
 		reset = resetLocal
+		settings = withTextSettings(
+			setting{"lock_timeout", l.timeoutSetting()},
+			setting{"statement_timeout", millisecondsSetting(MigrationStatementTimeout)},
+		)
+	} else {
+		settings = l.pinSettings()
 	}
 	if _, err := db.Exec(ctx, reset); err != nil {
 		return fmt.Errorf("set session_authorization, role and search_path to their reset values: %w", err)
 	}
-	set, args := setConfig(local, l.pinSettings())
+	set, args := setConfig(local, settings)
 	if _, err := db.Exec(ctx, set, args...); err != nil {
-		return fmt.Errorf("set lock_timeout and text settings: %w", err)
+		return fmt.Errorf("set migration settings: %w", err)
 	}
 	return nil
 }
@@ -886,10 +906,10 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 
 // Exec is how a runner applies one migration's statements in tx. It first pins tx (Pin):
 // session_authorization, role and search_path at the values that RESET gives them
-// (resetSettings), so the migration resolves its names as the census resolved them, then tx's
-// lock_timeout at l's Timeout, so every migration a runner applies is bounded whatever the
-// migration's file says, and the text settings (textSettings), so Postgres reads the migration's
-// text as the census read it. All seven are transaction-local: they end with tx, and they apply
+// (resetSettings), so the migration resolves its names as it would on a new connection, then tx's
+// lock_timeout at l's Timeout and statement_timeout at MigrationStatementTimeout. The text
+// settings (textSettings) make Postgres read the migration's text as libpg_query reads it.
+// All eight settings are transaction-local: they end with tx, and they apply
 // whatever the connection's session carries, a setting an earlier migration left on a pooled
 // connection by a SET or through stored code that called set_config, a connection option or a
 // database default. A setting the migration's own statements change takes effect only after
@@ -897,7 +917,7 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // first statement.
 //
 // Before running the migration's own statements, Exec takes a first lock (takeFirstLocks): SHARE
-// UPDATE EXCLUSIVE on each table of firstLockTables, under l's firstLockTimeout. Why that wait
+// UPDATE EXCLUSIVE on each table of FirstLockTables, under l's firstLockTimeout. Why that wait
 // outwaits a routine autovacuum, why no plain read or write can wait for it or deadlock with it,
 // and what it costs are FirstLockTimeout's doc. Exec then sets lock_timeout back to l's Timeout
 // and runs the migration's statements while a watch reads what tx's backend waits for, at the
@@ -949,23 +969,13 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 }
 
 // takeFirstLocks takes SHARE UPDATE EXCLUSIVE (l's firstLockMode where a test sets one) on each
-// table of firstLockTables, in their order, in one LOCK TABLE, which Postgres takes table by table
-// in the order given, each wait bounded by lock_timeout on its own. It reads the catalog's foreign
-// keys only for a migration that drops a table, whose keys' tables firstLockNames adds. It waits
-// under l's firstLockTimeout (FirstLockTimeout says why), watched and diagnosed by watchExec as
-// the migration's own statements are, and sets tx's lock_timeout back to l's Timeout before
-// returning.
+// table FirstLockTables answers for the migration, read on tx, in their order, in one LOCK TABLE,
+// which Postgres takes table by table in the order given, each wait bounded by lock_timeout on its
+// own. It waits under l's firstLockTimeout (FirstLockTimeout says why), watched and diagnosed by
+// watchExec as the migration's own statements are, and sets tx's lock_timeout back to l's Timeout
+// before returning.
 func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	code := readMigration(migration.SQL).code
-	matches := matchedTouches(code)
-	var keys []foreignKey
-	if dropsTables(matches) {
-		var err error
-		if keys, err = foreignKeys(ctx, tx); err != nil {
-			return fmt.Errorf("migration %s: %w", migration.Name, err)
-		}
-	}
-	tables, err := firstLockTables(ctx, tx, migration, code, matches, keys)
+	tables, err := FirstLockTables(ctx, tx, migration.SQL)
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
@@ -1155,6 +1165,139 @@ func diagnoseHolders(ctx context.Context, c clock.Clock, dial func(context.Conte
 	return diagnoses
 }
 
+// diagnosisQuery reads, for one session, what an operator chasing it needs: its activity, from
+// pg_stat_activity, beside every lock it holds or waits for, from pg_locks. It is printed in
+// cmd/dispatch/README.md ("Database migrations") for running by hand against a live database.
+const diagnosisQuery = `
+	select a.state, a.xact_start, a.backend_xid::text, a.wait_event_type, a.wait_event, a.query,
+		l.locktype, l.mode, l.granted, l.relation::regclass::text
+	from pg_stat_activity a left join pg_locks l on l.pid = a.pid
+	where a.pid = $1
+	order by l.granted desc, l.locktype, l.relation::regclass::text, l.mode`
+
+// holderDiagnosis reads, read-only and in a savepoint of its own, the diagnosis of the session pid
+// that held a lock a migration gave up waiting for (diagnosisQuery), for the LockTimeoutError to
+// carry: by the time anyone looks the session has usually ended. Its query text is printed only as
+// redactedQuery leaves it, with its literals, numbers and comments taken out, so the values a query
+// carries in those do not reach the runner's log. A field Postgres hides from the runner's role
+// prints as not visible, whether it hides it as null or, as it hides a query alone, as a
+// placeholder (visibleQuery). A diagnosis that cannot be read says so and why (a SQLSTATE, never
+// Postgres's message), and the savepoint leaves tx usable for the next holder's diagnosis.
+func holderDiagnosis(ctx context.Context, tx pgx.Tx, pid uint32) string {
+	label := fmt.Sprintf("diagnosis of pid %d", pid)
+	nested, err := tx.Begin(ctx)
+	if err != nil {
+		return label + " not collected: " + diagnosisFailure(err)
+	}
+	defer nested.Rollback(ctx)
+	if _, err := nested.Exec(ctx, "select pg_stat_clear_snapshot()"); err != nil {
+		return label + " not collected: " + diagnosisFailure(err)
+	}
+	rows, err := nested.Query(ctx, diagnosisQuery, pid)
+	if err != nil {
+		return label + " not collected: " + diagnosisFailure(err)
+	}
+	defer rows.Close()
+	var activity string
+	var locks []string
+	read := false
+	for rows.Next() {
+		var state, xid, waitType, waitEvent, query, lockType, mode, relation *string
+		var xactStart *time.Time
+		var granted *bool
+		if err := rows.Scan(&state, &xactStart, &xid, &waitType, &waitEvent, &query, &lockType, &mode, &granted, &relation); err != nil {
+			return label + " not collected: " + diagnosisFailure(err)
+		}
+		if !read {
+			read = true
+			// Postgres hides another role's state, transaction start and wait together from a role
+			// that may not see them, and shows them null; a visible session shows them null when it
+			// has none, and a WAL sender's transaction start always (pgstatfuncs.c), which prints as
+			// none too. backend_xid every role sees, null only when there is none.
+			absent := "none"
+			if state == nil {
+				absent = "not visible"
+			}
+			start := absent
+			if xactStart != nil {
+				start = xactStart.UTC().Format(time.RFC3339Nano)
+			}
+			wait := absent
+			if waitType != nil || waitEvent != nil {
+				wait = orNotVisible(waitType) + "/" + orNotVisible(waitEvent)
+			}
+			text := visibleQuery(query)
+			backendXID := "none"
+			if xid != nil {
+				backendXID = *xid
+			}
+			activity = fmt.Sprintf("state %s, xact_start %s, backend_xid %s, wait_event %s, query %s", orNotVisible(state), start, backendXID, wait, text)
+		}
+		if lockType != nil {
+			lock := *lockType
+			if relation != nil {
+				lock += " " + *relation
+			}
+			lock += " " + orNotVisible(mode)
+			if granted != nil && *granted {
+				lock += " granted"
+			} else {
+				lock += " waiting"
+			}
+			locks = append(locks, lock)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return label + " not collected: " + diagnosisFailure(err)
+	}
+	if !read {
+		return label + ": the session had ended when the diagnosis read it"
+	}
+	held := "none"
+	if len(locks) > 0 {
+		held = strings.Join(locks, ", ")
+	}
+	return label + ", read when refused: " + activity + "; its locks: " + held
+}
+
+// diagnosisFailure is why a diagnosis was not read: Postgres's SQLSTATE, or the error that is not
+// Postgres's.
+func diagnosisFailure(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return "SQLSTATE " + pgErr.Code
+	}
+	return err.Error()
+}
+
+func orNotVisible(s *string) string {
+	if s == nil {
+		return "not visible"
+	}
+	return *s
+}
+
+// insufficientPrivilege is what pg_stat_activity.query holds for a session the reading role may
+// not see: Postgres hides that session's activity columns, query among them, and puts this
+// string in that one rather than a null (pgstatfuncs.c, pg_stat_get_activity). The session's
+// own identity is still there - pid is the backend's. Reading pg_stat_activity in this pod's
+// PostgreSQL 18.6 as a role that may not see another's backends answers, for pid, state and
+// query, "47||<insufficient privilege>": the pid, state null, query the placeholder.
+const insufficientPrivilege = "<insufficient privilege>"
+
+// visibleQuery is the holder's query text as the diagnosis prints it: not visible where Postgres
+// hides it, and otherwise only as redactedQuery leaves it. The placeholder holds no literal,
+// number or comment for the redactor to take out, so printing it as a statement loses no value;
+// it is wrong because there is no statement there, and an operator reading the diagnosis of a
+// session the runner's role may not see must be told that rather than shown a placeholder in the
+// place a statement goes.
+func visibleQuery(query *string) string {
+	if query == nil || *query == insufficientPrivilege {
+		return "not visible"
+	}
+	return strconv.Quote(redactedQuery(*query))
+}
+
 // LockWait is a lock a migration's backend was waiting for and the sessions ahead of it.
 type LockWait struct {
 	// LockType is pg_locks.locktype: relation for a table or index, transactionid for a row
@@ -1168,46 +1311,31 @@ type LockWait struct {
 	Holders []Session
 }
 
-// Session is a database session a migration was queued behind or the census reports. It holds no
-// query text: what names a session here goes to the service's or the deployment's logs, and the
-// one place the census prints a session's query, a refusing lock holder's diagnosis, prints it
-// redacted (holderDiagnosis). XactAge is how long its transaction had been open when it was read,
-// to the microsecond Postgres keeps, nil when it was in no transaction or the census cannot see
+// Session is a database session a migration was queued behind. It holds no query text: what
+// names a session here goes to the service's or the deployment's logs, and the one place the
+// runner prints a session's query, a lock holder's diagnosis, prints it redacted
+// (holderDiagnosis). XactAge is how long its transaction had been open when it was read, to the
+// microsecond Postgres keeps, nil when it was in no transaction or the reading role cannot see
 // its transaction: pg_stat_activity shows another role's xact_start, and its state, only to a
 // superuser, a member of that role or a member of pg_read_all_stats, records neither for a
-// session with track_activities off (untrackedState), and never records a WAL sender's
-// xact_start, to any role, though a replication=database connection runs SQL in transactions.
-// The census takes only an idle session (idleState) that shows none for one in no transaction,
-// and refuses any other lock holder whose age it cannot see, so a deployment that grants the
-// census's role pg_read_all_stats lets it read the age of a holder of another role instead; a
-// holder of the census's own role it sees, unless it is a WAL sender. Autovacuum is an autovacuum
-// worker, which the census tells apart however much Postgres hides (lockHolders).
+// session with track_activities off, and never records a WAL sender's xact_start, to any role,
+// though a replication=database connection runs SQL in transactions.
 type Session struct {
 	PID         uint32         `json:"pid"`
 	User        string         `json:"user"`
 	Application string         `json:"application"`
 	State       string         `json:"state"`
 	XactAge     *time.Duration `json:"xact_age"`
-	Autovacuum  bool           `json:"autovacuum"`
 }
 
-// untrackedState is the state pg_stat_activity shows for a session with track_activities off,
-// when the census's role may see that session: Postgres then records neither its activity text nor
-// its transaction's start.
-const untrackedState = "disabled"
-
 // idleState is the state pg_stat_activity shows for a session waiting for its client outside a
-// transaction, the one state in which the census takes a session that shows no transaction start
-// for one in no transaction (holderRefusal says why).
+// transaction, which String names as in no transaction when it shows no transaction start.
 const idleState = "idle"
 
 // String is the session as every message names it, saying which fields Postgres hid.
 func (s Session) String() string {
 	user := "user " + s.User
-	switch {
-	case s.Autovacuum:
-		user = "autovacuum worker"
-	case s.User == "":
+	if s.User == "" {
 		user = "user not visible"
 	}
 	state := s.State
