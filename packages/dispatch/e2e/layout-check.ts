@@ -5,6 +5,12 @@ import { expect, type Page } from "@playwright/test";
 
 import { expectTimeout } from "./expect-timeout";
 import {
+  type CheckedEditorBoxCap,
+  installEditorBoxProbe,
+  judgeEditorBoxCaps,
+  readEditorBoxCaps,
+} from "./layout-editor-box";
+import {
   compareIssueBoxes,
   type IssueBox,
   type IssueGeometry,
@@ -741,13 +747,22 @@ export function layoutRowTimeoutMs(layoutCase: LayoutCase): number {
   return Math.max(60_000, counted * 6_000);
 }
 
-/** Only checked shell inputs may differ between equal-B drawings. */
-export function bodyReferenceStyle(candidate: FrameReading, referenceViewport: number): string {
+/** Only checked shell inputs may differ between equal-B drawings: the shared inset, the rail,
+ *  the touch floor, and the staged editor box's height cap, which comes from the window and the
+ *  identity band laid out at P, not from B (`holdBoxInRow`). */
+export function bodyReferenceStyle(
+  candidate: FrameReading,
+  referenceViewport: number,
+  editorBox?: CheckedEditorBoxCap
+): string {
   const inset = candidate.page.right - candidate.page.left >= 48 * candidate.rem ? 24 : 14;
   return (
     `[data-page-frame] > div { --page-inset: ${inset}px !important; }\n` +
     (referenceViewport < 768 && candidate.rail === 56 ? WITH_RAIL_ROOM : "") +
-    (candidate.viewport >= 1280 && referenceViewport < 1280 ? WITHOUT_TOUCH_FLOOR : "")
+    (candidate.viewport >= 1280 && referenceViewport < 1280 ? WITHOUT_TOUCH_FLOOR : "") +
+    (editorBox === undefined
+      ? ""
+      : `[data-node-row][data-row-key=${JSON.stringify(editorBox.rowKey)}] [data-editor-box] { max-height: ${editorBox.cap}px !important; }\n`)
   );
 }
 
@@ -762,6 +777,7 @@ export async function checkLayout(
   await route.setup?.(page);
   await installLayoutSheet(page);
   await installBodyProof(page);
+  await installEditorBoxProbe(page);
   const requests = await trackDocumentRequests(page);
   const { inFlight } = requests;
   await fixLayoutTime(page, Date.parse(seed.seededAt) + 60_000);
@@ -895,6 +911,11 @@ export async function checkLayout(
         judgeIssueGeometry(place, originalCandidate).map(({ message }) => message),
         "unmodified candidate geometry and Referenced by placement/inset edges"
       ).toEqual([]);
+      const candidateBox = judgeEditorBoxCaps(
+        `${placeText(place)}, unmodified candidate`,
+        await page.evaluate(readEditorBoxCaps)
+      );
+      expect(candidateBox.failures, "unmodified candidate staged editor box cap").toEqual([]);
       if (read.kind === "inset") {
         expect(frames.page.right - frames.page.left, "declared P").toBe(896);
         expect(frames.body.right - frames.body.left, "declared B").toBe(544);
@@ -949,7 +970,16 @@ export async function checkLayout(
         ),
         "unmodified reference geometry and Referenced by placement/inset edges"
       ).toEqual([]);
-      await page.addStyleTag({ content: bodyReferenceStyle(frames, body) });
+      expect(
+        judgeEditorBoxCaps(
+          `${placeText({ ...place, width: body })}, unmodified reference`,
+          await page.evaluate(readEditorBoxCaps)
+        ).failures,
+        "unmodified reference staged editor box cap"
+      ).toEqual([]);
+      await page.addStyleTag({
+        content: bodyReferenceStyle(frames, body, candidateBox.checked),
+      });
       await settleForComparison(page, inFlight);
       expect(
         await page.locator("[data-body-frame]").evaluate((el) => el.getBoundingClientRect().width),
