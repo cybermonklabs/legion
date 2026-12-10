@@ -245,6 +245,7 @@ go_test(
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fixtureenv",
