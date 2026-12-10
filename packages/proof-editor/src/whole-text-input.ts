@@ -13,7 +13,7 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { diffSpans } from "./editor/schema/block-ids-plugin";
 import { lineFeedText } from "./line-feeds";
-import { isTheDocumentsOwn } from "./progressive-build";
+import { docViewOf, isTheDocumentsOwn } from "./progressive-build";
 
 /**
  * Puts in, itself, a text that arrives in one piece and holds a line break, so that every
@@ -198,6 +198,13 @@ function repair(view: EditorView, recording: Recording, text: string): void {
   let to = Math.max(from, mapping.map(before.selection.to, -1));
   const $from = tr.doc.resolve(from);
   if (!$from.parent.isTextblock || !$from.sameParent(tr.doc.resolve(to))) return;
+  // Chromium's edits of such a composition can take out of the page a text node ProseMirror still
+  // takes as drawn, so a repair written into it would show nowhere and the browser's own text
+  // would stay in sight. ProseMirror draws again what lies in the range the composition changed.
+  const {
+    after: [composed],
+  } = diffSpans(before.doc, view.state.doc);
+  if (composed) docViewOf(view).markDirty(composed.from, composed.to);
   let insert = tr;
   if (theirs) {
     const unreverted = view.state.doc;

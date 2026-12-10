@@ -292,16 +292,20 @@ interface ViewDesc {
   ignoreMutation(mutation: { readonly type: "selection"; readonly target: Node | null }): boolean;
 }
 
-/** The member of `prosemirror-view`'s `docView` - the view desc of the whole document - that
- *  `pageSelectionProseMirrorWouldTake` calls. */
+/** The members of `prosemirror-view`'s `docView` - the view desc of the whole document - that
+ *  `pageSelectionProseMirrorWouldTake` and `./whole-text-input.ts` call. */
 interface DocView {
   /** The desc that drew `dom`, or else the one that drew its nearest ancestor that has one. */
   nearestDesc(dom: Node): ViewDesc | undefined;
+  /** Marks what ProseMirror drew between the document positions `from` and `to` as needing to be
+   *  drawn again, as its DOM observer does where it reads a change of the page: the next update
+   *  draws each desc in the range anew, or checks its DOM, rather than taking it as drawn. */
+  markDirty(from: number, to: number): void;
 }
 
 /** `view`'s `docView`, which `EditorView` keeps in a field its declarations leave out, read as
  *  `domObserverOf` reads the DOM observer. */
-function docViewOf(view: EditorView): DocView {
+export function docViewOf(view: EditorView): DocView {
   const observed = view as unknown as { docView: DocView };
   return observed.docView;
 }
