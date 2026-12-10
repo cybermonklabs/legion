@@ -1,0 +1,355 @@
+package envoyload
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+)
+
+// The session driver (README.md, "The session driver"): Sessions is the one interface through which
+// the workload and the events reach sessions, and names no transport, so another driver (the native
+// NATS driver) implements it too; sessions_listener.go is this harness's implementation, on the
+// listener. Each session writes a transcript of every frame it read and every registration answer
+// it took, and the counts of a phase come from those transcripts and the harness's own record of
+// what the stream stored (CountStorageToReceipt), never from a program's metric.
+
+// SlowRecipientInterval is how often a slow recipient answers: one receipt each 10 seconds.
+const SlowRecipientInterval = 10 * time.Second
+
+// DefaultRegistrationInterval is how often a session registers again when its spec names no
+// interval: the pi plugin's heartbeat.
+const DefaultRegistrationInterval = 90 * time.Second
+
+// AnswerPolicy is how a simulated session answers each relay frame. Each frame draws one word at
+// the shares, which sum to 1: bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone
+// or bus.RelayReplyNak. A slow session answers no sooner than SlowInterval after its last answer.
+// A silent session reads each frame and answers nothing; an absent one reads nothing at all, and
+// each delivery to it counts as intentionally absent.
+type AnswerPolicy struct {
+	ReceivedShare float64
+	ProgressShare float64
+	DoneShare     float64
+	NakShare      float64
+	SlowInterval  time.Duration
+	Absent        bool
+	Silent        bool
+}
+
+// answerWords is each word a policy draws, in the order its shares are read.
+var answerWords = [...]string{bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak}
+
+// shares is p's share of each of answerWords.
+func (p AnswerPolicy) shares() [len(answerWords)]float64 {
+	return [...]float64{p.ReceivedShare, p.ProgressShare, p.DoneShare, p.NakShare}
+}
+
+// Validate refuses a policy no session can follow: a negative slow interval, or, for a session that
+// answers, a share that is negative or not finite, or shares that do not sum to 1.
+func (p AnswerPolicy) Validate() error {
+	if p.SlowInterval < 0 {
+		return errors.New("answer policy: the slow interval must not be negative")
+	}
+	if p.Absent || p.Silent {
+		return nil
+	}
+	sum := 0.0
+	for i, share := range p.shares() {
+		if share < 0 || math.IsNaN(share) || math.IsInf(share, 0) {
+			return fmt.Errorf("answer policy: the %s share %g must be finite and not negative", answerWords[i], share)
+		}
+		sum += share
+	}
+	if math.Abs(sum-1) > 1e-9 {
+		return fmt.Errorf("answer policy: the shares sum to %g, not 1", sum)
+	}
+	return nil
+}
+
+// draw is the word p answers a frame with, by one draw of rng.
+func (p AnswerPolicy) draw(rng *rand.Rand) string {
+	x := rng.Float64()
+	last := ""
+	for i, share := range p.shares() {
+		if share <= 0 {
+			continue
+		}
+		if x < share {
+			return answerWords[i]
+		}
+		x -= share
+		last = answerWords[i]
+	}
+	// The shares sum to 1 within rounding, so a draw past them is the last word's.
+	return last
+}
+
+// SessionSpec is one simulated session: its id, the instance of the listener it is assigned to,
+// the topics it follows, how it answers, and how often it registers again (0 for
+// DefaultRegistrationInterval).
+type SessionSpec struct {
+	ID                   string
+	Listener             string
+	Topics               []string
+	Policy               AnswerPolicy
+	RegistrationInterval time.Duration
+}
+
+// FrameTranscript is one relay frame a session read and its answer.
+type FrameTranscript struct {
+	SessionID string
+	// ListenerInstance is the listener the session was assigned to when the frame came.
+	ListenerInstance string
+	// ReplyInbox is the inbox of the listener connection that asked for the answer: the frame's
+	// reply subject without its last token.
+	ReplyInbox   string
+	ReplySubject string
+	// Subject, StreamSeq, StreamID, Delivered, StoredAt and GapHeader are the frame's Envoy-*
+	// headers (listenerclient.ReadRelayFrame).
+	Subject    string
+	StreamSeq  uint64
+	StreamID   string
+	Delivered  int
+	StoredAt   time.Time
+	ReceivedAt time.Time
+	GapHeader  bool
+	// AnswerWord is the word the session answered, "" for none; AnswerErr is why the answer did not
+	// go out, "" when it did.
+	AnswerWord string
+	AnsweredAt time.Time
+	AnswerErr  string
+}
+
+// RegistrationTranscript is one registration a session sent and the listener's answer to it.
+type RegistrationTranscript struct {
+	SessionID        string
+	ListenerInstance string
+	ListenerAddr     string
+	// At is when the session took the answer, or the call failed.
+	At     time.Time
+	Topics []string
+	// ResumeSeq and ResumeStreamID are the resume point the registration sent, 0 and "" for none.
+	ResumeSeq      uint64
+	ResumeStreamID string
+	// GapAnswer and ConsumerStart are the answer's delivery gap and consumer start.
+	GapAnswer     bool
+	ConsumerStart uint64
+	// Status is 200 for an answer the listener took, the status of a refusal, and 0 for a call that
+	// got no answer; Err is the failure, "" for none.
+	Status int
+	Err    string
+}
+
+// GapTracker counts one session's gap notices as its client reads them
+// (packages/envoy-client/src/consumer-delivery.ts): a registration answer's gap is a notice, and the
+// very next frame's Envoy-Gap is the same gap, no second notice; any other frame's Envoy-Gap is a
+// notice of its own.
+type GapTracker struct {
+	notices int
+	// told says the last registration answer told a gap and no frame came since.
+	told bool
+}
+
+// RecordRegistrationGap takes a registration answer's gap.
+func (g *GapTracker) RecordRegistrationGap(gap bool) {
+	if gap {
+		g.notices++
+		g.told = true
+	}
+}
+
+// RecordFrameGap takes a frame's Envoy-Gap.
+func (g *GapTracker) RecordFrameGap(gap bool) {
+	if gap && !g.told {
+		g.notices++
+	}
+	g.told = false
+}
+
+// Notices is the gap notices counted.
+func (g *GapTracker) Notices() int { return g.notices }
+
+// Sessions is the session driver: it starts and stops simulated sessions, has them follow topics,
+// send a direct, role or topic message, and answer by a policy, and hands back what each read and
+// was answered.
+type Sessions interface {
+	// StartSession starts spec's session: it connects, subscribes its relay, and registers with
+	// its listener, then registers again at its interval until it stops.
+	StartSession(ctx context.Context, spec SessionSpec) error
+	// StopSession stops a session: it deregisters and leaves its relay.
+	StopSession(ctx context.Context, sessionID string) error
+	// FollowTopics has a session follow topics in place of its earlier ones, and registers them.
+	FollowTopics(ctx context.Context, sessionID string, topics []string) error
+	// SendDirect sends text from session from to session to.
+	SendDirect(ctx context.Context, from, to, text string) error
+	// SendRole sends text from session from to role.
+	SendRole(ctx context.Context, from, role, text string) error
+	// PublishTopic publishes text from session from on topic.
+	PublishTopic(ctx context.Context, from, topic, text string) error
+	// SetAnswerPolicy changes how a session answers from its next frame on.
+	SetAnswerPolicy(sessionID string, policy AnswerPolicy) error
+	// Transcripts is every frame each session read, in the order it read them.
+	Transcripts() []FrameTranscript
+	// Registrations is every registration each session sent, in the order it took the answers.
+	Registrations() []RegistrationTranscript
+	// Close stops every session still running.
+	Close() error
+}
+
+// LatencySummary is a set of times in milliseconds: their count and their p50, p99 and max by
+// nearest rank, each nil with no sample (results-v1.schema.json, latency_summary).
+type LatencySummary struct {
+	Count int      `json:"count"`
+	P50MS *float64 `json:"p50_ms"`
+	P99MS *float64 `json:"p99_ms"`
+	MaxMS *float64 `json:"max_ms"`
+}
+
+// StorageToReceiptSummary is a phase's deliveries from storage to receipt (README.md, the counts).
+// A delivery is one pair of a stored message and one of its eligible recipients that a session's
+// transcript can show receiving it: a session, or the holder a role-marked forward names. A kept
+// copy reaches its holder as a forward, a stored message of its own, and a service durable reads
+// through its own consumer, so neither is counted here.
+type StorageToReceiptSummary struct {
+	Stored int `json:"stored"`
+	// Eligible is the deliveries.
+	Eligible int `json:"eligible"`
+	// Delivered is the deliveries with at least one frame in a transcript.
+	Delivered int `json:"delivered"`
+	// DeliveredTwice is the deliveries whose recipient read a second frame of the message.
+	DeliveredTwice int `json:"delivered_twice"`
+	// Lost is the deliveries with no frame, whose recipient was not intentionally absent.
+	Lost int `json:"lost"`
+	// Absent is the deliveries to intentionally absent recipients.
+	Absent int `json:"absent"`
+	// Gaps is the gap notices, counted as the client reads them (GapTracker).
+	Gaps int `json:"gaps"`
+	// StorageToReceipt is the time from storage to each delivery's first frame.
+	StorageToReceipt LatencySummary `json:"storage_to_receipt"`
+}
+
+// DeliveryAccounting counts a phase's deliveries. Registrations are the sessions' registration
+// answers, whose gap the client reads beside each frame's Envoy-Gap.
+type DeliveryAccounting struct {
+	Registrations []RegistrationTranscript
+}
+
+// CountStorageToReceipt counts each stored message's deliveries, by the eligible recipients ledger
+// gives it, against the frames of the transcripts. A delivery with no frame is lost, never left
+// out, unless its recipient is in absentSessions, when it counts as absent; a second frame of the
+// same message to the same recipient makes the delivery delivered twice and adds no delivery.
+func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger *RecipientLedger, frames []FrameTranscript, absentSessions map[string]bool) StorageToReceiptSummary {
+	type delivery struct {
+		session string
+		seq     uint64
+	}
+	type receipt struct {
+		frames int
+		first  time.Time
+	}
+	receipts := make(map[delivery]receipt, len(frames))
+	for _, f := range frames {
+		d := delivery{f.SessionID, f.StreamSeq}
+		r := receipts[d]
+		if r.frames == 0 || f.ReceivedAt.Before(r.first) {
+			r.first = f.ReceivedAt
+		}
+		r.frames++
+		receipts[d] = r
+	}
+	s := StorageToReceiptSummary{Stored: len(stored)}
+	var latencies []float64
+	for _, m := range stored {
+		for _, recipient := range ledger.EligibleRecipients(m).Recipients {
+			session, ok := receivingSession(recipient)
+			if !ok {
+				continue
+			}
+			s.Eligible++
+			if absentSessions[session] {
+				s.Absent++
+				continue
+			}
+			r, received := receipts[delivery{session, m.StreamSeq}]
+			if !received {
+				s.Lost++
+				continue
+			}
+			s.Delivered++
+			if r.frames > 1 {
+				s.DeliveredTwice++
+			}
+			latencies = append(latencies, float64(r.first.Sub(m.StoredAt))/float64(time.Millisecond))
+		}
+	}
+	s.StorageToReceipt = latencySummary(latencies)
+	s.Gaps = countGapNotices(a.Registrations, frames)
+	return s
+}
+
+// receivingSession is the session whose transcript shows recipient's receipt, and whether one does.
+func receivingSession(recipient Recipient) (string, bool) {
+	switch recipient.Kind {
+	case RecipientSession:
+		return recipient.ID, true
+	case RecipientRole:
+		return recipient.ID, !strings.HasPrefix(recipient.ID, keptRecipientPrefix)
+	}
+	return "", false
+}
+
+// countGapNotices replays each session's registration answers and frames in the order it took them
+// through a GapTracker of its own, a registration before a frame of the same time, and sums the
+// notices.
+func countGapNotices(registrations []RegistrationTranscript, frames []FrameTranscript) int {
+	type read struct {
+		at           time.Time
+		registration bool
+		gap          bool
+	}
+	bySession := make(map[string][]read)
+	for _, r := range registrations {
+		bySession[r.SessionID] = append(bySession[r.SessionID], read{r.At, true, r.GapAnswer})
+	}
+	for _, f := range frames {
+		bySession[f.SessionID] = append(bySession[f.SessionID], read{f.ReceivedAt, false, f.GapHeader})
+	}
+	notices := 0
+	for _, reads := range bySession {
+		slices.SortStableFunc(reads, func(a, b read) int { return a.at.Compare(b.at) })
+		var g GapTracker
+		for _, r := range reads {
+			if r.registration {
+				g.RecordRegistrationGap(r.gap)
+			} else {
+				g.RecordFrameGap(r.gap)
+			}
+		}
+		notices += g.Notices()
+	}
+	return notices
+}
+
+// latencySummary is the summary of ms, which it sorts.
+func latencySummary(ms []float64) LatencySummary {
+	s := LatencySummary{Count: len(ms)}
+	if len(ms) == 0 {
+		return s
+	}
+	slices.Sort(ms)
+	p50, p99, most := nearestRankMS(ms, 50), nearestRankMS(ms, 99), ms[len(ms)-1]
+	s.P50MS, s.P99MS, s.MaxMS = &p50, &p99, &most
+	return s
+}
+
+// nearestRankMS is the p-th percentile of sorted by nearest rank: the value at rank ⌈p/100 × n⌉.
+func nearestRankMS(sorted []float64, p int) float64 {
+	rank := (p*len(sorted) + 99) / 100
+	return sorted[max(rank, 1)-1]
+}

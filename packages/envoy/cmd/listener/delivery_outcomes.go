@@ -146,12 +146,14 @@ func (o *deliveryOutcomes) count(outcome string) {
 }
 
 // sent counts one copy a relay published, and redelivered beside it when it is not the message's
-// first send in the relay.
+// first send in the relay. The load harness's count_at_send fault (fault_count_at_send.go, the tag
+// envoyharnessfault) counts received here as well; every other build counts nothing more.
 func (o *deliveryOutcomes) sent(redelivered bool) {
 	if o == nil {
 		return
 	}
 	o.outcomes.Inc(outcomeSent)
+	faultCountReceivedAtSend(o)
 	if redelivered {
 		o.outcomes.Inc(outcomeRedelivered)
 	}

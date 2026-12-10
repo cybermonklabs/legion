@@ -1,0 +1,283 @@
+package envoyload
+
+import (
+	"maps"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+// Each row declares its fixture's sessions, roles, durables and excluded subjects, and the
+// recipients and exclusions it expects, independently of the ledger: it never derives them from a
+// metric or from the listener's own judgment. The rows cover the positive cases (a matching topic,
+// a session's own agent subject in either form, a retained stopped record, a role-marked forward,
+// a kept copy, a service durable's filter) beside each exclusion: the sender, an unknown id, an
+// expired, lapsed, unretained or unknown row, the listener's own lanes, a declared excluded
+// subject, the non-service consumers, and the full-row exclusions of H10B's stored-row case, each
+// with its literal positive control counting 1.
+func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
+	t.Parallel()
+	storedAt := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	live := func(id string, topics ...string) SessionRecord {
+		return SessionRecord{SessionID: id, Topics: topics, State: SessionLive, ValidRow: true}
+	}
+	oldRow := func(id, reason string, topics ...string) SessionRecord {
+		return SessionRecord{SessionID: id, Topics: topics, State: SessionLive, InvalidReason: reason}
+	}
+	const (
+		push  = "notifications.github.acme.widgets.push"
+		squad = "notifications.team.squad"
+	)
+	githubDurables := []ServiceDurableRecord{
+		{Name: "intake", FilterSubjects: []string{"notifications.github.>"}, Active: true},
+		{Name: "slack-only", FilterSubjects: []string{"notifications.slack.>"}, Active: true},
+		{Name: "everything", Active: true},
+		{Name: "s-ses_x", FilterSubjects: []string{"notifications.github.>"}, Active: true},
+		{Name: bus.CensusDurable, Active: true},
+		{Name: "p-0001", FilterSubjects: []string{"notifications.github.acme.>"}, Active: true},
+		{Name: "", FilterSubjects: []string{"notifications.github.>"}, Active: true},
+		{Name: "paused", FilterSubjects: []string{"notifications.github.>"}},
+	}
+	for _, row := range []struct {
+		name     string
+		sessions []SessionRecord
+		roles    []RoleRecord
+		durables []ServiceDurableRecord
+		excluded [][2]string
+		msg      StoredMessage
+		// want counts each kind it names; a kind it leaves out counts 0.
+		want           map[string]int
+		wantRecipients []string
+		wantExcluded   map[string]string
+	}{
+		{
+			name:           "a session whose topic matches the subject by wildcard",
+			sessions:       []SessionRecord{live("ses_follow", "notifications.github.acme.*.push"), live("ses_other", "notifications.github.acme.widgets.pull_request")},
+			msg:            StoredMessage{Subject: push},
+			want:           map[string]int{RecipientSession: 1},
+			wantRecipients: []string{"session/ses_follow"},
+		},
+		{
+			name:           "a session's own agent subject in its old form",
+			sessions:       []SessionRecord{live("ses_direct"), live("ses_bystander", "notifications.team.x")},
+			msg:            StoredMessage{Subject: contracts.LegacyAgentSubject("ses_direct")},
+			want:           map[string]int{RecipientSession: 1},
+			wantRecipients: []string{"session/ses_direct"},
+		},
+		{
+			name:           "a session's own agent subject in its project form",
+			sessions:       []SessionRecord{live("ses_direct"), live("ses_bystander", "notifications.team.x")},
+			msg:            StoredMessage{Subject: contracts.AgentSubject("acme", "ses_direct")},
+			want:           map[string]int{RecipientSession: 1},
+			wantRecipients: []string{"session/ses_direct"},
+		},
+		{
+			name:     "an agent subject of an id the harness holds no record of invents no session",
+			sessions: []SessionRecord{live("ses_direct")},
+			msg:      StoredMessage{Subject: contracts.LegacyAgentSubject("ses_nobody")},
+		},
+		{
+			name:           "the sender is no recipient of its own message",
+			sessions:       []SessionRecord{live("ses_sender", squad), live("ses_follow", squad)},
+			msg:            StoredMessage{Subject: squad, SenderSession: "ses_sender"},
+			want:           map[string]int{RecipientSession: 1},
+			wantRecipients: []string{"session/ses_follow"},
+			wantExcluded:   map[string]string{"session/ses_sender": exclusionSender},
+		},
+		{
+			name: "a stopped session whose record and interest are retained still receives",
+			sessions: []SessionRecord{{SessionID: "ses_stopped", Topics: []string{squad}, State: SessionStopped,
+				Retained: true, ExpiredAt: storedAt.Add(time.Hour), ValidRow: true}},
+			msg:            StoredMessage{Subject: squad},
+			want:           map[string]int{RecipientSession: 1},
+			wantRecipients: []string{"session/ses_stopped"},
+		},
+		{
+			name: "an expired, lapsed, unretained or unknown row receives nothing",
+			sessions: []SessionRecord{
+				{SessionID: "ses_expired", Topics: []string{squad}, State: SessionExpired, ValidRow: true},
+				{SessionID: "ses_lapsed", Topics: []string{squad}, State: SessionStopped, Retained: true, ExpiredAt: storedAt.Add(-time.Second), ValidRow: true},
+				{SessionID: "ses_unretained", Topics: []string{squad}, State: SessionStopped, ValidRow: true},
+				{SessionID: "ses_unknown", Topics: []string{squad}, State: SessionUnknown, ValidRow: true},
+				live("ses_follow", squad),
+			},
+			msg:            StoredMessage{Subject: squad},
+			want:           map[string]int{RecipientSession: 1},
+			wantRecipients: []string{"session/ses_follow"},
+			wantExcluded: map[string]string{
+				"session/ses_expired": exclusionExpired, "session/ses_lapsed": exclusionExpired,
+				"session/ses_unretained": exclusionNotRetained, "session/ses_unknown": exclusionUnknown,
+			},
+		},
+		{
+			name:           "a session two of its topics reach counts once",
+			sessions:       []SessionRecord{live("ses_twice", squad, "notifications.team.*")},
+			msg:            StoredMessage{Subject: squad},
+			want:           map[string]int{RecipientSession: 1},
+			wantRecipients: []string{"session/ses_twice"},
+		},
+		{
+			name:           "a role-marked forward counts its holder as role, not as session",
+			sessions:       []SessionRecord{live("ses_holder")},
+			roles:          []RoleRecord{{Role: "reviewer", HolderSessionID: "ses_holder"}},
+			msg:            StoredMessage{Subject: contracts.LegacyAgentSubject("ses_holder"), SenderSession: "ses_writer", RecipientKind: RecipientRole},
+			want:           map[string]int{RecipientRole: 1},
+			wantRecipients: []string{"role/ses_holder"},
+		},
+		{
+			name:         "a role-marked forward to a session no role record names reaches no holder",
+			sessions:     []SessionRecord{live("ses_plain")},
+			roles:        []RoleRecord{{Role: "reviewer", HolderSessionID: "ses_holder"}},
+			msg:          StoredMessage{Subject: contracts.LegacyAgentSubject("ses_plain"), RecipientKind: RecipientRole},
+			wantExcluded: map[string]string{"role/ses_plain": exclusionNotRoleHolder},
+		},
+		{
+			name:           "a kept copy counts the role's next holder",
+			sessions:       []SessionRecord{live("ses_all", "notifications.>")},
+			roles:          []RoleRecord{{Role: "planner", KeptCopy: true}},
+			msg:            StoredMessage{Subject: bus.KeptRoleSubject("planner"), RecipientKind: RecipientRole},
+			want:           map[string]int{RecipientRole: 1},
+			wantRecipients: []string{"role/kept:planner"},
+		},
+		{
+			name:         "a copy on the kept lane of a role that keeps none reaches no holder",
+			roles:        []RoleRecord{{Role: "planner"}},
+			msg:          StoredMessage{Subject: bus.KeptRoleSubject("planner"), RecipientKind: RecipientRole},
+			wantExcluded: map[string]string{"role/planner": exclusionNotKept},
+		},
+		{
+			name:         "a kept lane's cursor reaches no session that follows everything",
+			sessions:     []SessionRecord{live("ses_all", "notifications.>")},
+			roles:        []RoleRecord{{Role: "planner", KeptCopy: true}},
+			msg:          StoredMessage{Subject: bus.KeptRoleCursorSubject("planner")},
+			wantExcluded: map[string]string{"session/ses_all": exclusionPrivateLane},
+		},
+		{
+			name:         "a resume record reaches no session that follows everything",
+			sessions:     []SessionRecord{live("ses_all", "notifications.>")},
+			msg:          StoredMessage{Subject: bus.SessionResumeSubject("ses_gone")},
+			wantExcluded: map[string]string{"session/ses_all": exclusionPrivateLane},
+		},
+		{
+			name:         "a takeover record reaches no session that follows everything",
+			sessions:     []SessionRecord{live("ses_all", "notifications.>")},
+			msg:          StoredMessage{Subject: bus.TakeoverSubject("reviewer", "ses_old", "1")},
+			wantExcluded: map[string]string{"session/ses_all": exclusionPrivateLane},
+		},
+		{
+			name:           "a service durable counts where its filter takes the subject, and no other consumer does",
+			durables:       githubDurables,
+			msg:            StoredMessage{Subject: push},
+			want:           map[string]int{RecipientServiceDurable: 2},
+			wantRecipients: []string{"service_durable/everything", "service_durable/intake"},
+			wantExcluded: map[string]string{
+				"service_durable/": exclusionEphemeral, "service_durable/" + bus.CensusDurable: exclusionCensus,
+				"service_durable/p-0001": exclusionPassedOver, "service_durable/paused": exclusionInactive,
+				"service_durable/s-ses_x": exclusionSessionDurable,
+			},
+		},
+		// H10B's stored-row case: each older row the full judgment excludes is declared with its
+		// reason, beside a literal follower of the same subject that receives.
+		{
+			name: "an older row following the team topic by wildcards is excluded beside its literal control",
+			sessions: []SessionRecord{
+				oldRow("ses_old_team", "old_row_full_judgment", "notifications.>", "*.team.>"),
+				live("ses_team_literal", "notifications.team.judged-squad"),
+			},
+			msg:            StoredMessage{Subject: "notifications.team.judged-squad"},
+			want:           map[string]int{RecipientSession: 1},
+			wantRecipients: []string{"session/ses_team_literal"},
+			wantExcluded:   map[string]string{"session/ses_old_team": "old_row_full_judgment"},
+		},
+		{
+			name: "an older row following an exception subject by two wildcard pairs is excluded beside its literal control",
+			sessions: []SessionRecord{
+				oldRow("ses_old_exceptions", "old_row_full_judgment", bus.ExceptionTopicPrefix+"foo.*", bus.ExceptionTopicPrefix+"*.bar"),
+				live("ses_exceptions_literal", bus.ExceptionTopicPrefix+"foo.bar"),
+			},
+			msg:            StoredMessage{Subject: bus.ExceptionTopicPrefix + "foo.bar"},
+			want:           map[string]int{RecipientSession: 1},
+			wantRecipients: []string{"session/ses_exceptions_literal"},
+			wantExcluded:   map[string]string{"session/ses_old_exceptions": "old_row_full_judgment"},
+		},
+		{
+			name: "an older row following a controller lane without its role is excluded beside its literal control",
+			sessions: []SessionRecord{
+				oldRow("ses_old_controller", "controller_lane_without_role", contracts.LegionNoticeTopicPrefix+"acme"+contracts.ControllerNoticeSuffix),
+				live("ses_controller", contracts.LegionNoticeTopicPrefix+"acme"+contracts.ControllerNoticeSuffix),
+			},
+			msg:            StoredMessage{Subject: contracts.LegionNoticeTopicPrefix + "acme" + contracts.ControllerNoticeSuffix},
+			want:           map[string]int{RecipientSession: 1},
+			wantRecipients: []string{"session/ses_controller"},
+			wantExcluded:   map[string]string{"session/ses_old_controller": "controller_lane_without_role"},
+		},
+		{
+			name:         "a corrupt row receives nothing even on its own agent subject",
+			sessions:     []SessionRecord{{SessionID: "ses_corrupt", State: SessionLive}},
+			msg:          StoredMessage{Subject: contracts.LegacyAgentSubject("ses_corrupt")},
+			wantExcluded: map[string]string{"session/ses_corrupt": exclusionInvalidRow},
+		},
+		{
+			name:         "a declared unadvertised subject reaches no session",
+			sessions:     []SessionRecord{live("ses_team", "notifications.team.>")},
+			excluded:     [][2]string{{"notifications.team.unadvertised.>", "unadvertised"}},
+			msg:          StoredMessage{Subject: "notifications.team.unadvertised.x"},
+			wantExcluded: map[string]string{"session/ses_team": "unadvertised"},
+		},
+		{
+			name:           "an advertised subject beside the declared one still reaches its follower",
+			sessions:       []SessionRecord{live("ses_team", "notifications.team.>")},
+			excluded:       [][2]string{{"notifications.team.unadvertised.>", "unadvertised"}},
+			msg:            StoredMessage{Subject: "notifications.team.advertised"},
+			want:           map[string]int{RecipientSession: 1},
+			wantRecipients: []string{"session/ses_team"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ledger := NewRecipientLedger()
+			for _, s := range row.sessions {
+				ledger.PutSession(s)
+			}
+			for _, r := range row.roles {
+				ledger.PutRole(r)
+			}
+			for _, d := range row.durables {
+				ledger.PutServiceDurable(d)
+			}
+			for _, x := range row.excluded {
+				ledger.ExcludeSubjects(x[0], x[1])
+			}
+			msg := row.msg
+			msg.StoredAt = storedAt
+			got := ledger.EligibleRecipients(msg)
+
+			want := map[string]int{RecipientSession: 0, RecipientRole: 0, RecipientServiceDurable: 0}
+			maps.Copy(want, row.want)
+			if !maps.Equal(got.ByKind, want) {
+				t.Errorf("ByKind = %v, want %v", got.ByKind, want)
+			}
+			var recipients []string
+			for _, r := range got.Recipients {
+				recipients = append(recipients, r.Kind+"/"+r.ID)
+			}
+			if !slices.Equal(recipients, row.wantRecipients) {
+				t.Errorf("Recipients = %q, want %q", recipients, row.wantRecipients)
+			}
+			excluded := map[string]string{}
+			for _, x := range got.Exclusions {
+				excluded[x.Kind+"/"+x.ID] = x.Reason
+			}
+			wantExcluded := row.wantExcluded
+			if wantExcluded == nil {
+				wantExcluded = map[string]string{}
+			}
+			if !maps.Equal(excluded, wantExcluded) || len(got.Exclusions) != len(excluded) {
+				t.Errorf("Exclusions = %+v, want %v", got.Exclusions, wantExcluded)
+			}
+		})
+	}
+}

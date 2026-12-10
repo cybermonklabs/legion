@@ -1,5 +1,5 @@
 // Package listenerclient is the load-test harness's client of the Envoy listener: the
-// registrations and heartbeats of its sessions, a unit session's exit publish, a session's
+// registrations and heartbeats of its sessions, their sends and publishes, a session's
 // unsubscribe, and the stack check's read of the session list. Every call the harness makes to the
 // listener goes through it, each body a listenerwire type, so listenerwire's clients test reads
 // this package whole; it cannot read the harness's main package, which also calls Dispatch, NATS
@@ -57,6 +57,13 @@ func (c *Client) Subscribe(ctx context.Context, registration listenerwire.Subscr
 // answer but its status.
 func (c *Client) Publish(ctx context.Context, message listenerwire.PublishRequest) error {
 	_, err := c.post(ctx, "/v1/messages/publish", message)
+	return err
+}
+
+// Send sends a message to one session (POST /v1/messages/send), reading nothing of the answer but
+// its status. A direct message goes through it: the publish route refuses an agent topic.
+func (c *Client) Send(ctx context.Context, message listenerwire.SendRequest) error {
+	_, err := c.post(ctx, "/v1/messages/send", message)
 	return err
 }
 

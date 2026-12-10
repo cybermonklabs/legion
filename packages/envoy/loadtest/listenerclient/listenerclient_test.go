@@ -34,6 +34,9 @@ func TestEveryCallSendsTheBearerOnlyWhenThereIsOne(t *testing.T) {
 		if err := client.Publish(ctx, listenerwire.PublishRequest{Topic: "notifications.team.a"}); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
+		if err := client.Send(ctx, listenerwire.SendRequest{TargetSession: "ses_b"}); err != nil {
+			t.Fatalf("send: %v", err)
+		}
 		if _, err := client.Unsubscribe(ctx, listenerwire.UnsubscribeRequest{SessionID: "ses_a"}); err != nil {
 			t.Fatalf("unsubscribe: %v", err)
 		}
@@ -41,7 +44,7 @@ func TestEveryCallSendsTheBearerOnlyWhenThereIsOne(t *testing.T) {
 			t.Fatalf("sessions: %v", err)
 		}
 	}
-	for _, route := range []string{"/v1/interests/subscribe", "/v1/messages/publish", "/v1/interests/unsubscribe", SessionsRoute} {
+	for _, route := range []string{"/v1/interests/subscribe", "/v1/messages/publish", "/v1/messages/send", "/v1/interests/unsubscribe", SessionsRoute} {
 		got := headers[route]
 		if len(got) != 2 || got[0] != "<none>" || got[1] != "Bearer stack-token" {
 			t.Errorf("%s got Authorization %q, want none with no token and %q with one", route, got, "Bearer stack-token")
