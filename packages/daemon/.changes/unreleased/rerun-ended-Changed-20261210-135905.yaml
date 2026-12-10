@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  On a run that selects task attestation, a task that implements starts the tasks that need it once its last step passed, while a step of it runs again for a pass a later commit of its work made stale: they join the heads its last step passed at and read it, and it is still not done, and does not merge, before each stale step passed again. A failure of it by another task's testing or review step then returns it to its last implementation step with that step's report, as a passed task returns, and the return ends each run of its steps that runs again for a stale pass and has not reported, whether its agent began it or its start still waited at the agent's claim, as a stop ends a step: the run's record ends stopped, the agent keeps its process and session and is told on its role topic that the run ended and why, a start still waiting at its claim is dropped, and the step keeps the pass it had, so it runs again at the head that holds the rework once the task's last step passed again. A later report of such a run is refused `RERUN_ENDED` and moves nothing; its handoff record counts as used. Contract entry 20261210135905 (`rerun-ended`).
+time: 2026-12-10T13:59:05Z
+custom:
+    Issue: rerun-ended

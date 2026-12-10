@@ -77,8 +77,32 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	return result
 }
 
+// PassedOwnSteps says whether row, a task of p, passed its own steps, whether or not it is attested
+// (R24: a task that needs an implementation task starts when that task passed its own steps, before
+// it is attested). Its state says so (TaskState.StepsPassed), or, on a run that selects task
+// attestation, it implements and its last step passed while a later commit of its work made the
+// pass of one of its steps stale: it stands again at that step, which runs again (RerunsStale), or
+// waits at its last step's gate (StepWaitAttestation), where the settle runs that step or passes the
+// last step again (workflow's settleAttestations). A task that implements waits at that gate only
+// once its last step passed, since no step of it returns an input. Such a task stands at the heads
+// its last step passed at (PassedHead, JoinedHead), which a task that needs it joins and reads; it is
+// not passed, so it is not done and does not merge before each stale step passed again (workflow's
+// attesterCovered reads its state). A task that implements none passes by its state alone: its later
+// steps' commits change the work its dependents take (R26).
+func (p *StoredPlan) PassedOwnSteps(row PlanTask) bool {
+	if row.State.StepsPassed() {
+		return true
+	}
+	if p == nil || !p.TaskAttestations || !p.Implements(row.Task) {
+		return false
+	}
+	last := TaskPlace{Kind: PlaceStep, Position: len(p.Steps[row.Task])}
+	return row.RerunsStale || row.State == TaskRunning && row.StepWait == StepWaitAttestation && row.Place == last
+}
+
 // JoinInputs snapshots both the direct needs and the implementation inputs carried through
-// non-implementing needs. Empty heads are not usable join inputs.
+// non-implementing needs. Empty heads are not usable join inputs, and nor is a need that has not
+// passed its own steps (PassedOwnSteps).
 func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
@@ -87,7 +111,7 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	inputs := make(map[string]string, len(row.Needs))
 	for _, id := range slices.Concat(row.Needs, p.ImplementationInputs(task)) {
 		need, ok := p.TaskOf(id)
-		if !ok || !need.State.StepsPassed() || need.PassedHead == "" {
+		if !ok || !p.PassedOwnSteps(need) || need.PassedHead == "" {
 			return nil, false
 		}
 		inputs[id] = need.PassedHead
@@ -126,7 +150,7 @@ func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]str
 	}
 	for _, id := range p.AttestedInputs(task, position) {
 		input, _ := p.TaskOf(id)
-		if input.PassedHead == "" || id != task && !input.State.StepsPassed() {
+		if input.PassedHead == "" || id != task && !p.PassedOwnSteps(input) {
 			return nil, false
 		}
 		inputs[id] = input.PassedHead

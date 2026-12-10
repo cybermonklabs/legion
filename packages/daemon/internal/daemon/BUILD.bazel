@@ -822,6 +822,7 @@ go_test(
         "tasks_one_task_release_test.go",
         "tasks_release_rig_test.go",
         "tasks_release_test.go",
+        "tasks_return_during_rerun_test.go",
         "tasks_rig_test.go",
         "tasks_stale_rerun_test.go",
         "tasks_test.go",

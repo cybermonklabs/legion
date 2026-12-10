@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+    The `legion` tool's description of `handoff_complete` says that when a task returns while a
+    step of it runs again for a stale pass and has not reported, Legion ends that run as a stop
+    ends a step: the agent's session stays, Legion tells it on its role topic that the run ended
+    and why and takes no report of it, and the step keeps its pass, so it runs again at the head
+    that holds the rework once the task's last step has passed again. It names the daemon's
+    refusal of such a run's later report, `RERUN_ENDED`, as the daemon of the same release
+    answers it.
+time: 2026-12-10T13:59:05Z
+custom:
+    Issue: INFRA-6539

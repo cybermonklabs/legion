@@ -11,11 +11,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// needsDone says whether each need finished its own steps. Runs admitted before attestation
-// retain the earlier rule, which requires final done.
+// needsDone says whether each need finished its own steps (record.StoredPlan.PassedOwnSteps): a need
+// that implements and whose step runs again for a stale pass after its last step passed has finished
+// them too, so the task starts beside that rerun (R24). Runs admitted before attestation retain the
+// earlier rule, which requires final done.
 func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
 	for _, need := range task.Needs {
-		if row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone && !(stored.TaskAttestations && row.State == record.TaskPassed) {
+		if row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone && !(stored.TaskAttestations && stored.PassedOwnSteps(row)) {
 			return false
 		}
 	}

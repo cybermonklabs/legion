@@ -152,7 +152,9 @@ func evidenceOf(evidence []record.Attestation, task, attester string, position i
 // final while a later re-read of the same joined work can still return it alongside A. A pass that
 // a step gave an input covers it only while no later change of the task's work made the pass stale
 // (passStale): the task merges, or is done, and the input is done, only once that step passed
-// again (rerunStale).
+// again (rerunStale). It reads an input's state: an input that passed its own steps while a step of
+// it runs again for a stale pass (record.StoredPlan.PassedOwnSteps), which the tasks that need it
+// start on, covers no task that attests it until it passed again.
 func attesterCovered(stored *record.StoredPlan, task string, evidence []record.Attestation) bool {
 	attester, _ := stored.TaskOf(task)
 	for _, step := range stored.Steps[task] {
@@ -367,7 +369,7 @@ func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope,
 		}
 		read = read && a.Entry == run.Entry.Entry && a.Attempt == task.JoinAttempt && a.SourceHead == input.PassedHead && a.ReadHead == head && a.Verdict == "read"
 		constructed := head == input.PassedHead || task.JoinedHead == head && task.JoinedInputs[id] == input.PassedHead
-		if input.PassedHead == "" || id != task.Task && !input.State.StepsPassed() || !constructed && !read {
+		if input.PassedHead == "" || id != task.Task && !s.plan.PassedOwnSteps(input) || !constructed && !read {
 			return false, nil
 		}
 		approvals = append(approvals, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: id, Attester: task.Task,
@@ -392,6 +394,14 @@ func failedInputs(stored *record.StoredPlan, task record.PlanTask, entry int64, 
 	return failed
 }
 
+// returnAttested returns each input that s's task, a task that attests its inputs and implements
+// none, failed in its step's run (failedInputs), with that step's report, to the input's last
+// implementation step (R24), and holds s's task at its step's gate (waitAttestation) until the
+// input passed again. An input returns where it passed its own steps
+// (record.StoredPlan.PassedOwnSteps): it passed, or it implements and its last step passed while a
+// step of it runs again for a stale pass. That rerun's run, unreported, ends at the return as R16
+// ends a step (openStaleRerun, endStaleRerun). An input that runs its steps again because another
+// return sent it back is not started twice.
 func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow) error {
 	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
 	if err != nil {
@@ -425,7 +435,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 			return err
 		}
 		input, _ := stored.TaskOf(id)
-		if input.State != record.TaskPassed {
+		if input.State == record.TaskDone || !stored.PassedOwnSteps(input) {
 			// Another attester already returned this input. Never start it twice.
 			continue
 		}
@@ -434,6 +444,10 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 			return fmt.Errorf("return attested task %s: its recorded steps have no implementation", id)
 		}
 		back, _ := scopeOn(*current, stored, id)
+		rerun, reruns, err := e.openStaleRerun(ctx, tx, back)
+		if err != nil {
+			return err
+		}
 		pr, err := e.scopePullRequestRow(ctx, tx, back)
 		if err != nil {
 			return err
@@ -452,16 +466,28 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 			}
 		}
 		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, task.Place.Position, id, input.PassedHead, attestationReport(s.issue, row))
+		target := record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}
+		// The rerun's end is named after the move, which names the end of the step it leaves, and
+		// before the start, whose settle writes the end of each run the move left (settleStart).
 		if len(open) > 0 {
-			if err := e.holdForChildren(ctx, tx, back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position},
-				row, pr, why, open, back.walk.endingRole(back.at())); err != nil {
+			if err := e.holdForChildren(ctx, tx, back, TriggerBackward, to, target, row, pr, why, open, back.walk.endingRole(back.at())); err != nil {
 				return err
+			}
+			if reruns {
+				if err := e.endStaleRerun(ctx, tx, *current, rerun, target, why); err != nil {
+					return err
+				}
 			}
 			continue
 		}
-		from, _, err := e.arrive(ctx, tx, &back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}, nil, row, pr, why)
+		from, _, err := e.arrive(ctx, tx, &back, TriggerBackward, to, target, nil, row, pr, why)
 		if err != nil {
 			return err
+		}
+		if reruns {
+			if err := e.endStaleRerun(ctx, tx, *current, rerun, target, why); err != nil {
+				return err
+			}
 		}
 		if err := e.startMove(ctx, tx, back, pr, moveStart{into: to, role: claim.Role(step.Role),
 			start: record.WaitedStart{StepWaitFrom: from, StartMovedBack: true, StartReport: startReport(s.issue, row), StartReason: why}}); err != nil {
@@ -469,6 +495,98 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		}
 	}
 	return nil
+}
+
+// rerunEndedSource is the source of the processed mark of each run that ran again for a stale pass
+// until a return of its task ended it (endStaleRerun), under the run's key (rerunEndedKey): the mark
+// makes the tell of its agent once, and it is what refuses the run's later report
+// (rerunEndedRefusal). No sweep removes a processed mark, so the refusal stands for good.
+const rerunEndedSource = "rerun-ended"
+
+// rerunEndedKey is the key of the run ref names under rerunEndedSource: its issue, generation, task,
+// kind, place and count of starts, which name one run.
+func rerunEndedKey(ref record.StepRef) string {
+	return fmt.Sprintf("%s:%d:%s:%s:%d:%d", ref.Issue(), ref.Generation(), ref.Place().Task, ref.Kind(), ref.Position(), ref.Starts())
+}
+
+// staleRerun is a run of a step of a task that runs again for a stale pass (rerunStale) and has not
+// reported: the step the task stands in, and the run open there. A return of the task ends it
+// (endStaleRerun).
+type staleRerun struct {
+	step standing
+	run  record.Run
+}
+
+// openStaleRerun is the run of the step s's task stands in where that step runs again for a stale
+// pass (record.PlanTask.RerunsStale), read before a return moves the task (returnAttested), and
+// false where no such run is open: the task runs no step again, or nothing of the step started, as
+// for a step that waits for its agent or its join, or whose start the issue's wait on open children
+// holds (standingStep). The rerun has not reported: its report moves the task off the step
+// (rerunPassed, or a failure's return).
+func (e *Engine) openStaleRerun(ctx context.Context, tx pgx.Tx, s TaskScope) (staleRerun, bool, error) {
+	if task, _ := s.plan.TaskOf(s.walk.Task); !task.RerunsStale {
+		return staleRerun{}, false, nil
+	}
+	step, ok := standingStep(s)
+	if !ok {
+		return staleRerun{}, false, nil
+	}
+	run, found, err := e.store.LatestRun(ctx, tx, s.issue.Key, step.place)
+	if err != nil || !found || run.Mark != record.RunOpen || run.Ref.Generation() != s.issue.Generation {
+		return staleRerun{}, false, err
+	}
+	return staleRerun{step: step, run: run}, true, nil
+}
+
+// endStaleRerun ends rerun, a run of a step of a task of issue that ran again for a stale pass and
+// had not reported when a return moved the task to target (returnAttested), as R16 ends a step (root
+// R24). The fact's settle writes its end stopped, returning nowhere (nameEnd, which replaces the end
+// the return's move named, since that run neither failed nor sent the work back), as it writes a
+// stopped task's. Its step keeps the pass it had: that pass went stale, so the step runs again at the
+// head that holds the rework once the task's last step passed again (settleAttestations,
+// rerunStale). Its agent keeps its process and its session: nothing stops or relaunches it, and a
+// start of the run still queued at its claim no longer stands (record.Store.StepStands), so the
+// supervisor drops it unsent. The agent is told once, on its own claim, that the run ended and why
+// (record.CapPrompt, as tellInputHead tells an agent), and the mark of that tell (rerunEndedSource)
+// refuses the run's later report (rerunEndedRefusal). why is the return's reason.
+func (e *Engine) endStaleRerun(ctx context.Context, tx pgx.Tx, issue record.Issue, rerun staleRerun, target record.TaskPlace, why string) error {
+	if err := e.nameEnd(ctx, issue, rerun.step, stepStopped); err != nil {
+		return err
+	}
+	fresh, err := e.store.MarkProcessed(ctx, tx, rerunEndedSource, rerunEndedKey(rerun.run.Ref))
+	if err != nil || !fresh {
+		return err
+	}
+	task := rerun.run.Ref.Place().Task
+	body := fmt.Sprintf("Legion ended your run of step %d of task %s of %s, which ran again for a stale pass: task %s returned to step %d, because %s. "+
+		"Your session is unchanged. Stop the work of that run: Legion takes no report of it (RERUN_ENDED). "+
+		"Your step keeps the pass it had, and runs again at the head that holds the rework once the task's last step passes again.",
+		rerun.run.Ref.Position(), task, issue.Key, task, target.Position, why)
+	return e.enqueue(ctx, tx, issue.Key, record.CapPrompt{Role: rerun.run.Role, Claim: rerun.run.Claim, Body: body})
+}
+
+// rerunEndedRefusal is the 409 RERUN_ENDED refusal of fact, a report of ref, the run its claim runs
+// or last ran (reportedRun), where a return of its task ended that run while its step ran again for
+// a stale pass (endStaleRerun), and nil for every other report. Legion takes no report of such a run
+// (root R24): the refusal moves nothing, and handoff keeps the handoff record the report names as the
+// role's last one (spendLateHandoff), so the step's next run writes a handoff of its own. Only a run
+// of a step of a run that selects task attestation can be such a run.
+func (e *Engine) rerunEndedRefusal(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.HandoffComplete, ref record.StepRef) (*intake.Refusal, error) {
+	if ref.Kind() != record.PlaceStep || s.plan == nil || !s.plan.TaskAttestations {
+		return nil, nil
+	}
+	ended, err := e.store.Processed(ctx, tx, rerunEndedSource, rerunEndedKey(ref))
+	if err != nil || !ended {
+		return nil, err
+	}
+	task := ref.Place().Task
+	message := fmt.Sprintf("Step %d of task %s of %s ran again for a stale pass, and a return of task %s ended that run: Legion takes no report of it. "+
+		"This report moved nothing. The step keeps the pass it had, and runs again in this session at the head that holds the rework once the task's last step passes again.",
+		ref.Position(), task, s.issue.Key, task)
+	if fact.HandoffRecord != "" {
+		message += " Its handoff record counts as used, so the next run of this step writes a handoff of its own."
+	}
+	return &intake.Refusal{Status: 409, Code: "RERUN_ENDED", Message: message}, nil
 }
 
 func (e *Engine) waitAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow) error {
@@ -670,7 +788,8 @@ func staleRerunReason(task record.PlanTask, stale record.Attestation) string {
 // it joined (joinedCurrent), and it reads them again from its first step once they pass
 // (rejoinAttester), so the merge moves nothing there. The pass of each step read the head the merge
 // replaced, so each went stale, the last step's among them, and the fact's settle runs the earliest
-// again (settleAttestations, rerunStale) before the task merges or starts the tasks that need it:
+// again (settleAttestations, rerunStale) before the task merges, is done, or, where it implements
+// none, starts the tasks that need it:
 // no step passes a merge that resolved a conflict unread. Until a read of a merge's conflicts fills
 // cleanMainMerge, a merge of the base that resolved none makes them stale too. A rerun's report at
 // landed then passes, its report at the head the merge replaced is refused as any report of a

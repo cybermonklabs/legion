@@ -70,6 +70,7 @@ go_library(
         "contract_20261210033803_plan-attestation-refusals.go",
         "contract_20261210062921_done-target-failures.go",
         "contract_20261210085313_stale-pass-rerun.go",
+        "contract_20261210135905_rerun-ended.go",
         "contracts.go",
         "controller.go",
         "credentials.go",

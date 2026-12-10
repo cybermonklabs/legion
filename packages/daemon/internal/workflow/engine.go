@@ -1557,8 +1557,14 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		return intake.Result{}, err
 	}
 	current := reported == at && s.stepIsOf(fact.Role)
-	var late *intake.Refusal
-	if !current {
+	// The report of a run that ran again for a stale pass until a return of its task ended it is
+	// refused, whatever step the task stands at now (rerunEndedRefusal), as a stopped task's late
+	// report is (lateReport): Legion takes no report of that run (R24).
+	late, err := e.rerunEndedRefusal(ctx, tx, s, fact, ref)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if !current && late == nil {
 		var now *intake.Refusal
 		if now, late, err = e.pastCompletion(ctx, tx, s, row, entry, fact, reported); err != nil || now != nil {
 			return intake.Result{Refusal: now}, err
@@ -4099,10 +4105,13 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 			return e.waitAttestation(ctx, tx, s, trigger, handoff)
 		}
 	}
-	// A task that does not merge passes its last step, which starts each task that needs it, only
-	// once the pass of each of its steps stands: while one is stale it waits at that step's gate, as
-	// a task that merges waits for its merge (mergeAttested), and the fact's settle runs the stale
-	// step again first (settleAttestations, rerunStale).
+	// A task that does not merge passes its last step only once the pass of each of its steps stands:
+	// while one is stale it waits at that step's gate, as a task that merges waits for its merge
+	// (mergeAttested), and the fact's settle runs the stale step again first (settleAttestations,
+	// rerunStale). A task that implements has passed its own steps all the same
+	// (record.StoredPlan.PassedOwnSteps), so each task that needs it starts now, beside that rerun,
+	// on the record as the wait wrote it (R24); a task that implements none starts its dependents
+	// only at its pass, since its later steps' commits change the work they take.
 	if w.TaskAttestations && !w.Merges && row.To == phase.Done && !movedBack {
 		evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
@@ -4110,7 +4119,21 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		}
 		if task, _ := s.plan.TaskOf(w.Task); task.State != record.TaskDone {
 			if _, stale := staleStepPass(s.plan, task, evidence); stale {
-				return e.waitAttestation(ctx, tx, s, trigger, handoff)
+				if err := e.waitAttestation(ctx, tx, s, trigger, handoff); err != nil || !s.plan.Implements(w.Task) {
+					return err
+				}
+				waited, err := e.store.Issue(ctx, tx, issue.Key)
+				if err != nil {
+					return err
+				}
+				if waited == nil {
+					return fmt.Errorf("start the tasks that need task %s of %s: the record holds no such issue", w.Task, issue.Key)
+				}
+				stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+				if err != nil {
+					return err
+				}
+				return e.startReady(ctx, tx, *waited, stored, trigger, fmt.Sprintf("task %s passed its last step", w.Task))
 			}
 		}
 	}
