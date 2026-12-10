@@ -86,6 +86,7 @@ go_test(
         "google_scopes_test.go",
         "grant_chain_log_test.go",
         "grant_end_fence_test.go",
+        "grant_list_relationships_test.go",
         "grant_readers_test.go",
         "grantlog_test.go",
         "grants_visibility_test.go",

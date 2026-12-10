@@ -1137,6 +1137,14 @@ type Issue struct {
 	// off. The list stays, so the band of startWaitTokenContract, which rewrites it in the shape of the
 	// contracts between, finds the same list and writes its own line whichever of the two runs first.
 	startWaitsHidden bool
+	// PodReleaseRecords is the record of each pod of the issue that no path could read
+	// (PodReleaseRecordsView): each observation of such a pod with the record of its two notices,
+	// and each confirmation a person gave that the pod's workspace may go, newest first, read in this
+	// state's own snapshot (store.WorkspaceReleaseRecordsOfProjectTx). The records outlive the
+	// decline and the pod. Absent for an issue that holds none, and from every issue of the body the
+	// route serves a caller below workspaceReleaseConfirmationContract (shapeIssue,
+	// withoutPodReleaseRecords).
+	PodReleaseRecords *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
 }
 
 // BranchRefusedView is a branch row refused for good, as the state shows it (record.BranchRefusal):
@@ -2644,7 +2652,14 @@ func ClaimWakes(wakes []WakeWaiting) map[claim.Token]WakeView {
 // what it reads and what it leaves empty). The route serves the observed view of that State
 // (shaping.go's observedFor). It answers the project's claims beside it for the same reason as
 // State, so the view is cut to the caller's contract from the claims of the snapshot it serves.
+//
+// Record answers, through the same kind of transaction, the state one issue's record route serves
+// key's entry out of (issueRecordRoute), built from only the claims that entry needs, so the entry
+// equals key's entry in State. The claims it answers beside it are the ones that place caller, the
+// pod of a caller that states no contract (its pod's issue's claims, or the controller's claim),
+// read in the same transaction; caller nil answers none.
 type StateSource interface {
 	State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)
 	ObservedState(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)
+	Record(ctx context.Context, tx pgx.Tx, key string, caller *runtime.CallerPod) (State, []supervise.Claim, error)
 }

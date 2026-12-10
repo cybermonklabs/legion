@@ -49,8 +49,8 @@ type routeAnswer struct {
 // model.ArtifactReview while the GET beside them names []artifactReviewRead - the handlers write
 // what docs.QueueReview returned, and the dashboard draws the read rather than the write's answer
 // (ApprovalChip.tsx invalidates and refetches); and a model that carries its own tree field needs
-// no shaped read at all, which is why model.MyAnswersResponse, model.MyRepliesResponse and
-// model.SearchResponse stand as they are.
+// no shaped read at all, which is why displaymodel.MyAnswersResponse, displaymodel.MyRepliesResponse and
+// displaymodel.SearchResponse stand as they are.
 type routeShape struct {
 	// Status is the status the route answers when it succeeds.
 	Status int
@@ -133,6 +133,16 @@ type asOfQuery struct {
 	// repeat are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut,
 	// and asOfGate then reads no as_of.
 	AsOf string `query:"as_of"`
+}
+
+// issueReadQuery is GET /api/v1/issues/{key}'s query.
+type issueReadQuery struct {
+	// AsOf is the cut the route answers as of (asOfQuery).
+	AsOf string `query:"as_of"`
+	// ReferencedByCount, `none`, reads no count of the issue's backlinks, and the answer's
+	// referenced_by_count is null (issueReadCountsBacklinks); absent, the read counts them. Any
+	// other value, an empty one or a repeat is 400 INVALID_QUERY.
+	ReferencedByCount string `query:"referenced_by_count" enum:"none"`
 }
 
 // projectArtifactsQuery is GET /api/v1/projects/{key}/artifacts's query.
@@ -278,6 +288,12 @@ type issueListQuery struct {
 	Limit int `query:"limit"`
 	// Offset is where the page starts, 0 or more; alone it pages at the default limit.
 	Offset int `query:"offset"`
+	// After is where the page starts in place of Offset: the next_after a page of one priority's
+	// issues answered (Advances one priority id, with no key but Open, Limit and After), whose
+	// next page it reads, answering offset 0. On any other listing, at a cut, beside an Offset
+	// other than 0, before the server sends that page's own statement, or not a cursor that page
+	// answered, it is 400 INVALID_QUERY.
+	After string `query:"after"`
 	// AsOf is the cut the route answers as of (asOfQuery). With RouteStatus or Pinned it is 400
 	// AS_OF_NOT_SERVED naming that key: the route roster and a person's pins keep no history.
 	AsOf string `query:"as_of"`
