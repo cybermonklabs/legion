@@ -49,14 +49,15 @@ type counts struct {
 	// pass paces each of them (pace). runPages counts the pages alone.
 	runCalls int
 	runPages int
-	// runsListed counts the completed CI-results runs the pass listed, and runsRead those of them
-	// whose latest attempt no read was recorded of, which it read (delivery.CIResults.Read). Of the
-	// runs read, runsRecorded is those whose read recorded the run's results, runsRefused those whose
-	// read refused the run and runsPending those GitHub had not completed; a run another reader
-	// recorded in between is none of these. runsFailed counts the runs whose read failed, and those
-	// whose record of a read the pass could not ask for, and runsCapped the runs no read was
-	// recorded of that the pass left unread once it had read CIResultsReadsPerPass: each waits for
-	// the next pass.
+	// runsListed counts the completed CI-results runs the pass listed: a run that the hour's listing
+	// (readRecentRuns) and the sweep or the listing from the watermark (readRunsOf) both list in one
+	// pass is counted by each. runsRead counts those of them whose latest attempt no read was
+	// recorded of, which it read (delivery.CIResults.Read). Of the runs read, runsRecorded is those
+	// whose read recorded the run's results, runsRefused those whose read refused the run and
+	// runsPending those GitHub had not completed; a run another reader recorded in between is none
+	// of these. runsFailed counts the runs whose read failed, and those whose record of a read the
+	// pass could not ask for, and runsCapped the runs no read was recorded of that the pass left
+	// unread once it had read CIResultsReadsPerPass: each waits for the next pass.
 	runsListed   int
 	runsRead     int
 	runsRecorded int
@@ -110,9 +111,10 @@ func (c *counts) mark(head pullHead) {
 // read mends (heads_given_up), whether it ran beside a listener that marks records
 // (listener_marks), whether its own read of the bucket's webhook marks succeeded (marks_read),
 // whether its own bound ended it (deadline_reached) and how long it took. Then the pages of the
-// listings of CI-results runs it asked GitHub for after the heads (ci_results_run_pages), the
-// completed runs those listed (ci_results_runs_listed), those it read because no read of their
-// latest attempt was recorded (ci_results_runs_read), and of those the reads that recorded the
+// listings of CI-results runs it asked GitHub for once the heads were taken up or had spent their
+// share of its bound (CIResultsShare) (ci_results_run_pages), the completed runs those listed
+// (ci_results_runs_listed), those it read because no read of their latest attempt was recorded
+// (ci_results_runs_read), and of those the reads that recorded the
 // run's results (ci_results_runs_recorded), refused the run (ci_results_runs_refused), found it
 // not completed (ci_results_runs_pending) or failed (ci_results_runs_failed), and the runs it left
 // unread once it had read CIResultsReadsPerPass (ci_results_runs_capped). These stay in the

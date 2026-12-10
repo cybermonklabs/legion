@@ -277,6 +277,21 @@ func (g *ciResultsRuns) windows(from int) []window {
 	return slices.Clone(g.asked[from:])
 }
 
+// afterTheRecentListing is windows, the windows a process's first pass asked the listing of
+// ci-results.yaml for, without the first, which fails the test unless it is the process's recent
+// window as the pass at at opens and ends it: from CIResultsRecentReach and one loop period of r
+// (Reconciler.period, Interval for the harness's Reconciler, whose PassTimeout is zero) before at,
+// to at, the pass's moment (Reconciler.recentSince and recentUntil). A process's first listing
+// makes it ahead of its sweep (readRecentRuns), in one window where it holds at most
+// ciResultsRunsPerWindow runs.
+func afterTheRecentListing(t *testing.T, r *Reconciler, windows []window, at time.Time) []window {
+	t.Helper()
+	if since := at.Add(-r.period() - CIResultsRecentReach); len(windows) == 0 || !windows[0].since.Equal(since) || !windows[0].until.Equal(at) {
+		t.Fatalf("the process's first pass asked for %v, want the window from %s, CIResultsRecentReach and one loop period before %s, to it first", windows, since, at)
+	}
+	return windows[1:]
+}
+
 // createdWindow is the window a listing's created= names, start..end in RFC 3339.
 func createdWindow(t *testing.T, created string) window {
 	t.Helper()
@@ -454,7 +469,9 @@ func TestAListingOfAWorkflowTheRepositoryDoesNotHoldIsNoFailure(t *testing.T) {
 			if stored, found := h.readOf(8001); !found || stored.Outcome != specresults.ReadRecorded {
 				t.Fatalf("the record of run 8001's read = %+v, %v; want recorded: the other workflow's runs are listed", stored, found)
 			}
-			if got, want := runCounts(t, h.passLine()), [6]int{1, 1, 1, 0, 0, 0}; got != want {
+			// Run 8001, created an hour before the pass, is listed by the hour's listing, which
+			// reads it (readRecentRuns), and again by the sweep.
+			if got, want := runCounts(t, h.passLine()), [6]int{2, 1, 1, 0, 0, 0}; got != want {
 				t.Fatalf("the pass line's run counts = %v, want %v", got, want)
 			}
 		})
@@ -469,11 +486,11 @@ func (h *harness) clearLimits() {
 	}
 }
 
-// TestASecondPassListsCIResultsRunsFromTheWatermark: a process's first pass, a sweep, lists the
-// runs of the last CIResultsSweepReach, in windows of a page that it walks oldest first, and reads
-// every one. The pass after it asks GitHub for the runs created from the start of the first pass's
-// newest window alone, the end of the window before it, so it lists that window again and no older
-// run, and costs fewer pages.
+// TestASecondPassListsCIResultsRunsFromTheWatermark: a process's first pass lists the hour before
+// it (readRecentRuns), then, a sweep, the runs of the last CIResultsSweepReach, in windows of a page
+// that it walks oldest first, and reads every one. The pass after it asks GitHub for the runs
+// created from the start of the first pass's newest window alone, the end of the window before
+// it, so it lists that window again and no older run, and costs fewer pages.
 func TestASecondPassListsCIResultsRunsFromTheWatermark(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -485,9 +502,10 @@ func TestASecondPassListsCIResultsRunsFromTheWatermark(t *testing.T) {
 	}
 
 	h.pass()
-	first := runs.windows(0)
+	asked := runs.windows(0)
+	first := afterTheRecentListing(t, h.reconciler, asked, start)
 	if len(first) < 3 || !first[0].since.Equal(start.Add(-CIResultsSweepReach)) {
-		t.Fatalf("the first pass asked for %v, want windows from %s", first, start.Add(-CIResultsSweepReach))
+		t.Fatalf("the first pass's sweep asked for %v, want windows from %s", first, start.Add(-CIResultsSweepReach))
 	}
 	if got, want := runCounts(t, h.passLine()), [6]int{25, 25, 25, 0, 0, 0}; got != want {
 		t.Fatalf("the first pass line's run counts = %v, want %v", got, want)
@@ -496,7 +514,7 @@ func TestASecondPassListsCIResultsRunsFromTheWatermark(t *testing.T) {
 
 	advance(Interval)
 	h.pass()
-	second := runs.windows(len(first))
+	second := runs.windows(len(asked))
 	newest := first[len(first)-1]
 	if len(second) == 0 || !second[0].since.Equal(newest.since.Add(-time.Second)) || !second[0].until.Equal(start.Add(Interval)) {
 		t.Fatalf("the second pass asked for %v, want its first window from %s, a second before the first pass's newest window %v, to %s",
@@ -522,15 +540,17 @@ func TestARunTheListingDidNotFinishIsListedAndReadInTheNextPass(t *testing.T) {
 		unread func(*harness, *ciResultsRuns)
 		mend   func(*harness, *ciResultsRuns)
 	}{
+		// Run 8004, created an hour before the first pass, is listed by the hour's listing, which
+		// reads it (readRecentRuns), and again by the sweep.
 		{
 			name:   "a run not completed",
-			first:  [6]int{2, 2, 2, 0, 0, 0},
+			first:  [6]int{3, 2, 2, 0, 0, 0},
 			unread: func(_ *harness, runs *ciResultsRuns) { runs.setStatus(8003, "in_progress") },
 			mend:   func(_ *harness, runs *ciResultsRuns) { runs.setStatus(8003, "completed") },
 		},
 		{
 			name:  "a run whose read failed",
-			first: [6]int{3, 3, 2, 0, 0, 1},
+			first: [6]int{4, 3, 2, 0, 0, 1},
 			unread: func(h *harness, _ *ciResultsRuns) {
 				h.github.answerStatus(runRead(8003), http.StatusInternalServerError)
 			},
@@ -600,12 +620,13 @@ func TestAPassCutShortGoesOnFromWhereItStopped(t *testing.T) {
 	if _, found := h.readOf(8030); found || read == 0 || read >= 40 {
 		t.Fatalf("the first pass read %d runs and recorded run 8030 %v, want some runs read and 8030 unread", read, found)
 	}
-	first := runs.windows(0)
+	asked := runs.windows(0)
+	first := afterTheRecentListing(t, h.reconciler, asked, start)
 	h.clearLimits()
 
 	advance(Interval)
 	h.pass()
-	second := runs.windows(len(first))
+	second := runs.windows(len(asked))
 	if len(second) == 0 || !second[0].since.After(first[0].since) || second[0].since.After(created(8030)) {
 		t.Fatalf("the second pass asked for %v, want its first window from after the first pass's %s and no later than run 8030's creation, %s",
 			second, first[0].since, created(8030))
@@ -638,9 +659,10 @@ func TestTheCIResultsListingNeverReachesPastItsFloors(t *testing.T) {
 	runs.addAt(8003, "completed", start.Add(-time.Hour))
 
 	h.pass()
-	first := runs.windows(0)
+	asked := runs.windows(0)
+	first := afterTheRecentListing(t, h.reconciler, asked, start)
 	if len(first) == 0 || !first[0].since.Equal(start.Add(-CIResultsSweepReach)) {
-		t.Fatalf("the first pass asked for %v, want windows from %s", first, start.Add(-CIResultsSweepReach))
+		t.Fatalf("the first pass's sweep asked for %v, want windows from %s", first, start.Add(-CIResultsSweepReach))
 	}
 	for _, id := range []int64{8003, 8004} {
 		if stored, found := h.readOf(id); !found || stored.Outcome != specresults.ReadRecorded {
@@ -650,7 +672,7 @@ func TestTheCIResultsListingNeverReachesPastItsFloors(t *testing.T) {
 
 	advance(2 * time.Hour)
 	h.pass()
-	second := runs.windows(len(first))
+	second := runs.windows(len(asked))
 	if floor := start.Add(2*time.Hour - CIResultsRetention); len(second) == 0 || !second[0].since.Equal(floor) {
 		t.Fatalf("the second pass asked for %v, want windows from %s, CIResultsRetention before it, and not from run 8002's creation", second, floor)
 	}
@@ -673,23 +695,26 @@ func TestAResumedSweepNeverReachesPastCIResultsSweepReach(t *testing.T) {
 	runs.addAt(8002, "completed", start.Add(-time.Hour))
 
 	h.pass()
-	first := runs.windows(0)
+	asked := runs.windows(0)
+	first := afterTheRecentListing(t, h.reconciler, asked, start)
 	if len(first) == 0 || !first[0].since.Equal(start.Add(-CIResultsSweepReach)) {
-		t.Fatalf("the first pass asked for %v, want windows from %s", first, start.Add(-CIResultsSweepReach))
+		t.Fatalf("the first pass's sweep asked for %v, want windows from %s", first, start.Add(-CIResultsSweepReach))
 	}
 
 	advance(2 * time.Hour)
 	h.pass()
-	second := runs.windows(len(first))
+	second := runs.windows(len(asked))
 	if floor := start.Add(2*time.Hour - CIResultsSweepReach); len(second) == 0 || !second[0].since.Equal(floor) {
 		t.Fatalf("the second pass asked for %v, want windows from %s, CIResultsSweepReach before it, and not from run 8001's creation, where the sweep stopped", second, floor)
 	}
 }
 
-// TestAPassReadsAtMostCIResultsReadsPerPassRuns: of 105 runs no read is recorded of, a pass reads
-// the oldest CIResultsReadsPerPass, says on its line that the cap left runs unread, and lists no
-// window past the one it reached the cap in. The pass after it lists from the 101st run's creation
-// and reads the 5 left; every run is read once.
+// TestAPassReadsAtMostCIResultsReadsPerPassRuns: of 105 runs no read is recorded of, a process's
+// first pass reads the one created in the hour before it, by the hour's listing (readRecentRuns),
+// and then the oldest CIResultsReadsPerPass less that one, so the hour's read counts among them;
+// it says on its line that the cap left runs unread, and lists no window past the one it reached
+// the cap in. The pass after it lists from the oldest run the cap left, the 6th newest, and reads
+// the 5 left, finding the newest recorded; every run is read once.
 func TestAPassReadsAtMostCIResultsReadsPerPassRuns(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -706,9 +731,14 @@ func TestAPassReadsAtMostCIResultsReadsPerPassRuns(t *testing.T) {
 	if read, capped := number(t, line, "ci_results_runs_read"), number(t, line, "ci_results_runs_capped"); read != CIResultsReadsPerPass || capped == 0 {
 		t.Fatalf("the first pass read %d runs and left %d to the cap, want %d read and some left", read, capped, CIResultsReadsPerPass)
 	}
-	for k := int64(6); k <= 105; k++ {
+	// The hour's listing read run 8999, created an hour before the pass, and the sweep the oldest
+	// CIResultsReadsPerPass less one, runs 8895 to 8993; the cap left runs 8994 to 8998.
+	for k := int64(1); k <= 105; k++ {
+		if 1 < k && k <= 6 {
+			continue
+		}
 		if _, found := h.readOf(9000 - k); !found {
-			t.Fatalf("the first pass left run %d, created %s, unread; want the oldest %d read", 9000-k, created(k), CIResultsReadsPerPass)
+			t.Fatalf("the first pass left run %d, created %s, unread; want the one of the hour before it and the oldest %d read", 9000-k, created(k), CIResultsReadsPerPass-1)
 		}
 	}
 	first := runs.windows(0)
@@ -716,10 +746,10 @@ func TestAPassReadsAtMostCIResultsReadsPerPassRuns(t *testing.T) {
 	advance(Interval)
 	h.pass()
 	second := runs.windows(len(first))
-	if len(second) == 0 || !second[0].since.Equal(created(5)) {
-		t.Fatalf("the second pass asked for %v, want windows from the 101st run's creation, %s", second, created(5))
+	if len(second) == 0 || !second[0].since.Equal(created(6)) {
+		t.Fatalf("the second pass asked for %v, want windows from the oldest run the cap left, %s", second, created(6))
 	}
-	if got, want := runCounts(t, h.passLine()), [6]int{5, 5, 5, 0, 0, 0}; got != want {
+	if got, want := runCounts(t, h.passLine()), [6]int{6, 5, 5, 0, 0, 0}; got != want {
 		t.Fatalf("the second pass line's run counts = %v, want %v", got, want)
 	}
 	for k := int64(1); k <= 105; k++ {
@@ -960,10 +990,13 @@ func TestTheSweepReadsAReRunThatCompletedPastTheRerunLimit(t *testing.T) {
 				t.Errorf("the pass after the attempt completed read %d runs and asked GitHub for run %d %d times, want the second attempt read once", got, rerun, again)
 			}
 			want, from := created, "the run's creation, where the sweep stopped"
+			next := runs.windows(asked)
 			if row.restart {
+				// The restarted process's first listing lists its recent window first.
 				want, from = now.Add(-CIResultsSweepReach), "CIResultsSweepReach ago: the restarted process's first pass is a sweep"
+				next = afterTheRecentListing(t, h.reconciler, next, now)
 			}
-			if next := runs.windows(asked); len(next) == 0 || !next[0].since.Equal(want) {
+			if len(next) == 0 || !next[0].since.Equal(want) {
 				t.Errorf("the pass after the attempt completed asked for %v, want windows from %s, %s", next, want, from)
 			}
 
@@ -1059,11 +1092,12 @@ func TestADailySweepCutShortGoesOnFromItsOwnPosition(t *testing.T) {
 		// older is how many runs, 8001 on, were created more than CIResultsRetention ago: run
 		// 8000+k 8 days and 4k hours ago. stop is the k of the run the sweep stops at, and failing
 		// the one whose read GitHub fails in the first pass, 0 for none. Runs 9001 and 9002 are 2
-		// hours and 1 hour old.
+		// hours and 1 hour old: the hour's listing (readRecentRuns) reads run 9002 first, so the cap
+		// leaves one run more of the sweep than it would without it.
 		older, stop, failing int64
 		firstRead, nextRead  int
 	}{
-		{name: "by the read cap", older: 110, stop: 10, firstRead: CIResultsReadsPerPass, nextRead: 12},
+		{name: "by the read cap", older: 110, stop: 11, firstRead: CIResultsReadsPerPass, nextRead: 12},
 		{name: "by a failed read", older: 12, stop: 3, failing: 8003, firstRead: 14, nextRead: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {

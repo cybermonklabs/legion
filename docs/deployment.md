@@ -918,9 +918,9 @@ project from it. Whatever the bearer, the acting session is the one the request 
 (`bearerSessionActor`, `packages/envoy/internal/dispatch/api/server.go`). Dispatch takes any other
 bearer as a service token or a personal token (`optionalActor`, the same file), and every pane's
 session then carries that token's service or owner as well. A personal token acts for its owner,
-so Dispatch refuses it the routes only the daemon writes (a step record, its rating and its
-experiment, a plan, an issue's role holders) whatever session the body names (`isIssueDaemon`,
-`packages/envoy/internal/dispatch/api/issue_role_holders.go`): a daemon whose
+so Dispatch refuses it the routes only the daemon writes (a step record, its rating, its
+experiment and its commits, a plan, an issue's role holders) whatever session the body names
+(`isIssueDaemon`, `packages/envoy/internal/dispatch/api/issue_role_holders.go`): a daemon whose
 `dispatch_token_file` holds one records no step. `dispatch whoami` in a pane tells a shared token
 from the other bearers: for a shared agent token it answers
 `Session <id> runs under the shared token: no owner, …`
