@@ -138,8 +138,9 @@ fills the bucket, and continues it once the bucket is full, just after a tick of
   Each member has its own store, ports and server name, and a configuration setting
   `ping_interval: "2s"` and `ping_max: 2`.
   The driver checks each member's actual JetStream health and meta leader, then stops the member
-  whose server lists the listener's main client (`envoy-listener <instance>` in each member's
-  `/connz`; the listener logs the server of a reconnect but none for its first connection).
+  whose server lists the listener's main client (`envoy-listener <instance>`, with or without its
+  `legion@<commit>` build suffix, in each member's `/connz`; the listener logs the server of a
+  reconnect but none for its first connection).
   Failover to another member must show in the client's `envoy nats reconnected` line and in the
   live members' `/connz`.
   It pauses the listener beyond server ping expiry, confirms the server dropped the connection,
@@ -160,7 +161,7 @@ fills the bucket, and continues it once the bucket is full, just after a tick of
   Nothing writes to the role bucket after those operations.
   After the markers' purge age and an actual reaper/batch completion, the rig scans the stream:
   no old marker remains, and the message count equals the live claims plus any young markers.
-- `restore-restart`: apart from the cluster, starts a pinned NATS 2.10.26 producer, captures fresh
+- `restore-restart`: apart from the cluster, starts a pinned NATS 2.14.10 producer, captures fresh
   session and interest snapshots, and restores them on a standalone server of this checkout's
   build.
   `refillrig snapshot -nats URL -stream NAME -out DIR` retains the actual config, state, chunk

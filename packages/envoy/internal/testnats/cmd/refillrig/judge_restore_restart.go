@@ -51,8 +51,8 @@ func judgeRestoreRestart(args []string) (verdict, error) {
 		if err != nil {
 			return v, err
 		}
-		if capture.Version != "2.10.26" || digest != capture.SHA256 || len(capture.Command) == 0 {
-			return verdict{invalid: "archive was not an unmodified real 2.10.26 capture"}, nil
+		if capture.Version != "2.14.10" || digest != capture.SHA256 || len(capture.Command) == 0 {
+			return verdict{invalid: "archive was not an unmodified real 2.14.10 capture"}, nil
 		}
 		if capture.Original.Info.State.Msgs != 2 || capture.Original.Info.State.LastSeq != 2 || raftGroup(capture.Original.Info) != "" {
 			return verdict{invalid: "legacy producer did not capture the required standalone two-record bucket"}, nil
@@ -226,6 +226,6 @@ func judgeRestoreRestart(args []string) (verdict, error) {
 			v.fail("%s restored-state HTTP assertion: %s", name, problem)
 		}
 	}
-	v.notes = append(v.notes, fmt.Sprintf("two real listeners; unmodified 2.10.26 archives; unchanged Created/empty Raft; old last sequences sessions=%d interests=%d; exit < restore(%d) < confirmation(%d) < catch-up < fresh start < full completion < HTTP assertions", old["sessions"].Info.State.LastSeq, old["interests"].Info.State.LastSeq, restoreStart, confirmed))
+	v.notes = append(v.notes, fmt.Sprintf("two real listeners; unmodified 2.14.10 archives; unchanged Created/empty Raft; old last sequences sessions=%d interests=%d; exit < restore(%d) < confirmation(%d) < catch-up < fresh start < full completion < HTTP assertions", old["sessions"].Info.State.LastSeq, old["interests"].Info.State.LastSeq, restoreStart, confirmed))
 	return v, nil
 }

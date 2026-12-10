@@ -163,31 +163,48 @@ func judgeResume(args []string) (verdict, error) {
 			return verdict{invalid: err.Error()}, nil
 		}
 	}
-	for kind, name := range liveWatchers {
+	setInvalid := func(reason string) {
+		if v.invalid == "" {
+			v.invalid = reason
+		}
+	}
+	for _, kind := range liveWatcherOrder {
+		name := liveWatchers[kind]
 		initial := warmReads(lines, name, 0, failover.At)
 		if len(initial) == 0 || initial[0].outcome != "completed" {
-			return verdict{invalid: "initial full warm-up missing for " + name}, nil
+			setInvalid("initial full warm-up missing for " + name)
+			continue
 		}
 		want := 20000
 		if kind == "roles" {
 			want = 0
 		}
 		if initial[0].entries != want {
-			return verdict{invalid: fmt.Sprintf("initial %s read %d entries, want %d", name, initial[0].entries, want)}, nil
+			setInvalid(fmt.Sprintf("initial %s read %d entries, want %d", name, initial[0].entries, want))
+			continue
 		}
-		initialLast := seeded[kind].Info.State.LastSeq
-		if kind != "roles" && (seeded[kind].Info.State.Msgs != 20000 || initialLast != 20000) {
-			return verdict{invalid: "seeded stream did not hold 20,000 real records: " + kind}, nil
+		seededLast := seeded[kind].Info.State.LastSeq
+		if kind != "roles" && (seeded[kind].Info.State.Msgs != 20000 || seededLast != 20000) {
+			setInvalid("seeded stream did not hold 20,000 real records: " + kind)
+			continue
 		}
 		claimWrites := uint64(len(claims))
 		if kind == "known" {
 			claimWrites = 0
 		}
-		if before[kind].Info.State.LastSeq != initialLast+claimWrites {
-			return verdict{invalid: "unexplained pre-failover writes in " + kind}, nil
+		if before[kind].Info.State.LastSeq != seededLast+claimWrites {
+			setInvalid("unexplained pre-failover writes in " + kind)
+			continue
 		}
 		if before[kind].Info.Config.Replicas != 3 || raftGroup(before[kind].Info) == "" || raftGroup(before[kind].Info) != raftGroup(after[kind].Info) {
-			return verdict{invalid: "not one stable three-replica stream for " + kind}, nil
+			setInvalid("not one stable three-replica stream for " + kind)
+			continue
+		}
+		initialLast := seededLast
+		if kind == "roles" {
+			// seed-state.json excludes roles because the listener creates the role bucket; the
+			// resume-before surface proves all 1,000 pre-failover claims reached the role copy.
+			initialLast = before[kind].Info.State.LastSeq
 		}
 		for _, phase := range []struct {
 			name          string
@@ -195,10 +212,11 @@ func judgeResume(args []string) (verdict, error) {
 			before, after streamEvidence
 			writes        []writeEvidence
 			full          bool
+			exactFrom     bool
 		}{
-			{"member failover", failover.At, pause.At, before[kind], after[kind], nil, false},
-			{"outage", resume.At, gapPause.At, outage.Before[kind], outage.After[kind], outage.Writes, false},
-			{"gap", gapResume.At, 0, gap.Before[kind], gap.After[kind], gap.Writes, kind == "sessions"},
+			{"member failover", failover.At, pause.At, before[kind], after[kind], nil, false, false},
+			{"outage", resume.At, gapPause.At, outage.Before[kind], outage.After[kind], outage.Writes, false, true},
+			{"gap", gapResume.At, 0, gap.Before[kind], gap.After[kind], gap.Writes, kind == "sessions", true},
 		} {
 			writes := uint64(0)
 			for _, write := range phase.writes {
@@ -207,11 +225,13 @@ func judgeResume(args []string) (verdict, error) {
 				}
 			}
 			if phase.after.Info.State.LastSeq != phase.before.Info.State.LastSeq+writes {
-				return verdict{invalid: phase.name + ": unacknowledged or unexplained stream writes in " + kind}, nil
+				setInvalid(phase.name + ": unacknowledged or unexplained stream writes in " + kind)
+				continue
 			}
 			reads := warmReads(lines, name, phase.from, phase.to)
 			if len(reads) == 0 {
-				return verdict{invalid: phase.name + ": no warm-up of " + name}, nil
+				setInvalid(phase.name + ": no warm-up of " + name)
+				continue
 			}
 			if phase.full {
 				if len(reads) != 1 || reads[0].outcome != "completed" {
@@ -224,13 +244,23 @@ func judgeResume(args []string) (verdict, error) {
 					v.fail("%s: %s read %s (%d entries), want resumed and no whole read", phase.name, name, read.outcome, read.entries)
 					continue
 				}
-				if read.From < initialLast+1 || read.From > phase.after.Info.State.LastSeq+1 {
-					v.fail("%s: %s from_revision %d is outside initial complete sequence %d and acknowledged last %d", phase.name, name, read.From, initialLast, phase.after.Info.State.LastSeq)
-					continue
+				var bound uint64
+				if phase.exactFrom {
+					wantFrom := phase.before.Info.State.LastSeq + 1
+					if read.From != wantFrom {
+						v.fail("%s: %s from_revision %d, want observed last+1 (%d)", phase.name, name, read.From, wantFrom)
+						continue
+					}
+					bound = phase.after.Info.State.LastSeq + 1 - wantFrom
+				} else {
+					if read.From < initialLast+1 || read.From > phase.after.Info.State.LastSeq+1 {
+						v.fail("%s: %s from_revision %d is outside observed complete sequence %d and acknowledged last %d", phase.name, name, read.From, initialLast, phase.after.Info.State.LastSeq)
+						continue
+					}
+					// Earlier route writes can still be queued at disconnect. Their HTTP acknowledgements
+					// and the two stream states account for every sequence in this suffix.
+					bound = phase.after.Info.State.LastSeq + 1 - read.From
 				}
-				// Earlier route writes can still be queued at disconnect. Their HTTP acknowledgements
-				// and the two stream states account for every sequence in this suffix.
-				bound := phase.after.Info.State.LastSeq + 1 - read.From
 				if uint64(read.entries+read.Markers) > bound {
 					v.fail("%s: %s replay delivered %d entries+markers, only %d acknowledged writes after %d", phase.name, name, read.entries+read.Markers, bound, read.From)
 				}
@@ -238,7 +268,7 @@ func judgeResume(args []string) (verdict, error) {
 		}
 	}
 	if gap.Floor <= gap.Before["sessions"].Info.State.LastSeq+1 || gap.After["sessions"].Info.State.FirstSeq != gap.Floor {
-		return verdict{invalid: "the planted purge did not move FirstSeq beyond the saved point"}, nil
+		setInvalid("the planted purge did not move FirstSeq beyond the saved point")
 	}
 	refused := false
 	for _, line := range lines {
@@ -255,16 +285,20 @@ func judgeResume(args []string) (verdict, error) {
 			return v, err
 		}
 		if !sessionStillLive(trial.Seeded, frame.Sessions.End) {
-			return verdict{invalid: "seeded session records expired before the HTTP assertion"}, nil
+			setInvalid("seeded session records expired before the HTTP assertion")
+			continue
 		}
 		if problem := surfaceProblem(frame, phase.name, 0); problem != "" {
 			if phase.name == "resume-before" {
-				return verdict{invalid: "initial HTTP state was not established: " + problem}, nil
+				setInvalid("initial HTTP state was not established: " + problem)
+				continue
 			}
 			v.fail("%s: %s", phase.name, problem)
 		}
 	}
-	v.notes = append(v.notes, fmt.Sprintf("20,000 session/interest/known records and 1,000 claims; the main client's member %d stopped and it moved to member %d; four bounded resumed reads exposed exact outage values and roles; planted gap gave exactly one session full read", stopped, reconnected))
+	if len(v.problems) == 0 && v.invalid == "" {
+		v.notes = append(v.notes, fmt.Sprintf("20,000 session/interest/known records and 1,000 claims; the main client's member %d stopped and it moved to member %d; four bounded resumed reads exposed exact outage values and roles; planted gap gave exactly one session full read", stopped, reconnected))
+	}
 	return v, nil
 }
 
@@ -286,14 +320,15 @@ type serverConnections struct {
 }
 
 // readConnections reads the /connz answer kept for phase from member (0-based), and whether it
-// lists the listener's main client, the connection named envoy-listener <instance>.
+// lists the listener's main client (envoy-listener <instance>, with or without a legion@<build>
+// suffix).
 func readConnections(dir, phase string, member int, instance string) (serverConnections, bool, error) {
 	var monitor serverConnections
 	if err := readJSON(filepath.Join(dir, fmt.Sprintf("connections-%s-%d.json", phase, member)), &monitor); err != nil {
 		return monitor, false, err
 	}
 	for _, connection := range monitor.Connections {
-		if connection.Name == "envoy-listener "+instance {
+		if matchesListenerConnection(connection.Name, instance) {
 			return monitor, true, nil
 		}
 	}
@@ -349,10 +384,11 @@ func connectionHolder(dir, phase, instance string, members []int, from, to int64
 
 // checkFailover proves that the rig stopped the member the listener's main client was on and that
 // the client moved to another, and returns the member it moved to. Before the stop, the one member
-// whose server listed envoy-listener <instance> (each member's own /connz, which live_connected
-// kept and recorded as the connected event of phase failover) is the member the failover event
-// stopped. After it, the main client's reconnect line names another member, and the one live
-// member whose server lists the client (phase reconnected) is that member.
+// whose server listed envoy-listener <instance> (with or without its legion@<build> suffix, from
+// each member's own /connz, which live_connected kept and recorded as the connected event of phase
+// failover) is the member the failover event stopped. After it, the main client's reconnect line
+// names another member, and the one live member whose server lists the client (phase reconnected)
+// is that member.
 func checkFailover(dir string, events []processEvent, lines []proofLine, instance string, failover, pause processEvent, stopped int) (int, error) {
 	held, ok := eventNamed(events, "connected", "failover")
 	if !ok || held.PID != failover.PID || held.At >= failover.At || held.Detail != failover.Detail {

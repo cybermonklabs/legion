@@ -97,11 +97,11 @@ const replicaWait = 30 * time.Second
 
 // awaitReplicas waits until each member's own copy of the role bucket's stream has applied through
 // seq, as each member's monitoring port reports its local stream state, and prints what each copy
-// held. A direct get is answered by any copy near enough to current (bus.KeyValue.Get), and the
-// merge base's listener decides a release on what such a read answers, so a release sent before
-// every copy applied its claim can meet a copy that answers the role unclaimed and delete nothing.
-// Once every copy holds the claims, the release finds its claim whichever copy answers, so the
-// markers the judge reads are the releases' own on every build.
+// held. A direct get is answered by any copy near enough to current (bus.KeyValue.Get). A listener
+// build that decides a release on such a read, rather than on a read of the stream's leader, can
+// meet a copy that answers the role unclaimed and delete nothing if a release arrives before every
+// copy applies its claim. Once every copy holds the claims, the release finds its claim whichever
+// copy answers, so the markers the judge reads are the releases' own on every build.
 func awaitReplicas(client *http.Client, monitors []string, seq uint64, what string) error {
 	deadline := time.Now().Add(replicaWait)
 	applied := make([]uint64, len(monitors))

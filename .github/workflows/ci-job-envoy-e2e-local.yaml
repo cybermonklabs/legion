@@ -119,14 +119,9 @@ jobs:
   envoy-refill:
     if: inputs.job == 'envoy-refill'
     runs-on: ubuntu-24.04-arm
-    # The budget: in an agent pod with 2 shared CPUs, the reread scenario took 5 min 26 s and
-    # refuse 3 min 5 s, each with its builds on a warm Go cache. interrupt and recreate-live were
-    # not timed there. They wait mostly on the listener's 30 s self-health tick, and by the
-    # script's own waits each of their four runs takes about 2 to 4 minutes. 40 minutes is about
-    # twice the sum, which leaves room for a cold Go cache. recreate-live runs a shape again when
-    # its verdict is INVALID, up to 3 attempts in all. Timed later in such a pod, one attempt took
-    # 74 to 76 s, so the 4 attempts this can add (2 shapes, 2 more attempts each) take up to about
-    # 5 minutes. The budget adds 6 minutes for them.
+    # Measured on ubuntu-24.04-arm at 721.5 s (~12 min) across all seven scenarios on a warm Go
+    # cache; 46 minutes leaves margin for cold Go caches, the v2.14.10 producer install, and up to
+    # four recreate-live retries (~5 min).
     timeout-minutes: 46
     env:
       BAZEL_UNIT: envoy-refill/envoy-refill
@@ -158,11 +153,8 @@ jobs:
         with:
           job: envoy-refill
           export-go-env: 'true'
-      # Every scenario of the proof (INFRA-261): reread, interrupt (stop and restart),
-      # recreate-live (both shapes) and refuse (//packages/envoy/scripts:e2e_refill). The script
-      # needs curl, flock, go, jq and setsid, which the runner image carries and setup-go adds. Each
-      # scenario's listener and NATS logs, polls and judge commands, less the binaries the script
-      # built, are the target's undeclared outputs, which this step uploads beside its BEP file.
+      # Runs //packages/envoy/scripts:e2e_refill: reread, interrupt, recreate-live, refuse, resume, role-markers, restore-restart.
+      # Needs curl, flock, go, jq, setsid, sha256sum, and network for the v2.14.10 producer's go install; uploads undeclared outputs.
       - name: Refill live proof
         uses: ./.github/actions/bazel-test
         with:

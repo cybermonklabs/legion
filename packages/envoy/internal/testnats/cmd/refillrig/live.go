@@ -17,10 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-const markerAge = 100 * time.Second
+// markerAge is the production purge age of role and interest delete markers
+// (store.roleMarkerPurgeAge and store.interestMarkerPurgeAge, 10 * bus.RequestTimeout).
+const markerAge = 10 * bus.RequestTimeout
 
 var liveBuckets = map[string]string{"sessions": bus.SessionBucket, "interests": bus.InterestBucket, "known": bus.KnownSessionBucket, "roles": bus.RoleClaimBucket}
 var liveWatchers = map[string]string{"sessions": "session registry", "interests": "interest registry", "known": "known session store", "roles": "role claims"}
+var liveWatcherOrder = []string{"interests", "roles", "sessions", "known"}
 
 type streamEvidence struct {
 	At         int64           `json:"at"`

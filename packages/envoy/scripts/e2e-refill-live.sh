@@ -158,6 +158,11 @@ live_cluster() {
   return 1
 }
 
+# Match a listener's main NATS connection name: "envoy-listener <instance>" (unstamped or dirty
+# build) or "envoy-listener <instance> legion@<build>" with no whitespace in <build> (clean or
+# stamped build, internal/bus/nats.go connectionName).
+readonly live_client_match_jq='def client_matches($base): (. // "") | . == $base or (startswith($base + " legion@") and ((ltrimstr($base + " legion@")) | length > 0 and (test("\\s") | not)));'
+
 # Observe the actual server-side loss of every main-listener connection. The minimum stop
 # exceeds ping_interval * (ping_max + 1); no banner or fixed sleep alone proves disconnection.
 live_disconnected() {
@@ -170,7 +175,7 @@ live_disconnected() {
       curl -fsS --max-time 2 "http://127.0.0.1:${port}/connz?limit=100000" \
         >"${run_dir}/connections-${phase}-${i}.json" || return
       if ! jq -e --arg name "envoy-listener ${instance}" \
-        '(.connections | type == "array") and ([.connections[] | select(.name == $name)] | length == 0)' \
+        "${live_client_match_jq}"' (.connections | type == "array") and ([.connections[] | select(.name | client_matches($name))] | length == 0)' \
         "${run_dir}/connections-${phase}-${i}.json" >/dev/null; then gone=0; fi
     done
     if ((gone == 1 && SECONDS - start >= 7)); then
@@ -183,10 +188,11 @@ live_disconnected() {
 }
 
 # Read which member's server holds a listener's main client, the connection named
-# envoy-listener <instance>, from each live member's own /connz, and record that member as a
-# connected event. The listener logs the server of a reconnect (envoy nats reconnected, server="n
-# of 3") but no line for its first connection, so the servers' lists are what name the member it
-# is on. Exactly one live member may hold the connection; every answer is kept.
+# envoy-listener <instance> (with or without a legion@<build> suffix), from each live member's own
+# /connz, and record that member as a connected event. The listener logs the server of a reconnect
+# (envoy nats reconnected, server="n of 3") but no line for its first connection, so the servers'
+# lists are what name the member it is on. Exactly one live member may hold the connection; every
+# answer is kept.
 live_connected() {
   local instance=$1 phase=$2 child=$3 i port held members=()
   for i in "${!cluster_monitor_ports[@]}"; do
@@ -194,7 +200,8 @@ live_connected() {
     port=${cluster_monitor_ports[$i]}
     curl -fsS --max-time 2 "http://127.0.0.1:${port}/connz?limit=100000" \
       >"${run_dir}/connections-${phase}-${i}.json" || return
-    held=$(jq --arg name "envoy-listener ${instance}" '[.connections[]? | select(.name == $name)] | length' \
+    held=$(jq --arg name "envoy-listener ${instance}" \
+      "${live_client_match_jq}"' [.connections[]? | select(.name | client_matches($name))] | length' \
       "${run_dir}/connections-${phase}-${i}.json") || return
     ((held == 0)) || members+=("$((i + 1))")
   done
@@ -248,7 +255,7 @@ live_resume() {
   failover_ns=$(date +%s%N)
   live_stop "member-${member}" || return
   live_command "$rig" await -log "${run_dir}/listener.log" -after-ns "$((failover_ns - 1000000000))" \
-    -match 'envoy nats reconnected name="envoy-listener refill-resume"' -timeout 60s || return
+    -match 'envoy nats reconnected' -client refill-resume -timeout 60s || return
   live_warm "${run_dir}/listener.log" "$failover_ns" || return
   live_connected refill-resume reconnected listener || return
   live_command "$rig" state -nats "$cluster_urls" -out "${run_dir}/after-failover.json" || return
@@ -317,7 +324,7 @@ live_restore_restart() {
   capture_start=$(date +%s%N)
   live_command env GOWORK=off GOTOOLCHAIN=local GOFLAGS=-modcacherw GOBIN="${tools}/bin" \
     GOPATH="${tools}/go" GOMODCACHE="${tools}/modules" GOCACHE="${tools}/cache" \
-    go install github.com/nats-io/nats-server/v2@v2.10.26 || return
+    go install github.com/nats-io/nats-server/v2@v2.14.10 || return
   "${tools}/bin/nats-server" -v >"${run_dir}/producer-version.txt" 2>&1 || return
   sha256sum "${tools}/bin/nats-server" "$listener_binary" "$natsd_binary" >"${run_dir}/binaries.sha256" || return
   live_spawn legacy "${run_dir}/legacy.log" "${tools}/bin/nats-server" -js -a 127.0.0.1 \

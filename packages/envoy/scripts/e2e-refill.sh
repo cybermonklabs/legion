@@ -53,7 +53,7 @@ Run the listener and a throwaway NATS server and prove, per scenario:
                  session retention gap forces exactly one full read
   role-markers   10,000 real route releases leave readable markers, then the role reaper purges
                  old markers while keeping live and later same-key claims
-  restore-restart two fresh listener processes read a real 2.10.26 snapshot restored on this
+  restore-restart two fresh listener processes read a real 2.14.10 snapshot restored on this
                  checkout's NATS
 
 Options:

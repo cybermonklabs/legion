@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "refillrig_lib",
@@ -42,4 +42,14 @@ go_binary(
     name = "refillrig",
     embed = [":refillrig_lib"],
     visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "refillrig_test",
+    srcs = ["judge_resume_test.go"],
+    embed = [":refillrig_lib"],
+    deps = [
+        "//packages/envoy/internal/store",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
 )

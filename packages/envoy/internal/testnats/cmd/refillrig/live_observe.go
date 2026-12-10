@@ -70,25 +70,43 @@ func readProofLogFrom(path string, offset int64) ([]proofLine, int64, error) {
 	}
 }
 
-var memberPosition = regexp.MustCompile(`server="([1-3]) of 3"`)
+var (
+	memberPosition = regexp.MustCompile(`server="([1-3]) of 3"`)
+	loggedName     = regexp.MustCompile(`(?:^|\s)name="([^"]+)"`)
+)
+
+// matchesListenerConnection reports whether name is the listener's main NATS connection for
+// instance: "envoy-listener <instance>" (an unstamped or dirty build) or
+// "envoy-listener <instance> legion@<build>" with no whitespace in <build> (a clean or stamped
+// build, bus.connectionName).
+func matchesListenerConnection(name, instance string) bool {
+	base := "envoy-listener " + instance
+	if name == base {
+		return true
+	}
+	suffix, ok := strings.CutPrefix(name, base+" legion@")
+	return ok && len(suffix) > 0 && !strings.ContainsAny(suffix, " \t\r\n")
+}
 
 // reconnectedMember is the member of the three-member cluster that a reconnect line of the
-// listener's main client, envoy-listener <instance>, names by its position among the configured
-// servers (server="n of 3", natsconn.ServerPosition), and 0 for every other line. The bus logs a
-// reconnect's server but no line for a first connection, which the servers' own /connz names
-// instead (live_connected, connectionHolder). The bus writes its lines in Go's text format through
-// the default logger; a JSON record of the same line is read by its fields.
+// listener's main client (envoy-listener <instance>, with or without a legion@<build> suffix)
+// names by its position among the configured servers (server="n of 3", natsconn.ServerPosition),
+// and 0 for every other line. The bus logs a reconnect's server but no line for a first
+// connection, which the servers' own /connz names instead (live_connected, connectionHolder). The
+// bus writes its lines in Go's text format through the default logger; a JSON record of the same
+// line is read by its fields.
 func reconnectedMember(line proofLine, instance string) int {
 	if !strings.Contains(line.msg, "envoy nats reconnected") {
 		return 0
 	}
-	if line.Name == "envoy-listener "+instance {
+	if matchesListenerConnection(line.Name, instance) {
 		var member, total int
 		if _, err := fmt.Sscanf(line.Server, "%d of %d", &member, &total); err == nil && total == 3 {
 			return member
 		}
 	}
-	if !strings.Contains(line.msg, `name="envoy-listener `+instance+`"`) {
+	nameMatch := loggedName.FindStringSubmatch(line.msg)
+	if len(nameMatch) != 2 || !matchesListenerConnection(nameMatch[1], instance) {
 		return 0
 	}
 	match := memberPosition.FindStringSubmatch(line.msg)
