@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -293,7 +294,7 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 				target := "/api/v1/reference-targets?" + url.Values{"ref": {link.page()}}.Encode()
 				response := dispatchRequest(t, rig.handler, http.MethodGet, target, nil, "alice")
 				read[link.address] = answeredAsAReference(t, "GET "+target, response, func() bool {
-					targets := decodeBody[model.ReferenceTargets](t, response).Targets
+					targets := decodeBody[displaymodel.ReferenceTargets](t, response).Targets
 					return len(targets) == 1 && targets[0].Kind == "issue" && !targets[0].Gone
 				})
 			}
