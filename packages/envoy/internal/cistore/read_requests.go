@@ -124,11 +124,11 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, e
 }
 
 // ReadRequests lists every read request the bucket holds, each with the revision it holds it at,
-// which DoneReading deletes it at. It reads them in one watch, within ctx and RecordWait, and a
-// watch that ends before it has delivered every request is an error. A value that does not name
-// the head of its own key asks for no read.
+// which DoneReading deletes it at. It reads them in one watch, within ctx and RecordWait on the
+// writer's clock, and a watch that ends before it has delivered every request is an error. A
+// value that does not name the head of its own key asks for no read.
 func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, error) {
-	ctx, cancel := context.WithTimeout(ctx, RecordWait)
+	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	watcher, err := w.store.kv().WatchKeys(ctx, readRequestKeys, jetstream.IgnoreDeletes())
 	if err != nil {
@@ -218,7 +218,7 @@ func (z *summarizer) askOwedReads(logger *logging.Logger, now int64) {
 	z.owedReads = nil
 	z.mu.Unlock()
 	for _, read := range owed {
-		ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
+		ctx, cancel := z.store.clock.WithTimeout(context.Background(), RecordWait)
 		written, err := z.store.requestRead(ctx, read.head)
 		cancel()
 		fields := []slog.Attr{
