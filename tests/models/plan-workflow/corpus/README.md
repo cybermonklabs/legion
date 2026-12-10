@@ -38,13 +38,14 @@ of that document: 14 plans, 8 normal and 6 optimized for speed.
 
 ## The modules that check each plan, and its last measured run
 
-The approved target is root spec v47, issue spec v40, Verification v38 and plan v70.
+The approved target is root spec v47, issue spec v43, Verification v42 and plan v73.
 The only production text remains `approved`. The Modules column names configured inputs, not completed results for this candidate.
 INFRA-1232 normal is in `plan_workflow.qnt` and `deep.qnt`.
-The `checks` leg of `model-plan-workflow` also runs its `shapeTest`.
-The deep setups part checks it alone at the family's bounds in `family_1232_approved.qnt`.
+The `checks-test` leg of `model-plan-workflow` also runs its `shapeTest`.
+The deep setups part checks it alone at the family's bounds on the compiled `family_data.qnt` with the plan as data, through the data-binding TLC kind (`quint-check.sh tlc-data`), in the job `plan-workflow-tlc` of the daily run and a deep dispatch.
+The equality part `plan-workflow-equal-corpus-INFRA-1232-normal-approved` checks it again on the compile of `family_1232_approved.qnt`, in the weekly run and a deep dispatch, and fails unless both runs pass with equal counts.
 The three other normal plans with corpus parts are INFRA-4681, INFRA-3193 and INFRA-3585.
-Each generated `corpus_INFRA_<n>_normal_approved.qnt` module checks its plan alone at the family's bounds.
+Each corpus part checks its plan alone at the family's bounds on the compiled `family_data.qnt` with the plan as data, in the job `plan-workflow-tlc` of the daily run and a deep dispatch; the fast check typechecks the generated `corpus_INFRA_<n>_normal_approved.qnt` module that holds the same plan.
 `sim_deep.qnt` includes all fourteen plans through `all.qnt`.
 The model README (`../README.md`), "The deep run's parts", gives the current checker commands and result ids.
 
@@ -75,7 +76,7 @@ The source-backed interruption and repair paths are described in the model READM
 
 Final-head approved-text measurements remain pending for all fourteen corpus plans.
 Every approved-source hold must check all 33 properties, including `noLostWork`, `externalInterruption` and `defectNotice`.
-The source exports 43 witness predicates; the five-job/fifteen-facade/93-fast/22-deep inventory describes the 33-property/43-witness CI after the mapping update.
+The source exports 43 witness predicates; the five-job/fifteen-facade/94-fast/520-deep inventory describes the 33-property/43-witness CI after the mapping update.
 The new owner-7 route and one-credit resume cases, like `composition-interruption-defect`, are whole-model/fixed-test setups rather than new generated facades.
 The earlier v44 evidence archive identified in `../README.md` records the 16-state manual-parent-close counterexample in its whole-model, deep-simulator and isolated composition-readiness holds.
 No generic whole-model hold or complete-domain claim follows from passing fixed-action modules.
@@ -113,9 +114,10 @@ The INFRA-3585 normal checker reported 21,649 s, 49 s beyond six hours on that b
 That is not a hosted-runner measurement or a limit for the final approved candidate.
 Final-head GitHub measurements must determine the configured parts and their timeouts.
 
-The configured sixteen family shards also await sizing at the final approved candidate.
-Measure one or two at the final head first. Split any that cannot fit six hours, retain every family plan and record the measurement that sets the count.
-No changed count or completed shard measurement at the final approved candidate is claimed.
+The family runs in 512 shards of 32 or 31 plans on the weekly schedule, at most 32 shard parts at once in a run.
+Four shards of 64 plans of a 256-way split took TLC 1,366 to 14,129 s on GitHub's runner on the compiled module, which set that count (the model README, "The deep run's parts").
+A shard part that passes four hours is a finding that splits the family further and retains every family plan.
+No completed run of the 512 shard parts at the final approved candidate is claimed.
 
 ### Earlier v40 corpus measurements
 

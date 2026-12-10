@@ -441,34 +441,54 @@ function planNames(text: string, definition: RegExp): Map<string, string> {
   return new Map([...text.matchAll(definition)].map((m) => [at(m, 1), at(m, 2)]));
 }
 
-test("the deep run's 512 shards of ci_shape_1232 hold 32 plans each to shard 504 and 31 from 505, and each shard's data module holds the plans of plans_<shard>.qnt in their order", () => {
+test("the deep run's 512 shards of ci_shape_1232 hold each plan of the family once and no other plan, 32 plans each to shard 504 and 31 from 505, and each shard's data module holds the plans of plans_<shard>.qnt in their order", () => {
   const plans = ciShape1232Plans();
-  const sizes = Array.from({ length: 512 }, (_, k) => shardPlans(plans, 512, k).length);
-  expect(sizes).toEqual([...Array(505).fill(32), ...Array(7).fill(31)]);
-  expect(sizes.reduce((a, b) => a + b)).toBe(16_377);
-  for (let k = 0; k < 512; k++) {
-    const args = ["shards", "ci_shape_1232", "512", `${k}`];
+  const shards = Array.from({ length: 512 }, (_, k) => {
     const files = renderShard(
       "ci_shape_1232",
       FAMILIES.ci_shape_1232,
       512,
       k,
       plans,
-      writeCommand(args)
+      writeCommand(["shards", "ci_shape_1232", "512", `${k}`])
     );
+    const data = files.get(`plans_data_${k}.tla`) ?? "";
+    // The shard's plan list, PlansData, which the shard's TLC part binds, and the name of each plan it defines.
+    const dataList = (/^PlansData == <<(.*)>>$/m.exec(data)?.[1] ?? "").split(", ");
+    const dataNames = planNames(data, /^(p\d+) == \[name \|-> "([^"]+)",$/gm);
+    return { files, data, dataList, dataNames };
+  });
+  // Each plan name that the 512 data modules list, with the shard of each listing: a plan listed twice has two.
+  const seen = new Map<string, number[]>();
+  for (const [k, { dataList, dataNames }] of shards.entries()) {
+    for (const p of dataList) {
+      const name = dataNames.get(p) ?? `${p}, which shard ${k} lists and does not define`;
+      seen.set(name, [...(seen.get(name) ?? []), k]);
+    }
+  }
+  const family = new Set(plans.map((p) => p.name));
+  const missing = [...family].filter((name) => !seen.has(name));
+  const duplicates = [...seen]
+    .filter(([, ks]) => ks.length > 1)
+    .map(([name, ks]) => `${name} in shards ${ks.join(", ")}`);
+  const extra = [...seen.keys()].filter((name) => !family.has(name));
+  expect(missing, `no data module of the 512 lists ${missing.join(", ")}`).toEqual([]);
+  expect(duplicates, `a plan is listed more than once: ${duplicates.join("; ")}`).toEqual([]);
+  expect(extra, `the data modules list plans ci_shape_1232 lacks: ${extra.join(", ")}`).toEqual([]);
+  const sizes = shards.map(({ dataList }) => dataList.length);
+  expect(sizes).toEqual([...Array(505).fill(32), ...Array(7).fill(31)]);
+  expect(sizes.reduce((a, b) => a + b)).toBe(16_377);
+  for (const [k, { files, data, dataList, dataNames }] of shards.entries()) {
     expect([...files.keys()].sort()).toEqual([
       `approved_${k}.qnt`,
       `plans_${k}.qnt`,
       `plans_data_${k}.tla`,
     ]);
     const quint = files.get(`plans_${k}.qnt`) ?? "";
-    const data = files.get(`plans_data_${k}.tla`) ?? "";
     // The shard's plan list: PLANS of plans_<k>.qnt, which the shard's main module checks, each by its name.
     const quintList =
       quint.slice(quint.indexOf("  pure val PLANS: List[Plan] = ")).match(/\bp\d+\b/g) ?? [];
     const quintNames = planNames(quint, /^ {2}pure val (p\d+): Plan = \{\n {4}name: "([^"]+)",$/gm);
-    const dataList = (/^PlansData == <<(.*)>>$/m.exec(data)?.[1] ?? "").split(", ");
-    const dataNames = planNames(data, /^(p\d+) == \[name \|-> "([^"]+)",$/gm);
     expect(dataList).toEqual(quintList);
     expect(dataList.map((p) => dataNames.get(p))).toEqual(quintList.map((p) => quintNames.get(p)));
     expect(dataList.map((p) => dataNames.get(p))).toEqual(

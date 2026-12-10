@@ -3,7 +3,7 @@
 A Quint model targeting dispatch://INFRA-3570/spec at its newest approved version, v47.
 The only production text is `approved`.
 It represents tasks, canonical child workflows, qualified needs, steps and sessions, attestation, returns, CI fixes, merges, retros, later plans, retained work and external interruption.
-The issue is dispatch://INFRA-6542, approved spec v40, Verification v38 and execution plan v70.
+The issue is dispatch://INFRA-6542, approved spec v43, Verification v42 and execution plan v73.
 The root's v44 disposition approval remains dispatch://INFRA-3570/ask/f5bc1abb-8287-4c3b-a2df-466a3c8e612c.
 The earlier scope approval remains dispatch://INFRA-6542/comment/f16c07b2-ce44-4fc3-89cf-a7661a7ec2da.
 The current scope approval is dispatch://INFRA-6542/comment/1f6c41e8-3432-4b12-b190-63398a1790a5.
@@ -73,6 +73,7 @@ cd tests/models/plan-workflow
 ../../../.github/scripts/quint-check.sh typecheck plan_workflow.qnt
 ../../../.github/scripts/quint-check.sh typecheck deep.qnt
 ../../../.github/scripts/quint-check.sh typecheck sim_deep.qnt
+../../../.github/scripts/quint-check.sh typecheck family_data.qnt
 ../../../.github/scripts/quint-check.sh typecheck family_1232_approved.qnt
 ../../../.github/scripts/quint-check.sh typecheck corpus_INFRA_4681_normal_approved.qnt
 ../../../.github/scripts/quint-check.sh typecheck corpus_INFRA_3193_normal_approved.qnt
@@ -113,7 +114,7 @@ A failed conjunction preserves its counterexample, but certifies none of the oth
 The job/leg and declaration counts in the following inventory describe the CI after the v40/v36 mapping update.
 It includes the added property and both added witnesses; no successful 33-property check is inferred from that inventory.
 The fifteen matrix names are `disposition-cancel`, `disposition-invalid`, `disposition-check`, `composition-needs`, `composition-cycle`, `composition-missing`, `composition-handover`, `composition-subset`, `composition-views`, `composition-default-child`, `composition-readiness`, `composition-legacy`, `composition-interruption`, `composition-interruption-scope` and `composition-labelled-handover`.
-There are five fast job definitions and 93 fast check declarations.
+There are five fast job definitions and 94 fast check declarations.
 The main job has five legs, `checks-typecheck`, `checks-typecheck-facades`, `checks-test`, `approved` and `gen`.
 The other jobs are `model-plan-workflow-tests`, three legs, `model-plan-workflow-composition-tests`, three legs, `model-plan-workflow-witnesses`, eleven legs, and `model-plan-workflow-fixtures`.
 The fixture job has twenty matrix legs: one for each fixture, a second for `composition-interruption-scope`, which holds at seed `0x6542` in one leg and `0x6543` in the other, 1,000 samples and 30 steps each, a second for each of `composition-needs` and `composition-cycle`, which typecheck in one leg, the part `typecheck`, and hold in the other, the part `hold`, and a second and a third for `composition-missing`, which typechecks in its leg of the part `typecheck` and holds in two legs of the part `hold`, at seed `0x6542` in one and `0x6543` in the other, 1,000 samples and 30 steps each.
@@ -125,7 +126,7 @@ Their targets are `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:t
 
 | Fast job or leg | Check declarations | Minutes |
 | --- | --- | --- |
-| Main `checks-typecheck` | `plan-workflow-checks-typecheck-plan-workflow`, `plan-workflow-checks-typecheck-deep`, `plan-workflow-checks-typecheck-sim-deep`. | 8 |
+| Main `checks-typecheck` | `plan-workflow-checks-typecheck-plan-workflow`, `plan-workflow-checks-typecheck-deep`, `plan-workflow-checks-typecheck-sim-deep`, `plan-workflow-checks-typecheck-family-data`. | 8 |
 | Main `checks-typecheck-facades` | `plan-workflow-checks-typecheck-family-infra1232-normal-approved` and the three `plan-workflow-checks-typecheck-corpus-infra<issue>-normal-approved` checks. | 8 |
 | Main `checks-test` | `plan-workflow-checks-test-faults-deep`, `plan-workflow-checks-test-corpus-infra1232-normal`. | 6 |
 | Main `approved` | `plan-workflow-approved-hold`. | 6 |
@@ -137,7 +138,8 @@ Their targets are `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:t
 
 For measured legs, summing each checker step's slowest time over run 48364514902 at `792064e1` and run 48396934736 at `ee3d927f` gives at most 240 s, 20% under the five-minute fast bound, so that a slower runner still fits.
 Each limit is the larger of the earlier one and twice the leg's checker steps, each at its slowest measured time, plus its largest measured setup ([`ci.md`](../../../.github/ci-notes/ci.md#what-model-plan-workflow-runs) gives each leg's times in both runs).
-The seven typechecks are two legs since run 48364514902, where they took 342 s of checker steps in one leg; each of the two keeps the limit of 8.
+The typechecks are two legs since run 48364514902, where the seven of them took 342 s of checker steps in one leg; each of the two keeps the limit of 8.
+The eighth, of `family_data.qnt`, is in `checks-typecheck` with those of `plan_workflow.qnt`, `deep.qnt` and `sim_deep.qnt`, and has no measured time; `checks-typecheck-facades` holds the other four.
 The `workflow` and `rules` legs of the test job, whose two modules were one module of 261 s in run 48364514902, took 133 s and 90 s in run 48396934736.
 The `workflow` and `continuation` legs of the composition test job, whose two modules were one module of 264 s in run 48396934736, took 152 s and 145 s in run 48420153892 at `592a603c` and 148 s each in run 48436404052 at `dccc402f`, and each keeps the limit of the leg it came from, 10 minutes.
 The former 35-fast/24-deep/59-total declaration counts are configuration history only.
@@ -145,7 +147,14 @@ The former 35-fast/24-deep/59-total declaration counts are configuration history
 ### The deep run's parts
 
 The approved-only deep run has 519 parts, in the jobs `plan-workflow-tlc`, `plan-workflow-shards-0` and `plan-workflow-shards-256` of `ci-job-models.yaml`, after the job `plan-workflow-compile`.
-It runs on the scheduled `main` job and the explicit deep dispatch, outside the merge path.
+It runs on `main` and on a deep dispatch, outside the merge path, in four ways ([`ci.md`](../../../.github/ci-notes/ci.md#what-formal-models-deep-runs)):
+
+- The weekly schedule (`7 0 * * 1`) runs the compile, the 512 shard parts, at most 32 at once, and the two equality parts, and no other part.
+- The daily schedule (`37 16 * * *`) runs the compile, the setups part, the three corpus parts and the simulator part, with no shard part and no equality part.
+- A deep dispatch (`-f formal-models-deep=true`) runs the daily schedule's parts and the two equality parts.
+- A deep dispatch with `-f formal-models-shards=true` runs those parts and the 512 shard parts.
+
+Its jobs' check runs are `formal-models-deep / plan-workflow-tlc (<part>)` and, for a leg of either shard job, `formal-models-deep / plan-workflow-shards (<first>, <x>, <y>)`.
 
 - `plan-workflow-compile` compiles `family_data.qnt` once, with the patched compile of `.github/actions/install-model-tools` (its input `patched-compile`), and keeps the TLA+ module and its SHA-256 as the run's artifact `plan-workflow-compiled`.
   `family_data.qnt` binds `workflow` as a shard's main module does, with its plans the constant `FAMILY_PLANS`, so the compiled module holds no plan.
@@ -158,13 +167,14 @@ It runs on the scheduled `main` job and the explicit deep dispatch, outside the 
 - `plan-workflow-shard-approved-0` through `plan-workflow-shard-approved-511` hold the family `ci_shape_1232` in 512 shards, 32 plans to shard 504 and 31 from 505.
   Each leg writes its shard's data module first, then checks every property `family_data.qnt` declares once, on the compiled module.
   The shards are two matrices of 256 legs, GitHub's bound on one matrix, at most 16 running at once in each, 32 in all.
+  That bound is one run's: a weekly run and a dispatch with `formal-models-shards=true` that overlap can each run 32.
 - The three corpus parts hold INFRA-4681 normal, INFRA-3193 normal and INFRA-3585 normal as separate exhaustive inputs, each on the compiled module with the plan as data.
 - The simulator procedure checks all 33 on `sim_deep.qnt`, seed `0x6542`, 2,000 samples, 60 steps.
 - The two equality parts compile on purpose: each holds all 33 on the compile of a module that holds its plans, and on the compiled module with the same plans as data, and fails unless both pass with equal states generated, distinct states and depth (`.github/scripts/plan-workflow-equality.sh`).
   One is shard 0 of the 512, `shards/approved_0.qnt`.
   The other is INFRA-1232 normal, `family_1232_approved.qnt`, the corpus plan whose exhaustive run is the smallest measured (13,082 states in 27 s, [corpus/README.md](corpus/README.md)), a plan of the family too.
 
-So a deep run makes four compiles: `family_data.qnt` once, `deep.qnt` for the setups, and the two equality modules.
+So the weekly run makes three compiles, `family_data.qnt` once and the two equality modules; the daily run makes two, `family_data.qnt` once and `deep.qnt` for the setups; and a deep dispatch makes all four.
 The three superseded expected-loss steps and their declarations are removed.
 The decision is dispatch://INFRA-6542/comment/8d81493c-34a0-44cb-81e2-35804b7b965d.
 A deep setup includes the fixture's own budgets even when the facade's global versions/stops bound is zero.
@@ -2293,7 +2303,7 @@ Historical v40/variant results below retain their own source identities and do n
 | Earlier fast ordinary/fixture samplers and forty witness calls | The earlier sampler failures are explicit above. No final-head or complete witness result is claimed. |
 | Earlier deep setups/family/shards/corpus/simulator | The earlier deep simulator has the 16-state counterexample. No current exhaustive result or generic hold is established. |
 | Earlier CI configuration | 80 fast and 22 deep declarations, with eight fast jobs, before the interruption CI additions. These are not new-source timings. |
-| Current CI configuration | 93 fast and 520 deep declarations, five fast jobs, twenty fixture legs and 43 witness calls in eleven legs. No completed full-batch result is recorded. |
+| Current CI configuration | 94 fast and 520 deep declarations, five fast jobs, twenty fixture legs and 43 witness calls in eleven legs. No completed full-batch result is recorded. |
 
 ### Local catalog-migration observations
 
@@ -2541,7 +2551,7 @@ These runs measured `6afc436aeeaf1d0c091e9b3eadbe3f6a15d80cdf`, not the correcte
 All sixteen remain accounted for.
 The source logs are dispatch://INFRA-6542/artifact/plan-workflow-v40-shards-6afc436a-2026-12-08-tar-gz@v1.
 These measurements do not size v44 or justify a completed family hold.
-The configured shard count remains sixteen until measurements at the final approved candidate determine any required split.
+The deep run now splits the family into 512 shards, on the measurement that "The deep run's parts" gives.
 
 <details>
 <summary>Frozen pre-v44 README evidence and configuration</summary>
@@ -2628,7 +2638,7 @@ the guards, so that a state where nothing can happen is visible to an invariant.
 
 ##### The approved text
 
-`plan_form.isV40` and `workflow.v40` identify `approved` as root spec version 40.
+`plan_form.isV40` and `workflow.v40` take their names from root spec version 40 and identify `approved`, which states root spec version 47.
 `v40Rule` applies its rules unless a test drops one.
 The `v-`, `v2-`, `v3-` and `v4-` prefixes are retained rule names, not runtime variants.
 `v37` is a test-only text in `workflow_test.qnt` for findings 1 to 7.
