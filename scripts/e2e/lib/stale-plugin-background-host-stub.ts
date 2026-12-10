@@ -13,9 +13,10 @@
  *     scripts/e2e/stale-plugin-background-host.ts
  *
  * - `@oh-my-pi/pi-coding-agent` is the stand-in `packages/pi-envoy/scripts/role-takeover/host-stub.ts`
- *   gives `omp-client.ts`: a clipboard that copies nothing and the agent roster of
- *   `@legion/pi-shared/test/host-registry`, which the host fills with its one main session as
- *   Oh My Pi registers it before `session_start`.
+ *   gives `omp-client.ts`, which this module loads for its own plugin rather than copying: a
+ *   clipboard that copies nothing and the agent roster of `@legion/pi-shared/test/host-registry`,
+ *   which the host fills with its one main session as Oh My Pi registers it before
+ *   `session_start`.
  * - `@oh-my-pi/pi-utils` and `@oh-my-pi/pi-tui` are the real packages the checkout installs for
  *   pi-envoy, the copies `omp-client.ts` runs the source extension against: the logger, the exit
  *   callbacks (`postmortem`, which the old pi-legion's `ompHostStop` probes before a failed
@@ -27,7 +28,7 @@
  */
 import { resolve } from "node:path";
 import { plugin } from "bun";
-import { hostAgentRegistryMock } from "../../../packages/pi-shared/test/host-registry.ts";
+import "../../../packages/pi-envoy/scripts/role-takeover/host-stub.ts";
 
 /** The package whose installed dependencies are the real host modules supplied below. */
 const piEnvoy = resolve(import.meta.dir, "../../../packages/pi-envoy");
@@ -48,13 +49,6 @@ function installed(
 plugin({
   name: "stale-plugin-background-host",
   setup(build) {
-    build.module("@oh-my-pi/pi-coding-agent", () => ({
-      exports: {
-        copyToClipboard: async (): Promise<void> => undefined,
-        ...hostAgentRegistryMock,
-      },
-      loader: "object",
-    }));
     build.module("@oh-my-pi/pi-utils", installed("@oh-my-pi/pi-utils"));
     build.module("@oh-my-pi/pi-tui", installed("@oh-my-pi/pi-tui"));
   },

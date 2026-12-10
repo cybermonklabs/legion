@@ -19,12 +19,14 @@ bash scripts/e2e/stale-plugin-background.sh --old-release legion-v<x.y.z> --fixe
 ## The two sides
 
 The old side is the merge base of `HEAD` with `origin/main`, or the commit `--old-commit` names, and the fixed side is `HEAD`.
-The script first fetches the history of `HEAD` and of `main` with no blobs, as [`owner-steps-client.sh`](./owner-steps-client.md#owner-steps-clientsh) does, since each side's stamp reads both.
+The script first fetches the history of `HEAD` and of `main` with no blobs (`fetch_head_and_main` of [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)), as [`owner-steps-client.sh`](./owner-steps-client.md#owner-steps-clientsh) does, since each side's stamp reads both.
 Each side's tree is a `git archive` of its commit in the run's own directory.
 `.github/scripts/release-build-legion.sh` builds each side's `legion` there, with that commit's stamp (`scripts/daemon-contract-order.sh --stamp`), which is the build the release makes.
-In that copy the build's target list, `.github/go-release-targets.json`, is narrowed to this host's linux target, the one binary the run executes.
+A stamp is the merge order that numbers a commit's contract entries, so a build speaks the contract its stamp gives the entries its tree holds.
+The build first narrows the tree's target list, `.github/go-release-targets.json`, to this host's linux target, the one binary the run executes, rewriting that file in the tree.
 Each side's two plugins are packed with [`lib/pack-plugin.sh`](./lib/pack-plugin.md#libpack-pluginsh) of that side's tree; the fixed side's are packed from the checkout itself, whose plugins no Go overlay changes.
-Each pair is installed into an Oh My Pi profile, `old` or `new`, as [`lib/install-plugin-profile.sh`](./lib/install-plugin-profile.md#libinstall-plugin-profilesh) installs one: unpacked, `omp plugin install`, and `omp plugin list` showing it enabled.
+Each pair is installed into an Oh My Pi profile, `old` or `new`, with [`lib/install-plugin-profile.sh`](./lib/install-plugin-profile.md#libinstall-plugin-profilesh)'s three steps: unpacked, `omp plugin install`, and `omp plugin list` showing it enabled at the unpacked directory.
+The script takes those steps itself, since that helper packs this checkout's package and these tarballs come from the old side's tree or from npm.
 Both profiles live under one home made by [`lib/omp-home.sh`](./lib/omp-home.md#libomp-homesh)'s `make_omp_home`, and each run of the driver takes a copy of that home, which its driver removes at its end.
 
 `--old-release <tag> --fixed-release <tag>` take both sides from published releases instead, each tag `legion-v<version>`.
@@ -47,7 +49,8 @@ The preflight refuses the run with exit 2, naming the fact, unless all of these 
 
 ## The driver
 
-`TestStalePluginBackgroundLive` and `TestStalePluginActivityReadFaultLive` (`internal/daemon/stale_plugin_background_live_test.go`, `-tags e2e`) are built once, with `HEAD`'s stamp, and each runs through [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh), with a `nats-server`, a store database, a state directory and an evidence subdirectory of its own.
+`TestStalePluginBackgroundLive` and `TestStalePluginActivityReadFaultLive` (`internal/daemon/stale_plugin_background_live_test.go`, `-tags e2e`) are built once for both runs, with `HEAD`'s stamp, or with none where both sides are published releases, and each runs through [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) with that driver handed over, a `nats-server`, a store database, a state directory and an evidence subdirectory of its own.
+`STALE_PLUGIN_BACKGROUND_DRIVER` names a driver its caller built with `HEAD`'s stamp in place of that build, as [`stale-plugin-background-controls.sh`](./stale-plugin-background-controls.md#stale-plugin-background-controlssh) hands one to every arm.
 The driver seeds each worker through the store as a claim mid-launch holding its start task, as [`busy-relaunch-delivery.sh`](./busy-relaunch-delivery.md#busy-relaunch-deliverysh)'s driver seeds its panes, and boots the old daemon, which launches them and the daemon-launched controller.
 It stops the old daemon with `legion stop` under the same `XDG_STATE_HOME`; the stop keeps every pane, and the fixed daemon then boots on the same socket.
 Each daemon gets its own `LEGION_OMP_PATH`, a wrapper that runs the real Oh My Pi under that side's profile, because the tmux server the old daemon forks keeps the old daemon's environment, `OMP_PROFILE` among it, for every later pane.
@@ -56,13 +59,13 @@ The old side's wrapper also holds the Oh My Pi start of worker I until the drive
 Each pane's model is a scripted stand-in of `busy_relaunch_live_test.go` (`scriptedStandin`), one for the workers and one for the controller.
 Its `async` bash calls start the children: each child is `bash -c` that writes its own pid, waits for a flag file the driver creates, and then writes a marker that holds its finish time.
 The pacing is one wake a minute and one refresh credit (`worker_wakes_per_minute: 1`, `worker_wake_burst: 1`), which is what makes R's refresh park behind D's.
-The registration deadline is thirty boot timeouts, so I's held start is still adopted, not relaunched, when its step lets it go.
+The registration deadline is thirty boot timeouts, so I's held start is still adopted, not relaunched, when `initial-registration` lets it go.
 
 Each check prints one line `check <name>: pass|fail <detail>`, in the order of the tables below, and a run stops at its first failed check.
-After each run the script prints `stale plugin background <run>: first failed check: <line>` where one failed, which a control arm reads.
+After each run the script prints `stale plugin background <run>: first failed check: <line>` where one failed; a control arm reads the run's `checks.txt` itself.
 A race the pacing did not give prints `check <name>: void <detail>`, which the script answers with exit 2.
 Every wait is on a fact — a store row, a log line, a file, a field of the daemon's state or of its claim listing — under the wait's own bound, and no sleep decides an order.
-From each child's flag on, the driver reads the claim's row and the processes bound to that child (its claim's Oh My Pi and the child itself, at `/proc/<pid>`) every 200 ms, so the first read that finds a process gone or a generation moved comes within 200 ms of the change.
+From each child's flag on, the driver reads the claim's row and the processes bound to that child (its claim's Oh My Pi and the child itself, at `/proc/<pid>`) every 200 ms, so the first read that finds a process gone or a generation moved comes within 200 ms of the change; those reads stop once both have been seen.
 A relaunch is bound to a child's marker when that first read of the old Oh My Pi gone and the first read of the row at the next generation both come after the marker's time.
 
 ## The main run
@@ -109,9 +112,11 @@ The sweep's own claim read and every store write keep the tree's code.
 
 ## For the control arms
 
-[`stale-plugin-background-controls.sh`](./stale-plugin-background-controls.md#stale-plugin-background-controlssh) makes the main run once per arm, each with `--part main` and one of two flags.
-`--overlay <file.go.txt>` builds the fixed side from a `git archive` of `HEAD` with that file laid at the path its first line names: `// stale-plugin overlay of <repository path of a Go file>`.
-`--fixed-tree <dir>` builds and packs a prepared tree as the fixed side, with `HEAD`'s stamp, so the tree holds `HEAD`'s contract entries; the build writes `out/`, `assets/` and, where the tree has none, `node_modules` into it.
+[`stale-plugin-background-controls.sh`](./stale-plugin-background-controls.md#stale-plugin-background-controlssh) makes the main run once per arm, each with `--part main`, `--old-commit <merge base> --old-tree <dir>`, `STALE_PLUGIN_BACKGROUND_DRIVER`, and one of two flags for its fixed side.
+`--overlay <file.go.txt>` builds the fixed side from a `git archive` of `HEAD` with that file laid at the path its first line names: `// stale-plugin overlay of <repository path of a Go file>`, which [`lib/stale-plugin-overlay.sh`](./lib/stale-plugin-overlay.md#libstale-plugin-overlaysh) reads.
+`--fixed-tree <dir>` builds and packs a prepared tree as the fixed side, with `HEAD`'s stamp, which numbers `HEAD`'s contract entries, so the tree must hold those entries.
+`--old-tree <dir>` names a tree of `--old-commit`'s commit, which it needs, built and packed as the old side in the same way, so a caller that makes several runs builds that tree once and each run finds Go's build cache and `node_modules` there.
+The build writes into such a tree: `out/`, `assets/`, the narrowed `.github/go-release-targets.json` and, where the tree has none, `node_modules`.
 
 ## What stands in, and the evidence
 
@@ -121,5 +126,5 @@ GitHub is the loopback HTTPS stand-in `delivery_rank_base_live_test.go` gives an
 The daemons, their tmux runtime, the panes, the plugins and their clients, the store and the children are real.
 
 `STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps `stale-plugin-background.log`, `bindings.txt`, each build's log and one subdirectory per run, which the run empties first.
-Each run's subdirectory keeps its transcript, `proof.log`, `checks.txt`, `bindings.txt`, `old-daemon.log` and `fixed-daemon.log`, `daemon-lines.jsonl` (each hold, pass, wake and relaunch line), `lifecycle.jsonl` (each 200 ms read), `rows.jsonl` (each row a check read that differs from that claim's last one), `markers/` (each child's pid file, flag and marker), `host-requests.jsonl` and `host.log`, and `dispatch-pane-requests.log`.
+Each run's subdirectory keeps its transcript, `proof.log`, `checks.txt`, `bindings.txt`, `old-daemon.log` and `fixed-daemon.log`, `daemon-lines.jsonl` (each hold, pass, wake and relaunch line), `lifecycle.jsonl` (each 200 ms read, from a child's flag until the replacement it binds is seen), `rows.jsonl` (each row a check read that differs from that claim's last one), `markers/` (each child's pid file, flag and marker), `host-requests.jsonl` and `host.log`, and `dispatch-pane-requests.log`.
 Before it ends the panes, the driver adds what a reader of a failure needs: `model-requests.jsonl` (every request each model stand-in took, with its last message's text), `model-rules.jsonl` (each scripted answer and whether a request took it), `sessions/` (every Oh My Pi session file of the run) and `panes/` (each tmux pane's screen).

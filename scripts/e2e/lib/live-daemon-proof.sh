@@ -16,6 +16,10 @@
 # busy-relaunch-delivery.sh's negative control also calls it in a subshell of its own, whose root
 # is a `git archive` of the base commit, so this run's EXIT trap is that subshell's and the script
 # goes on to read the run's proof.log.
+# stale-plugin-background.sh calls it in a subshell of its own for each of its two runs, over its
+# checkout, hands each run the driver it built with HEAD's stamp, or the one its caller
+# (stale-plugin-background-controls.sh) built so and handed it (DRIVER), and reads the run's
+# checks.txt afterwards.
 #
 # live_daemon_proof LABEL SLUG TEST EVIDENCE [TIMEOUT [DRIVER [STAMP]]] runs four checks, each
 # printing `== <check>`, what it observed and `ok <check> (<s>s)`; the first that fails prints
@@ -43,7 +47,8 @@
 # approved-version-news.sh's part two and merger-queued-conflict.sh run real model sessions for
 # longer than that. The driver check builds with STAMP when the caller gives one
 # (build_daemon_driver's second argument), and owner-steps-client.sh alone gives one; a handed
-# DRIVER was stamped, or not, by its caller.
+# DRIVER was stamped, or not, by its caller: stale-plugin-background.sh's is stamped with HEAD's
+# merge order, except where both its sides are published releases.
 #
 # SLUG names the run's own files: the work directory legion-e2e-SLUG.<pid>.* under TMPDIR (or /tmp
 # when it is unset), which holds the broker's store and the driver binary SLUG.test, where the
@@ -169,12 +174,28 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 # a caller that builds the driver before the run and hands it over as DRIVER. STAMP, when given
 # and not empty, is the merge order `scripts/daemon-contract-order.sh --stamp` printed, which the
 # build writes into the binary (`-X` of api.contractOrder). With none, the binary numbers its
-# entries by id, as every driver but owner-steps-client.sh's does: that one alone pairs this
-# daemon with the plugin of another commit, whose number names the entries of main's order.
+# entries by id, as every driver but owner-steps-client.sh's and stale-plugin-background.sh's
+# does: those two pair this daemon with the plugin or the build of another commit, whose number
+# names the entries of main's order.
 build_daemon_driver() {
   local ldflags=()
   [ -z "${2:-}" ] || ldflags=(-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$2")
   go -C "$root/packages/daemon" test -c -tags e2e "${ldflags[@]}" -o "$1" ./internal/daemon
+}
+
+# fetch_head_and_main fetches the history of HEAD and of main into root with no blobs, unshallowing
+# a shallow clone (CI's checkout): a merge order (scripts/daemon-contract-order.sh --stamp) and a
+# merge base with main read both. It answers the fetch's status, and its caller says what the
+# failure stops. owner-steps-client.sh, stale-plugin-background.sh and
+# stale-plugin-background-controls.sh call it.
+fetch_head_and_main() {
+  local fetch=(git -C "$root" fetch --quiet --no-tags --filter=blob:none)
+  if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
+    fetch+=(--unshallow origin "$(git -C "$root" rev-parse HEAD)" refs/heads/main:refs/remotes/origin/main)
+  else
+    fetch+=(origin refs/heads/main:refs/remotes/origin/main)
+  fi
+  "${fetch[@]}"
 }
 
 # require_test_pg_dsn TOOL... is the store's part of the prerequisites both runs make,

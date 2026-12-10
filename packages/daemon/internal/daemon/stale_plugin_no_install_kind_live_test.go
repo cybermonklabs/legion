@@ -170,7 +170,6 @@ type noInstallKind struct {
 	project, projectToken, issue string
 	token                        claim.Token
 	board                        *liveDispatch
-	notices                      *noticeListener
 	answers                      *noInstallAnswers
 	model                        *modelStandin
 	envoyURL, githubAPI          string
@@ -258,8 +257,7 @@ func newNoInstallKind(t *testing.T) *noInstallKind {
 	r.board = &liveDispatch{t: t, project: r.project, lists: true, issues: map[string]liveDispatchIssue{}, handoffs: map[string]map[string]any{},
 		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}}
 	r.board.url = noInstallServe(t, r.host, r.board)
-	r.notices = newNoticeListener()
-	r.envoyURL = noInstallServe(t, r.host, envoyFront{notices: r.notices})
+	r.envoyURL = noInstallServe(t, r.host, envoyFront{notices: newNoticeListener()})
 	r.model = &modelStandin{name: noInstallProvider}
 	r.model.url = noInstallServe(t, r.host, noInstallModel{r.model})
 	r.answers = newNoInstallAnswers(t, "http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(noInstallAPIPort)))

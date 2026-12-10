@@ -16,13 +16,17 @@ import (
 
 // ---- processes -----------------------------------------------------------------------------------------
 
-// procStat is the state letter, the parent and the start ticks of pid, from /proc/<pid>/stat, and
-// whether it read.
+// procStat is the state letter and the start ticks of pid, from /proc/<pid>/stat, and whether it
+// read. startTicks (localruntime_live_test.go) reads the ticks alone; the state is what tells a
+// zombie from a process that runs.
 func procStat(pid int) (string, uint64, bool) {
 	state, _, ticks, ok := procStatParent(pid)
 	return state, ticks, ok
 }
 
+// procStatParent is the state letter, the parent and the start ticks of pid, from
+// /proc/<pid>/stat, and whether it read: the comm field may hold spaces and parentheses, so the
+// fields are counted after its last `)`.
 func procStatParent(pid int) (string, int, uint64, bool) {
 	if pid <= 0 {
 		return "", 0, 0, false

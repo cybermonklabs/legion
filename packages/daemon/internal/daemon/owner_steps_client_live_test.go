@@ -280,11 +280,11 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		// client's own schema requires of the answer and whose hash the store then holds, launches
 		// nothing and charges nothing, and the claim stays at its launch's generation.
 		capability := func() []byte {
-			var hash []byte
-			if err := l.st.Pool().QueryRow(t.Context(), "select capability_hash from claims where token = $1", string(tester.token)).Scan(&hash); err != nil {
-				t.Fatalf("read the capability hash of %s: %v", tester.token, err)
+			held, found, err := l.st.ReadClaim(t.Context(), tester.token)
+			if err != nil || !found {
+				t.Fatalf("read the claim %s: found %t, %v", tester.token, found, err)
 			}
-			return hash
+			return held.CapabilityHash
 		}
 		before, hashed := l.d.claim(tester.token), capability()
 		registered := l.client(l.oldTree, tester, "register", map[string]any{"bootToken": tester.bootToken, "sessionId": tester.session,
@@ -292,10 +292,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		if !registered.OK {
 			t.Fatalf("the contract %d client's own registration in its turn %s, want it taken with a new secret", l.oldContract, registered)
 		}
-		var answer struct {
-			Role       claim.Role `json:"role"`
-			Generation uint64     `json:"generation"`
-		}
+		var answer claim.RegisterResponse
 		if err := json.Unmarshal(registered.Answer, &answer); err != nil {
 			t.Fatalf("decode the contract %d client's registration %s: %v", l.oldContract, registered.Answer, err)
 		}
@@ -304,8 +301,9 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatalf("the contract %d client's registration answered the %s at generation %d, and the claim stands at generation %d; want the tester at its launch's generation %d",
 				l.oldContract, answer.Role, answer.Generation, after.Generation, before.Generation)
 		}
-		if bytes.Equal(capability(), hashed) {
-			t.Fatalf("the store holds the capability hash %s had before the contract %d client's registration, want the hash of the secret that registration was given", tester.token, l.oldContract)
+		if stored := capability(); bytes.Equal(stored, hashed) || !bytes.Equal(stored, capabilityOf(answer.Secret)) {
+			t.Fatalf("the store holds the capability hash %x of %s (%x before the contract %d client's registration), want the hash of the secret that registration was given",
+				stored, tester.token, hashed, l.oldContract)
 		}
 		if launches := launchesSince(l.rt, tester.token, 0); len(launches) != 0 || after.Budgets != before.Budgets || after.State != before.State {
 			t.Fatalf("after the contract %d client's registration in its turn the daemon launched %s %d times, its budgets read %+v (were %+v) and it is %s (was %s); want no launch, no charge and the claim as it was",

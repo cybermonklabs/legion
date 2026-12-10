@@ -382,8 +382,8 @@
       "bun": true,
       "omp": true,
       "evidence_variable": "STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR",
-      "timeout_minutes": 60,
-      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), tmux, tar, jq, awk, python3 and sha256sum, as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/stale-plugin-background.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL, the apt row gives it tmux, the script installs the nats-server it needs with go install, fetches main with no blobs for the old side in a shallow checkout and builds both sides itself, and every pane's model is a stand-in of the driver's own, so it needs no secret, no model route and no container",
+      "timeout_minutes": 90,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), tmux, tar, jq, awk, python3 and sha256sum, as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/stale-plugin-background.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL, the apt row gives it tmux, the script installs the nats-server it needs with go install, fetches main with no blobs for the old side in a shallow checkout and builds both sides itself, and every pane's model is a stand-in of the driver's own, so it needs no secret, no model route and no container. Its 90 minutes are the script's own two deadlines, 45 minutes for the main run and 25 for the read-fault run, and about 15 minutes before them for the history, the old, fixed and read-fault builds, the packs, the profiles and the driver, measured at about 2 minutes for each cold build: 85 minutes, and a margin",
       "jj": true
     },
     {
@@ -393,8 +393,8 @@
       "bun": true,
       "omp": true,
       "evidence_variable": "STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR",
-      "timeout_minutes": 180,
-      "why_hosted": "The negative controls of stale-plugin-background.sh: it runs that script's main run once for each of its ten arms, so it needs what that script needs and nothing more, as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/stale-plugin-background-controls.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL and the apt row gives it tmux. It fetches main with no blobs for the merge base, whose tree with HEAD's contract entries is the unfixed arm's fixed side. It is dispatch_only because ten main runs, each building both sides, are no part of a label run or the nightly pass",
+      "timeout_minutes": 300,
+      "why_hosted": "The negative controls of stale-plugin-background.sh: it runs that script's main run once for each of its ten arms, so it needs what that script needs and nothing more, as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/stale-plugin-background-controls.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL and the apt row gives it tmux. It fetches main with no blobs for the merge base, whose tree with HEAD's contract entries is the unfixed arm's fixed side, and builds the old side's tree and the driver once for every arm. Its 300 minutes are about 6 for the shared old side and driver, about 4 for each arm's fixed side and packs, and about 230 for the ten main runs up to the check each arm fails at (scripts/e2e/docs/stale-plugin-background-controls.md sums them): about 276, under GitHub's 360 for a hosted job. It is dispatch_only because ten main runs are no part of a label run or the nightly pass",
       "jj": true,
       "dispatch_only": true
     },

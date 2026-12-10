@@ -651,8 +651,9 @@ func (r *rig) noticesFor(session, kind string) []rigNotice {
 
 // heldClaim is token as the operator's claim listing shows it now, and false while the daemon holds
 // no claim of it: the controller's claim is the daemon's own, made at its keeper's first launch.
-func (r *rig) heldClaim(token claim.Token) (api.OperatorClaim, bool) {
-	for _, held := range r.d.claims() {
+// The rig and the stale-plugin proof both read it.
+func (d *daemon) heldClaim(token claim.Token) (api.OperatorClaim, bool) {
+	for _, held := range d.claims() {
 		if held.Token == token {
 			return held, true
 		}

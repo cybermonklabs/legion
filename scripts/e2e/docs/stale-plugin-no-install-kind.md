@@ -27,7 +27,7 @@ The run takes two worker images.
 The head's is `LEGION_E2E_IMAGE`, by digest, or, where it is unset, the digest the registry gives `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`.
 The older one is the newest first-parent ancestor of the head's merge base with `origin/main` whose `sha-<12 hex>` tag the registry holds, read with an anonymous pull token: not every commit of main publishes an image, so the merge base itself may have none.
 The script fetches the head's history and main's without blobs for that, as `worker-image.yaml` does, and asks at most 30 commits, the merge base first.
-Each side's contract is read from its commit's tree: `api.LastNumberedContract` as its `contracts.go` declares it, plus the count of contract entry files under `packages/daemon/internal/api` (`scripts/daemon-contract-order.sh`'s pattern), which is `api.DaemonAPIVersion` of any build of that tree.
+Each side's contract is what `scripts/daemon-contract.sh <commit>` prints for its commit, the number a build of that tree speaks.
 The step fails where the two contracts are one, since the worker would then be no stale claim, and the driver fails where the head's contract is not the one it speaks itself.
 `images.txt` in the evidence directory names the head, its contract and image, the merge base, each commit asked that has no image, and the chosen commit, its contract and its image by digest.
 

@@ -16,9 +16,15 @@ The main run of `stale-plugin-background.sh` holds that an automatic plugin-cont
 Each arm here takes one part of that away and runs the main run (`--part main`) over the fixed side it gives.
 An arm bites when its run fails at the check named for it below and every check the driver runs before that one passed.
 A run that passes, that fails at another check, whose race is void, or that ends before its first check is no control.
-This is the live half of the negative controls of the checks `c-live` and `c-drain`; the unit mutants of the same parts are the other half.
+These arms are the live half of `dispatch://BET-2550`'s negative controls, for its live proof and for an old plugin's service while its refresh waits; the other half is `dispatch://BET-2550`'s unit mutants, each the same part taken out of the production code, which the unit tests must then fail.
 
-`.github/e2e-scripts.json` lists it as a hosted proof with the main script's `apt`, `omp`, `bun` and `jj`, and `dispatch_only`: ten main runs, each building both sides, are no part of a label run or the nightly pass.
+Before the first arm the script takes the merge base's tree into its own directory once and builds the driver once, with `HEAD`'s stamp, and every arm's run takes both: `--old-commit <merge base> --old-tree <dir>` and `STALE_PLUGIN_BACKGROUND_DRIVER`.
+So the old side is built and packed in that one tree, at one path, and every arm after the first finds Go's build cache and `node_modules` there; each arm builds its own fixed side alone.
+
+`.github/e2e-scripts.json` lists it as a hosted proof with the main script's `apt`, `omp`, `bun` and `jj`, and `dispatch_only`: ten main runs are no part of a label run or the nightly pass.
+Its `timeout_minutes` of 300 holds the shared old side and driver (about 6 minutes, cold), and for each arm its fixed side's build and packs (about 4 minutes) and its main run up to the check it fails at.
+An arm's main run stops at its first failed check: the ten arms stop at checks that, at the main run's pace (the old daemon's paced boot wave of about 8 minutes, then each check), add up to about 230 minutes, `d-generation`'s run being nearly the whole main run.
+So the job needs about 6 + 10 × 4 + 230 ≈ 276 minutes, under 300 and under the 360 minutes GitHub allows a hosted job; an arm that runs to the main run's own 45-minute deadline is itself no control.
 
 ## The arms
 
@@ -27,15 +33,15 @@ The arms run in this order.
 | arm | its fixed side | must fail at |
 | :--- | :--- | :--- |
 | `unfixed` | the merge base's tree with only the contract entries `HEAD` adds (`--fixed-tree`, below): the code from before the fix at `HEAD`'s contract | `boot-hold`: no hold line is written, and the claim that takes the free credit at boot is relaunched at once, its child, where it has one, ended before its marker |
-| `m-sweep` | the lane's decision (`supervise.Machine.refreshPlugin`, A1) reads no replacement hold and holds a stale claim for its turn alone, as before the fix; the re-registration's hold (A2) and the wake's recheck (A3) are kept | `boot-hold`: no hold line with `trigger=boot` is written, and the claim that takes the free credit is relaunched at once, where no wake's recheck reaches it |
-| `m-register` | a stale re-registration (`staleRegistration` from `reregister`, A2) reads no hold and is refused and relaunched as before the fix; the wake that relaunch parks still reads the hold (A3) | `host-register`: the old bundles' re-registration is answered 409, and the host exits with status 1 |
-| `m-wake` | a parked wake's recheck (`staleReplacementOverturned`, A3) overturns a replacement for a current contract or a turn alone, and reads no activity | `race-child-alive`: R's wake, parked while R was settled, relaunches R while child R runs |
-| `m-final` | `staleReplacementOverturned` returns false, so nothing overturns a parked replacement at its wake's turn; A1 and A2 are kept | `race-child-alive`, as `m-wake` |
-| `m-resume` | no refresh owed after a hold is raised: the machine's `StalePlugin` row drops the activity raise a settled report makes (A5, `api.Supervisor.RaiseStaleRefresh`), and the lane's decision relaunches nothing for a claim whose machine once held its replacement, so neither the turn-end retry, the sweep nor the boot pass raises it | `paced-take`: D, held at the boot, is never relaunched after D0's marker |
+| `m-sweep` | the lane's decision (`supervise.Machine.refreshPlugin`) reads no replacement hold and holds a stale claim for its turn alone, as before the fix; the re-registration's hold and the wake's recheck are kept | `boot-hold`: no hold line with `trigger=boot` is written, and the claim that takes the free credit is relaunched at once, where no wake's recheck reaches it |
+| `m-register` | a stale re-registration (`staleRegistration` from `reregister`) reads no hold and is refused and relaunched as before the fix; the wake that relaunch parks still reads the hold | `host-register`: the old bundles' re-registration is answered 409, and the host exits with status 1 |
+| `m-wake` | a parked wake's recheck (`staleReplacementOverturned`) overturns a replacement for a current contract or a turn alone, and reads no activity | `race-child-alive`: R's wake, parked while R was settled, relaunches R while child R runs |
+| `m-final` | `staleReplacementOverturned` returns false, so nothing overturns a parked replacement at its wake's turn; the lane's decision and the re-registration's hold are kept | `race-child-alive`, as `m-wake` |
+| `m-resume` | no refresh owed after a hold is raised: the machine's `StalePlugin` row drops the activity raise a settled report makes (`api.Supervisor.RaiseStaleRefresh`), and the lane's decision relaunches nothing for a claim whose machine once held its replacement (`heldOnce`, a `sync.Map` the change adds), so neither the turn-end retry, the sweep nor the boot pass raises it | `paced-take`: D, held at the boot, is never relaunched after D0's marker |
 | `m-controller` | step 1 of the hold rule, the controller's own claim, is removed from `supervise.claimHold`, which `supervise.ReplacementHold` and the machine's read of it both begin with, so the project controller is held as a worker is | `controller-relaunch`: the controller, in its turn at the fixed daemon's boot, is held for that turn and not relaunched at once |
 | `d-activity` | `claims/activity` refuses a stale claim again, with the claim routes' 409 (`api.server.refuseIfStaleClaim`) | `host-activity`: the host's report, sent while H is idle, is refused 409 |
 | `d-bypass` | `api.server.staleClaim` answers that no claim is stale, so every route serves an old client; the machine's own reading of `supervise.StaleRefusesCalls` is kept | `host-grant-refused`: the grant `request_backward_move` asks for is minted |
-| `d-generation` | `claims/activity` also takes a secret the claim was issued at an earlier launch, and writes that report onto the launch the claim records now; the route keeps each secret's hash beside the generation it was issued at, in the daemon's memory | `host-old-generation`: the old bundle's zero-work report, sent with the secret of H's old launch, is answered 204, and H's row at its new launch reads settled |
+| `d-generation` | `claims/activity` also takes a secret the claim was issued at an earlier launch, and writes that report onto the launch the claim records now; the route keeps each secret's hash beside the generation it was issued at, in the daemon's memory (`issuedSecrets` and `rememberSecret`, which `register` calls, and `authenticatedEarlier`, which the route tries where the claim's own secret does not match, all added by the change, with the `sync` import they need) | `host-old-generation`: the old bundle's zero-work report, sent with the secret of H's old launch, is answered 204, and H's row at its new launch reads settled |
 
 Why the checks before each arm's own still pass:
 
@@ -57,15 +63,15 @@ The script fetches the history of `HEAD` and of `main` with no blobs, as the mai
 It takes that commit's tree with `git archive` into its own directory under `TMPDIR`, and copies in from `HEAD` each daemon API contract entry `HEAD` adds over the merge base, `packages/daemon/internal/api/contract_<id>_<slug>.go`, with its fixture `packages/contracts/fixtures/daemon-api/contracts/<id>_<slug>.json`.
 An entry with no fixture at `HEAD`, or no entry at all, fails the `history` check.
 The tree then speaks `HEAD`'s contract (`scripts/daemon-contract.sh` counts the fixtures, and `HEAD`'s stamp names the entries), so the old plugin is stale on it, with the code from before the fix.
-The main script builds and packs it as it stands (`--fixed-tree`), with `HEAD`'s stamp, and the script removes it once the arm has run.
+The main script builds and packs it as it stands (`--fixed-tree`), with `HEAD`'s stamp, which numbers `HEAD`'s entries, and the script removes it once the arm has run.
 
 ## The overlays
 
 Every other arm's fixed side is `HEAD` with one production file replaced by the arm's overlay, `scripts/e2e/lib/stale-plugin-control-<arm>.go.txt`, which the main script lays over a `git archive` of `HEAD` (`--overlay`).
-Each overlay is the file at `HEAD` with the arm's one change, made at the one point or the few points of the file the change needs, each marked by a comment that opens `Control arm <arm>:`.
+Each overlay is the file at `HEAD` with the arm's one change, made at the one point or the few points of the file the change needs, each marked by a comment that names `Control arm <arm>:`, an import's trailing comment among them; a declaration the change adds (the table names each) is marked so too.
 Its first line is `// stale-plugin overlay of <path>`, the repository path of the file it replaces, and its second `// made from git blob <id>`, the blob of that path it was made from; the comment below them names the arm, the change and the check the arm must fail at.
 The `inputs` check fails the run where `HEAD`'s file at that path is another blob, before anything is built: the overlay would undo every change made to the file since it was made, and the arm would test more than its one change.
-The remedy is to make the overlay again: take `HEAD`'s file, make the arm's change as the table above names it, and write the two lines and the comment above it.
+The remedy is to make the overlay again: take `HEAD`'s file, make the arm's change as the table above names it, with each declaration and import the table names, at the points the old overlay's `Control arm <arm>:` comments mark, and write the two lines and the comment above it.
 `m-sweep`, `m-register`, `m-wake`, `m-final`, `m-resume` and `m-controller` replace `packages/daemon/internal/supervise/plugin.go`, and `d-activity`, `d-bypass` and `d-generation` replace `packages/daemon/internal/api/claims.go`.
 
 ## How an arm is judged

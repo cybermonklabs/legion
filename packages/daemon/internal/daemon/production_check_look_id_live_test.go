@@ -1174,25 +1174,8 @@ func (a *lookIDAgent) begin(prompt string) {
 // daemon took the report (204).
 func (a *lookIDAgent) reportIdle() bool {
 	a.f.t.Helper()
-	d := a.f.d
-	encoded, err := json.Marshal(claim.ActivityRequest{
-		ClaimToken: a.token,
-		SessionID:  a.session,
-		Secret:     a.secret,
-		Activity:   claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: claim.BackgroundWork{}},
-	})
-	if err != nil {
-		a.f.t.Fatalf("encode the activity report of %s: %v", a.token, err)
-	}
-	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", bytes.NewReader(encoded))
-	if err != nil {
+	if err := a.f.d.reportActivity(a.token, a.session, a.secret, claim.BackgroundWork{}); err != nil {
 		a.f.t.Logf("the activity report of %s was not sent: %v", a.token, err)
-		return false
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusNoContent {
-		body, _ := io.ReadAll(response.Body)
-		a.f.t.Logf("the activity report of %s was not sent: %d %s", a.token, response.StatusCode, body)
 		return false
 	}
 	return true

@@ -9,11 +9,11 @@
 #
 # The arms, in the order they run, and the check each must fail at:
 #   unfixed       boot-hold            the merge base's code at HEAD's contract: no part of the fix
-#   m-sweep       boot-hold            the lane's decision reads no hold (A1)
-#   m-register    host-register        a stale re-registration reads no hold (A2)
-#   m-wake        race-child-alive     a parked wake's recheck reads no activity (A3)
+#   m-sweep       boot-hold            the stale-plugin lane's decision reads no hold
+#   m-register    host-register        a stale re-registration reads no hold
+#   m-wake        race-child-alive     a parked wake's recheck reads no activity
 #   m-final       race-child-alive     nothing overturns a parked replacement at its wake's turn
-#   m-resume      paced-take           no refresh owed after a hold is raised (A5)
+#   m-resume      paced-take           no refresh is owed after a hold is raised
 #   m-controller  controller-relaunch  the project controller is held as a worker is
 #   d-activity    host-activity        claims/activity refuses a stale claim again
 #   d-bypass      host-grant-refused   no claim is stale to any route
@@ -48,12 +48,18 @@
 #     LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/stale-plugin-background-controls.sh
 # It fetches the history of HEAD and of main with no blobs, as the main script does, for the merge
-# base. STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept
-# and printed) keeps this run's transcript (stale-plugin-background-controls.log) and one
-# directory for each arm, which the arm's run is given as STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR and
-# which this script empties first: the main script's own evidence there, and output.log, all the
-# main script printed. The unfixed tree is made in this run's own directory under TMPDIR, and
-# removed once its arm has run and on any exit.
+# base (lib/live-daemon-proof.sh's fetch_head_and_main). Before the first arm it takes the merge
+# base's tree into this run's own directory once and builds the driver once, with HEAD's stamp,
+# and hands both to every arm's run: `--old-commit <merge base> --old-tree <dir>` and
+# STALE_PLUGIN_BACKGROUND_DRIVER. So the old side is built and packed in that one tree, at one path,
+# and every arm after the first finds Go's build cache and node_modules there; only each arm's fixed
+# side is built afresh. STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR (default a fresh directory
+# under TMPDIR, kept and printed) keeps this run's transcript (stale-plugin-background-controls.log)
+# and one directory for each arm, which the arm's run is given as
+# STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR and which this script empties first: the main script's own
+# evidence there, and output.log, all the main script printed. The old tree, the driver and the
+# unfixed tree are made in this run's own directory under TMPDIR; the unfixed tree is removed once
+# its arm has run, and the whole directory on any exit.
 #
 # Exit 0: every arm bit. Exit 2: an input refused, here or by the main script, which ends the run
 # at that arm; or no arm that did not bite but one or more void. Exit 1: every other failure, an
@@ -90,6 +96,8 @@ entry_name='^contract_([0-9]{14})_([a-z0-9]+(-[a-z0-9]+)*)[.]go$'
 
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/stale-plugin-overlay.sh
+. "$root/scripts/e2e/lib/stale-plugin-overlay.sh"
 
 evidence_dir=${STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-stale-plugin-background-controls-evidence.XXXXXXXX")}
 mkdir -p "$evidence_dir"
@@ -118,7 +126,7 @@ trap finish EXIT
 begin inputs
 [ -n "${LEGION_OMP_PATH:-}" ] || refuse "LEGION_OMP_PATH is required: stale-plugin-background.sh runs every pane on it"
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] || refuse "LEGION_TEST_PG_DSN is required: stale-plugin-background.sh runs each daemon on it"
-for tool in git tar awk; do
+for tool in go git tar awk; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 # The order the driver runs its main run's checks in: the r.step calls of
@@ -136,7 +144,7 @@ for row in "${arms[@]}"; do
   [ "$arm" != unfixed ] || continue
   overlay=$root/scripts/e2e/lib/stale-plugin-control-$arm.go.txt
   [ -f "$overlay" ] || fail "the arm $arm has no overlay $overlay"
-  target=$(sed -n '1s|^// stale-plugin overlay of \([A-Za-z0-9_./-]*\.go\)$|\1|p' "$overlay")
+  target=$(overlay_target "$overlay")
   [ -n "$target" ] || fail "$overlay does not open with '// stale-plugin overlay of <repository path of a .go file>'"
   made=$(sed -n '2s|^// made from git blob \([0-9a-f]\{40,64\}\)$|\1|p' "$overlay")
   [ -n "$made" ] || fail "$overlay's second line is not '// made from git blob <id>', the blob of $target it was made from"
@@ -150,13 +158,7 @@ pass
 begin history
 # The merge base is the main script's old side: its history is fetched as that script fetches it,
 # with no blobs, unshallowing a shallow clone (CI's checkout).
-fetch=(git -C "$root" fetch --quiet --no-tags --filter=blob:none)
-if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
-  fetch+=(--unshallow origin "$(git -C "$root" rev-parse HEAD)" refs/heads/main:refs/remotes/origin/main)
-else
-  fetch+=(origin refs/heads/main:refs/remotes/origin/main)
-fi
-"${fetch[@]}" || fail "${fetch[*]} failed; the unfixed arm's tree is the merge base of HEAD with main"
+fetch_head_and_main || fail "fetching the history of HEAD and of main with no blobs failed; the unfixed arm's tree and the old side are the merge base of HEAD with main"
 head_sha=$(git -C "$root" rev-parse HEAD)
 base_sha=$(git -C "$root" merge-base HEAD refs/remotes/origin/main) || fail "HEAD and origin/main have no merge base"
 [ "$base_sha" != "$head_sha" ] || fail "HEAD $head_sha is its own merge base with origin/main, so no code before the fix stands apart from it"
@@ -170,6 +172,17 @@ while IFS= read -r path; do
 done < <(git -C "$root" diff --name-only --diff-filter=A "$base_sha" HEAD -- "$entry_dir")
 [ "${#entries[@]}" -gt 0 ] || fail "HEAD adds no contract entry under $entry_dir over $base_sha, so the merge base's tree speaks HEAD's contract as it stands"
 note "merge base $base_sha; HEAD $head_sha adds ${entries[*]}"
+pass
+
+begin shared
+# The old side and the driver every arm's main run takes: the merge base's tree, which the first
+# arm's run builds and packs in place and every later one finds built (Go's build cache and
+# node_modules at one path), and the driver, built with HEAD's stamp as the main script builds it.
+stamp=$(cd "$root" && bash scripts/daemon-contract-order.sh --stamp HEAD) || fail "scripts/daemon-contract-order.sh --stamp HEAD failed"
+mkdir -p "$setup_dir/old"
+git -C "$root" archive "$base_sha" | tar -x -C "$setup_dir/old" || fail "could not take the tree of $base_sha into $setup_dir/old"
+build_daemon_driver "$setup_dir/driver.test" "$stamp" || fail "the driver did not build"
+note "the old side's tree of $base_sha in $setup_dir/old; the driver $setup_dir/driver.test, built with the stamp $stamp"
 pass
 
 # prepare_unfixed DIR makes the unfixed arm's fixed side in DIR: the merge base's tree with the
@@ -245,9 +258,10 @@ run_arm() {
   else
     side=(--overlay "$root/scripts/e2e/lib/stale-plugin-control-$arm.go.txt")
   fi
-  note "bash scripts/e2e/stale-plugin-background.sh --part main ${side[*]}; output in $dir/output.log"
+  note "bash scripts/e2e/stale-plugin-background.sh --part main --old-commit $base_sha --old-tree $setup_dir/old ${side[*]}; output in $dir/output.log"
   set +e
-  STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR=$dir bash "$proof" --part main "${side[@]}" >"$dir/output.log" 2>&1
+  STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR=$dir STALE_PLUGIN_BACKGROUND_DRIVER=$setup_dir/driver.test \
+    bash "$proof" --part main --old-commit "$base_sha" --old-tree "$setup_dir/old" "${side[@]}" >"$dir/output.log" 2>&1
   status=$?
   set -e
   [ "$arm" != unfixed ] || rm -rf "$setup_dir/unfixed"

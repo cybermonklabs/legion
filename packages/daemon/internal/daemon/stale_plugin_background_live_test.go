@@ -6,8 +6,9 @@
 // served its re-registration, its ready and its activity reports while its refresh waits.
 // scripts/e2e/stale-plugin-background.sh builds the two daemons (the old side and the fixed side)
 // with .github/scripts/release-build-legion.sh, packs and installs each side's two plugins into
-// the Oh My Pi profiles `old` and `new`, checks the two contracts, and then builds this driver and
-// runs it twice through scripts/e2e/lib/live-daemon-proof.sh, which owns each run's nats-server:
+// the Oh My Pi profiles `old` and `new`, checks the two contracts, and then builds this driver, or
+// takes the one its caller built (STALE_PLUGIN_BACKGROUND_DRIVER), and runs it twice through
+// scripts/e2e/lib/live-daemon-proof.sh, which owns each run's nats-server:
 // TestStalePluginBackgroundLive, the main run, and TestStalePluginActivityReadFaultLive, the
 // failed-read run, whose fixed side carries the fault overlay
 // scripts/e2e/lib/stale-plugin-fault-activity-read.go.txt.
@@ -35,10 +36,10 @@
 // calls alone. GitHub is loopbackGitHub (delivery_rank_base_live_test.go) over a bare acme/widgets
 // that holds main and each issue's branch.
 //
-// The proof prints one line `check <name>: pass|fail <detail>` for each check, in the plan's
-// order, and stops at the first check that fails: a control arm of
+// The proof prints one line `check <name>: pass|fail <detail>` for each check, in the order its
+// test calls them, and stops at the first check that fails: a control arm of
 // scripts/e2e/stale-plugin-background-controls.sh reads which check failed first. A race the
-// pacing did not give (step 7's report or idle reading after R's dueAt) prints
+// pacing did not give (race's or race-report's reading after R's dueAt) prints
 // `check <name>: void <detail>`, which the script answers with exit 2. Every wait is on a fact — a
 // store row, a log line, a file, a field of the daemon's state or of its claim listing — bounded
 // by the wait's own limit; no sleep decides an order.
@@ -75,6 +76,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -87,16 +89,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The fixed daemon's own lines the checks read: supervise's holdsReplacement, the sweep's
-// stale-plugin pass (daemon's refreshStalePlugins) and api's logStaleRefusal. They are literals
-// because the fixed side is the binary the script built, and a line whose words change fails the
-// check that reads it, naming the words it looked for.
+// The fixed daemon's lines the checks read are the untagged unit tests' own (replacementHeldLine
+// and stalePassLine of stale_plugin_hold_test.go, and the kind driver's noInstallStaleRefused for
+// api's logStaleRefusal): literals, because the fixed side is the binary the script built, and a
+// line whose words change fails the check that reads it, naming the words it looked for. The two
+// below are what the host's request log reads of the grant the old bundle asks for.
 const (
-	staleHoldMessage    = "supervise: the process speaks another plugin contract; its relaunch waits for the work its process reported"
-	stalePassMessage    = "daemon: the stale-plugin pass posted its claims"
-	staleRefusalMessage = "api: refused a call from a process on another plugin contract"
-	staleRefusalCode    = "STALE_PLUGIN_CONTRACT"
-	staleGrantRoute     = "/legion/v1/grants"
+	staleRefusalCode = "STALE_PLUGIN_CONTRACT"
+	staleGrantRoute  = "/legion/v1/grants"
 )
 
 // The inputs scripts/e2e/stale-plugin-background.sh hands the driver.
@@ -149,8 +149,8 @@ const (
 	// staleHostAliveFor is how long the host must still run after its boot ready: twice the five
 	// seconds pi-legion's exitAfterHostStop gives a stopped client before process.exit(1).
 	staleHostAliveFor = 10 * time.Second
-	// staleNoChildWithin is how long step 1 waits, once a worker's start turn has ended on a
-	// settled report naming no job, for its child's pid before it fails at once rather than at
+	// staleNoChildWithin is how long underTheOldDaemon waits, once a worker's start turn has ended
+	// on a settled report naming no job, for its child's pid before it fails at once rather than at
 	// staleOldBootWithin: a child starts within milliseconds of the `bash` call that starts it.
 	staleNoChildWithin = 15 * time.Second
 	// staleDiagnosticText is how much of a model request's last message model-requests.jsonl keeps.
@@ -187,14 +187,15 @@ type staleChild struct {
 	pidFile, flagFile, markerFile string
 }
 
-// staleDaemon is one external `legion start` process.
+// staleDaemon is one external `legion start` process. file is its evidence log, which takeDown
+// closes once the process has ended, so the daemon's shutdown lines are kept.
 type staleDaemon struct {
-	side   string
 	cmd    *exec.Cmd
 	env    []string
 	exited chan struct{}
 	err    error
 	log    *recordingLog
+	file   *os.File
 }
 
 // staleBackgroundLive is one run of the proof.
@@ -210,7 +211,6 @@ type staleBackgroundLive struct {
 	socket                 *os.File
 	tmuxDir                string
 	configPath             string
-	natsURL                string
 	proxyEnv               []string
 	// faultFile is the failed-read run's fault file, "" in the main run.
 	faultFile string
@@ -239,6 +239,9 @@ type staleBackgroundLive struct {
 	// at F1's flag, which read-recovered binds F's relaunch with.
 	f1Marked time.Time
 	f1Watch  *replacement
+	// rWatch is paced-park's lifecycle watch of R, binding R0 and child R, which r-refresh-once
+	// awaits.
+	rWatch *replacement
 
 	// current is the check in progress and printed whether its line has been printed, so a wait
 	// that fails inside a check still prints that check's fail line (step).
@@ -252,8 +255,8 @@ type staleBackgroundLive struct {
 	rowsWritten map[claim.Token]string
 }
 
-// TestStalePluginBackgroundLive is the main run: the Oh My Pi and tmux part's ten steps and the
-// host part's six, each check by its name in the plan's order.
+// TestStalePluginBackgroundLive is the main run: the Oh My Pi and tmux part's twelve checks, from
+// boot-hold to initial-registration, then the host part's eight, from host-register to no-refusal.
 func TestStalePluginBackgroundLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
@@ -270,8 +273,11 @@ func TestStalePluginBackgroundLive(t *testing.T) {
 	r.step("race-report", r.raceReport)
 	r.step("race-child-alive", r.raceChildAlive)
 	r.step("sweep-hold", r.sweepHold)
-	r.step("w-refresh-once", func() { r.refreshOnce(r.byName["W"], r.byName["W"].child) })
-	r.step("r-refresh-once", func() { r.refreshOnce(r.byName["R"], r.raceChild) })
+	r.step("w-refresh-once", func() {
+		w := r.byName["W"]
+		r.refreshOnce(w, w.child, r.watchLifecycle(w, w.child))
+	})
+	r.step("r-refresh-once", func() { r.refreshOnce(r.byName["R"], r.raceChild, r.rWatch) })
 	r.step("initial-registration", r.initialRegistration)
 
 	r.step("host-register", r.hostRegister)
@@ -338,10 +344,8 @@ func newStaleBackgroundLive(t *testing.T, specs []staleWorkerSpec, fault bool) *
 		oldContract:    number(staleOldContractEnv),
 		fixedContract:  number(staleFixedContractEnv),
 		home:           need(staleOmpHomeEnv),
-		natsURL:        need(liveNATSURLEnv),
 		byName:         map[string]*staleWorker{},
 	}
-	r.legion = r.fixedLegion
 	if r.oldContract == r.fixedContract {
 		t.Fatalf("both sides speak contract %d; the script's preflight refuses that", r.oldContract)
 	}
@@ -497,7 +501,7 @@ func (r *staleBackgroundLive) writeWrappers(omp string) {
 		path := filepath.Join(dir, "omp")
 		body := "#!/bin/sh\n# Written by packages/daemon/internal/daemon/stale_plugin_background_live_test.go.\n" +
 			"OMP_PROFILE=" + profile + "\nexport OMP_PROFILE\n" + hold + "exec " + shellQuote(omp) + " \"$@\"\n"
-		if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+		if err := testexec.WriteFile(path, []byte(body), 0o700); err != nil {
 			r.t.Fatal(err)
 		}
 		r.wrappers[side] = path
@@ -558,7 +562,7 @@ func (r *staleBackgroundLive) holdSocket() {
 // writeConfig writes the one legion.yaml both daemons run on. The pacing holds one refresh credit
 // and lets out one wake a minute (worker_wakes_per_minute 1, worker_wake_burst 1), which is what
 // makes R's refresh park behind D's. The registration deadline is thirty boot timeouts, an hour,
-// so I's held start is still adopted, not relaunched, when step 10 lets it go.
+// so I's held start is still adopted, not relaunched, when initial-registration lets it go.
 func (r *staleBackgroundLive) writeConfig(overlays map[string]string) string {
 	app := func(role string) string {
 		release := fmt.Sprintf(`{"installations":{"acme":{"installation_id":77,"token":"ghs_%s_fixture","expires_at":%q}}}`,
@@ -593,7 +597,7 @@ github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
 `, r.cfg.Project, r.cfg.Bind, r.cfg.Port, r.cfg.DaemonURL, r.cfg.PostgresDSN, r.cfg.StateDir, r.cfg.OperatorTokenFile,
-		r.cfg.DispatchURL, r.cfg.DispatchTokenFile, r.cfg.EnvoyURL, r.natsURL, len(r.order), r.cfg.Project,
+		r.cfg.DispatchURL, r.cfg.DispatchTokenFile, r.cfg.EnvoyURL, r.cfg.NatsURLs[0], len(r.order), r.cfg.Project,
 		overlays["operator"], overlays["operator-models"], overlays["implementer"], overlays["controller"], app("implement"), app("review"))
 	path := filepath.Join(r.work, "legion.yaml")
 	writeProofFile(r.t, path, body)
@@ -653,9 +657,11 @@ func (r *staleBackgroundLive) seed() {
 // ---- the two daemons -------------------------------------------------------------------------------
 
 // startDaemon starts one side's `legion start` on the held socket, with that side's wrapper and
-// profile, and waits for its /healthz. Its JSON log goes to <side>-daemon.log in the evidence
-// directory and, line by line, to the daemon's recordingLog.
-func (r *staleBackgroundLive) startDaemon(side, legion string, extra ...string) *staleDaemon {
+// profile, as r.old or r.fixed, and waits for its /healthz. Its JSON log goes to <side>-daemon.log
+// in the evidence directory, which takeDown closes once the daemon has ended, and, line by line,
+// to the daemon's recordingLog. The daemon is r's from its start, so a boot that fails is still
+// stopped and its log still closed by takeDown.
+func (r *staleBackgroundLive) startDaemon(side, legion string, extra ...string) {
 	t := r.t
 	profile := staleOldProfile
 	if side == "fixed" {
@@ -668,12 +674,11 @@ func (r *staleBackgroundLive) startDaemon(side, legion string, extra ...string) 
 		env = append(env, "LEGION_GH_PATH="+gh)
 	}
 	env = append(append(env, r.proxyEnv...), extra...)
-	d := &staleDaemon{side: side, env: env, exited: make(chan struct{}), log: newRecordingLog(quietLogger())}
 	file, err := os.OpenFile(filepath.Join(r.evidence, side+"-daemon.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = file.Close() })
+	d := &staleDaemon{env: env, exited: make(chan struct{}), log: newRecordingLog(quietLogger()), file: file}
 	tap := &daemonLogTap{r: r, side: side, file: file, kept: d.log}
 	d.cmd = exec.Command(legion, "start", "--config", r.configPath)
 	d.cmd.Dir = r.home
@@ -681,9 +686,15 @@ func (r *staleBackgroundLive) startDaemon(side, legion string, extra ...string) 
 	d.cmd.ExtraFiles = []*os.File{r.socket}
 	d.cmd.Stdout, d.cmd.Stderr = tap, tap
 	if err := d.cmd.Start(); err != nil {
+		_ = file.Close()
 		t.Fatalf("start the %s daemon: %v", side, err)
 	}
 	go func() { d.err = d.cmd.Wait(); close(d.exited) }()
+	if side == "old" {
+		r.old = d
+	} else {
+		r.fixed = d
+	}
 	r.d = &daemon{t: t, cfg: r.cfg, base: r.cfg.DaemonURL, client: &http.Client{Timeout: 10 * time.Second}}
 	r.await(fmt.Sprintf("the %s daemon to serve /healthz", side), paneReady, func() bool {
 		select {
@@ -691,15 +702,9 @@ func (r *staleBackgroundLive) startDaemon(side, legion string, extra ...string) 
 			t.Fatalf("the %s daemon exited at its boot: %v; its log is %s-daemon.log in %s", side, d.err, side, r.evidence)
 		default:
 		}
-		resp, err := pollClient.Get(r.cfg.DaemonURL + "/healthz")
-		if err != nil {
-			return false
-		}
-		resp.Body.Close()
-		return resp.StatusCode == http.StatusOK
+		return answersHealthz(r.cfg.DaemonURL)
 	})
 	r.note("the %s daemon (%s, profile %s) serves %s", side, legion, profile, r.cfg.DaemonURL)
-	return d
 }
 
 // stopOld stops the old daemon with its own `legion stop`, under the same environment, so the
@@ -723,39 +728,41 @@ func (r *staleBackgroundLive) stopOld() {
 }
 
 // takeDown keeps what a reader of a failed run needs (keepDiagnostics), stops whichever daemon
-// still runs, ends the tmux server, and ends every process under the run's Oh My Pi home and
-// removes it (takeDownOmpHome): the children of a pane the daemon let go among them. Each run has
-// a home of its own, which the script copied from the one it installed.
+// still runs and closes its log once it has ended, ends the tmux server, and ends every process
+// under the run's Oh My Pi home and removes it (takeDownOmpHome): the children of a pane the
+// daemon let go among them. Each run has a home of its own, which the script copied from the one
+// it installed.
 func (r *staleBackgroundLive) takeDown() {
 	r.keepDiagnostics()
 	for _, d := range []*staleDaemon{r.fixed, r.old} {
-		if d == nil || d.cmd.Process == nil {
+		if d == nil {
 			continue
 		}
 		select {
 		case <-d.exited:
-			continue
 		default:
+			_ = d.cmd.Process.Signal(syscall.SIGTERM)
+			select {
+			case <-d.exited:
+			case <-time.After(25 * time.Second):
+				_ = d.cmd.Process.Kill()
+				<-d.exited
+			}
 		}
-		_ = d.cmd.Process.Signal(syscall.SIGTERM)
-		select {
-		case <-d.exited:
-		case <-time.After(25 * time.Second):
-			_ = d.cmd.Process.Kill()
-			<-d.exited
-		}
+		_ = d.file.Close()
 	}
 	_ = r.tmux("kill-server").Run()
 	takeDownOmpHome(r.t, r.home)
 }
 
-// ---- steps 1 and 2 of both runs ----------------------------------------------------------------------
+// ---- under the old daemon, and the swap: both runs, before their first check -----------------------
 
-// underTheOldDaemon is step 1: the old daemon launches the workers and the controller; the task
-// turn of each worker with a child starts it and ends, and its row reads running; M's task is
-// served; I's start is held; in the main run the controller's turn is held at its model request.
+// underTheOldDaemon readies both runs' first check: the old daemon launches the workers and the
+// controller; the task turn of each worker with a child starts it and ends, and its row reads
+// running; M's task is served; I's start is held; in the main run the controller's turn is held at
+// its model request.
 func (r *staleBackgroundLive) underTheOldDaemon() {
-	r.old = r.startDaemon("old", r.oldLegion)
+	r.startDaemon("old", r.oldLegion)
 	r.daemon = r.old.log
 	for _, w := range r.order {
 		if w.child == nil {
@@ -765,7 +772,7 @@ func (r *staleBackgroundLive) underTheOldDaemon() {
 		r.awaitChildRunning(w.child, time.Minute)
 	}
 	if m, seeded := r.byName["M"]; seeded {
-		r.awaitHeld(m.served, string(m.token)+"'s start task to reach the model", staleOldBootWithin)
+		m.served.await(&r.liveAgentProof, string(m.token)+"'s start task to reach the model", staleOldBootWithin)
 	}
 	if i, seeded := r.byName["I"]; seeded {
 		r.await(string(i.token)+"'s pane to connect its shim, its Oh My Pi held", staleOldBootWithin, func() bool {
@@ -774,18 +781,18 @@ func (r *staleBackgroundLive) underTheOldDaemon() {
 		})
 	}
 	r.await("the controller to register", staleOldBootWithin, func() bool {
-		c, ok := r.claimIfAny(r.controllerToken)
-		return ok && live(c.State)
+		c, ok := r.d.heldClaim(r.controllerToken)
+		return ok && supervise.SaidReady(supervise.ClaimState(c.State))
 	})
 	if r.faultFile == "" {
 		held := r.controller.hold(turnHolding(r.controllerTask))
 		r.deliver(r.controllerToken, "Read the scratch status, then say "+r.controllerTask+".")
-		r.awaitHeld(held, "the controller's turn's model request", paneReady)
+		held.await(&r.liveAgentProof, "the controller's turn's model request", paneReady)
 	}
 	r.note("under the old daemon: each worker with a child reports it running, and the controller is registered")
 }
 
-// swapDaemons is step 2 and the boot of step 3: the old daemon stops, every pane and child still
+// swapDaemons ends the setup before boot-hold: the old daemon stops, every pane and child still
 // runs, M's report is cleared at its generation, and the fixed daemon boots on profile `new`.
 func (r *staleBackgroundLive) swapDaemons() {
 	t := r.t
@@ -825,7 +832,7 @@ func (r *staleBackgroundLive) swapDaemons() {
 	if r.faultFile != "" {
 		extra = append(extra, staleFaultFileEnv+"="+r.faultFile)
 	}
-	r.fixed = r.startDaemon("fixed", r.fixedLegion, extra...)
+	r.startDaemon("fixed", r.fixedLegion, extra...)
 	r.daemon = r.fixed.log
 }
 
@@ -854,21 +861,28 @@ func (d *daemonLogTap) Write(p []byte) (int, error) {
 		if end < 0 {
 			return len(p), nil
 		}
-		var fields map[string]any
-		if json.Unmarshal(d.pending[:end], &fields) == nil {
-			at, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(fields["time"]))
-			message := fmt.Sprint(fields["msg"])
-			delete(fields, "time")
-			delete(fields, "level")
-			delete(fields, "msg")
-			record := loggedRecord{Message: message, Attrs: fields, at: at}
-			d.kept.keep(record)
-			if lowered := strings.ToLower(message); message == staleHoldMessage || message == stalePassMessage ||
-				strings.Contains(lowered, "wake") || strings.Contains(lowered, "relaunch") {
-				d.r.appendEvidence("daemon-lines.jsonl", map[string]any{"at": at, "side": d.side, "msg": message, "attrs": fields})
-			}
-		}
+		d.decode(d.pending[:end])
 		d.pending = d.pending[end+1:]
+	}
+}
+
+// decode keeps one line of the daemon's log as a record, and writes it to daemon-lines.jsonl
+// where it is a hold, pass, wake or relaunch line; a line that is no JSON is kept in the evidence
+// file alone.
+func (d *daemonLogTap) decode(line []byte) {
+	var fields map[string]any
+	if json.Unmarshal(line, &fields) != nil {
+		return
+	}
+	at, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(fields["time"]))
+	message := fmt.Sprint(fields["msg"])
+	delete(fields, "time")
+	delete(fields, "level")
+	delete(fields, "msg")
+	d.kept.keep(loggedRecord{Message: message, Attrs: fields, at: at})
+	lowered := strings.ToLower(message)
+	if message == replacementHeldLine || message == stalePassLine || strings.Contains(lowered, "wake") || strings.Contains(lowered, "relaunch") {
+		d.r.appendEvidence("daemon-lines.jsonl", map[string]any{"at": at, "side": d.side, "msg": message, "attrs": fields})
 	}
 }
 

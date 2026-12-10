@@ -68,20 +68,14 @@ for tool in git tar; do
   }
 done
 export LEGION_E2E_REPO_ROOT="$root"
-fetch=(git -C "$root" fetch --quiet --no-tags --filter=blob:none)
-if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
-  fetch+=(--unshallow origin "$(git -C "$root" rev-parse HEAD)" refs/heads/main:refs/remotes/origin/main)
-else
-  fetch+=(origin refs/heads/main:refs/remotes/origin/main)
-fi
-"${fetch[@]}" || {
-  echo "FAIL prerequisites: ${fetch[*]} failed; the driver's merge order and its release before read the history of HEAD and of main" >&2
+# shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
+. "$root/scripts/e2e/lib/live-daemon-proof.sh"
+fetch_head_and_main || {
+  echo "FAIL prerequisites: fetching the history of HEAD and of main with no blobs failed; the driver's merge order and its release before read both" >&2
   exit 1
 }
 stamp=$(cd "$root" && bash scripts/daemon-contract-order.sh --stamp HEAD) || {
   echo "FAIL prerequisites: scripts/daemon-contract-order.sh --stamp HEAD failed, so the driver has no merge order to carry" >&2
   exit 1
 }
-# shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
-. "$root/scripts/e2e/lib/live-daemon-proof.sh"
 live_daemon_proof 'owner steps client' owner-steps-client TestOwnerStepsClientLive "${OWNER_STEPS_CLIENT_EVIDENCE_DIR:-}" '' '' "$stamp"

@@ -3,11 +3,12 @@
 // and rewrites daemon.go's one wiring of the machine's activity read,
 // `ClaimActivity: st.ClaimActivity` in supervise.Deps, to `faultActivityRead(st.ClaimActivity)`.
 // The read then answers an error while the file named by LEGION_E2E_ACTIVITY_READ_FAULT_FILE
-// exists, and reads the store as before otherwise. Nothing else changes: supervisor.Claims, which
-// the sweep reads first (supervision.reconcileOrphans), every store write, and the activity route
-// keep the code of the tree. TestStalePluginActivityReadFaultLive sets the variable in the fixed
-// daemon's environment to the file activity-read-fails in its run's own directory, and creates and
-// deletes that file between its checks.
+// exists, and reads the store as before otherwise. Nothing else changes: supervisor.LiveClaims,
+// which the sweep reads first (through supervision.sweepClaims, in supervision.reconcileOrphans),
+// every store write, and the activity route keep the code of the tree.
+// TestStalePluginActivityReadFaultLive sets the variable in the fixed daemon's environment to the
+// file activity-read-fails in its run's own directory, and creates and deletes that file between
+// its checks.
 package daemon
 
 import (

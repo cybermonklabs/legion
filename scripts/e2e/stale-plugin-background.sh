@@ -31,7 +31,7 @@
 # tmux, tar, jq, awk, python3 and sha256sum, as
 #   LEGION_OMP_PATH=/opt/omp/bin/omp \
 #     LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     bash scripts/e2e/stale-plugin-background.sh [--old-commit <rev>] [--part main|read-fault]
+#     bash scripts/e2e/stale-plugin-background.sh [--old-commit <rev> [--old-tree <dir>]] [--part main|read-fault]
 #   bash scripts/e2e/stale-plugin-background.sh --old-release legion-v<x.y.z> --fixed-release legion-v<x.y.z>
 #   bash scripts/e2e/stale-plugin-background.sh --part main --overlay <file.go.txt>
 #   bash scripts/e2e/stale-plugin-background.sh --part main --fixed-tree <dir>
@@ -52,29 +52,38 @@
 #
 # The sides. By default the old side is the merge base of HEAD with origin/main, and the fixed side
 # is the checkout's HEAD; --old-commit <rev> names the old side. The script first fetches the
-# history of HEAD and of main with no blobs, as owner-steps-client.sh does, since the stamp reads
-# both. Each side's tree is a `git archive` of its commit in the run's own directory, where
-# .github/scripts/release-build-legion.sh builds its `legion` with that commit's stamp
-# (scripts/daemon-contract-order.sh --stamp), the build the release makes. The build's target list
-# (.github/go-release-targets.json) is narrowed in that copy to this host's linux target, the one
-# binary the run executes. Each side's two plugins are packed with that tree's
-# lib/pack-plugin.sh, the fixed side's from the checkout itself, whose plugins no Go overlay
+# history of HEAD and of main with no blobs (lib/live-daemon-proof.sh's fetch_head_and_main), as
+# owner-steps-client.sh does, since the stamps read both. Each side's tree is a `git archive` of
+# its commit in the run's own directory, where .github/scripts/release-build-legion.sh builds its
+# `legion` with that commit's stamp (scripts/daemon-contract-order.sh --stamp), the build the
+# release makes. A stamp is the merge order that numbers a commit's contract entries, so a build
+# speaks the contract its stamp gives the entries its tree holds. The build first narrows the
+# tree's target list (.github/go-release-targets.json) to this host's linux target, the one binary
+# the run executes, rewriting that file in the tree. Each side's two plugins are packed with that
+# tree's lib/pack-plugin.sh, the fixed side's from the checkout itself, whose plugins no Go overlay
 # changes, and installed into the Oh My Pi profile `old` or `new` as lib/install-plugin-profile.sh
-# installs one (unpack, `omp plugin install`, `omp plugin list` shows it enabled), under one home
-# made by lib/omp-home.sh's make_omp_home; each run takes a copy of that home, which its driver
-# removes at its end.
+# installs one (unpack, `omp plugin install`, `omp plugin list` shows it enabled at the unpacked
+# directory), under one home made by lib/omp-home.sh's make_omp_home; each run takes a copy of
+# that home, which its driver removes at its end. The driver is built once, with HEAD's stamp, for
+# both runs, unless STALE_PLUGIN_BACKGROUND_DRIVER names one its caller built so, which both runs
+# then take.
 # --old-release <tag> --fixed-release <tag> take both sides from published releases instead, each
 # tag legion-v<version>: the release's legion-linux-<arch>.tar.gz, held to its SHA256SUMS, and the
 # @sjawhar/pi-legion and @sjawhar/pi-envoy versions the binary's `legion version` names on its
-# second line, from npm, held to the integrity npm records. They need curl and npm. A published
-# release takes no overlay, so they make the main run alone and print
-# `read-fault: not run on a published build`.
-# --overlay <file.go.txt> and --fixed-tree <dir> are scripts/e2e/stale-plugin-background-controls.sh's,
-# and each needs --part main. The overlay's first line is `// stale-plugin overlay of <path>`,
-# <path> the repository path of the Go file it replaces or adds; the fixed side is then built from
-# a `git archive` of HEAD with that file laid at <path>. --fixed-tree names a tree prepared as the
-# fixed side, with HEAD's contract entries, which is built and packed as it stands: the build
-# writes out/, assets/ and, where the tree has none, node_modules into it.
+# second line, from npm, held to the integrity npm records. They need curl and npm. The driver is
+# then built with no stamp, numbering its entries by id. A published release takes no overlay, so
+# they make the main run alone and print `read-fault: not run on a published build`.
+# --overlay <file.go.txt>, --fixed-tree <dir>, --old-tree <dir> and STALE_PLUGIN_BACKGROUND_DRIVER
+# are scripts/e2e/stale-plugin-background-controls.sh's. --overlay and --fixed-tree each need
+# --part main. The overlay's first line is `// stale-plugin overlay of <path>`, <path> the
+# repository path of the Go file it replaces or adds (lib/stale-plugin-overlay.sh reads it); the
+# fixed side is then built from a `git archive` of HEAD with that file laid at <path>. --fixed-tree
+# names a tree prepared as the fixed side, built with HEAD's stamp, which numbers HEAD's contract
+# entries, so the tree must hold those entries; it is built and packed as it stands, and the build
+# writes into it: out/, assets/, the narrowed .github/go-release-targets.json and, where the tree
+# has none, node_modules. --old-tree names a tree of --old-commit's commit, which --old-tree needs,
+# built and packed as the old side in the same way, so a caller that makes several runs builds that
+# tree once and each run finds Go's build cache and node_modules there.
 #
 # Preflight. The two contracts differ; each side's `legion version --contracts` first line,
 # `contract <n>`, names the <n> its profile's pi-legion manifest declares as
@@ -82,8 +91,9 @@
 # old contract is 48 or above, the contract the activity route arrived at. Each binary's sha256,
 # each `legion version` and each plugin's version and integrity go to bindings.txt.
 #
-# Exit 0: every run made passed. Exit 2: an input refused, a failed preflight, or a race the
-# pacing did not give (`check <name>: void …`), each naming the fact. Exit 1: every other failure.
+# Exit 0: every run made passed. Exit 2: an input refused (a LEGION_OMP_PATH that is unset, not
+# absolute or not executable among them), a failed preflight, or a race the pacing did not give
+# (`check <name>: void …`), each naming the fact. Exit 1: every other failure.
 # The last line is `stale plugin background e2e: PASS|FAIL … (evidence: <dir>)`.
 set -euo pipefail
 
@@ -93,14 +103,18 @@ old_release=''
 fixed_release=''
 overlay=''
 fixed_tree=''
+old_tree=''
 part=''
+handed_driver=${STALE_PLUGIN_BACKGROUND_DRIVER:-}
 setup_refuse() {
   echo "FAIL setup: $*" >&2
   exit 2
 }
+# shellcheck source-path=SCRIPTDIR source=lib/stale-plugin-overlay.sh
+. "$root/scripts/e2e/lib/stale-plugin-overlay.sh"
 while [ $# -gt 0 ]; do
   case "$1" in
-    --old-commit | --old-release | --fixed-release | --overlay | --fixed-tree | --part)
+    --old-commit | --old-release | --fixed-release | --overlay | --fixed-tree | --old-tree | --part)
       [ $# -ge 2 ] && [ -n "$2" ] || setup_refuse "$1 takes a value"
       case "$1" in
         --old-commit) old_commit=$2 ;;
@@ -108,11 +122,12 @@ while [ $# -gt 0 ]; do
         --fixed-release) fixed_release=$2 ;;
         --overlay) overlay=$(realpath -e -- "$2") || setup_refuse "--overlay $2 names no file" ;;
         --fixed-tree) fixed_tree=$(realpath -e -- "$2") || setup_refuse "--fixed-tree $2 names no directory" ;;
+        --old-tree) old_tree=$(realpath -e -- "$2") || setup_refuse "--old-tree $2 names no directory" ;;
         --part) part=$2 ;;
       esac
       shift 2
       ;;
-    *) setup_refuse "unknown argument '$1': this script takes --old-commit, --old-release, --fixed-release, --overlay, --fixed-tree and --part" ;;
+    *) setup_refuse "unknown argument '$1': this script takes --old-commit, --old-tree, --old-release, --fixed-release, --overlay, --fixed-tree and --part" ;;
   esac
 done
 case "$part" in
@@ -122,7 +137,7 @@ esac
 releases=false
 if [ -n "$old_release$fixed_release" ]; then
   [ -n "$old_release" ] && [ -n "$fixed_release" ] || setup_refuse "--old-release and --fixed-release go together: a published release names both sides"
-  [ -z "$old_commit$overlay$fixed_tree" ] || setup_refuse "--old-release and --fixed-release take both sides from releases, so --old-commit, --overlay and --fixed-tree do not go with them"
+  [ -z "$old_commit$old_tree$overlay$fixed_tree$handed_driver" ] || setup_refuse "--old-release and --fixed-release take both sides from releases, and their driver carries no stamp, so --old-commit, --old-tree, --overlay, --fixed-tree and STALE_PLUGIN_BACKGROUND_DRIVER do not go with them"
   [ "$part" != read-fault ] || setup_refuse "a published release takes no overlay, so --part read-fault does not go with --old-release and --fixed-release"
   for tag in "$old_release" "$fixed_release"; do
     [[ "$tag" =~ ^legion-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || setup_refuse "release tag '$tag' is not legion-v<x.y.z>"
@@ -133,10 +148,15 @@ if [ -n "$overlay$fixed_tree" ]; then
   [ -z "$overlay" ] || [ -z "$fixed_tree" ] || setup_refuse "--overlay and --fixed-tree each name the fixed side; give one"
   [ "$part" = main ] || setup_refuse "--overlay and --fixed-tree are a control arm's fixed side, which the main run alone runs: add --part main"
 fi
+[ -z "$old_tree" ] || [ -n "$old_commit" ] || setup_refuse "--old-tree names the tree of the old side's commit, which --old-commit names: give both"
 if [ -n "$overlay" ]; then
-  overlay_target=$(sed -n '1s|^// stale-plugin overlay of \([A-Za-z0-9_./-]*\.go\)$|\1|p' "$overlay")
-  [ -n "$overlay_target" ] && [[ "$overlay_target" != *..* ]] ||
+  overlay_target=$(overlay_target "$overlay")
+  [ -n "$overlay_target" ] ||
     setup_refuse "--overlay $overlay does not open with '// stale-plugin overlay of <repository path of a .go file>'"
+fi
+if [ -n "$handed_driver" ]; then
+  handed_driver=$(realpath -e -- "$handed_driver") && [ -f "$handed_driver" ] && [ -x "$handed_driver" ] ||
+    setup_refuse "STALE_PLUGIN_BACKGROUND_DRIVER ($STALE_PLUGIN_BACKGROUND_DRIVER) is not an executable file"
 fi
 runs=()
 case "$part" in
@@ -145,18 +165,13 @@ case "$part" in
   '') runs=(main read-fault) ;;
 esac
 [ "$releases" = false ] || runs=(main)
-if [ -z "${LEGION_OMP_PATH:-}" ]; then
-  echo "FAIL setup: LEGION_OMP_PATH is required: it names the Oh My Pi every pane of this proof runs (an absolute executable path). This proof launches real agents and guesses no build." >&2
-  exit 1
-fi
+[ -n "${LEGION_OMP_PATH:-}" ] ||
+  setup_refuse "LEGION_OMP_PATH is required: it names the Oh My Pi every pane of this proof runs (an absolute executable path). This proof launches real agents and guesses no build."
 case "$LEGION_OMP_PATH" in
   /*) ;;
   *) setup_refuse "LEGION_OMP_PATH ($LEGION_OMP_PATH) is not an absolute path" ;;
 esac
-[ -x "$LEGION_OMP_PATH" ] || {
-  echo "FAIL setup: LEGION_OMP_PATH ($LEGION_OMP_PATH) is not an executable file" >&2
-  exit 1
-}
+[ -f "$LEGION_OMP_PATH" ] && [ -x "$LEGION_OMP_PATH" ] || setup_refuse "LEGION_OMP_PATH ($LEGION_OMP_PATH) is not an executable file"
 
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
@@ -289,13 +304,7 @@ if [ "$releases" = false ]; then
   begin history
   # The stamp reads the history of HEAD and of main, which a shallow clone (CI's checkout) lacks:
   # both are fetched with no blobs, as owner-steps-client.sh fetches them.
-  fetch=(git -C "$root" fetch --quiet --no-tags --filter=blob:none)
-  if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
-    fetch+=(--unshallow origin "$(git -C "$root" rev-parse HEAD)" refs/heads/main:refs/remotes/origin/main)
-  else
-    fetch+=(origin refs/heads/main:refs/remotes/origin/main)
-  fi
-  "${fetch[@]}" || fail "${fetch[*]} failed; the stamps and the old side read the history of HEAD and of main"
+  fetch_head_and_main || fail "fetching the history of HEAD and of main with no blobs failed; the stamps and the old side read both"
   head_sha=$(git -C "$root" rev-parse HEAD)
   if [ -n "$old_commit" ]; then
     old_sha=$(git -C "$root" rev-parse --verify --end-of-options "$old_commit^{commit}" 2>/dev/null) ||
@@ -308,14 +317,18 @@ if [ "$releases" = false ]; then
   old_stamp=$(cd "$root" && bash scripts/daemon-contract-order.sh --stamp "$old_sha") ||
     fail "scripts/daemon-contract-order.sh --stamp $old_sha failed"
   note "old side $old_sha, fixed side HEAD $head_sha"
-  echo "old side: commit $old_sha, stamp $old_stamp" >>"$bindings"
+  echo "old side: commit $old_sha, stamp $old_stamp${old_tree:+, its tree prepared in $old_tree}" >>"$bindings"
   pass
 
   begin old-side
-  archive_tree "$old_sha" "$setup_dir/old"
-  release_build old "$setup_dir/old" "$old_sha" "$old_stamp"
+  old_root=$old_tree
+  if [ -z "$old_root" ]; then
+    old_root=$setup_dir/old
+    archive_tree "$old_sha" "$old_root"
+  fi
+  release_build old "$old_root" "$old_sha" "$old_stamp"
   old_legion=$built
-  pack_from "$setup_dir/old" old
+  pack_from "$old_root" old
   old_envoy=$packed_envoy old_plugin=$packed_legion
   pass
 
@@ -370,10 +383,12 @@ fi
 
 begin profiles
 # install_tarball PROFILE TARBALL DEST installs one packed plugin into PROFILE under the run's
-# home, as lib/install-plugin-profile.sh does: unpacked into DEST, `omp plugin install DEST`, and
-# `omp plugin list` showing it enabled at DEST. Its version and integrity go to bindings.txt.
+# home with lib/install-plugin-profile.sh's three steps: unpacked into DEST, `omp plugin install
+# DEST`, and `omp plugin list` showing it enabled, at a path that resolves to DEST. The helper itself
+# packs this checkout's package, and these tarballs come from the old side's tree or from npm, so
+# its steps are taken here. Its version and integrity go to bindings.txt.
 install_tarball() {
-  local profile=$1 tarball=$2 dest=$3 manifest name version listing
+  local profile=$1 tarball=$2 dest=$3 manifest name version listing installed
   manifest=$(tar -xzOf "$tarball" package/package.json) || fail "$tarball holds no package/package.json"
   name=$(jq -r .name <<<"$manifest") version=$(jq -r .version <<<"$manifest")
   mkdir -p "$dest"
@@ -383,6 +398,9 @@ install_tarball() {
   listing=$(cd "$dest" && HOME=$home OMP_PROFILE=$profile "$LEGION_OMP_PATH" plugin list --json) || fail "omp plugin list of the profile $profile failed"
   jq -e --arg name "$name" --arg version "$version" '[.npm[]? | select(.name == $name and .version == $version and .enabled == true)] | length == 1' \
     <<<"$listing" >/dev/null || fail "the profile $profile does not show $name@$version enabled: $listing"
+  installed=$(jq -r --arg name "$name" '[.npm[]? | select(.name == $name)][0].path' <<<"$listing")
+  [ "$(realpath -m -- "$installed")" = "$(realpath -m -- "$dest")" ] ||
+    fail "the profile $profile resolves $name to $installed, not the unpacked $dest"
   echo "profile $profile: $name@$version integrity $(integrity_of "$tarball")" >>"$bindings"
   note "$name@$version enabled in the profile $profile"
 }
@@ -430,9 +448,14 @@ note "old contract $old_contract, fixed contract $fixed_contract; bindings in $b
 pass
 
 begin driver-build
-driver_bin=$setup_dir/stale-plugin-background.test
-build_daemon_driver "$driver_bin" "$stamp" || fail "the driver did not build"
-note "built the driver from $root/packages/daemon with -tags e2e${stamp:+ and the stamp $stamp}"
+if [ -n "$handed_driver" ]; then
+  driver_bin=$handed_driver
+  note "the caller built the driver $driver_bin with -tags e2e and HEAD's stamp (STALE_PLUGIN_BACKGROUND_DRIVER); this step builds nothing"
+else
+  driver_bin=$setup_dir/stale-plugin-background.test
+  build_daemon_driver "$driver_bin" "$stamp" || fail "the driver did not build"
+  note "built the driver from $root/packages/daemon with -tags e2e${stamp:+ and the stamp $stamp}"
+fi
 pass
 
 # run_proof RUN TEST LEGION TIMEOUT makes one run of the driver through lib/live-daemon-proof.sh,
@@ -454,7 +477,7 @@ run_proof() {
       STALE_PLUGIN_OLD_CONTRACT=$old_contract STALE_PLUGIN_FIXED_CONTRACT=$fixed_contract \
       STALE_PLUGIN_OMP_HOME=$setup_dir/omp-home-$run STALE_PLUGIN_HOST_BUNDLES=$plugins/old \
       STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR=$dir
-    live_daemon_proof "stale plugin background $run" "stale-plugin-background-$run" "$test" "$dir" "$timeout" "$driver_bin" "$stamp"
+    live_daemon_proof "stale plugin background $run" "stale-plugin-background-$run" "$test" "$dir" "$timeout" "$driver_bin"
   )
   status=$?
   set -e

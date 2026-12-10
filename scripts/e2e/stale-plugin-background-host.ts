@@ -7,9 +7,10 @@
  * stands beside H's pane as one more process of H's claim, on the plugin contract the daemon
  * holds as stale: it loads both bundles as the old side packed them, unmodified, and hands each
  * the stand-in host of pi-envoy's own suite (`createStandInHost` in
- * `packages/pi-envoy/test/stand-in-host.ts`, which `scripts/role-takeover/omp-client.ts` runs the
- * source extension against too). So the registration client, the activity report and the stop
- * callback that talk to the daemon are the bundles' own; nothing here speaks for them.
+ * `packages/pi-envoy/test/stand-in-host.ts`, which
+ * `packages/pi-envoy/scripts/role-takeover/omp-client.ts` runs the source extension against too).
+ * So the registration client, the activity report and the stop callback that talk to the daemon
+ * are the bundles' own; nothing here speaks for them.
  *
  * Run it as
  *
@@ -27,8 +28,8 @@
  *   transcript: every entry a bundle appends stays in this process.
  * - `STALE_PLUGIN_HOST_REQUEST_LOG`: a file this process appends one JSON line to for each request
  *   to the daemon URL, `{"at","method","route","status","code"}` (`at` when it was sent, `route`
- *   the URL's path, `code` the answer's JSON `code` or null, status 0 for a request that got no
- *   answer). No secret and no body is written.
+ *   the URL's path, `code` the answer's JSON `code` or null; a request that got no answer logs
+ *   status 0 and code `transport-failure`). No secret and no body is written.
  *
  * Timers the bundles arm on the session context are kept and never run on their own, as
  * omp-client keeps the heartbeat: a report pass runs when the driver asks for one (`report`), so

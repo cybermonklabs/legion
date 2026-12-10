@@ -87,9 +87,10 @@ var ladderDelays = []time.Duration{30 * time.Second, time.Minute, 2 * time.Minut
 // step reads it back, and the `legion` binary this checkout built, which is both the panes' shim
 // and the operator's command line. providerErrorLive, claimCompactionLive
 // (claim_compaction_live_test.go), rolePromptRuleLive (role_prompt_rule_live_test.go),
-// lateCompletionLive (late_completion_live_test.go) and busyRelaunchLive
-// (busy_relaunch_live_test.go) are each one, so the five proofs read a claim, wait for a pane and
-// run `legion claims` the same way.
+// lateCompletionLive (late_completion_live_test.go), busyRelaunchLive
+// (busy_relaunch_live_test.go) and staleBackgroundLive (stale_plugin_background_live_test.go) are
+// each one, so the six proofs read a claim, deliver a task, wait for a pane and run `legion
+// claims` the same way.
 type liveAgentProof struct {
 	liveProof
 	rt     *localRuntime
@@ -116,6 +117,17 @@ func (r *liveAgentProof) claim(token claim.Token) api.OperatorClaim {
 	}
 	r.t.Fatalf("the daemon holds no claim %s; it holds %d", token, len(list.Claims))
 	return api.OperatorClaim{}
+}
+
+// deliver gives the claim one task of the operator's own, which carries no phase, through the
+// route `legion claims deliver` posts to.
+func (r *liveAgentProof) deliver(token claim.Token, task string) {
+	r.t.Helper()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
+		api.DeliverRequest{Task: task}, true)
+	if status != http.StatusOK {
+		r.t.Fatalf("deliver %q to %s = %d %s, want 200", task, token, status, body)
+	}
 }
 
 // awaitReady waits for the claim's real pane to start Oh My Pi, register and report ready. A claim
@@ -720,15 +732,7 @@ func (l *recordingLog) count() int {
 }
 
 func (l *recordingLog) matching(want func(loggedRecord) bool) []loggedRecord {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	var matched []loggedRecord
-	for _, kept := range l.records {
-		if want(kept) {
-			matched = append(matched, kept)
-		}
-	}
-	return matched
+	return l.matchingFrom(0, want)
 }
 
 // firstAfter is the first record written after the first from, matching want.
@@ -756,6 +760,20 @@ func (l *recordingLog) matchingFrom(from int, want func(loggedRecord) bool) []lo
 		}
 	}
 	return matched
+}
+
+// countFrom is how many records written from the mark from on match want, counted where they
+// stand rather than copied out.
+func (l *recordingLog) countFrom(from int, want func(loggedRecord) bool) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for i := from; i < len(l.records); i++ {
+		if want(l.records[i]) {
+			n++
+		}
+	}
+	return n
 }
 
 // keep appends one record its caller decoded itself: a line of a daemon that runs as a process of

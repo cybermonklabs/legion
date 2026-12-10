@@ -150,7 +150,7 @@ func (r *rig) smokeUsers(tokens ...claim.Token) {
 	connected := testwait.Holds(paneReady, time.Second, func() bool {
 		users, panes, sessions, conns = map[string]int{}, map[string]string{}, map[claim.Token]string{}, map[claim.Token]string{}
 		for _, token := range tokens {
-			if held, ok := r.heldClaim(token); ok {
+			if held, ok := r.d.heldClaim(token); ok {
 				sessions[token] = held.Session
 			}
 		}
@@ -487,7 +487,7 @@ func (r *rig) smokeController(token claim.Token) {
 	)
 	if !testwait.Holds(paneReady, time.Second, func() bool {
 		var ok bool
-		if held, ok = r.heldClaim(token); !ok || held.Session == "" {
+		if held, ok = r.d.heldClaim(token); !ok || held.Session == "" {
 			return false
 		}
 		holder, state, err = r.roleHolder(token)
@@ -531,7 +531,7 @@ func (r *rig) smokeController(token claim.Token) {
 		now   string
 	)
 	if !testwait.Holds(10*time.Minute, 5*time.Second, func() bool {
-		current, ok := r.heldClaim(token)
+		current, ok := r.d.heldClaim(token)
 		if !ok {
 			return false
 		}
@@ -648,7 +648,7 @@ func (r *rig) registered(assertion string, token claim.Token) (session string) {
 		readErr error
 	)
 	listed := testwait.Holds(3*time.Minute, time.Second, func() bool {
-		held, ok := r.heldClaim(token)
+		held, ok := r.d.heldClaim(token)
 		if !ok || held.Session == "" {
 			return false
 		}

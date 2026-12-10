@@ -12,10 +12,9 @@
 # declares an older contract than the head's daemon speaks. That image is the newest first-parent
 # ancestor of the head's merge base with origin/main whose
 # ghcr.io/cybermonklabs/legion-worker:sha-<12 hex> the registry holds (main's commits do not all
-# publish one), read with an anonymous pull token. Each side's contract is read from its commit's
-# tree: api.LastNumberedContract as contracts.go declares it plus the count of contract entry
-# files under packages/daemon/internal/api, which is api.DaemonAPIVersion of a build of that
-# tree. The preflight fails where the two are one, and the driver fails where the head's is not
+# publish one), read with an anonymous pull token. Each side's contract is what
+# scripts/daemon-contract.sh prints for its commit, the number a build of that tree speaks. The
+# preflight fails where the two are one, and the driver fails where the head's is not
 # the contract it speaks itself. The chosen commit, its image by digest, the head's and both
 # contracts go to images.txt in the evidence directory.
 #
@@ -118,21 +117,6 @@ head_image() {
     fail "ghcr.io/cybermonklabs/legion-worker has no sha-${head:0:12}; set LEGION_E2E_IMAGE to the worker image of $head, by digest, or run worker-image.yaml on it"
 }
 
-# contract_of REV prints the daemon API contract REV's tree speaks: api.LastNumberedContract as
-# its contracts.go declares it, plus the number of contract entry files the tree holds
-# (scripts/daemon-contract-order.sh's pattern), which is what api.DaemonAPIVersion adds to it in
-# any build of that tree, stamped or not. It returns 1, printing nothing, where the tree declares
-# no such constant: a tree from before the entry files.
-contract_of() {
-  local last entries
-  last=$(git -C "$root" show "$1:packages/daemon/internal/api/contracts.go" |
-    sed -n 's/^const LastNumberedContract = \([0-9][0-9]*\)$/\1/p') || return 1
-  [[ $last =~ ^[0-9]+$ ]] || return 1
-  entries=$(git -C "$root" ls-tree --name-only "$1" packages/daemon/internal/api/ |
-    grep -cE '^packages/daemon/internal/api/contract_[0-9]{14}_[a-z0-9]+(-[a-z0-9]+)*[.]go$') || true
-  echo $((last + entries))
-}
-
 # address_of CONTAINER prints CONTAINER's address on the kind network, which pods reach.
 address_of() {
   docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$1"
@@ -164,7 +148,7 @@ git -C "$root" fetch -q "${fetch[@]}" origin "$head" '+refs/heads/main:refs/remo
 base=$(git -C "$root" merge-base HEAD refs/remotes/origin/main) || fail "HEAD has no merge base with origin/main"
 image=$(head_image)
 [[ $image == *@sha256:* ]] || fail "LEGION_E2E_IMAGE must name the worker image by digest (<image>@sha256:<64 hex>)"
-head_contract=$(contract_of "$head") || fail "the head's tree $head declares no api.LastNumberedContract"
+head_contract=$(bash "$root/scripts/daemon-contract.sh" "$head") || fail "scripts/daemon-contract.sh $head names no contract for the head's tree"
 {
   echo "head $head contract $head_contract image $image"
   echo "base $base (merge base of HEAD and origin/main)"
@@ -179,7 +163,7 @@ for commit in $(git -C "$root" rev-list --first-parent --max-count="$candidates"
   note "ghcr.io/cybermonklabs/legion-worker has no sha-${commit:0:12}"
 done
 [ -n "$old" ] || fail "none of the $candidates first-parent ancestors of $base, the merge base of HEAD and origin/main, has a published worker image (images.txt names each)"
-old_contract=$(contract_of "$old") || fail "the older image's tree $old declares no api.LastNumberedContract"
+old_contract=$(bash "$root/scripts/daemon-contract.sh" "$old") || fail "scripts/daemon-contract.sh $old names no contract for the older image's tree"
 echo "older $old contract $old_contract image $old_image" >>"$evidence/images.txt"
 note "head $head speaks contract $head_contract and runs $image"
 note "base $base; the newest first-parent ancestor with an image, $old, speaks contract $old_contract and runs $old_image"

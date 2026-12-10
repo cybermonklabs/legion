@@ -88,12 +88,7 @@ func (r *staleBackgroundLive) startHost(env []string, workspace string, h api.Op
 		"STALE_PLUGIN_HOST_REQUEST_LOG="+host.requestLog,
 		"STALE_PLUGIN_HOST_SESSION_ID="+h.Session,
 		"STALE_PLUGIN_HOST_SESSION_FILE="+h.SessionFile)
-	stderr, err := os.OpenFile(filepath.Join(r.evidence, "host.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = stderr.Close() })
-	host.cmd.Stderr = stderr
+	host.cmd.Stderr = evidenceFile(t, filepath.Join(r.evidence, "host.log"))
 	stdout, err := host.cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
