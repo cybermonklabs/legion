@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -64,5 +65,58 @@ func TestAResentBucketCreateWaitsAtMostRequestTimeout(t *testing.T) {
 				t.Fatalf("read the bucket's stream through the handle the start returned: %v", err)
 			}
 		})
+	}
+}
+
+// withoutRealClockBound takes the real-clock bound off each send of a write the bus sends again on a
+// clock other than the real one, and changes nothing on the real clock. Each case reads the
+// deadline the send's own context reports to nats.go (resentWriteWait), with no wait on any clock:
+// without the key, a send on the row's fake reports the real clock's deadline of its wait; with it,
+// the same send reports only the deadline the fake shows, far past that one, and ends where the row
+// moves the fake past its wait; on the real clock, the send reports the real deadline with the key
+// too. A resentWriteWait that ignored the key, or that armed no real-clock bound, fails a case.
+func TestWithoutRealClockBoundTakesTheRealBoundOffOnlyOffTheRealClock(t *testing.T) {
+	t.Parallel()
+	const wait = 2 * time.Second
+	start := time.Unix(0, 0)
+	fake := clocktest.New(start)
+	onFake := WithResentWriteWait(withWaitClock(t.Context(), fake), wait)
+	send := func(ctx context.Context) context.Context {
+		t.Helper()
+		opt, cancel := resentWriteWait(ctx)
+		t.Cleanup(cancel)
+		sendCtx, ok := opt.(nats.ContextOpt)
+		if !ok {
+			t.Fatalf("resentWriteWait gave nats.go %T, want the send's own context (nats.ContextOpt)", opt)
+		}
+		return sendCtx.Context
+	}
+	deadline := func(what string, ctx context.Context) time.Time {
+		t.Helper()
+		at, reported := ctx.Deadline()
+		if !reported {
+			t.Fatalf("%s reports no deadline, which nats.go refuses", what)
+		}
+		return at
+	}
+
+	bounded := deadline("the send on the fake without the key", send(onFake))
+	free := send(withoutRealClockBound(onFake))
+	if shown := deadline("the send on the fake with the key", free); !shown.After(bounded.Add(RequestTimeout)) {
+		t.Fatalf("the send on the fake with the key reports %v, and without it %v; want the key to take the real clock's deadline of the %s wait off, leaving the fake's far one", shown, bounded, wait)
+	}
+	fake.AwaitArmedAt(t, "the wait of the send with the key, on the fake", start.Add(wait))
+	if err := free.Err(); err != nil {
+		t.Fatalf("the send on the fake with the key ended at %v before the row moved the fake", err)
+	}
+	fake.Set(start.Add(wait))
+	testwait.Until(t, "the send on the fake with the key to end at the row's move past its wait", func() (error, bool) {
+		err := free.Err()
+		return err, err != nil
+	})
+
+	onReal := deadline("the send on the real clock with the key", send(withoutRealClockBound(WithResentWriteWait(t.Context(), wait))))
+	if onReal.After(bounded.Add(RequestTimeout)) {
+		t.Fatalf("the send on the real clock with the key reports %v; want the real clock's deadline of its %s wait, as without the key (%v)", onReal, wait, bounded)
 	}
 }
