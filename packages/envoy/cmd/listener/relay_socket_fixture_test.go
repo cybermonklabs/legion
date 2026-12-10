@@ -450,13 +450,23 @@ type relaySocketClient struct {
 	pongs  chan time.Time
 	// closed carries the close the read ended with: the server's close frame, or the error that
 	// ended the read without one.
-	closed  chan error
-	writeMu sync.Mutex
+	closed              chan error
+	controlCloseSink    chan error
+	controlCloseWritten chan struct{}
+	controlRecordClose  func(error, <-chan struct{})
+	writeMu             sync.Mutex
 }
 
-func startRelaySocketClient(t *testing.T, conn *websocket.Conn) *relaySocketClient {
+func startRelaySocketClient(t *testing.T, conn *websocket.Conn, configure ...func(*relaySocketClient)) *relaySocketClient {
 	t.Helper()
 	client := &relaySocketClient{t: t, conn: conn, frames: make(chan relayFrameRead, 64), pongs: make(chan time.Time, 8), closed: make(chan error, 1)}
+	for _, apply := range configure {
+		apply(client)
+	}
+	closed := client.closed
+	if client.controlCloseSink != nil {
+		closed = client.controlCloseSink
+	}
 	stopping := make(chan struct{})
 	stopped := make(chan struct{})
 	conn.SetPongHandler(func(string) error {
@@ -477,16 +487,22 @@ func startRelaySocketClient(t *testing.T, conn *websocket.Conn) *relaySocketClie
 		for {
 			_, data, err := conn.ReadMessage()
 			if err != nil {
+				if client.controlRecordClose != nil {
+					client.controlRecordClose(err, stopping)
+				}
 				select {
-				case client.closed <- err:
+				case closed <- err:
 				case <-stopping:
 				}
 				return
 			}
 			frame := relayFrameRead{raw: string(data)}
 			if err := json.Unmarshal(data, &frame); err != nil {
+				if client.controlRecordClose != nil {
+					client.controlRecordClose(err, stopping)
+				}
 				select {
-				case client.closed <- err:
+				case closed <- err:
 				case <-stopping:
 				}
 				return

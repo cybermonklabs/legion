@@ -769,7 +769,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		pauseFirst:   relayPauseFirst,
 		nakDelay:     relayNakDelay,
 		pauseMax:     relayPauseMax,
-		receiptWait:  relayReceiptWait,
+		receiptWait:  controlLiveReceiptWait(),
 		handOverWait: bus.SessionPullDrainWait,
 		loopDone:     make(chan struct{}),
 		events:       map[string]relayNotice{},
