@@ -52,11 +52,17 @@ func (w *Watcher) Stop() {
 // Any other failure, and a delete still unanswered when ctx's deadline passes, is an ERROR. A
 // watcher retire took out of service while a re-read waits has its stop under way already: End
 // waits for that stop the same way, logs how it ended and counts it. A watch that arms its watcher
-// after End has taken them stops that watcher itself (watch). End does its work once: a later End,
-// or one beside it, waits for the first to finish, within the first's ctx, and ends nothing more.
+// after End has taken them stops that watcher itself (watch). After it has waited for each stop
+// it made or found under way, End also waits, within ctx, for a read of the bucket's stream sent
+// before the stop (confirmStream: the probe's, the gate's or the completion check's), so a slow
+// read holds back none of the deletes: no read starts once the watcher is stopped, so once that
+// one has answered, none is left to reach the server after End returns. End does its work once:
+// a later End, or one beside it, waits for the first to finish, within the first's ctx, and ends
+// nothing more.
 //
-// Once every watcher it stopped has returned from its stop, whatever the deletes found, and no
-// watch was left starting, End logs `<name> watcher ended` at INFO, with the number it stopped.
+// Once every watcher it stopped has returned from its stop, whatever the deletes found, no watch
+// was left starting and no read of the stream was left in flight, End logs `<name> watcher ended`
+// at INFO, with the number it stopped.
 // When ctx ended a wait first, the ERROR or WARN it logged for that wait is the record, and it logs
 // no such line. That line, and not the state of the watcher's consumer, is what says the watcher
 // ended: a consumer the server lost does not stay lost, since nats.go's ordered consumer creates a
@@ -122,7 +128,20 @@ func (w *Watcher) end(ctx context.Context) {
 			w.logEnd(fmt.Errorf("delete its consumer: %w", context.Cause(ctx)))
 		}
 	}
-	if gaveUp == nil && stopped == len(retired)+len(stopping) {
+	// A read of the bucket's stream counted before the stop (confirmStream) is the last one, since
+	// none starts once the watcher is stopped: once it has answered, none reaches the server after
+	// End returns. It is waited for after the stops, whose deletes must reach the server before the
+	// connection drains, so a slow read delays none of them.
+	w.mu.RLock()
+	reading := w.confirmDone
+	w.mu.RUnlock()
+	readAnswered := true
+	if reading != nil {
+		if _, readAnswered = takeWithin(ctx, reading); !readAnswered {
+			w.logUnfinished(w.name+" watcher end found a read of its bucket's stream still in flight", context.Cause(ctx))
+		}
+	}
+	if gaveUp == nil && readAnswered && stopped == len(retired)+len(stopping) {
 		w.logger().Info(w.name+" watcher ended", slog.String("bucket", w.bucket), slog.Int("stopped", stopped))
 	}
 }
