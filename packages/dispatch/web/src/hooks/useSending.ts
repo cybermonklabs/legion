@@ -1,10 +1,11 @@
-import {
-  type MutationFilters,
-  type MutationKey,
-  useIsMutating,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
+
+import {
+  anyPendingMutation,
+  type PendingMutationFilters,
+  useAnyPendingMutation,
+} from "../api/pending-writes";
 
 /** The last segment of a key a send moves to once it is past its deadline (`pastDeadlineKey`). */
 const PAST_DEADLINE = "past-deadline";
@@ -16,8 +17,8 @@ export function pastDeadlineKey(mutationKey: MutationKey): MutationKey {
   return [...mutationKey, PAST_DEADLINE];
 }
 
-/** The sends named `mutationKey`, or a key beneath it (TanStack matches a key's prefix), as the
- *  host of the composers that make them reads them. */
+/** The sends named `mutationKey`, or a key beneath it (a reader of pending writes matches a key's
+ *  prefix, `PendingMutationFilters`), as the host of the composers that make them reads them. */
 export interface Sending {
   /** Whether one is out, as of the last render: what the host's own controls show. */
   readonly sending: boolean;
@@ -40,7 +41,7 @@ export function useSending(
   { untilDeadline = false }: { readonly untilDeadline?: boolean } = {}
 ): Sending {
   const queryClient = useQueryClient();
-  const filters = useMemo<MutationFilters>(
+  const filters = useMemo<PendingMutationFilters>(
     () =>
       untilDeadline
         ? {
@@ -50,7 +51,10 @@ export function useSending(
         : { mutationKey },
     [mutationKey, untilDeadline]
   );
-  const sending = useIsMutating(filters) > 0;
-  const sendingNow = useCallback(() => queryClient.isMutating(filters) > 0, [filters, queryClient]);
+  const sending = useAnyPendingMutation(filters);
+  const sendingNow = useCallback(
+    () => anyPendingMutation(queryClient, filters),
+    [filters, queryClient]
+  );
   return { sending, sendingNow };
 }
