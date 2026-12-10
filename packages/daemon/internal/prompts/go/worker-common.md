@@ -32,7 +32,7 @@ If the phase changes before delivery, the new owner receives the notice if the c
 If a reviewer records the technical review without approval because required CI cannot run, the daemon checks again and can ask the implementer to merge the base.
 Otherwise, if the confirmed conflict remains when the issue enters `merging`, the daemon asks the merger.
 In other phases that still need a mergeable head, an unreadable ruleset, a strict rule or a required check without a green result can still cause a merge request.
-While the tree waits on a person, the daemon sends none of these to a role that pushes and asks no role to merge; the reviewer still gets its notice, and once the person answers the daemon sends each role that pushes what the wait held.
+While the tree waits on a person, the daemon sends none of these to a role that pushes, save the withdrawal of a merge asked for before the wait began, and asks no role to merge; the reviewer still gets its notice, and once the person answers the daemon sends each role that pushes what the wait held.
 If all task steps have run, the conflict waits for the merger.
 
 While your tree waits on a person, the daemon sends a role that pushes no merge-forward message, save the hold, the landed message and the withdrawal of a merge asked for before the wait began: it asks no such role to merge, and of a merge whose ask never reached it tells it no stop and reports no new head; that ask comes once the person answers, and the new head with its settlement.

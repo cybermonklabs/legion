@@ -110,31 +110,50 @@ func TestEveryPushRuleOfThePersonsWaitKeepsTheWorkPreservingPush(t *testing.T) {
 	}, personWaitWords, workPreservingPushWords)
 }
 
-// sentBeforeTheWaitWords is the exception every statement that the wait sends a pushing role no
-// merge-forward message carries: the merge-forward messages of a merge whose ask reached its role
-// before the wait began go as ever, since that role may be merging in the workspace the worker
-// shares. The worker is held for it (workflow's holdStartedWorker reads record.MergeForward.Unsent),
-// told when it lands (mergeForwardLanded) and told when it is no longer the role's work
-// (withdrawalOwed).
+// sentBeforeTheWaitWords is the exception every statement addressed to every role that the wait
+// sends a pushing role no merge-forward message carries: the merge-forward messages of a merge whose
+// ask reached its role before the wait began go as ever, since that role may be merging in the
+// workspace the worker shares. A worker is held for it (workflow's holdStartedWorker reads
+// record.MergeForward.Unsent) and told when it lands (mergeForwardLanded), and the implementer is
+// told when it is no longer its work (withdrawalOwed). record's mergeForwardRoles sends the hold and
+// the landed message to the planner, the tester, the reviewer and the merger, and the withdrawal to
+// the implementer alone, so a statement to one role names only that role's messages.
 const sentBeforeTheWaitWords = "save the hold, the landed message and the withdrawal of a merge asked for before the wait began"
+
+// mergerSentBeforeTheWaitWords and implementerSentBeforeTheWaitWords are the same exception in the
+// merger's and the implementer's own wait paragraphs: the merger gets the hold and the landed message
+// and never a withdrawal, the implementer the withdrawal and never a hold or a landed message.
+const (
+	mergerSentBeforeTheWaitWords      = "save the hold and the landed message of a merge asked for before the wait began"
+	implementerSentBeforeTheWaitWords = "save the withdrawal of a merge asked for before the wait began"
+)
 
 // neverReachedStopWords is the condition the worker's statement that the wait tells a pushing role
 // no stop carries: a stop the wait holds is of a merge whose ask never reached the role.
 const neverReachedStopWords = "of a merge whose ask never reached it tells it no stop"
 
 // Each statement a pushing role reads that the wait sends it no merge-forward message names the
-// ones it still sends: the hold, the landed message and the withdrawal of a merge asked for before
-// the wait began. The worker's statement of the merges the wait asks of no role (go/worker-common.md)
-// says too that the stop it holds is of a merge whose ask never reached the role. internal/textcheck
-// holds the worker skill's statement to the same words.
+// ones it still sends of a merge asked for before the wait began, and only those its role gets: the
+// worker's statements and the worker skill's, which every role reads, name the hold, the landed
+// message and the withdrawal; the merger's names the hold and the landed message; the implementer's
+// names the withdrawal; and the worker's statement that the wait sends a pushing role none of the
+// conflict's messages names the withdrawal a phase entry still makes (workflow's withdrawUnowed reads
+// no wait). The worker's statement of the merges the wait asks of no role (go/worker-common.md) says
+// too that the stop it holds is of a merge whose ask never reached the role. internal/textcheck holds
+// the worker skill's statement to the same words.
 func TestEveryNoMergeForwardStatementOfTheWaitKeepsTheMessagesOfAnEarlierAsk(t *testing.T) {
 	assertParagraphsHold(t, []promptRow{
 		goRow("worker-common.md", "when the daemon wakes and tells no role that pushes and sends no merge-forward message either"),
 		goRow("worker-common.md", "it asks no such role to merge"),
-		roleRow("merger.md", "While the wait lasts the daemon sends you no merge-forward message"),
-		roleRow("core/implementer.md", "While the wait lasts the daemon sends you no merge-forward message"),
 	}, personWaitWords, sentBeforeTheWaitWords)
 	assertParagraphsHold(t, []promptRow{
 		goRow("worker-common.md", "it asks no such role to merge"),
 	}, neverReachedStopWords)
+	assertParagraphsHold(t, []promptRow{
+		goRow("worker-common.md", "the daemon sends none of these to a role that pushes"),
+		roleRow("core/implementer.md", "While the wait lasts the daemon sends you no merge-forward message"),
+	}, personWaitWords, implementerSentBeforeTheWaitWords)
+	assertParagraphsHold(t, []promptRow{
+		roleRow("merger.md", "While the wait lasts the daemon sends you no merge-forward message"),
+	}, personWaitWords, mergerSentBeforeTheWaitWords)
 }
