@@ -42,13 +42,15 @@ import { deletedMark, withEditedMark } from "./actor-text";
 import { askAnswerText, dispatchWordsText, textHead } from "./ask-answer";
 import { commandLine } from "./dispatch-command";
 import type { ActiveDispatchConfig } from "./dispatch-config";
-import { type AsOfRead, DispatchClient } from "./dispatch-http";
+import { type AsOfRead, DISPATCH_IN_PROCESS_DEADLINE_MS, DispatchClient } from "./dispatch-http";
 import { dispatchChildRef, dispatchDocumentRef, dispatchIssueRef } from "./dispatch-owner";
 import { pictureAddresses } from "./dispatch-pictures";
 import { messageFor } from "./errors";
 import { parseFrameJSON } from "./frame-json";
 import { humanEditDiffBlock, humanEditHead } from "./human-edit";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
+
+export { parseFrameJSON } from "./frame-json";
 
 const KNOWN_SOURCES: Readonly<Record<string, unknown>> = EnvelopeSchema.shape.source.enum;
 const FOREIGN_SESSION_ID = /\b01a0[0-9a-f]{4}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}\b/g;
@@ -157,6 +159,11 @@ export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcom
  * carries a key of its own, is asked again under it while Dispatch gives no definitive answer,
  * and throws Dispatch's refusal as a `DispatchServiceError`.
  *
+ * The listener's delivery path or an agent's turn waits for this call, so it names its own minute
+ * (`DISPATCH_IN_PROCESS_DEADLINE_MS`). A reply still running then throws
+ * `DispatchWriteUnsettledError` with `running` set and its key. A reply Dispatch holds finishes
+ * without this side, so callers post no other error reply over it (`writeStillRunning`).
+ *
  * `followUp` is the ask that a second answer to an attempt already settled by the first is
  * posted rather than handed back (`?follow_up=true`). It travels as the route's query parameter,
  * never in the body. `command_outcome`, when supplied, is terminal metadata in the reply body
@@ -171,7 +178,10 @@ export async function postDeliveryReply(
   userAgent?: string
 ): Promise<void> {
   const { followUp, ...reply } = result;
-  const client = new DispatchClient(config.url, config.credential, fetch, { userAgent });
+  const client = new DispatchClient(config.url, config.credential, fetch, {
+    deadlineMs: DISPATCH_IN_PROCESS_DEADLINE_MS,
+    userAgent,
+  });
   await client.deliveryReply(
     delivery.resource,
     delivery.id,

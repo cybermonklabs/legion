@@ -111,13 +111,14 @@ type WindowReconcile struct {
 	// clock is the time the reconcile reads and waits on: each query's time and the pace's wait
 	// after it (query, githubapp.GraphQLWait), the deadline of a Pass and of a Refresh
 	// (windowPassTimeout), the bound of a second on the write after a failed read
-	// (markReviewsUnread, markApprovalsUnread, answerApprovalCheckAsks, readQueue) and on a link
-	// read's end (answerLinkRead), a pass's time in its log line, Run's due times, its retries and
-	// its woken loop's timer and gaps (duty.WokenLoop.Clock), and a head row's refresh and a linked
-	// pull request's read, each one's moment and the waits between its page reads' tries (headRow,
-	// readLinkedHeads). clock.Real, which NewWindowReconcile gives it; a test sets a
-	// clocktest.Fake, on which a wait or a deadline passes only where the test moves the fake. The
-	// write fences read the database's clock instead (windowClock), which every event write stamps.
+	// (markReviewsUnread, markApprovalsUnread, answerApprovalCheckAsks, readQueue, readPull) and on
+	// a link read's end (answerLinkRead), a pass's time in its log line, Run's due times, its
+	// retries and its woken loop's timer and gaps (duty.WokenLoop.Clock), and a head row's refresh
+	// and a linked pull request's read, each one's moment and the waits between its page reads'
+	// tries (headRow, readLinkedHeads). clock.Real, which NewWindowReconcile gives it; a test sets
+	// a clocktest.Fake, on which a wait or a deadline passes only where the test moves the fake.
+	// The write fences read the database's clock instead (windowClock), which every event write
+	// stamps.
 	clock clock.Clock
 	// share is the GraphQL time a minute the reconcile paces itself to (githubapp.GraphQLWait),
 	// WindowGraphQLTimePerMinute; a test of the pace replaces it with another share to show what
@@ -1386,7 +1387,7 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 	writeCtx := ctx
 	if p.ReviewsUnread {
 		var cancel context.CancelFunc
-		writeCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		writeCtx, cancel = r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
 	}
 	wrote, err := r.writePull(writeCtx, repo, p, open, started, checkRun, checkAnswered)

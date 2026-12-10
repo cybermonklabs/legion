@@ -158,7 +158,6 @@ const validCalls = {
   dispatch_result: {
     issue: "DSP-1",
     check: "k1",
-    role: "implementer",
     verdict: "pass",
     commit: "1111111111111111111111111111111111111111",
   },
@@ -170,6 +169,7 @@ const validCalls = {
   dispatch_read: { issue: "DSP-1" },
   dispatch_search: { query: "astrolabe" },
   dispatch_related: { project: "CORE", title: "Retry failed webhook deliveries" },
+  dispatch_delivery_rank: { project: "CORE", body: { returned: [], starting: [] } },
   dispatch_issues: { project: "ACME" },
   dispatch_project: { key: "CORE", name: "Core" },
   dispatch_projects: {},
@@ -311,6 +311,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_read",
       "dispatch_search",
       "dispatch_related",
+      "dispatch_delivery_rank",
       "dispatch_issues",
       "dispatch_project",
       "dispatch_projects",
@@ -359,6 +360,47 @@ describe("dispatchToolSpecs", () => {
     expectNotAProjectKey(schema, [
       { project: "core", title: "Retry deliveries" },
       { project: "", title: "Retry deliveries" },
+    ]);
+  });
+
+  test("dispatch_delivery_rank checks the route's JSON body shape without checking rank semantics", () => {
+    const schema = schemaFor("dispatch_delivery_rank");
+    const body = { returned: [], starting: [] };
+    expect(schema.safeParse({ project: "CORE", body }).success).toBe(true);
+    expect(
+      schema.safeParse({
+        project: "CORE",
+        body: { ...body, holding: ["CORE-1"], waiting: ["CORE-2"] },
+      }).success
+    ).toBe(true);
+    // Dispatch, not the command, checks key spelling, duplicates, membership and bounds.
+    expect(
+      schema.safeParse({
+        project: "CORE",
+        body: { returned: ["not a key", "not a key"], starting: [], waiting: ["elsewhere"] },
+      }).success
+    ).toBe(true);
+    for (const badBody of [
+      null,
+      [],
+      "{}",
+      {},
+      { returned: [] },
+      { starting: [] },
+      { returned: "CORE-1", starting: [] },
+      { returned: [1], starting: [] },
+      { ...body, holding: null },
+      { ...body, waiting: [false] },
+      { ...body, misspelled: [] },
+    ]) {
+      expect(schema.safeParse({ project: "CORE", body: badBody }).success).toBe(false);
+    }
+    expect(schema.safeParse({ project: "CORE" }).success).toBe(false);
+    expect(schema.safeParse({ body }).success).toBe(false);
+    expect(schema.safeParse({ project: "CORE", body, issue: "CORE-1" }).success).toBe(false);
+    expectNotAProjectKey(schema, [
+      { project: "", body },
+      { project: "core", body },
     ]);
   });
 
@@ -668,6 +710,9 @@ describe("dispatchToolSpecs", () => {
       schema.safeParse(args).error?.issues.map((issue) => issue.message);
 
     expect(schema.safeParse(record).success).toBe(true);
+    // A record names no role: Dispatch records the role that the session holds on the issue. The
+    // argument is still taken for one release, and the command does not send it.
+    expect(schema.safeParse({ ...record, role: "tester" }).success).toBe(true);
     expect(
       schema.safeParse({ retract: "res-2", reason: "The run read a stale build." }).success
     ).toBe(true);
@@ -677,7 +722,10 @@ describe("dispatchToolSpecs", () => {
       "retract needs reason, the words that say why the result is wrong.",
     ]);
     expect(refusal({ retract: "res-2", reason: "Stale build.", ...record })).toEqual([
-      "retract takes reason alone, and this call also carries issue, check, role, verdict, commit. Retract the result, then record a new one with a call of its own.",
+      "retract takes reason alone, and this call also carries issue, check, verdict, commit. Retract the result, then record a new one with a call of its own.",
+    ]);
+    expect(refusal({ retract: "res-2", reason: "Stale build.", role: "tester" })).toEqual([
+      "retract takes reason alone, and this call also carries role. Retract the result, then record a new one with a call of its own.",
     ]);
     // Dispatch reads the reason with Go's `strings.TrimSpace`, so the check does (goTrimSpace):
     // U+0085 alone is blank to Go and refused, and U+FEFF alone is text to Go and goes through.
@@ -688,9 +736,9 @@ describe("dispatchToolSpecs", () => {
     expect(refusal({ ...record, reason: "Stale build." })).toEqual([
       "reason goes with retract, and this call carries no retract. Name the result to retract, or drop reason.",
     ]);
-    const { role: _role, commit: _commit, ...partial } = record;
+    const { check: _check, commit: _commit, ...partial } = record;
     expect(refusal(partial)).toEqual([
-      "recording a result needs role, commit. Pass retract with the id of a result recorded before, and reason with why that result is wrong, to retract it.",
+      "recording a result needs check, commit. Pass retract with the id of a result recorded before, and reason with why that result is wrong, to retract it.",
     ]);
   });
 

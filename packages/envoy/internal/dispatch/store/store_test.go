@@ -1031,11 +1031,12 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 // (pgmigrate.Locking.RetryVersionTableLockTimeouts). Here another connection holds ACCESS SHARE on
 // such a table in an open transaction, so the alter must wait for it. A holder that stays gives
 // every attempt up at the lock_timeout, and the boot fails with a lock-timeout error (SQLSTATE
-// 55P03) after LockTimeoutAttempts of them rather than waiting without limit; a holder that ends
-// after the first attempt, as a pg_dump does, lets the next attempt through, and the boot goes on.
-// The first two rows are tables an earlier runner left: an integer version from before the
-// timestamps, under a set that holds one, which the alter widens and gives the columns; and a
-// bigint version, which it gives the columns alone.
+// 55P03) once the store's retry budget has run out, here after three of them (the store retries
+// under threeAttempts), rather than waiting without limit; a holder that ends after the first
+// attempt, as a pg_dump does, lets the next attempt through, and the boot goes on. The first two
+// rows are tables an earlier runner left: an integer version from before the timestamps, under a
+// set that holds one, which the alter widens and gives the columns; and a bigint version, which
+// it gives the columns alone.
 //
 // The store runs under production's Timeout, 5 s, on a fake clock. Under a shorter Timeout an
 // alter that gives up sooner passes - one under a shorter lock_timeout set after the pin, one
@@ -1059,7 +1060,7 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 // timeout, and the first two find no pause armed.
 func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 	// Not parallel: it holds prepareVersionTable's give-up to a bound on the database's clock, every attempt's lock_timeout and 5 s more, which the package's tests beside it could stretch; its three rows, each idle in a lock wait, run beside each other.
-	attempts := time.Duration(pgmigrate.LockTimeoutAttempts)
+	attempts := time.Duration(threeAttemptCount)
 	// Every attempt waits out the lock timeout, which the server counts from the moment that
 	// attempt's wait began; the pauses between them run on the store's fake clock.
 	bound := attempts * pgmigrate.LockTimeout
@@ -1076,6 +1077,7 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			store := openIsolatedStoreWithPool(t, poolOf(4))
+			store.locking = threeAttempts
 			fake := underLocking(store, 0)
 			if _, err := store.Pool.Exec(ctx, "create table schema_migrations (version "+tc.versionType+" primary key, applied_at timestamptz not null default now())"); err != nil {
 				t.Fatalf("seed an earlier runner's schema_migrations: %v", err)
@@ -1118,8 +1120,8 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			err := testwait.Receive(t, "prepareVersionTable to give up after its last attempt", prepared)
 			waited := waitedSince(t, store, began)
 			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !strings.Contains(err.Error(), fmt.Sprintf("after %d attempts", pgmigrate.LockTimeoutAttempts)) {
-				t.Fatalf("prepareVersionTable returned %v %v after its first wait for the lock began, on the database's clock; want a lock-timeout error (SQLSTATE 55P03) after %d attempts: the alter was not bounded", err, waited, pgmigrate.LockTimeoutAttempts)
+			if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !strings.Contains(err.Error(), fmt.Sprintf("after %d attempts", threeAttemptCount)) {
+				t.Fatalf("prepareVersionTable returned %v %v after its first wait for the lock began, on the database's clock; want a lock-timeout error (SQLSTATE 55P03) after %d attempts: the alter was not bounded", err, waited, threeAttemptCount)
 			}
 			if pgmigrate.IsRefusal(err) {
 				t.Errorf("prepareVersionTable = %v; a lock timeout reads as a refusal of the recorded rows", err)
