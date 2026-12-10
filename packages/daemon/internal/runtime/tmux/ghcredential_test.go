@@ -145,6 +145,8 @@ func newFakeServerRuntimeWith(t *testing.T, credential appauth.RoleCredential, l
 		switch path {
 		case "/proc/4242/stat":
 			return []byte("4242 (sh) " + statTail), nil
+		case "/proc/4242/environ":
+			return []byte(strings.Join(f.pairs(t), "\x00") + "\x00"), nil
 		case "/proc/1/stat":
 			return []byte("1 (tmux: server) " + statTail), nil
 		}

@@ -29,6 +29,7 @@ go_test(
     srcs = [
         "agentpreload_test.go",
         "chunks_test.go",
+        "credential_check_test.go",
         "dedupe_test.go",
         "frames_test.go",
         "leak_check_test.go",

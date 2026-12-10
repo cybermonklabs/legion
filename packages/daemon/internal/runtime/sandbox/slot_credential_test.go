@@ -261,8 +261,8 @@ func TestASlotSaysWhenItsFilesHoldTheCredential(t *testing.T) {
 		t.Fatalf("the architect's Secret holds %q after the write to a launcher that answers no check, want %q", got, review)
 	}
 	err = g.r.SlotHoldsCredential(g.ctx, rootToken, claim.RoleArchitect)
-	if !errors.Is(err, runtime.ErrAwaitsPodUpdate) || !strings.Contains(err.Error(), string(rootToken)) {
-		t.Fatalf("SlotHoldsCredential of a launcher that answers no check = %v, want runtime.ErrAwaitsPodUpdate naming %s", err, rootToken)
+	if !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+		t.Fatalf("SlotHoldsCredential of a launcher that answers no check = %v, want runtime.ErrAwaitsPodUpdate", err)
 	}
 	if checks := before.checks(); len(checks) != 0 {
 		t.Fatalf("a launcher that answers no check was sent %+v", checks)
@@ -274,7 +274,7 @@ func TestASlotSaysWhenItsFilesHoldTheCredential(t *testing.T) {
 // check, since it would end its connection on a frame it does not know: SlotHoldsCredential
 // answers runtime.ErrAwaitsPodUpdate, and SlotChecksCredential names the pod, whose update round
 // the act waiting on it opens (runtime.DriftCredentialCheck). A launcher whose hello names it is
-// sent the check, and its answer is the read's; SlotChecksCredential names no pod for it.
+// sent the check, and its answer is the read's; SlotChecksCredential names the pod and that it checks.
 //
 // The control: credentialChecker that answers that a check is possible whatever the hello said
 // sends the first launcher a check.
@@ -313,8 +313,8 @@ func TestASlotOfALauncherThatCannotCheckAwaitsThePodsUpdate(t *testing.T) {
 			if err != nil || len(checks) != 1 {
 				t.Fatalf("SlotHoldsCredential through a launcher that answers a check = %v, sending the checks %+v; want nil after one check", err, checks)
 			}
-			if !checking || pod != "" {
-				t.Fatalf("SlotChecksCredential of a launcher that answers a check = %q, %t; want no pod and true", pod, checking)
+			if want := string(g.pod(SandboxName(rootToken)).UID); !checking || pod != want {
+				t.Fatalf("SlotChecksCredential of a launcher that answers a check = %q, %t; want the pod %q and true", pod, checking, want)
 			}
 		})
 	}

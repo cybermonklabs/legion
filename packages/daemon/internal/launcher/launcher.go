@@ -104,9 +104,9 @@ type Config struct {
 	// (internal/runtime/sandbox's rolesDirLauncher, WorkingDir). A test names a workspace of its
 	// own.
 	Workspace string
-	// GHDir is where the single-role form reads the gh files a start names (awaitGitHubCredential);
-	// "" is the directory the start's LEGION_GH_OWNERS_DIR names, where the controller's container
-	// mounts its role Secret's gh files. The roles-dir form reads its role's under RolesDir
+	// GHDir is where the single-role form reads gh files for starts and checks. With "" it reads
+	// LEGION_GH_OWNERS_DIR from the container for a check and the merged environment for a start.
+	// The controller's container names its mounted gh root there. The roles-dir form reads under RolesDir
 	// (RoleGHDir) whatever this holds. A test that runs a role of an issue pod in the single-role
 	// form names the directory it projects that role's Secret into, as the kubelet projects it at
 	// <RolesDir>/<role>/gh in a pod.
@@ -429,10 +429,9 @@ func (m *manager) logf(format string, args ...any) {
 // still dialing. The memory guard settings it carries, or their absence, go to the pod's guard,
 // and what it carries decides whether the kill reports of this role's processes go on this
 // connection (openMemoryReports); what it carries for the pod's cache trimmer is put in force with
-// the writer (applyAck). The commands are read by a goroutine of their own (commandQueue) and
-// handled here one at a time, in the order they arrived, so a stop that arrives while a start
-// waits for its role's gh files is read at once and ends that wait, whatever the daemon sent
-// between them.
+// the writer (applyAck). The command reader dispatches credential checks on their own goroutines,
+// so they can answer while a start waits for its gh files. Other commands are queued in order;
+// a stop is read at once and ends its generation's waiting start.
 func (m *manager) serve(ctx context.Context, address string) error {
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 	if err != nil {
@@ -572,18 +571,17 @@ type startMark struct {
 	connectionEnded <-chan struct{}
 }
 
-// commandQueue is one daemon connection's commands, in the order its reader read them, for serve
-// to handle one at a time. The reader (read) never waits for serve: it queues each frame and reads
-// the next, so a stop is read at once whatever serve is working on and whatever is queued before
-// it (a start that waits for its role's gh files, a workspace read behind that start). It marks
-// each start as it reads it (startMark), and a stop that Validate admits closes the mark of each
-// start of its generation read before it, which ends that start's wait; a stop it refuses closes
-// none, as manager.stop refuses it in turn. When a read fails, as it does once the connection
-// ends, the reader closes ended, which ends the wait of every start of the connection still
-// waiting, since that start's sender is gone. The marks are this connection's alone: an answered
-// start's mark is dropped (answered), a stop drops those it closed, and the queue ends with its
-// connection, whose close ends the reader's read. Nothing bounds the queue: the daemon, its one
-// sender, sends a role a few commands while one start is answered.
+// commandQueue keeps queued commands in the order the connection's reader read them.
+// Credential checks bypass the queue and run asynchronously (read).
+// The reader never waits for serve, so it reads stops even while a start waits for gh files.
+// It marks each start as it reads it (startMark).
+// A stop that Validate admits closes the marks of earlier starts of its generation, ending their waits.
+// Invalid stops close no marks, and manager.stop refuses them too.
+// When a connection read fails, the reader closes ended.
+// This ends every start still waiting on that connection because its sender is gone.
+// Marks belong to this connection. answered drops an answered start's mark, and a stop drops the marks it closed.
+// The queue ends with its connection, whose close ends the reader's read.
+// The queue has no bound: the daemon sends a role only a few commands while a start is answered.
 type commandQueue struct {
 	mu     sync.Mutex
 	frames []readCommand
@@ -600,7 +598,9 @@ func newCommandQueue() *commandQueue {
 	return &commandQueue{ready: make(chan struct{}, 1), starts: map[uint64][]chan struct{}{}, ended: make(chan struct{})}
 }
 
-// read dispatches credential checks independently of queued starts and stops.
+// read dispatches credential checks without queuing them behind a waiting start. It queues other
+// commands until a read fails, which it queues last, and then closes ended. decoded, a test's
+// seam (manager.frameDecoded), is told of each frame before dispatch or queuing.
 func (q *commandQueue) read(reader *shimwire.Reader, decoded func(shimwire.Frame), check func(shimwire.LauncherCredentialCheck)) {
 	for {
 		frame, err := readFrame(reader)
@@ -1346,8 +1346,8 @@ func flushRoleOutput(output []io.Writer) {
 // ghRoot is the directory of the role's gh files as this launcher sees them: the role's own gh
 // directory of the roles directory for a role of an issue pod (RoleGHDir), and for the
 // single-role form the directory its configuration names (Config.GHDir) or else the gh bundle root
-// its start names (LEGION_GH_OWNERS_DIR), as for the controller's launcher, whose container mounts
-// it there.
+// LEGION_GH_OWNERS_DIR names in env. A check passes the container's environment; a start passes
+// its environment merged over the container's. The controller's container mounts its gh files there.
 func (m *manager) ghRoot(env []string) string {
 	switch {
 	case m.namespaced:

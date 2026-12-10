@@ -269,8 +269,10 @@ func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, 
 	}
 }
 
-// refreshSlotCredential shares the launch/refresh fence with public slot writes.
-// Only a caller that actually waits allocates a launch-ended channel.
+// refreshSlotCredential attempts one fenced slot write. A public writer requests a wait channel;
+// the periodic refresher returns at once for an in-flight launch or update. Only a writer that
+// actually waits allocates the launch-ended channel. A launch that overtakes the snapshot makes
+// refreshUpdate refuse the write, so the public writer re-reads the pod, holders and Secret.
 func (r *Runtime) refreshSlotCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, holders map[slotKey]slotHolder, repo ghrepo.Repository, bundles *appauth.Bundles, wait bool) (claim.Role, <-chan struct{}, error) {
 	key := slotKey{sandbox: pod.Name, slot: slot}
 	r.launchedMu.Lock()
@@ -313,21 +315,8 @@ func (r *Runtime) refreshSlotCredential(ctx context.Context, pod *corev1.Pod, ui
 	return role, nil, err
 }
 
-// effectiveSlotApp is the role whose App a write of slot of issue in the pod podUID gives the slot,
-// the claim of that slot holding role there: runtime.SlotRole, the role of the act the runtime's
-// ActsAs gives the slot's token where it gives one, and role otherwise; but role itself where the
-// launcher of the slot connected from that pod said in its hello that it answers no credential
-// check (launchers.credentialChecker, the read SlotHoldsCredential judges the same launcher by), a
-// launcher of an image before the check. The daemon tells the owner no act of another role's App
-// until a launcher of its slot says the slot's gh files hold that App (SlotHoldsCredential), which
-// such a launcher never says, so the act waits for the pod's update round (the daemon's
-// ownerCheckDrift) and is never told in that pod: written for the act's App there, the slot would
-// have the owner's gh act as an App it was not told it acts as, for the whole wait. Where no
-// launcher of the slot is connected from podUID, as for the slots of a pod a launch builds (podUID
-// "") and for every slot right after a daemon restart, ActsAs judges, so the slot of an act that
-// was told keeps that act's App. It is the one judgment of a write of a slot whose App ActsAs can
-// change: the refresh's and the outbox's (writeSlotCredential) and a build's (builtSlotBundle). The
-// controller's slot acts as no other role.
+// effectiveSlotApp is the App selected for both a pod build and a later slot write. ActsAs
+// cannot change an architect slot's App until that pod's launcher is known to check its files.
 func (r *Runtime) effectiveSlotApp(ctx context.Context, issue string, slot claim.Agent, podUID string, role claim.Role) (claim.Role, error) {
 	if launcherOf(slot) == claim.RoleController || r.actsAs == nil {
 		return role, nil
@@ -336,10 +325,15 @@ func (r *Runtime) effectiveSlotApp(ctx context.Context, issue string, slot claim
 	if err != nil {
 		return "", err
 	}
-	if session := r.launchers.credentialChecker(token, podUID); podUID != "" && session != nil && !session.checksCredential() {
-		return role, nil
+	role, err = runtime.SlotRole(ctx, r.actsAs, token, role)
+	if err != nil {
+		return "", err
 	}
-	return runtime.SlotRole(ctx, r.actsAs, token, role)
+	if launcherOf(slot) == claim.RoleArchitect && role != claim.RoleArchitect &&
+		!r.launchers.credentialChecker(token, podUID).checksCredential() {
+		role = claim.RoleArchitect
+	}
+	return role, nil
 }
 
 var (
@@ -644,7 +638,8 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 	}
 }
 
-// slotBundle shares bounded minting and fixed projection selection with proofs.
+// slotBundle bounds the mint and selects only directories this pod can read. An empty recorded
+// owner is legitimate only for a controller launched without a GitHub owner, and mints nothing.
 func (r *Runtime) slotBundle(ctx context.Context, pod *corev1.Pod, slot claim.Agent, secret *corev1.Secret, role claim.Role, repo ghrepo.Repository, bundles *appauth.Bundles) (ghconfig.Bundle, map[string]ghconfig.Rendered, error) {
 	recorded, ok := secret.Data[GitHubDefaultKey]
 	if !ok {

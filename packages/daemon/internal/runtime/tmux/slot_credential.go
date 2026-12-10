@@ -16,7 +16,8 @@ import (
 
 var _ runtime.SlotCredentials = (*Runtime)(nil)
 
-// trackedClaim is the tracked pane process of token's claim, and false where none is tracked.
+// trackedClaim is the watched pane of token: of the claim's watched panes, the one
+// trackedProcesses gives first, with the least incarnation. False where none is watched.
 func (r *Runtime) trackedClaim(token claim.Token) (trackedProcess, bool) {
 	for _, entry := range r.trackedProcesses() {
 		if entry.locator.Claim == token {
@@ -26,14 +27,10 @@ func (r *Runtime) trackedClaim(token claim.Token) (trackedProcess, bool) {
 	return trackedProcess{}, false
 }
 
-// paneBundle is the gh bundle of the App of role for entry's pane, built by the same rules as a
-// launch and a refresh build it (appauth.Bundles on the pane's claim's issue, so a role a plan
-// defines holds the App of its type, and the pane's own repository): the controller's from the
-// controller's credential on the pane's recorded default owner, else the bundle of the issue's
-// role on the repository the pane was launched for, or, for a pane the daemon adopted at a restart,
-// the claim's repository read again. A bundle whose default owner is not the owner the repository
-// routes to is refused, since the pane's gh reads that owner's directory. ok is false, with no
-// error, for a controller whose gh acts as nobody: there is nothing to write or wait for.
+// paneBundle selects a bundle for refreshes, writes and proofs, using the launch's repository or
+// an adopted pane's stored repository. The controller asks by its recorded owner instead.
+// A controller with no GitHub owner answers false without an error. Tree bundles must keep the
+// refresher's routed-owner invariant, even when the pane's launch recorded an older default.
 func (r *Runtime) paneBundle(ctx context.Context, bundles *appauth.Bundles, entry trackedProcess, role claim.Role) (ghconfig.Bundle, bool, error) {
 	if role == claim.RoleController {
 		bundle, err := r.controllerCredential(ctx, entry.ghDefault)
@@ -64,14 +61,19 @@ func (r *Runtime) paneBundle(ctx context.Context, bundles *appauth.Bundles, entr
 	return bundle, true, nil
 }
 
-// WriteSlotCredential satisfies runtime.SlotCredentials: the pane of token's claim, while it is
-// watched, has its gh files written for the App of the role it works as (paneRole, runtime.SlotRole),
-// with the bundle the refresh builds for it (paneBundle). The App is minted before the launch lock
-// is taken, and the write itself is made under that lock while the pane is still watched
-// (writeWatchedBundle), so a pane replaced while the App was minted is read again, not written over
-// with the credential of the pane it replaced; a context that ends during such a read is a wait. A
-// runtime with no credential function wrote no pane any gh files, and a claim with no tracked pane
-// has none to write: its next spawn writes the App runtime.SlotRole answers then.
+// WriteSlotCredential rewrites the gh files of token's watched pane for the App role paneRole
+// gives it. It reads the role and builds the bundle before it takes the launch lock, as a launch
+// mints before that lock (mintGitHubCredential). So a slow mint holds back no launch. It writes
+// under the lock only while the runtime still watches that pane (writeWatchedBundle).
+//
+// Where a launch replaced the pane meanwhile, it reads the new pane and builds its bundle again.
+// So it never writes the old pane's bundle over the new one. A context that ends before that
+// second build is ErrSlotCredentialPending.
+//
+// A claim with no watched pane receives no write. Its next launch writes its files.
+// A controller with no GitHub owner (runtime.ErrNoGitHubOwner) has no gh files and receives no write.
+// A controller's bundle uses its pane's default owner (withPaneGHDefault).
+// Launched panes keep the recorded owner. Adopted panes use the owner from their process's launch environment.
 func (r *Runtime) WriteSlotCredential(ctx context.Context, token claim.Token) error {
 	if r.newGitHubBundles == nil {
 		return nil
@@ -104,16 +106,17 @@ func (r *Runtime) WriteSlotCredential(ctx context.Context, token claim.Token) er
 	}
 }
 
-// SlotHoldsCredential satisfies runtime.SlotCredentials: it builds role's App for the tracked pane
-// of token's claim (paneBundle, which writes nothing; minting holds no launch lock) and reads, under
-// the launch lock every write of the claim's gh directory is made under, the token the hosts.yml
-// of the pane's own default owner's directory holds, the directory the pane was launched with
-// (startedGHDefault for an adopted pane), never a newer bundle's default. It answers nil where that
-// is the bundle's token, so once every write begun before it has landed; and
-// runtime.ErrSlotCredentialPending, a wait, while the files hold another token, no pane of the
-// claim is tracked, or its process is gone, reused or unreaped. A runtime with no credential
-// function, or a controller whose gh acts as nobody, holds nothing to wait for. A read that fails
-// and metadata that names no default owner are errors.
+// SlotHoldsCredential reads hosts.yml from the watched pane's GH_CONFIG_DIR (withPaneGHDefault).
+// Launched panes keep entry.ghDefault. Adopted panes use their process's launch directory, never a later bundle's default.
+// It answers nil when that file holds the token of role's App's bundle.
+// It builds the bundle before taking the launch lock.
+// It reads the file under that lock only while the runtime still watches the pane.
+//
+// If a launch replaced the pane, it reads the new pane and builds its bundle again.
+// A token mismatch, no watched pane, or an adopted process that ended returns ErrSlotCredentialPending.
+// A context that ends before the second build also returns ErrSlotCredentialPending.
+// File-read failures and missing or invalid adopted directory metadata return their own errors.
+// A controller with no GitHub owner (runtime.ErrNoGitHubOwner) has no gh files to hold, as at launch.
 func (r *Runtime) SlotHoldsCredential(ctx context.Context, token claim.Token, role claim.Role) error {
 	if r.newGitHubBundles == nil {
 		return nil
@@ -160,11 +163,9 @@ func (r *Runtime) SlotHoldsCredential(ctx context.Context, token claim.Token, ro
 	}
 }
 
-// watchedDirToken is the token the hosts.yml of dir holds (ghconfig.DirToken, read as a regular
-// file and never through a link), read under the launch lock while entry's pane is still watched,
-// and false where it is not. For a pane the daemon adopted at a restart, whose launch it did not
-// record, the read is made only while the process it tracked is the one that runs
-// (incarnationCurrent): a process gone or reused is a wait.
+// watchedDirToken is the token of dir's hosts.yml (ghconfig.DirToken), read under the launch lock
+// while the runtime still watches entry's pane. Where it no longer does, it reads nothing and
+// answers watched false.
 func (r *Runtime) watchedDirToken(entry trackedProcess, dir string) (token string, watched bool, err error) {
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
@@ -188,9 +189,8 @@ func (r *Runtime) watchedDirToken(entry trackedProcess, dir string) (token strin
 	return token, true, err
 }
 
-// withPaneGHDefault is entry with the default owner its pane's gh reads, the owner a launch
-// recorded, else, for a pane the daemon adopted at a restart, the owner its process's environment
-// names (startedGHDefault).
+// withPaneGHDefault preserves a launch record. For an adopted pane, it resolves only the
+// GH_CONFIG_DIR owner. The copy does not change the watch or its adoption-cleanup marker, issue.
 func (r *Runtime) withPaneGHDefault(entry trackedProcess) (trackedProcess, error) {
 	if entry.issue != "" {
 		return entry, nil
@@ -200,12 +200,9 @@ func (r *Runtime) withPaneGHDefault(entry trackedProcess) (trackedProcess, error
 	return entry, err
 }
 
-// startedGHDefault is the default owner the process of entry's pane was started with, read from its
-// environment's GH_CONFIG_DIR while that process is the one the locator records
-// (incarnationCurrent), "" for the claim's gh root itself: the launch environment bound to the live
-// process. The directory selects no repository and no App minting authority; it names only the
-// owner directory the pane's gh reads. A process gone or reused is a wait, and a GH_CONFIG_DIR that
-// is neither the claim's gh root nor one owner directory directly beneath it is an error.
+// startedGHDefault reads the GH_CONFIG_DIR that panePairs supplied through tmux -e.
+// A state and start-tick check after the read binds the environment to the live recorded process.
+// The value selects a directory, never a repository or an App.
 func (r *Runtime) startedGHDefault(entry trackedProcess) (string, error) {
 	token := entry.locator.Claim
 	inc, err := parseIncarnation(entry.locator.Incarnation)
@@ -232,7 +229,7 @@ func (r *Runtime) startedGHDefault(entry trackedProcess) (string, error) {
 	}
 	root := runtime.GHConfigDir(r.stateDir, token)
 	if dir == root {
-		return "", nil
+		return "", nil // A controller launched without a GitHub owner reads the empty root.
 	}
 	owner, ok := strings.CutPrefix(dir, root+string(filepath.Separator))
 	if !ok || !ghconfig.IsOwner(owner) {
@@ -241,8 +238,6 @@ func (r *Runtime) startedGHDefault(entry trackedProcess) (string, error) {
 	return owner, nil
 }
 
-// incarnationCurrent says whether the process of inc still runs as the one recorded: its pid's stat
-// names the start time inc records and the process is not a zombie. A process gone is not current.
 func (r *Runtime) incarnationCurrent(inc incarnation) (bool, error) {
 	stat, err := r.readProc(fmt.Sprintf("/proc/%d/stat", inc.pid))
 	if err != nil {
@@ -258,9 +253,8 @@ func (r *Runtime) incarnationCurrent(inc incarnation) (bool, error) {
 	return state != "Z" && ticks == inc.ticks, nil
 }
 
-// environValue is the value of name in environ, a process's NUL-separated environment, scanned
-// without copying the environment; only the value is copied. An environment that sets name twice or
-// not at all is an error, since the pane's gh would read an owner the daemon cannot name.
+// environValue scans NUL-delimited entries without splitting or copying the environment.
+// It copies only the requested value. Duplicate entries are ambiguous and must be refused.
 func environValue(environ []byte, name string) (string, error) {
 	var value []byte
 	found := false

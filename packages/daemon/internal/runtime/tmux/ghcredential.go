@@ -127,8 +127,13 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	}
 }
 
-// writeWatchedBundle holds the launch lock through the role recheck and write. A mint made
-// before an owner changed work cannot undo the credential a later step was already told it held.
+// writeWatchedBundle checks the pane under the launch lock and keeps that lock through the
+// write. It does not write if the pane is no longer watched, so a relaunch that already replaced
+// the pane keeps its files, and answers watched false. A relaunch that starts after the check
+// waits for the write, then writes its own files last. It holds the lock through a recheck of
+// the pane's App role (paneRole) as well, and writes nothing where that is no longer role, the
+// role bundle was minted for: a mint made before an owner changed work cannot undo the
+// credential a later step was already told it held.
 func (r *Runtime) writeWatchedBundle(ctx context.Context, entry trackedProcess, root string, bundle ghconfig.Bundle, role claim.Role) (changed []string, watched bool, err error) {
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
@@ -143,7 +148,8 @@ func (r *Runtime) writeWatchedBundle(ctx context.Context, entry trackedProcess, 
 	return changed, true, err
 }
 
-// watches is called with the launch lock held.
+// watches is whether the runtime still watches entry's pane: its incarnation is tracked for the
+// same claim. The caller holds the launch lock, so no launch replaces the pane until it releases it.
 func (r *Runtime) watches(entry trackedProcess) bool {
 	r.trackedMu.Lock()
 	watched, ok := r.tracked[entry.locator.Incarnation]
@@ -152,7 +158,8 @@ func (r *Runtime) watches(entry trackedProcess) bool {
 }
 
 // paneRole uses the role the pane was launched as. If this runtime only adopted the pane,
-// it asks for the stored role instead. The controller's token already identifies its role.
+// it asks for the stored role instead. A set ActsAs names the App role in place of either
+// (runtime.SlotRole). The controller's token already identifies its role.
 func (r *Runtime) paneRole(ctx context.Context, entry trackedProcess) (claim.Role, error) {
 	token := entry.locator.Claim
 	if token.IsController() {

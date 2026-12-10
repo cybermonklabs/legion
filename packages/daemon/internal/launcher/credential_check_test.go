@@ -14,21 +14,21 @@ import (
 )
 
 func TestALauncherAnswersACredentialCheck(t *testing.T) {
-	// Not parallel: the single-role launcher reads its container's environment.
+	// Not parallel: the single-role controller launcher reads its container's environment.
 	root := credentialFiles(t, "implement-fixture-token", "implement")
 	t.Setenv("LEGION_GH_OWNERS_DIR", root)
 	g := runControllerLauncher(t)
 	g.acceptController(shimwire.LauncherHelloAck{})
 	if !g.hello.CredentialCheck {
-		t.Fatal("launcher did not advertise credential checks")
+		t.Fatal("the controller launcher did not advertise the credential check")
 	}
 	for _, tc := range []struct {
 		name, path, token string
 		pass              bool
 	}{
 		{"matching token", "sjawhar/hosts.yml", "implement-fixture-token", true},
-		{"another App", "sjawhar/hosts.yml", "review-fixture-token", false},
-		{"projection not present", "acme/hosts.yml", "implement-fixture-token", false},
+		{"another App's token", "sjawhar/hosts.yml", "review-fixture-token", false},
+		{"projection not present yet", "acme/hosts.yml", "implement-fixture-token", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := g.answer(shimwire.LauncherCredentialCheck{ID: "proof", HostsFile: tc.path, TokenDigest: shimwire.GitHubTokenDigest(tc.token)})
@@ -44,12 +44,12 @@ func TestALauncherAnswersACredentialCheck(t *testing.T) {
 		}
 	}
 	if got, ok := g.answer(shimwire.LauncherCredentialCheck{ID: "missing-digest", HostsFile: "sjawhar/hosts.yml"}).(shimwire.LauncherCredentialCheckResult); !ok || got.ID != "missing-digest" || got.OK || got.Error == "" {
-		t.Fatalf("missing digest = %+v", got)
+		t.Fatalf("missing digest = %+v, want refusal with its id and reason", got)
 	}
 }
 
 func TestACredentialCheckAnswersWhileAStartWaitsForItsGhFiles(t *testing.T) {
-	// Not parallel: the single-role launcher reads its container's environment.
+	// Not parallel: the single-role controller launcher reads its container's environment.
 	root := credentialFiles(t, "ghs_review", "review")
 	t.Setenv("LEGION_GH_OWNERS_DIR", root)
 	g := runControllerLauncher(t)
@@ -58,15 +58,17 @@ func TestACredentialCheckAnswersWhileAStartWaitsForItsGhFiles(t *testing.T) {
 	start := g.childStart(1, marker, map[string]string{"LEGION_BOOT_TOKEN": "start-entered"})
 	start.GitHubCredential = credentialFor("ghs_not_projected", 10*time.Minute)
 	g.send(start)
+	// writeFiles precedes the credential wait. Seeing its file proves the serial loop entered
+	// this start; the missing token prevents it from reaching the child.
 	if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
 		_, err := os.Stat(filepath.Join(g.generationDir(1), "LEGION_BOOT_TOKEN"))
 		return err == nil
 	}) {
-		t.Fatal("start never entered generation")
+		t.Fatal("the start did not enter its generation")
 	}
 	check := shimwire.LauncherCredentialCheck{ID: "while-start-waits", HostsFile: "sjawhar/hosts.yml", TokenDigest: shimwire.GitHubTokenDigest("ghs_review")}
 	if got := g.answer(check); got != (shimwire.LauncherCredentialCheckResult{ID: check.ID, OK: true}) {
-		t.Fatalf("check behind waiting start = %+v", got)
+		t.Fatalf("answer while the start waits = %+v", got)
 	}
 	requireNeverRan(t, marker)
 	g.send(shimwire.LauncherStop{ID: "stop-1", Generation: 1, GraceMs: 1000})
@@ -77,7 +79,7 @@ func TestACredentialCheckAnswersWhileAStartWaitsForItsGhFiles(t *testing.T) {
 }
 
 func TestACredentialCheckReadsOnlyItsLaunchersSlot(t *testing.T) {
-	// Not parallel: newFleet writes roleHome.
+	// Not parallel: newFleet writes the package variable roleHome.
 	fleet := newFleet(t, 2*time.Second, "tester", "reviewer")
 	for _, role := range []string{"tester", "reviewer"} {
 		writeHosts(t, filepath.Join(fleet.rolesDir, role, RoleGHDir), "ghs_"+role, "review")
@@ -86,7 +88,7 @@ func TestACredentialCheckReadsOnlyItsLaunchersSlot(t *testing.T) {
 		for _, tokenRole := range []string{"tester", "reviewer"} {
 			check := shimwire.LauncherCredentialCheck{ID: "slot-proof", HostsFile: "sjawhar/hosts.yml", TokenDigest: shimwire.GitHubTokenDigest("ghs_" + tokenRole)}
 			if got := fleet.role(role).answer(check); got != (shimwire.LauncherCredentialCheckResult{ID: check.ID, OK: role == tokenRole}) {
-				t.Fatalf("%s proof of %s = %+v", role, tokenRole, got)
+				t.Fatalf("%s's proof of %s = %+v", role, tokenRole, got)
 			}
 		}
 	}
@@ -126,16 +128,16 @@ func TestACredentialCheckReadsOnlyABoundedRegularFile(t *testing.T) {
 			go func() {
 				finished <- m.checkGitHubCredential(shimwire.LauncherCredentialCheck{ID: "bounded", HostsFile: "sjawhar/hosts.yml", TokenDigest: shimwire.GitHubTokenDigest("implement-fixture-token")})
 			}()
-			got := testwait.ReceiveWithin(t, time.Second, "credential check's answer", "bounded read of "+kind, finished)
+			got := testwait.ReceiveWithin(t, time.Second, "the credential check's answer", "the check must read the "+kind+" once and never wait on it", finished)
 			if got.OK || got.Error == "" {
-				t.Fatalf("%s proof = %+v, want bounded-read error", kind, got)
+				t.Fatalf("%s proof = %+v, want a bounded read error", kind, got)
 			}
 		})
 	}
 }
 
 func TestALaunchersHelloSaysItAnswersACredentialCheck(t *testing.T) {
-	// Not parallel: newFleet writes roleHome.
+	// Not parallel: it writes the package variable roleHome (newFleet), which parallel tests read.
 	if hello := newRig(t).hello; !hello.CredentialWait || !hello.CredentialCheck {
 		t.Fatalf("controller hello = %+v", hello)
 	}

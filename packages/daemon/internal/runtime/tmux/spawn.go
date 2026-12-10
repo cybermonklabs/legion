@@ -765,7 +765,8 @@ type launchGitHubCredential struct {
 // repository, and the launch asks for no owner, which takes the first owner the project serves,
 // sorted, and is the default the tracked pane then records. A tree pane whose claim the daemon
 // records no repository for names none either, and gets the bundle appauth.GitHubCredential
-// builds for a call that names no repository.
+// builds for a call that names no repository. A set Options.ActsAs names the App role a tree
+// pane's credential is minted for in place of spec's (runtime.SlotRole).
 //
 // It writes nothing: a mint is a network call, made before the launch lock, and the claim's
 // directories are written only after the refusal (writeGitHubCredential).

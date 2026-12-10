@@ -572,6 +572,7 @@ go_test(
         "owner_retro_slot_test.go",
         "owner_review_app_test.go",
         "owner_silence_test.go",
+        "owner_slot_check_test.go",
         "owner_slot_upgrade_test.go",
         "owner_status_write_test.go",
         "owner_step_credential_test.go",

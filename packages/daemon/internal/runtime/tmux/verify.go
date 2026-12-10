@@ -274,8 +274,8 @@ func parseProcStatCommAndParent(stat string) (string, int, error) {
 	return stat[open+1 : end], parent, nil
 }
 
-// parseProcStatStartTicks reads fields 22 and 3 after the last comm terminator.
-// startTicks keeps its existing alive semantics. Credential proof also reads state.
+// parseProcStatStartTicks reads field 22 (starttime) and field 3 (state) of a /proc/<pid>/stat line.
+// It counts after the last `)`, since field 2 can contain spaces and parentheses (proc-stat.ts:1-28).
 func parseProcStatStartTicks(stat string) (uint64, string, error) {
 	commEnd := strings.LastIndexByte(stat, ')')
 	if commEnd < 0 {

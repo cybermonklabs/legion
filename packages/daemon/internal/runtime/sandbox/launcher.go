@@ -102,11 +102,9 @@ type launcherSession struct {
 	// launcher of an image before that wait says nothing: relaunch names it no credential, and
 	// refuses a start of another App into its slot (slotAppChanges).
 	credentialWait bool
-	// credentialCheck is whether this launcher's hello said it answers a check of its slot's gh
-	// files (shimwire.LauncherHello.CredentialCheck). A launcher of an image before that frame
-	// says nothing and is sent no check, so Runtime.SlotHoldsCredential answers
-	// runtime.ErrAwaitsPodUpdate for its slot, and a write of the slot keeps the claim's own App
-	// (effectiveSlotApp).
+	// credentialCheck is whether the hello said this launcher answers a credential check
+	// (shimwire.LauncherHello.CredentialCheck). A launcher built before it closes its connection
+	// on that frame, so the daemon asks only one that said so (SlotHoldsCredential).
 	credentialCheck bool
 
 	mu      sync.Mutex
@@ -411,43 +409,9 @@ func (d *launchers) request(ctx context.Context, token claim.Token, podUID strin
 	return d.requestSession(ctx, session, frame, id)
 }
 
-// launcherHello is what the hello of a connected launcher of a slot said of the slot's gh files
-// (helloOf), with the uid of the pod it connected from.
-type launcherHello struct {
-	podUID string
-	// credentialWait is launcherSession.credentialWait: it starts a child only once the slot's gh
-	// files hold the start's credential.
-	credentialWait bool
-	// credentialCheck is launcherSession.credentialCheck: it answers a check of what the slot's gh
-	// files hold.
-	credentialCheck bool
-}
-
-// helloOf is what the hello of the launcher of token, a slot's token, said of the slot's gh files,
-// and false where no launcher of the slot is connected, as for every slot right after a daemon
-// restart, though a pod the release before built may still stand, and where its connection
-// closed. It reads the launcher whatever pod it connected from; a write of the slot and its check
-// read the launcher connected from one pod (credentialChecker); and a launch reads the flags of the
-// session it waits for (relaunch's launchers.await). A launcher that connects later is judged by
-// its own hello at the next read.
-func (d *launchers) helloOf(token claim.Token) (launcherHello, bool) {
-	d.mu.Lock()
-	session := d.sessions[token]
-	d.mu.Unlock()
-	if session == nil {
-		return launcherHello{}, false
-	}
-	session.mu.Lock()
-	defer session.mu.Unlock()
-	if session.closed {
-		return launcherHello{}, false
-	}
-	return launcherHello{podUID: session.podUID, credentialWait: session.credentialWait, credentialCheck: session.credentialCheck}, true
-}
-
-// credentialChecker is the launcher of token, a slot's token, connected from the pod podUID, nil
-// where no launcher of the slot is connected from that pod or its connection holds no writer yet.
-// Whether it answers a check of its slot's gh files is its checksCredential.
+// credentialChecker is token's connected launcher in podUID, including a legacy launcher.
+// The immutable credentialCheck distinguishes protocols. checksCredential also requires a live
+// connection, so App selection remains fail-closed after a disconnect.
 func (d *launchers) credentialChecker(token claim.Token, podUID string) *launcherSession {
 	d.mu.Lock()
 	session := d.sessions[token]
@@ -464,8 +428,7 @@ func (d *launchers) credentialChecker(token claim.Token, podUID string) *launche
 	return session
 }
 
-// checksCredential says whether s, a connected launcher, said in its hello that it answers a check
-// of its slot's gh files (launcherSession.credentialCheck); false for nil and a closed connection.
+// checksCredential fails closed for an unknown, disconnected or legacy launcher.
 func (s *launcherSession) checksCredential() bool {
 	if s == nil {
 		return false

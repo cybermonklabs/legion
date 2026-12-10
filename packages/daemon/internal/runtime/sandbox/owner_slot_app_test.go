@@ -6,11 +6,9 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // While its owner does a step, the architect's slot holds the App of that step: the rig's
@@ -87,7 +85,6 @@ func TestARefreshKeepsTheOwnersOwnAppOnALauncherThatCannotCheck(t *testing.T) {
 	g := newRig(t, nil, actingOwner(&acting), withoutCredentialCheck())
 	g.spawn(rootSpec(t))
 	issue := SandboxName(rootToken)
-	pod := string(g.pod(issue).UID)
 	storeOwner(g)
 	implement, review := staticCredentialToken(claim.RoleImplementer), staticCredentialToken(claim.RoleArchitect)
 	acting.Store(claim.RoleImplementer)
@@ -106,7 +103,7 @@ func TestARefreshKeepsTheOwnersOwnAppOnALauncherThatCannotCheck(t *testing.T) {
 		t.Fatalf("SlotHoldsCredential(the implementer) over a launcher that cannot check = %v, want an error that is runtime.ErrAwaitsPodUpdate", err)
 	}
 
-	g.r.launchers.accept(rootToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: pod, LauncherID: "checks", CredentialWait: true, CredentialCheck: true})
+	connectChecking(t, g, rootToken, true, implement)
 	g.r.refreshGitHubCredentials(g.ctx)
 	if got := slotToken(t, g, issue, claim.RoleArchitect); got != implement {
 		t.Fatalf("the architect slot holds %q after a tick over a launcher that checks, want the implement App's %q", got, implement)

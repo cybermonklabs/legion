@@ -131,8 +131,10 @@ func TestALaunchOvertakenByAStepsWriteLeavesTheSlotOnTheStepsApp(t *testing.T) {
 // A step's write of the owner's slot that a launch in flight refused waits for that launch's own
 // end, however the launch ends: a start the launcher refuses, and a launch whose context ends
 // while its start waits, each release the slot's fence (writeLaunchCredential's release, which
-// relaunch defers), and the write is then made, with the step's App in the slot, so a pending
-// write never waits for ever.
+// relaunch defers), and the write is then made, so a pending write never waits for ever. It gives
+// the slot the step's App where the slot's launcher that checks is still connected; where the cut
+// launch closed that connection, it keeps the architect's own App until a launcher that checks
+// connects (effectiveSlotApp).
 func TestAStepsWriteTheFenceHeldIsMadeOnceTheLaunchEndsHoweverItEnds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -193,7 +195,23 @@ func TestAStepsWriteTheFenceHeldIsMadeOnceTheLaunchEndsHoweverItEnds(t *testing.
 			case <-time.After(10 * time.Second):
 				t.Fatal("the step's write of the owner's slot still waits after the launch ended")
 			}
-			if got, want := held(), staticCredentialToken(claim.RoleImplementer); got != want {
+			want := staticCredentialToken(claim.RoleImplementer)
+			if tc.cut {
+				// The cut launch's stop reached the rig's launcher while it still held the start
+				// unanswered, so the stop's write ran out and closed the slot's launcher connection.
+				// With no connected launcher that checks the slot's files, the write keeps the
+				// architect's own App (effectiveSlotApp). Once a launcher that checks connects, the
+				// next write gives the slot the step's App.
+				if got, own := held(), staticCredentialToken(claim.RoleArchitect); got != own {
+					t.Fatalf("once the step's write returned with no launcher that checks connected the owner's slot holds %q, want %q, the architect's own App",
+						got, own)
+				}
+				connectChecking(t, g, rootToken, true, want)
+				if err := g.r.WriteSlotCredential(g.ctx, rootToken); err != nil {
+					t.Fatalf("the step's write of the owner's slot once a launcher that checks connected = %v", err)
+				}
+			}
+			if got := held(); got != want {
 				t.Fatalf("once the step's write returned the owner's slot holds %q, want %q", got, want)
 			}
 		})

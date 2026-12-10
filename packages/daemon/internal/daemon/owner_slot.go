@@ -103,10 +103,12 @@ func (r *outbox) ownerSlotFor(ctx context.Context, row record.OutboxRow, owner c
 // A pod whose launcher cannot say (runtime.ErrAwaitsPodUpdate), a launcher of an image before the
 // credential check, holds nothing for the owner's own App, which the slot of a pod built before the
 // slot's write held from its launch. For an App of another role it holds the row the same way as a
-// wait, and records the wait (supervisor.slotChecks): no launcher of that pod will ever answer, and
-// the row holds the pod from its idle release, so the update-round walk opens the pod's round for
-// the wait (ownerCheckDrift, runtime.DriftCredentialCheck), and the act is told once the pod that
-// replaces it answers the check. Every other answer of the check ends the wait it records.
+// wait, and records the wait on the live pod the runtime names for the owner's slot at that ask
+// (supervisor.slotChecks, waitPod), and none where the runtime names no pod: no launcher of that
+// pod will ever answer, and the row holds the pod from its idle release, so the update-round walk
+// opens that pod's round for the wait (ownerCheckDrift, runtime.DriftCredentialCheck), and the act
+// is told once the pod that replaces it answers the check. Every other answer of the check ends the
+// wait it records.
 func (r *outbox) slotHoldsApp(ctx context.Context, row record.OutboxRow, owner claim.Token, role claim.Role, waits error, what string) error {
 	slots, ok := r.supervisor.deps.Runtime.(runtime.SlotCredentials)
 	if !ok {
@@ -125,8 +127,12 @@ func (r *outbox) slotHoldsApp(ctx context.Context, row record.OutboxRow, owner c
 	}
 	err = slots.SlotHoldsCredential(ctx, owner, role)
 	checkless := errors.Is(err, runtime.ErrAwaitsPodUpdate)
+	pod := ""
 	if checkless && !own {
-		r.supervisor.slotChecks.asked(owner, r.now())
+		pod = waitPod(r.supervisor.deps.Runtime, owner)
+	}
+	if pod != "" {
+		r.supervisor.slotChecks.asked(owner, pod, r.now())
 	} else {
 		r.supervisor.slotChecks.answered(owner)
 	}

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
@@ -17,36 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
-
-// A launcher's hello says whether it waits for a start's credential and whether it answers a
-// credential check, and the runtime reads both for the slot at once (launchers.helloOf): a
-// launcher of an image before that wait says neither, with its pod's uid, into whose slot a launch
-// of another App is refused (slotAppChanges); a launcher that waits and checks says both; and a
-// slot with no launcher connected, or one whose connection closed, reads as none connected, which
-// every reader answers as a launcher that waits and checks (SlotChecksCredential), since the
-// launch then builds or waits for a pod of this release.
-func TestASlotsLauncherSaysWhetherItWaitsForTheCredential(t *testing.T) {
-	t.Parallel()
-	launchers := testLaunchers()
-	if hello, connected := launchers.helloOf(workerToken); connected {
-		t.Fatalf("with no launcher connected = %+v; want none connected", hello)
-	}
-	old := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "old"})
-	if hello, connected := launchers.helloOf(workerToken); !connected || hello != (launcherHello{podUID: "pod-1"}) {
-		t.Fatalf("a launcher that said no credential wait and no check = %+v, %t; want pod-1, neither", hello, connected)
-	}
-	launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-2", LauncherID: "new", CredentialWait: true, CredentialCheck: true})
-	if hello, connected := launchers.helloOf(workerToken); !connected || hello != (launcherHello{podUID: "pod-2", credentialWait: true, credentialCheck: true}) {
-		t.Fatalf("a launcher that waits and checks = %+v, %t; want pod-2, both", hello, connected)
-	}
-	if !old.closed {
-		t.Fatal("the earlier launcher's connection is still open: the case's premise")
-	}
-	launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-3", LauncherID: "newest"}).close()
-	if hello, connected := launchers.helloOf(workerToken); connected {
-		t.Fatalf("after the launcher's connection closed = %+v; want none connected", hello)
-	}
-}
 
 // A launch into a kept pod judges the launcher it reached: right after a daemon restart no
 // launcher is connected, and the launch may then reach a launcher of the release before, whose

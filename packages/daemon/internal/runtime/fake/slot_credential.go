@@ -6,32 +6,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// ScriptSlotHolds makes every later SlotHoldsCredential answer err, as a runtime answers a slot whose
-// gh files do not hold the credential yet (runtime.ErrSlotCredentialPending) or a pod whose
-// launcher cannot say (runtime.ErrAwaitsPodUpdate); nil, the default, is a slot that holds it.
+// ScriptSlotHolds makes every later SlotHoldsCredential answer err, whatever role it is asked
+// for. Until a test sets it, every slot holds its credential: the answer is nil.
 func (r *Runtime) ScriptSlotHolds(err error) {
 	r.ScriptSlotHoldsRole(func(claim.Role) error { return err })
 }
 
-// ScriptSlotHoldsRole makes every later SlotHoldsCredential answer holds of the role it is asked
-// of, as a runtime answers a slot whose gh files hold one App: nil for a role of that App, and
-// runtime.ErrSlotCredentialPending for a role of another.
+// ScriptSlotHoldsRole makes every later SlotHoldsCredential answer what holds gives for the role
+// it is asked for; nil puts back the answer nil.
 func (r *Runtime) ScriptSlotHoldsRole(holds func(claim.Role) error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.slotHolds = holds
 }
 
-// ScriptSlotWrite makes every later WriteSlotCredential answer err, as a runtime answers a write it
-// could not make; nil, the default, is a write made.
+// ScriptSlotWrite makes every later WriteSlotCredential answer err; nil puts back the answer nil.
 func (r *Runtime) ScriptSlotWrite(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.slotWrite = err
 }
 
-// WriteSlotCredential records its call and answers what ScriptSlotWrite set, nil by default. It
-// writes nothing: the fake holds no slots, and judges no role for one.
+// WriteSlotCredential records the call and answers what ScriptSlotWrite set.
 func (r *Runtime) WriteSlotCredential(_ context.Context, token claim.Token) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -39,9 +35,8 @@ func (r *Runtime) WriteSlotCredential(_ context.Context, token claim.Token) erro
 	return r.slotWrite
 }
 
-// SlotHoldsCredential records its call and answers what ScriptSlotHolds or ScriptSlotHoldsRole
-// set, nil by default. The scripted answer runs with none of the fake's own locks held, so it may
-// drive the fake again.
+// SlotHoldsCredential records the call with the role it is asked for, and answers what
+// ScriptSlotHolds or ScriptSlotHoldsRole set.
 func (r *Runtime) SlotHoldsCredential(_ context.Context, token claim.Token, role claim.Role) error {
 	r.mu.Lock()
 	r.calls = append(r.calls, Call{Method: "SlotHoldsCredential", Token: token, Role: role})

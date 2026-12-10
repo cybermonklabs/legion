@@ -178,6 +178,7 @@ go_test(
         "out_of_memory_test.go",
         "overlay_holding_test.go",
         "owner_slot_app_test.go",
+        "owner_slot_credential_test.go",
         "owner_slot_race_test.go",
         "plain_cause_test.go",
         "plan_inventory_test.go",

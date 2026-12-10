@@ -14,12 +14,15 @@ import (
 // slotCheckWaits is, by the claim token of an issue's owner, the act told to that owner that waits
 // because the launcher of the owner's slot in the issue's pod cannot answer a credential check: an
 // owner-step or a merge-forward message whose App is another role's than the owner's own, which
-// slotHoldsApp holds on runtime.ErrAwaitsPodUpdate. Such a row holds the pod from its idle release
-// (a notice and a merge-forward message are kinds the idle rule waits for), and only a pod whose
-// launchers answer the check lets it go on, so the walk opens the pod's update round for it
+// slotHoldsApp holds on runtime.ErrAwaitsPodUpdate. Each wait belongs to the pod whose launcher
+// answered no check: the live pod the runtime named for the owner's slot at the ask
+// (runtime.SlotCredentialChecks, waitPod). Such a row holds the pod from its idle release (a notice
+// and a merge-forward message are kinds the idle rule waits for), and only a pod whose launchers
+// answer the check lets it go on, so the walk opens that pod's update round for it
 // (ownerCheckDrift), as it does for a start that waits on a launcher built before the credential
-// wait. The row's every ask renews its wait, and any other answer of the check ends it. A wait no
-// ask renewed within slotCheckWaitFresh is no wait: its row has ended, or waits on something else
+// wait. The pod that replaces it carries none of its waits: a wait counts only on its own pod. The
+// row's every ask renews its wait, and any other answer of the check ends it. A wait no ask
+// renewed within slotCheckWaitFresh is no wait: its row has ended, or waits on something else
 // first. Only the daemon's memory holds it, so a restart forgets every wait, and the row's next
 // ask, at most a backoff's cap later, records it again.
 type slotCheckWaits struct {
@@ -27,13 +30,19 @@ type slotCheckWaits struct {
 	waits map[claim.Token]slotCheckWait
 }
 
-// slotCheckWait is one owner's wait (slotCheckWaits): when its first ask met the launcher that
-// cannot check, which the walk dates the wait by (waitBegan), and when its last did.
-type slotCheckWait struct{ since, asked time.Time }
+// slotCheckWait is one owner's wait (slotCheckWaits): pod, the uid of the pod whose launcher of the
+// owner's slot answered no check; when the first ask that met that launcher was made, which the
+// walk dates the wait by (waitBegan); and when the last was.
+type slotCheckWait struct {
+	pod          string
+	since, asked time.Time
+}
 
-// ownerCheckWait is one owner's wait that stands, as slotCheckWaits.of answers it.
+// ownerCheckWait is one owner's wait that stands, as slotCheckWaits.of answers it: the owner, the
+// pod the wait belongs to, and when it began.
 type ownerCheckWait struct {
 	owner claim.Token
+	pod   string
 	since time.Time
 }
 
@@ -47,18 +56,19 @@ const slotCheckWaitFresh = 2 * record.RetryBackoffMost
 // pod's round (credentialCheckReason).
 const launchersAnsweredCredentialCheck = "its launchers answered a credential check"
 
-// asked records an ask of owner's slot at at that met a launcher that cannot answer a credential
-// check for an act of another App than the owner's own: it renews the wait, which keeps the moment
-// it began.
-func (w *slotCheckWaits) asked(owner claim.Token, at time.Time) {
+// asked records an ask of owner's slot at at that met a launcher of pod, the live pod the runtime
+// named for the slot, that cannot answer a credential check, for an act of another App than the
+// owner's own. It renews a wait on the same pod, which keeps the moment it began; a wait recorded
+// on another pod is replaced by one on pod that begins at at.
+func (w *slotCheckWaits) asked(owner claim.Token, pod string, at time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.waits == nil {
 		w.waits = map[claim.Token]slotCheckWait{}
 	}
 	held, found := w.waits[owner]
-	if !found {
-		held.since = at
+	if !found || held.pod != pod {
+		held = slotCheckWait{pod: pod, since: at}
 	}
 	held.asked = at
 	w.waits[owner] = held
@@ -84,21 +94,23 @@ func (w *slotCheckWaits) of(issue string, now time.Time) []ownerCheckWait {
 			continue
 		}
 		if key, ok := token.IssueKey(); ok && key == issue {
-			waits = append(waits, ownerCheckWait{token, held.since})
+			waits = append(waits, ownerCheckWait{owner: token, pod: held.pod, since: held.since})
 		}
 	}
 	slices.SortFunc(waits, func(a, b ownerCheckWait) int { return strings.Compare(string(a.owner), string(b.owner)) })
 	return waits
 }
 
-// ownerCheckWaitsOn is each wait of an owner of issue that stands (slotCheckWaits.of) where the
-// runtime still says the launcher of the owner's slot in pod, the issue's live pod, answers no
-// credential check (runtime.SlotCredentialChecks), read in the owner's own slot. It is the one
-// reading of whether an owner's act waits on the pod, which the drift (ownerCheckDrift), the date of
-// the waits on the pod (waitBegan) and the pod's waiters a decline holds back (podkeep's waiters)
-// read, each at now, its own reader's clock, which judges how fresh each wait is. The walk takes
-// the pod-update path for it and keeps that path's read of the workspace. A runtime with no pods,
-// and no pod, answer none.
+// ownerCheckWaitsOn is each wait of an owner of issue that stands (slotCheckWaits.of) on pod, the
+// issue's live pod: a wait recorded on pod, where the runtime still names pod as the live pod of the
+// owner's slot and says its launcher answers no credential check (runtime.SlotCredentialChecks),
+// read in the owner's own slot. A wait recorded on an earlier pod is no wait on pod, so a pod built
+// to replace the one whose launcher answered no check is not read as waiting before its own
+// launcher has answered an ask. It is the one reading of whether an owner's act waits on the pod,
+// which the drift (ownerCheckDrift), the date of the waits on the pod (waitBegan) and the pod's
+// waiters a decline holds back (podkeep's waiters) read, each at now, its own reader's clock, which
+// judges how fresh each wait is. The walk takes the pod-update path for it and keeps that path's
+// read of the workspace. A runtime with no pods, and no pod, answer none.
 func ownerCheckWaitsOn(rt runtime.Runtime, sup *supervisor, issue, pod string, now time.Time) []ownerCheckWait {
 	checks, available := rt.(runtime.SlotCredentialChecks)
 	if !available || sup == nil || pod == "" {
@@ -106,6 +118,9 @@ func ownerCheckWaitsOn(rt runtime.Runtime, sup *supervisor, issue, pod string, n
 	}
 	var waiting []ownerCheckWait
 	for _, held := range sup.slotChecks.of(issue, now) {
+		if held.pod != pod {
+			continue
+		}
 		slot, _ := held.owner.Slot()
 		live, answers, err := checks.SlotChecksCredential(issue, slot)
 		if err == nil && live == pod && !answers {
@@ -113,6 +128,23 @@ func ownerCheckWaitsOn(rt runtime.Runtime, sup *supervisor, issue, pod string, n
 		}
 	}
 	return waiting
+}
+
+// waitPod is the live pod the runtime names for owner's slot (runtime.SlotCredentialChecks), the pod
+// an ask that met a launcher that answers no check waits on; "" where the runtime holds no pods,
+// the read fails or it names no pod, and then no wait is recorded.
+func waitPod(rt runtime.Runtime, owner claim.Token) string {
+	checks, available := rt.(runtime.SlotCredentialChecks)
+	issue, keyed := owner.IssueKey()
+	slot, slotted := owner.Slot()
+	if !available || !keyed || !slotted {
+		return ""
+	}
+	pod, _, err := checks.SlotChecksCredential(issue, slot)
+	if err != nil {
+		return ""
+	}
+	return pod
 }
 
 // ownerCheckDrift is a reason of runtime.DriftCredentialCheck for each act told to an owner of

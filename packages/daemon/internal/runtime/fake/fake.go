@@ -60,7 +60,7 @@ type Call struct {
 	// PodUID is ReplaceIssuePod's pod, and the pod a launch replaced as its round's own
 	// replacement (ReplaceRoundPodAtLaunch, whose Spec is the launch's).
 	PodUID string
-	// Token is WorkspaceWork's claim.
+	// Token is the claim of WorkspaceWork, WriteSlotCredential and SlotHoldsCredential.
 	Token claim.Token
 	// Role is the App role requested by SlotHoldsCredential.
 	Role claim.Role

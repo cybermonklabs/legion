@@ -10,12 +10,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// checkGitHubCredential answers a launcher_credential_check at once, from one bounded read of the
-// slot's hosts.yml it names, beneath this launcher's gh directory (ghRoot) and read as a regular
-// file, never through a link (ghconfig.DirToken): OK where it holds a token whose SHA-256 is the
-// check's digest, false where it holds another. A file the kubelet has not projected yet is a wait,
-// false with no error, which the daemon asks again; a malformed check, a launcher with no gh
-// directory configured and a read that fails for another reason are answered with the error.
+// checkGitHubCredential answers a LauncherCredentialCheck from one read of the hosts.yml it names
+// under this launcher's gh directory (ghRoot): a regular file that is no link and holds at most
+// ghconfig.MaxFileBytes (ghconfig.DirToken), so a check never waits on the file. A file that is not
+// there yet is not OK, with no error.
 func (m *manager) checkGitHubCredential(command shimwire.LauncherCredentialCheck) shimwire.LauncherCredentialCheckResult {
 	answer := shimwire.LauncherCredentialCheckResult{ID: command.ID}
 	if err := command.Validate(); err != nil {
@@ -39,10 +37,8 @@ func (m *manager) checkGitHubCredential(command shimwire.LauncherCredentialCheck
 	return answer
 }
 
-// answerGitHubCredential writes the answer of command (checkGitHubCredential) on the connection's
-// one writer, whose writes are serialized, as the command reader reads the check: it does not wait
-// behind a queued start, which may itself wait for the slot's projected credential, so a check
-// asked while a start waits is answered.
+// answerGitHubCredential shares the connection's serialized writer with the command loop.
+// Its caller dispatches it before the queue, so a start awaiting its gh files cannot delay it.
 func (m *manager) answerGitHubCredential(writer *shimwire.Writer, command shimwire.LauncherCredentialCheck) {
 	if err := writer.WriteFrame(m.checkGitHubCredential(command)); err != nil {
 		m.logf("launcher: answer the credential check %s: %v", command.ID, err)
