@@ -576,9 +576,12 @@ export function separateUndoStep(view: EditorView): void {
 /** `separateUndoStep` with the binding's mux held, so that ySync's view update writes nothing to
  *  the shared document. After an Undo or Redo the editor can hold a local repair Yjs has not seen,
  *  such as the cells a table repair appends while ySync applies the step under that mux; written
- *  now, it would be a change no stack holds, and the next Redo would replay over it. Where the
- *  mux is already held, lib0's mutex runs the fallback, the same function, so the step still
- *  closes. */
+ *  now, it would be a change no stack holds, and the next Redo would replay over it. The mux
+ *  keeps the repair out of this step's publish only: the table repair still reaches Yjs a
+ *  microtask later through its own write (`./table-repair.ts`'s flush), which that file folds
+ *  into the stack item this Undo or Redo pushed, or writes on its own where a later Undo, Redo or
+ *  clear has removed that item; that write is a separate matter. Where the mux is already held,
+ *  lib0's mutex runs the fallback, the same function, so the step still closes. */
 function publishStacks(view: EditorView): void {
   const binding = ySyncPluginKey.getState(view.state)?.binding;
   const run = () => separateUndoStep(view);
