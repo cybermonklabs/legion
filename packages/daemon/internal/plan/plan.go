@@ -260,10 +260,10 @@ func BuiltinRoles() map[string]RoleDef {
 // whole.
 func BuiltinRolesInOrder() []RoleDef { return slices.Clone(builtinRoles) }
 
-// JoinedBuiltinRoleNames joins the canonical builtin step-role names, in BuiltinRolesInOrder's
-// order, with separator. The init-time SQL reader (pods.StepRoleSQL) uses the scalar result so
-// the claims walk need not follow a returned collection. This function adds no quoting; the
-// caller supplies the separator and any surrounding syntax.
+// JoinedBuiltinRoleNames joins the names of Legion's own roles of a step, in
+// BuiltinRolesInOrder's order, with separator. The init-time SQL reader (pods.legionStepRoles)
+// uses the scalar result so the claims walk need not follow a returned collection. This function
+// adds no quoting; the caller supplies the separator and any surrounding syntax.
 func JoinedBuiltinRoleNames(separator string) string {
 	names := make([]string, len(builtinRoles))
 	for i, role := range builtinRoles {

@@ -663,17 +663,13 @@ func reportsBefore(rows []record.PhaseRow, w Walk, words []string, place int) st
 	var text strings.Builder
 	for j := 1; j < place; j++ {
 		role := claim.Role(w.Steps[j-1].Role)
-		if role == "" || role == claim.RoleArchitect {
+		if role == "" || phase.RoleFor(w.Line[j-1]) == claim.RoleArchitect {
 			continue
 		}
 		row, _ := record.StepRowOf(rows, role, w.Task, j)
 		if claim.IsDeploymentRole(role) {
 			if row.Verdict != "" {
-				fmt.Fprintf(&text, " Step %d (%s) %s: %s.", j, words[j-1], reportedLabel, row.Verdict)
-				if summary := strings.TrimSpace(row.Summary); summary != "" {
-					text.WriteByte(' ')
-					text.WriteString(sentence(summary))
-				}
+				text.WriteString(deploymentStepReport(j, words[j-1], row.Verdict, row.Summary))
 			}
 		} else if row.HandoffRecord != "" {
 			fmt.Fprintf(&text, " Step %d (%s) %s: %s version %d.", j, words[j-1], reportedLabel, handoffWord(role), row.HandoffVersion)

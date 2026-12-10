@@ -1934,10 +1934,7 @@ func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullReq
 	case handoff.Verdict == "":
 	case claim.IsDeploymentRole(handoff.Role):
 		if !deploymentReportInStanding(issue, handoff) {
-			text += fmt.Sprintf(" Step %d (%s) %s: %s.", handoff.StepPlace, handoff.Role, reportedLabel, handoff.Verdict)
-			if summary := strings.TrimSpace(handoff.Summary); summary != "" {
-				text += " " + sentence(summary)
-			}
+			text += deploymentStepReport(handoff.StepPlace, string(handoff.Role), handoff.Verdict, handoff.Summary)
 		}
 	default:
 		text += " " + testerVerdictLabel + ": " + handoff.Verdict + "."
@@ -1963,6 +1960,18 @@ func sentence(s string) string {
 		return s
 	}
 	return s + "."
+}
+
+// deploymentStepReport is a deployment step's report, since that step writes no handoff record:
+// ` Step <place> (<step>) reported: <verdict>.`, then its summary as a sentence where it has one.
+// A start's standing (reportsBefore) and its report (startReport) both name a deployment step
+// with it, so the two stay the same text and deploymentReportInStanding can drop startReport's.
+func deploymentStepReport(place int, step, verdict, summary string) string {
+	text := fmt.Sprintf(" Step %d (%s) %s: %s.", place, step, reportedLabel, verdict)
+	if summary = strings.TrimSpace(summary); summary != "" {
+		text += " " + sentence(summary)
+	}
+	return text
 }
 
 // taskOpening is how every task of a phase worker opens (task, resumeText): the working copy line
