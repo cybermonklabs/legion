@@ -3053,10 +3053,11 @@ func markAsTyped(node *pmdoc.Node, id string) {
 func TestAskOptionsEditDropsAnItemTheEditorMarked(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ask-lists")
-	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-		markAsTyped(firstAsk(tree).Children[1], "typed")
-		return tree
-	})
+	// The editor writes its mark into the room as a format over each option's text, as a person's
+	// typing leaves it there; a tree write of the same words would keep the text as it stands.
+	for _, line := range []string{"Ship: Release it", "Hold: Wait for review"} {
+		browserMarkWithAttrs(t, service, artifactID, "proofAuthored", line, typedMark("typed").Attrs)
+	}
 	list := askOptionList(t, service, artifactID)
 	if _, _, found := pmdoc.FindMark(liveTree(t, service, artifactID), "proofAuthored", "typed"); !found {
 		t.Fatalf("the fixture's options carry no mark of the editor's")

@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A Markdown write (an upload of a whole document) now keeps the editor's `proofAuthored`,
+  `proofFlagged` and `proofApproved` marks on every block it leaves unchanged. No Markdown carries
+  those marks, so `pmdoc.Update`'s match used to find a person's typed text different from the
+  parsed text, rewrite the block and drop its marks, and, beside a list, rewrite another paragraph's
+  element in place of the one the write drops. The match now leaves those marks, and the run
+  boundaries they alone make, out on both sides; a block whose text the write changes still takes
+  the write's marks, and loses those.
+time: 2026-12-10T15:54:33Z
+custom:
+    Issue: upload-keeps-editor-marks

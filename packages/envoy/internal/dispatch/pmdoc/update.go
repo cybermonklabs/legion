@@ -27,6 +27,15 @@ import (
 // Unlike the page, whose patched diff still writes each derived attribute that differs inside a
 // child it matched, Update writes no derived attribute on an element it matches. An element it
 // updates (updateElement) still takes every attribute of want's node.
+//
+// The same match leaves out, on both sides, every mark outside renderedMarkTypes and
+// anchorMarkTypes (matchedMark): today the editor's proofAuthored, proofFlagged and proofApproved,
+// which no markdown write carries and no write anchors again, while the text a person types, flags
+// or approves in the browser carries them. A tree parsed from markdown holds none of them, so a
+// match that compared them would keep no element whose text a person typed into, and a write that
+// drops the paragraph before one would rewrite another paragraph's element in its place. An element
+// the match keeps keeps its live text and those marks. A text Update rewrites (updateYText) takes
+// want's marks, every mark compared, so the block a write changes holds none of them after it.
 func Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
 	if err := updateShape(txn, frag, want); err != nil {
 		return err
@@ -468,15 +477,22 @@ func equalYBlockValue(decl BlockAttributeSchema, raw, want any) bool {
 	return sameBlockValue(raw, want)
 }
 
-// equalYTextPText reports whether the delta text would hand back is nodes: it is
-// yTextDeltaInTransaction's loop with the same merge rule, comparing each run against the node it
-// must equal as the run grows, so it builds no delta and joins no run's text. A run that ends
-// short of its node's text, a run with no node left to match, an embed and any other content are
-// each a difference, as the delta's own comparison makes them.
+// equalYTextPText reports whether the delta text would hand back is nodes, as Update's match reads
+// a text: it is yTextDeltaInTransaction's loop with the same merge rule, comparing each run against
+// the nodes it must equal as the run grows, so it builds no delta and joins no run's text. A run
+// that ends short of its nodes' text, a run with no node left to match, an embed and any other
+// content are each a difference, as the delta's own comparison makes them.
+//
+// The match reads neither side's marks outside renderedMarkTypes and anchorMarkTypes
+// (matchedMark), nor the run boundaries those marks alone make: a person's typing splits a run
+// where the tree parsed from markdown holds one, under the editor's proofAuthored. A run goes on
+// while its formats change in those marks alone (sameMatchedYTextRunAttrs), and it goes on into the
+// next node where that node's marks differ from the one before it in those marks alone
+// (continuesYTextRun). A text and nodes that hold none of those marks compare as the delta does.
 func equalYTextPText(text *crdt.YXmlText, nodes []*Node) bool {
 	current := make(crdt.Attributes)
 	var runAttrs crdt.Attributes
-	run := -1
+	node := -1
 	matched := 0
 	runOpen, attrsDirty := false, false
 	for item := yTextStart(text); item != nil; item = item.Right {
@@ -485,8 +501,8 @@ func equalYTextPText(text *crdt.YXmlText, nodes []*Node) bool {
 		}
 		switch content := item.Content.(type) {
 		case *crdt.ContentString:
-			if runOpen && attrsDirty && !sameYTextRunAttrs(runAttrs, current) {
-				if matched != len(nodes[run].Text) {
+			if runOpen && attrsDirty && !sameMatchedYTextRunAttrs(runAttrs, current) {
+				if matched != len(nodes[node].Text) {
 					return false
 				}
 				runOpen = false
@@ -496,19 +512,30 @@ func equalYTextPText(text *crdt.YXmlText, nodes []*Node) bool {
 				continue
 			}
 			if !runOpen {
-				run++
-				if run >= len(nodes) || !equalYMarks(current, nodes[run].Marks) {
+				node++
+				if node >= len(nodes) || !equalMatchedYMarks(current, nodes[node].Marks) {
 					return false
 				}
 				runAttrs = cloneYAttributes(current)
 				matched = 0
 				runOpen = true
 			}
-			want := nodes[run].Text
-			if matched+len(content.Str) > len(want) || want[matched:matched+len(content.Str)] != content.Str {
-				return false
+			for rest := content.Str; rest != ""; {
+				if matched == len(nodes[node].Text) {
+					if node+1 >= len(nodes) || !continuesYTextRun(current, nodes[node], nodes[node+1]) {
+						return false
+					}
+					node++
+					matched = 0
+				}
+				want := nodes[node].Text[matched:]
+				length := min(len(rest), len(want))
+				if rest[:length] != want[:length] {
+					return false
+				}
+				matched += length
+				rest = rest[length:]
 			}
-			matched += len(content.Str)
 		case *crdt.ContentFormat:
 			if content.Val == nil {
 				delete(current, content.Key)
@@ -520,10 +547,105 @@ func equalYTextPText(text *crdt.YXmlText, nodes []*Node) bool {
 			return false
 		}
 	}
-	if run < 0 {
+	if node < 0 {
 		return len(nodes) == 0
 	}
-	return run == len(nodes)-1 && matched == len(nodes[run].Text)
+	return node == len(nodes)-1 && matched == len(nodes[node].Text)
+}
+
+// matchedMark reports whether Update's match compares a mark of markType: a mark canonical
+// markdown writes (renderedMarkTypes), or one an ask or comment row anchors to (anchorMarkTypes),
+// which an upload marks again where its row's quote stands. Every other mark is one no markdown
+// write carries, so the match leaves it out on both sides.
+func matchedMark(markType string) bool {
+	return renderedMarkTypes[markType] || anchorMarkTypes[markType]
+}
+
+// sameMatchedYTextRunAttrs is sameYTextRunAttrs as Update's match reads formats: whether a and b,
+// the formats in effect at two places of a text, are one run's, the marks the match leaves out
+// (matchedMark) aside.
+func sameMatchedYTextRunAttrs(a, b crdt.Attributes) bool {
+	count := 0
+	for key, value := range a {
+		if !matchedMark(yattrToMarkName(key)) {
+			continue
+		}
+		count++
+		other, held := b[key]
+		if !held || !reflect.DeepEqual(value, other) {
+			return false
+		}
+	}
+	for key := range b {
+		if matchedMark(yattrToMarkName(key)) {
+			count--
+		}
+	}
+	return count == 0
+}
+
+// equalMatchedYMarks is equalYMarks as Update's match reads marks: whether attributes, a run's
+// formats, are marks, the marks the match leaves out (matchedMark) aside on both sides. The write
+// keeps equalYMarks, which compares every mark.
+func equalMatchedYMarks(attributes crdt.Attributes, marks []Mark) bool {
+	count := 0
+	for _, mark := range marks {
+		if matchedMark(mark.Type) {
+			count++
+		}
+	}
+	for name, value := range attributes {
+		markName := yattrToMarkName(name)
+		if !matchedMark(markName) {
+			continue
+		}
+		count--
+		raw, ok := rawMarkAttrs(value)
+		if !ok {
+			return false
+		}
+		found := false
+		for _, mark := range marks {
+			if mark.Type == markName && equalYMarkAttrs(raw, mark) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return count == 0
+}
+
+// continuesYTextRun reports whether next, the node after node, carries on the run of a text that
+// node's text ends inside, whose formats are current: next's marks are current's but for the marks
+// the match leaves out (matchedMark), and they differ from node's in those marks alone, so the
+// boundary between the two nodes is one only those marks make. node's marks are current's too as
+// the match reads them, since the run reached node's text.
+func continuesYTextRun(current crdt.Attributes, node, next *Node) bool {
+	return equalMatchedYMarks(current, next.Marks) && !sameUnmatchedMarks(node.Marks, next.Marks)
+}
+
+// sameUnmatchedMarks reports whether a and b carry the same marks the match leaves out
+// (matchedMark).
+func sameUnmatchedMarks(a, b []Mark) bool {
+	count := 0
+	for _, mark := range a {
+		if matchedMark(mark.Type) {
+			continue
+		}
+		count++
+		if !slices.ContainsFunc(b, func(other Mark) bool { return sameMark(mark, other) }) {
+			return false
+		}
+	}
+	for _, mark := range b {
+		if !matchedMark(mark.Type) {
+			count--
+		}
+	}
+	return count == 0
 }
 
 func equalYMarks(attributes crdt.Attributes, marks []Mark) bool {

@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"bytes"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,7 +17,10 @@ import (
 // document. A markdown write parses every item as "•" and "bullet" again. These tests run a
 // markdown write's production path over such a document: the tree read from the fragment, the
 // parse over it (ParseForWrite), which carries block IDs from it (carryBlockIDs), and the write of
-// the parse (Update). Both matches leave the labels out (derivedAttrs), and keep the rest.
+// the parse (Update). Both matches leave the labels out (derivedAttrs), and keep the rest. A page
+// also writes the editor's own marks into the text a person types, flags or approves there, which
+// no markdown carries either: Update's match leaves those out too (matchedMark), while a text it
+// rewrites takes the write's marks.
 
 // derivedLabelKinds are the kinds of the list item the tests write: plain, and a task item
 // checked and unchecked, by the box its first line opens with.
@@ -48,26 +52,131 @@ func TestAMarkdownWriteDroppingAParagraphBesideAnOrderedListDeletesThatElementAl
 			}
 			writeUpdate(t, doc, frag, next)
 
-			after := elementReadings(frag)
-			if now, kept := after[alpha]; kept {
-				t.Errorf("ALPHA's element is still in the document, reading %s; want it deleted", now)
+			assertDeletedAlone(t, before, elementReadings(frag), alpha)
+		})
+	}
+}
+
+// A person's typing carries the editor's authorship mark, proofAuthored, which a page's
+// y-prosemirror writes as a format around the typed run and which no markdown writes, so the nested
+// item's text is split into runs by it where the tree a markdown write parses holds one run for
+// each mark the markdown writes. The write that drops the item's first paragraph still deletes that
+// paragraph's element alone, and every other element keeps its text, its block ID and its runs,
+// the typed ones with their proofAuthored. A match that compared that mark, or the run boundaries
+// it alone makes, kept neither the nested list nor BRAVO from the right, and Update rewrote ALPHA's
+// element to read BRAVO and deleted BRAVO's, as it did when it compared the labels.
+func TestAMarkdownWriteKeepsTheTypedTextOfTheItemAfterTheDroppedParagraph(t *testing.T) {
+	t.Parallel()
+	for _, kind := range derivedLabelKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			t.Parallel()
+			doc, frag, _ := pageLabelledList(t, "Intro\n\n- "+kind.box+"ALPHA\n\n  BRAVO\n\n  1. CHARLIE **DELTA**\n")
+			charlie := onlyText(t, paragraphElement(t, elementReadings(frag), "CHARLIE DELTA"))
+			// A person types a word after CHARLIE, inside the plain run, and a letter after DELTA,
+			// inside the bold one.
+			typeAsAPerson(doc, charlie, len16("CHARLIE"), " ECHO")
+			typeAsAPerson(doc, charlie, len16("CHARLIE ECHO DELTA"), "S")
+			typed := charlie.ToDelta()
+			if len(typed) != 5 || !holdsMark(typed, "proofAuthored") {
+				t.Fatalf("the nested item's text is %v after the typing, want CHARLIE, ECHO, the space, DELTA and S in runs of their own, ECHO and S under proofAuthored", typed)
 			}
-			for element, was := range before {
-				if element == alpha {
+			live, err := Read(frag)
+			if err != nil {
+				t.Fatal(err)
+			}
+			markdown := markdownWithout(t, frag, "ALPHA")
+			before := elementReadings(frag)
+			alpha := paragraphElement(t, before, "ALPHA")
+			alphaText := onlyText(t, alpha)
+			texts := textDeltas(frag)
+
+			next, err := ParseForWrite(markdown, live)
+			if err != nil {
+				t.Fatalf("ParseForWrite of\n%s: %v", markdown, err)
+			}
+			writeUpdate(t, doc, frag, next)
+
+			assertDeletedAlone(t, before, elementReadings(frag), alpha)
+			after := textDeltas(frag)
+			for text, was := range texts {
+				if text == alphaText {
 					continue
 				}
-				if now, kept := after[element]; !kept {
-					t.Errorf("the write deleted the element of %s; want only ALPHA's deleted", was)
-				} else if now != was {
-					t.Errorf("the write changed the element of %s to %s; want it as it was", was, now)
-				}
-			}
-			for element, now := range after {
-				if _, was := before[element]; !was {
-					t.Errorf("the write inserted an element, %s; want none inserted", now)
+				if now, kept := after[text]; !kept {
+					t.Errorf("the write deleted the text %v; want every text but ALPHA's kept", was)
+				} else if !reflect.DeepEqual(now, was) {
+					t.Errorf("the write changed the text %v to %v; want it as it was, its runs and marks with it", was, now)
 				}
 			}
 		})
+	}
+}
+
+// The rule's edge: a markdown write that changes a paragraph's words rewrites that paragraph's
+// text, and the text takes the write's marks, every mark compared, as it did before the match left
+// the editor's marks out, so the proofAuthored on what a person typed there is gone, since no
+// markdown carries it. The paragraph beside it, whose words the write leaves as they were, keeps
+// its element, its block ID, its runs and every mark on them: what a person typed, flagged and
+// approved there.
+func TestAMarkdownWriteDropsTheEditorsMarksOfTheParagraphItChangesAlone(t *testing.T) {
+	t.Parallel()
+	parsed, err := Parse("ONE\n\nTWO\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, frag, _ := writeLiveDocument(t, parsed)
+	written := elementReadings(frag)
+	oneText := onlyText(t, paragraphElement(t, written, "ONE"))
+	twoText := onlyText(t, paragraphElement(t, written, "TWO"))
+	typeAsAPerson(doc, oneText, len16("ONE"), " KEPT")
+	typeAsAPerson(doc, twoText, len16("TWO"), " TYPED")
+	doc.Transact(func(txn *crdt.Transaction) {
+		// A person flags and approves ONE in the editor.
+		oneText.Format(txn, 0, len16("ONE"), crdt.Attributes{
+			"proofFlagged":  map[string]any{"by": "human:alice", "id": "flag-1"},
+			"proofApproved": map[string]any{"by": "human:alice", "id": "approval-1"},
+		})
+	})
+	kept := oneText.ToDelta()
+	for _, markType := range []string{"proofAuthored", "proofFlagged", "proofApproved"} {
+		if !holdsMark(kept, markType) {
+			t.Fatalf("ONE's text holds no %s before the write: %v", markType, kept)
+		}
+	}
+	if typed := twoText.ToDelta(); !holdsMark(typed, "proofAuthored") {
+		t.Fatalf("TWO's text holds no proofAuthored before the write: %v", typed)
+	}
+	live, err := Read(frag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, err := Render(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if markdown != "ONE KEPT\n\nTWO TYPED\n" {
+		t.Fatalf("the document renders %q, want the typed words and none of the editor's marks", markdown)
+	}
+	before := elementReadings(frag)
+	one := paragraphElement(t, before, "ONE KEPT")
+
+	edited := strings.Replace(markdown, "TWO TYPED", "TWO TYPED AGAIN", 1)
+	next, err := ParseForWrite(edited, live)
+	if err != nil {
+		t.Fatalf("ParseForWrite of\n%s: %v", edited, err)
+	}
+	writeUpdate(t, doc, frag, next)
+
+	after := elementReadings(frag)
+	if now, held := after[one]; !held || now != before[one] {
+		t.Errorf("the paragraph whose words the write left as they were reads %s after it, was %s; want its element kept as it was", now, before[one])
+	}
+	if now := oneText.ToDelta(); !reflect.DeepEqual(now, kept) {
+		t.Errorf("ONE's text is %v after the write, was %v; want its runs and marks kept", now, kept)
+	}
+	changed := onlyText(t, paragraphElement(t, after, "TWO TYPED AGAIN"))
+	if delta := changed.ToDelta(); holdsMark(delta, "proofAuthored") {
+		t.Errorf("the paragraph whose words the write changed still holds the editor's proofAuthored: %v; want the write's marks alone", delta)
 	}
 }
 
@@ -355,6 +464,96 @@ func dropParagraph(node *Node, words string) bool {
 		}
 		if dropParagraph(child, words) {
 			return true
+		}
+	}
+	return false
+}
+
+// assertDeletedAlone fails t unless after, the readings of a document after a write, holds every
+// element before held but deleted, each as it was, and no element before did not hold.
+func assertDeletedAlone(t *testing.T, before, after map[*crdt.YXmlElement]elementReading, deleted *crdt.YXmlElement) {
+	t.Helper()
+	if now, kept := after[deleted]; kept {
+		t.Errorf("the element of %s is still in the document, reading %s; want it deleted", before[deleted], now)
+	}
+	for element, was := range before {
+		if element == deleted {
+			continue
+		}
+		if now, kept := after[element]; !kept {
+			t.Errorf("the write deleted the element of %s; want only that of %s deleted", was, before[deleted])
+		} else if now != was {
+			t.Errorf("the write changed the element of %s to %s; want it as it was", was, now)
+		}
+	}
+	for element, now := range after {
+		if _, was := before[element]; !was {
+			t.Errorf("the write inserted an element, %s; want none inserted", now)
+		}
+	}
+}
+
+// onlyText is the one child of element, a text.
+func onlyText(t *testing.T, element *crdt.YXmlElement) *crdt.YXmlText {
+	t.Helper()
+	children := element.Children()
+	if len(children) != 1 {
+		t.Fatalf("the %s element holds %d children, want one text", element.NodeName, len(children))
+	}
+	text, ok := children[0].(*crdt.YXmlText)
+	if !ok {
+		t.Fatalf("the %s element holds a %T, want a text", element.NodeName, children[0])
+	}
+	return text
+}
+
+// typeAsAPerson writes words into text at index, in one transaction of doc, as a page's
+// y-prosemirror writes what a person types there: under the marks of the run before index, and
+// under the editor's authorship mark, proofAuthored, with its author and no id, as a format around
+// the typed run.
+func typeAsAPerson(doc *crdt.Doc, text *crdt.YXmlText, index int, words string) {
+	attributes := crdt.Attributes{"proofAuthored": map[string]any{"by": "human:alice", "id": nil}}
+	offset := 0
+	for _, operation := range text.ToDelta() {
+		run, _ := operation.Insert.(string)
+		if offset < index && index <= offset+len16(run) {
+			for key, value := range operation.Attributes {
+				attributes[key] = value
+			}
+		}
+		offset += len16(run)
+	}
+	doc.Transact(func(txn *crdt.Transaction) {
+		text.Insert(txn, index, words, attributes)
+	})
+}
+
+// textDeltas is the delta of every text frag holds, each by the text itself, so the deltas after
+// a write tell the texts it kept, and the runs and marks each holds, from the ones it replaced.
+func textDeltas(frag *crdt.YXmlFragment) map[*crdt.YXmlText][]crdt.Delta {
+	deltas := make(map[*crdt.YXmlText][]crdt.Delta)
+	var walk func(parent *crdt.YXmlFragment)
+	walk = func(parent *crdt.YXmlFragment) {
+		for _, child := range parent.Children() {
+			switch child := child.(type) {
+			case *crdt.YXmlText:
+				deltas[child] = child.ToDelta()
+			case *crdt.YXmlElement:
+				walk(&child.YXmlFragment)
+			}
+		}
+	}
+	walk(frag)
+	return deltas
+}
+
+// holdsMark reports whether a run of delta carries a mark of markType.
+func holdsMark(delta []crdt.Delta, markType string) bool {
+	for _, operation := range delta {
+		for key := range operation.Attributes {
+			if yattrToMarkName(key) == markType {
+				return true
+			}
 		}
 	}
 	return false
