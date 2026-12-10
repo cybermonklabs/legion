@@ -1458,6 +1458,7 @@ go_test(
         "rejection_writes_test.go",
         "related_check_test.go",
         "related_cross_project_test.go",
+        "related_other_projects_reach_test.go",
         "related_recall_test.go",
         "related_routes_test.go",
         "related_terms_oracle_test.go",
