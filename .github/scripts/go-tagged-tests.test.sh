@@ -258,19 +258,27 @@ printf '//go:build probe_\xce\xb2\n\npackage lib\n\nfunc Beta() {}\n' > "$root/m
 printf '// +build legacy,!probe\n\npackage lib\n\nfunc Legacy() {}\n' > "$root/mod/lib/legacy.go"
 printf '//go:build !probe\n\npackage lib\n\nfunc NoProbe() {}\n' > "$root/mod/lib/noprobe.go"
 printf '//go:build odatrace\n\npackage lib\n\nconst Hooked = true\n' > "$root/mod/lib/hooked.go"
-sets=$(cd "$root" && GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS='' python3 .github/scripts/go_build_tags.py mod darwin arm64)
+sets=$(cd "$root" && GOPROXY=off python3 .github/scripts/go_build_tags.py mod darwin arm64)
 check "prints every application tag, then the set without probe" \
   "$(is "$sets" $'-tags=hidden,legacy,probe,probe_\xce\xb2\n-tags=hidden,legacy,probe_\xce\xb2')"
+mkdir -p "$work/refusing-go"
+cat > "$work/refusing-go/go" <<'GO'
+#!/usr/bin/env bash
+echo 'stand-in go: refusing the listing' >&2
+exit 2
+GO
+chmod +x "$work/refusing-go/go"
 status=0
-sets=$(cd "$root" && GOWORK=off GOTOOLCHAIN=local GOFLAGS=-no-such-flag python3 .github/scripts/go_build_tags.py mod darwin arm64 2>&1) || status=$?
+sets=$(cd "$root" && PATH="$work/refusing-go:$PATH" python3 .github/scripts/go_build_tags.py mod darwin arm64 2>&1) || status=$?
 check "a failed Go listing fails the helper" "$(is "$status" 1)"
-check "the failure names the Go command" "$(contains "$sets" 'go_build_tags.py: in mod, go tool dist list ... failed')"
+check "the failure names the Go command and exit code" "$(contains "$sets" 'go_build_tags.py: in mod, go tool dist list ... exited 2; its standard error is above')"
+check "the failure keeps Go's standard error" "$(contains "$sets" 'stand-in go: refusing the listing')"
 
 echo "case: tag sets read constraint headers as Go does"
 printf '/* A block comment. */\n//go:build blocked\n\npackage lib\n\nfunc Blocked() {}\n' > "$root/mod/lib/blocked.go"
 printf '  //go:build indented\n\npackage lib\n\nfunc Indented() {}\n' > "$root/mod/lib/indented.go"
 printf '\xef\xbb\xbf//go:build marked\n\npackage lib\n\nfunc Marked() {}\n' > "$root/mod/lib/marked.go"
-covered=$(GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS='' PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$root/mod" <<'PY'
+covered=$(GOPROXY=off PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$root/mod" <<'PY'
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])

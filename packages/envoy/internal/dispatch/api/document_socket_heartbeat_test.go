@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -84,7 +85,7 @@ func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 	rig.logins = &countedLogins{Identity: person}
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: person, Settle: time.Hour})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: testServerURL, Docs: documents, Events: broker,
@@ -97,12 +98,12 @@ func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 	deps.LiveSocketPingClock = clocktest.Held()
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	rig.served = served
 	rig.api = mux
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
-	t.Cleanup(rig.server.Close)
+	testcleanup.Add(t, rig.server.Close)
 
 	// A session cookie is issued at sign-in, and a sign-in records the person.
 	seedPeople(t, database, documentSocketPerson)
@@ -277,7 +278,7 @@ func (c *verifierClock) hold(t *testing.T, from time.Time) (release func()) {
 	t.Helper()
 	held := make(chan struct{})
 	release = sync.OnceFunc(func() { close(held) })
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.from, c.held = from, held
@@ -298,7 +299,7 @@ func (rig *documentSocketTokenRig) openDocument(t *testing.T, beside http.Header
 		headers: headers, artifactID: rig.artifactID, doc: crdt.New(),
 	}
 	peer.connect(t)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	return peer
 }
 

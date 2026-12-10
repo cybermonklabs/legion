@@ -888,7 +888,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }, 30_000);
   }
 
-  // Dispatch's keyed layer names the key back on every answer of every POST and PATCH route, so a
+  // Dispatch's keyed layer names the key back on every answer it gives a keyed write, so a
   // 201 that names no key back is no answer of Dispatch's to this write, whatever result it holds:
   // this call's own, another run's of the same check, verdict and commit (the hardening note H1 of the
   // deep audit of 7735fa52b4), or another call's of another project, check, verdict or commit (a
