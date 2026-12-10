@@ -165,6 +165,14 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if len(members) == 0 {
 		return false, nil
 	}
+	holds, err := ReadStagingHolds(ctx, b.Store, repo, members)
+	if err != nil {
+		return false, err
+	}
+	members = EligibleAfterStagingHolds(members, group.BaseSHA, holds)
+	if len(members) == 0 {
+		return false, nil
+	}
 	last, found, err := b.Store.LastEndedStaging(ctx, repo)
 	if err != nil {
 		return false, err
@@ -355,11 +363,11 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 	default:
 		halves := splitStaging(s.Members)
 		if len(halves) < 2 {
-			numbers := make([]int, len(s.Members))
-			for i, m := range s.Members {
-				numbers[i] = m.Number
+			reason := cause.Unknown
+			if reason == "" {
+				reason = "the failed targets do not identify a unique responsible member of this unit"
 			}
-			return b.endStaging(ctx, s, push.N, push.Run, StagingLeaves, numbers, LeftOwnFailure, strings.Join(record.Tests, ", "), nil)
+			return b.Store.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason)
 		}
 		return b.Store.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingSplits, nil, halves)
 	}

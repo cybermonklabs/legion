@@ -1,0 +1,46 @@
+package mergebot_test
+
+import (
+	"context"
+	"errors"
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+)
+
+func (s *failGroupOnce) EndUnknownStaging(context.Context, string, uuid.UUID, int, int64, string) (bool, error) {
+	return false, errors.ErrUnsupported
+}
+func (s *failGroupOnce) StagingHold(context.Context, string, []mergebot.Member) (mergebot.StagingHold, error) {
+	return mergebot.StagingHold{}, errors.ErrUnsupported
+}
+func (s *outcomeWriteFailure) EndUnknownStaging(context.Context, string, uuid.UUID, int, int64, string) (bool, error) {
+	return false, errors.ErrUnsupported
+}
+func (s *outcomeWriteFailure) StagingHold(context.Context, string, []mergebot.Member) (mergebot.StagingHold, error) {
+	return mergebot.StagingHold{}, errors.ErrUnsupported
+}
+func (s failGroupRecords) EndUnknownStaging(context.Context, string, uuid.UUID, int, int64, string) (bool, error) {
+	return false, errors.ErrUnsupported
+}
+func (s failGroupRecords) StagingHold(context.Context, string, []mergebot.Member) (mergebot.StagingHold, error) {
+	return mergebot.StagingHold{}, errors.ErrUnsupported
+}
+func (s *failCauseOnce) EndUnknownStaging(context.Context, string, uuid.UUID, int, int64, string) (bool, error) {
+	return false, errors.ErrUnsupported
+}
+func (s *failCauseOnce) StagingHold(context.Context, string, []mergebot.Member) (mergebot.StagingHold, error) {
+	return mergebot.StagingHold{}, errors.ErrUnsupported
+}
+
+func (s *failGroupOnce) StagingUnitHold(context.Context, string, []mergebot.Member) (mergebot.StagingHold, error) {
+	return mergebot.StagingHold{}, errors.ErrUnsupported
+}
+func (s *outcomeWriteFailure) StagingUnitHold(context.Context, string, []mergebot.Member) (mergebot.StagingHold, error) {
+	return mergebot.StagingHold{}, errors.ErrUnsupported
+}
+func (s failGroupRecords) StagingUnitHold(context.Context, string, []mergebot.Member) (mergebot.StagingHold, error) {
+	return mergebot.StagingHold{}, errors.ErrUnsupported
+}
+func (s *failCauseOnce) StagingUnitHold(context.Context, string, []mergebot.Member) (mergebot.StagingHold, error) {
+	return mergebot.StagingHold{}, errors.ErrUnsupported
+}

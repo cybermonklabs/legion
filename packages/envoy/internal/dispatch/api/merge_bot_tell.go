@@ -89,12 +89,22 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		reason = "the work named under Failed test was cancelled 3 times"
 	case mergebot.LeftConflict:
 		reason = "it conflicts with main and the pull requests before it in the staging"
+	case mergebot.LeftUnknown:
+		reason = "this unit failed when tested alone on main. The cause is unknown"
 	default:
 		return "", fmt.Errorf("unknown staging departure reason %q", left.Reason)
 	}
 	body := fmt.Sprintf("#%d at %.12s left merge bot staging %s on %s.\nReason: %s.\n", left.Number, left.Head, left.Staging, left.Repo, reason)
+	evidence := left.Test
 	if left.Reason == mergebot.LeftConflict {
 		body += "Run: none (no commit was built)\nFiles:\n"
+	} else if left.Reason == mergebot.LeftUnknown {
+		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\n", left.Repo, left.Run)
+		if left.UnknownCount >= 3 {
+			body += "This unit is held until a new head.\n"
+		}
+		body += "Cause details:\n"
+		evidence = left.Detail
 	} else {
 		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\nFailed test:\n", left.Repo, left.Run)
 	}
@@ -103,7 +113,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		suffix = "\nThe merge bot is in stage mode: GitHub's merge queue still lands pull requests, and this staging tested the bot."
 	}
 	room := contracts.DispatchBlockUnits - itemblocks.Units16(body) - itemblocks.Units16(suffix)
-	return body + mergeBotTellEvidence(left.Test, room) + suffix, nil
+	return body + mergeBotTellEvidence(evidence, room) + suffix, nil
 }
 
 // mergeBotTellEvidence fences the comma-joined paths, labels or work names the

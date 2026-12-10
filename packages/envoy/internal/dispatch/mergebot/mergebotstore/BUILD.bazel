@@ -14,6 +14,7 @@ go_library(
         "tells.go",
         "tested_bases.go",
         "tree_checks.go",
+        "unknown_stagings.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -46,9 +47,10 @@ go_test(
         "staging_test.go",
         "store_test.go",
         "tested_bases_test.go",
+        "unknown_stagings_test.go",
     ],
+    embed = [":mergebotstore"],
     deps = [
-        ":mergebotstore",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/store",
@@ -57,5 +59,6 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

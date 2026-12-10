@@ -255,6 +255,7 @@ const (
 	StagingCancelledThrice StagingVerdict = "cancelled_three_times"
 	StagingConflict        StagingVerdict = "conflict"
 	StagingBuildChanged    StagingVerdict = "build_changed"
+	StagingUnknown         StagingVerdict = "unknown"
 )
 
 // Reasons a member leaves a staging.
@@ -262,6 +263,7 @@ const (
 	LeftOwnFailure      = "own_failure"
 	LeftCancelledThrice = "cancelled_three_times"
 	LeftConflict        = "conflict"
+	LeftUnknown         = "unknown"
 )
 
 // Reasons for a staging push.
@@ -293,6 +295,16 @@ type Staging struct {
 	RefsDeletedAt time.Time
 }
 
+// StagingHold is the bounded history of unknown results for one unit's exact heads.
+type StagingHold struct {
+	BaseSHA string
+	Count   int
+}
+
+func (h StagingHold) Holds(base string) bool {
+	return h.Count >= 3 || (h.Count > 0 && h.BaseSHA == base)
+}
+
 // StagingPush is a persisted intent, written before the worker pushes its ref.
 type StagingPush struct {
 	N          int
@@ -311,16 +323,19 @@ type RetryPair struct {
 	Members []int
 }
 
-// StagingLeft is one member departure to be reported on its issue.
+// StagingLeft is one member's notice. Unknown notices come from staging members,
+// not departure rows, and carry Detail rather than a failed Test.
 type StagingLeft struct {
-	Repo     string
-	Staging  uuid.UUID
-	Number   int
-	Head     string
-	IssueKey string // empty for a pull request with no issue
-	Reason   string
-	Run      int64  // zero for a conflict
-	Test     string // failed target, cancelled works or conflicting files
+	Repo         string
+	Staging      uuid.UUID
+	Number       int
+	Head         string
+	IssueKey     string // empty for a pull request with no issue
+	Reason       string
+	Run          int64  // zero for a conflict
+	Test         string // failed target, cancelled works or conflicting files
+	Detail       string
+	UnknownCount int
 }
 
 // StagingLeftTold is a departure with its persisted report state. A tell can have
