@@ -1728,15 +1728,15 @@ Further logical-unit aggregation uses the same evaluator's `plan --unit <caller>
 The composite action exposes it through `unit: <caller>/<unit>`.
 Provide the selector answer with `--changes` and `--reached`, and execution artifacts with `--evidence`.
 Provide the result of the unit's producing job, `needs.<job>.result`, with `--result`, the action's `result` input.
-It must be `success` whenever a leg is planned.
 This interface evaluates every selected leg without adding the named proofs' command or assertion requirements.
 It proves test units only: each nonempty leg must contain a successful Bazel `test` invocation, not a `build` invocation.
 The action's `state` output reports the plan state in plan mode and the evaluation state in evaluate mode.
-Plan mode fails only for `refused`, and evaluate mode succeeds only for `proven`.
+Evaluate mode succeeds only for `proven`.
 
 What a result does not prove: a neighbouring unit, `ci-ok`, a physical share and a skipped check each prove neither name.
 A new test of the component's packages is outside the proof until its name is added to `.github/scripts/ci_unit_results.py#COMPONENT_CASES`.
-A listed test or subtest that is renamed or removed fails the proof, and so `ci-ok`, until its entry there is changed.
+A listed test or subtest that is renamed or removed fails the proof, and so `ci-ok`, in each run that selects both targets, until its entry there is changed.
+A change to the test files of only one of the two packages selects only that package's target, so the change's own run skips the proof and can pass, and the failure comes in the next run that selects both: a later pull request's or merge group's, or the daily scheduled run, which selects every job whole.
 The refusal names the list and its file.
 
 ## The two-build job builds the previous release and runs both halves against

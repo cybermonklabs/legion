@@ -164,7 +164,8 @@ def labels(values, source):
 
 
 def selected_plan(unit, changes, reached):
-    """Read each planned leg's body, never derive the legs from completed artifacts."""
+    """Read each planned leg's body, never derive the legs from completed artifacts. Each leg is
+    (True, its target patterns) for a whole leg, else (False, its set of target labels)."""
     if changes.get("result") != "success":
         raise Refused("changes did not succeed, so its selected-leg plan is unavailable")
     outputs = changes.get("outputs", {})
@@ -187,7 +188,7 @@ def selected_plan(unit, changes, reached):
             raise Refused(f"{path}: the planned selected leg has an empty target list")
         if body == ["whole"]:
             raise Refused(f"{path}: whole has no target patterns")
-        plan[leg] = body
+        plan[leg] = (True, body[1:]) if body[0] == "whole" else (False, labels(body, path))
     return plan, "planned", []
 
 
@@ -272,12 +273,12 @@ def xml_cases(folder, result):
     return cases
 
 
-def evaluate_leg(folder, body):
-    """Judge one planned leg's artifact against its planned body. Return the leg's provenance
-    rows, its BEP events and each target's test results."""
+def evaluate_leg(folder, whole, planned):
+    """Judge one planned leg's artifact against its plan: a whole leg's patterns, or a non-whole
+    leg's target labels. Return the leg's provenance rows, its BEP events and each target's test
+    results."""
     targets = labels(lines(Path(folder) / "targets.txt"), f"{folder}/targets.txt")
-    whole = body[0] == "whole"
-    if not whole and targets != set(body):
+    if not whole and targets != planned:
         raise Refused(f"{folder}: targets.txt differs from the selector's planned targets")
     bep = Path(folder) / "bep.json"
     if not targets and (not whole or bep.exists()):
@@ -311,33 +312,32 @@ def evaluate_leg(folder, body):
     return rows, events, results
 
 
-def component_inputs(result, plan, legs):
-    """The component proof, run after the unit's own evaluation. The plan must cover both targets,
-    or the result is absent. With legs, each judged leg's folder, events and results, every leg
-    must have run with no test-name filter, and both targets must report every listed case as
-    passed."""
+def component_missing(plan):
+    """The component targets that the plan does not select."""
     required = set(COMPONENT_CASES)
     covered = set()
-    for leg, body in plan.items():
-        if body[0] == "whole":
+    for leg, (whole, planned) in plan.items():
+        if whole:
             # Reuse the existing pattern reader. This checks coverage only. It
             # neither chooses targets nor creates another split of the unit.
-            membership = Graph(required).evaluate(body[1:])
+            membership = Graph(required).evaluate(planned)
             if membership is None:
                 raise Refused(f"planned leg {leg}: required-target membership is not readable")
             covered.update(membership)
         else:
-            covered.update(labels(body, f"planned leg {leg}") & required)
-    missing = required - covered
-    if missing:
-        result.update(state="absent", reasons=["not selected for complete component coverage: " + ", ".join(sorted(missing))])
-        return
-    if legs is None:
-        return
-    for folder, events, results in legs.values():
+            covered.update(planned & required)
+    return required - covered
+
+
+def component_assertions(legs):
+    """Judge the listed cases of the judged legs, each its folder, BEP events and test results:
+    every leg ran with no test-name filter, and both targets reported every listed case as passed.
+    Return each target's listed cases."""
+    assertions = {}
+    for folder, events, results in legs:
         if events:
             reject_component_filter(events)
-        for label in sorted(required & set(results)):
+        for label in sorted(set(COMPONENT_CASES) & set(results)):
             cases, passing = set(COMPONENT_CASES[label]), set()
             for _, payload in results[label]:
                 reported = xml_cases(folder, payload)
@@ -346,42 +346,45 @@ def component_inputs(result, plan, legs):
                 passing.update(name for name, passed in reported.items() if passed)
             if cases - passing:
                 raise Refused(f"{label}: missing passing assertions of {CASE_LIST}: " + ", ".join(sorted(cases - passing)))
-            result["assertions"][label] = sorted(cases)
-    if required - set(result["assertions"]):
+            assertions[label] = sorted(cases)
+    if set(COMPONENT_CASES) - set(assertions):
         raise Refused("a required component target was planned but omitted from execution")
+    return assertions
 
 
 def verdict(name, unit, changes, reached, component, evidence=None, producer=""):
-    """Judge one selector unit: read its plan and, given evidence, judge every planned leg's
-    artifact, after its producing job's result. The component proof runs after that, over the
-    same plan and legs. With no evidence this is plan mode: the plan alone is read."""
+    """Judge one selector unit: read its plan, which for the component proof must select both
+    component targets, else the result is absent. Given evidence, judge every planned leg's
+    artifact, after its producing job's result, and then the component proof's listed cases. With
+    no evidence this is plan mode: the plan alone is read."""
     result = new_result(name, unit)
     try:
         plan, state, reasons = selected_plan(unit, read_json(changes) if changes else {}, reached)
+        if component and state == "planned":
+            missing = component_missing(plan)
+            if missing:
+                state, reasons = "absent", ["not selected for complete component coverage: " + ", ".join(sorted(missing))]
         result.update(planned_legs=list(plan), state=state, reasons=reasons)
-        if state == "absent":
+        if state == "absent" or evidence is None:
             return result
-        legs = None
-        if evidence is not None:
-            if producer != "success":
-                raise Refused(f"{unit}'s producing job ended {producer or 'missing'}, not success")
-            legs, seen = {}, set()
-            for leg, body in plan.items():
-                folder = Path(evidence) / f"{artifact_prefix(unit)}-{leg}"
-                if not folder.is_dir():
-                    raise Refused(f"planned leg {leg} has no {folder.name} artifact")
-                rows, events, results = evaluate_leg(folder, body)
-                if seen & set(results):
-                    raise Refused("selected target membership overlaps between legs")
-                seen.update(results)
-                result["legs"][str(leg)] = {"targets": sorted(results), "results": rows}
-                legs[leg] = (folder, events, results)
-            if not seen:
-                raise Refused("empty selected work cannot produce a successful proof")
+        if producer != "success":
+            raise Refused(f"{unit}'s producing job ended {producer or 'missing'}, not success")
+        legs, seen = [], set()
+        for leg, (whole, planned) in plan.items():
+            folder = Path(evidence) / f"{artifact_prefix(unit)}-{leg}"
+            if not folder.is_dir():
+                raise Refused(f"planned leg {leg} has no {folder.name} artifact")
+            rows, events, results = evaluate_leg(folder, whole, planned)
+            if seen & set(results):
+                raise Refused("selected target membership overlaps between legs")
+            seen.update(results)
+            result["legs"][str(leg)] = {"targets": sorted(results), "results": rows}
+            legs.append((folder, events, results))
+        if not seen:
+            raise Refused("empty selected work cannot produce a successful proof")
         if component:
-            component_inputs(result, plan, legs)
-        if legs is not None and result["state"] == "planned":
-            result["state"] = "proven"
+            result["assertions"] = component_assertions(legs)
+        result["state"] = "proven"
     except FAULTS as error:
         refuse(result, error)
     return result
@@ -463,6 +466,7 @@ def main():
     openapi = commands.add_parser("openapi", parents=[run],
                                   help="judge the OpenAPI command's receipts of this run and attempt")
     openapi.add_argument("--receipts", type=Path, required=True)
+    openapi.set_defaults(github_output=None)
     plan = commands.add_parser("plan", help="read the unit's plan: planned, absent or refused")
     evaluate = commands.add_parser("evaluate", help="judge every planned leg's artifact: proven, absent or refused")
     for sub in (plan, evaluate):
@@ -472,6 +476,7 @@ def main():
         sub.add_argument("--changes", type=Path)
         sub.add_argument("--reached", type=Path, default=Path("bazel-reached"))
         sub.add_argument("--github-output", type=Path)
+    plan.set_defaults(evidence=None, result="")
     evaluate.add_argument("--evidence", type=Path, default=Path("evidence"))
     evaluate.add_argument("--result", default="",
                           help="the result of the unit's producing job, needs.<job>.result: success whenever a leg is planned")
@@ -483,6 +488,7 @@ def main():
             parser.error(str(error))
     if args.mode == "openapi":
         result = openapi_verdict(args.receipts, args.run_id, args.run_attempt)
+        outputs, passed = [], result["state"] == "proven"
     else:
         if args.proof:
             name, unit = COMPONENT_NAME, COMPONENT_UNIT
@@ -491,19 +497,20 @@ def main():
             if unit.count("/") != 1 or "[" in unit or any(not p for p in unit.split("/")):
                 parser.error("--unit must be caller/unit without [legs]")
             name = f"{unit.split('/', 1)[0]} / unit {unit}"
+        result = verdict(name, unit, args.changes, args.reached, bool(args.proof), args.evidence, args.result)
+        outputs = [f"state={result['state']}"]
         if args.mode == "plan":
-            result = verdict(name, unit, args.changes, args.reached, bool(args.proof))
+            # The download steps of .github/actions/ci-unit-result/action.yml read these.
+            legs, prefix = result["planned_legs"], artifact_prefix(unit)
+            outputs += [f"artifact-name={prefix}-{legs[0]}" if len(legs) == 1 else "artifact-name=",
+                        f"artifact-pattern={prefix}-*" if len(legs) > 1 else "artifact-pattern="]
+            passed = result["state"] != "refused"
         else:
-            result = verdict(name, unit, args.changes, args.reached, bool(args.proof), args.evidence, args.result)
+            passed = result["state"] == "proven"
     print(json.dumps(result, sort_keys=True))
-    if args.mode != "openapi" and args.github_output:
+    if args.github_output:
         with args.github_output.open("a") as output:
-            output.write(f"state={result['state']}\n")
-            if args.mode == "plan":
-                # The download steps of .github/actions/ci-unit-result/action.yml read these.
-                legs, prefix = result["planned_legs"], artifact_prefix(unit)
-                output.write(f"artifact-name={prefix}-{legs[0]}\n" if len(legs) == 1 else "artifact-name=\n")
-                output.write(f"artifact-pattern={prefix}-*\n" if len(legs) > 1 else "artifact-pattern=\n")
+            output.writelines(line + "\n" for line in outputs)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as output:
@@ -511,9 +518,7 @@ def main():
             for reason in result["reasons"]:
                 output.write(f"- {reason}\n")
             output.write("\n```json\n" + json.dumps(result, indent=2, sort_keys=True) + "\n```\n")
-    if args.mode == "plan":
-        return 1 if result["state"] == "refused" else 0
-    return 0 if result["state"] == "proven" else 1
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":
