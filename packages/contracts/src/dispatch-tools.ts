@@ -114,9 +114,8 @@ const ASK_OPTIONS_CONTRACT =
   "label, and its description says what that approach costs. A request for one act only the " +
   "person can do has the two options Done and Can't.";
 
-/** Who an ask is for, written once so every text an agent reads says it the same way: the two
- *  tool descriptions that open or edit one, and `skills/dispatch/SKILL.md`. An agent cannot
- *  address an ask or hand one on, so neither this file nor a skill may tell it to. */
+/** Who an ask is for, written once for the tool descriptions and Dispatch skill.
+ *  An agent may name a recipient at creation through the API, but cannot hand an existing ask on. */
 export const ASK_IS_FOR_A_PERSON =
   "An ask is a question for a person, never a request to another agent. Ask an agent by envoy_send or a comment on the issue.";
 
@@ -971,16 +970,19 @@ const answerValidation: NonNullable<DispatchToolSpec["validation"]> = {
   message: ANSWER_RULE,
 };
 
-/** The five arguments a record of a result must carry. They are named here rather than taken as
+/** The four arguments a record of a result must carry. They are named here rather than taken as
  *  the head of the list below, because reading them by position makes a field inserted in the
  *  wrong place change what a record requires, with nothing to say so. */
-const RESULT_REQUIRED_FIELDS = ["issue", "check", "role", "verdict", "commit"] as const;
+const RESULT_REQUIRED_FIELDS = ["issue", "check", "verdict", "commit"] as const;
 
 /** Every argument a record of a result carries, the required ones above first. A retraction
  *  takes none of them: it names the stored result and says why that result is wrong, and
- *  nothing of a fresh run belongs in it. */
+ *  nothing of a fresh run belongs in it. `role` is taken for one release and never sent:
+ *  Dispatch records the role that the recording session holds on the issue, and the role prompts
+ *  and skills already deployed tell agents to pass `--role`. */
 const RESULT_RECORD_FIELDS = [
   ...RESULT_REQUIRED_FIELDS,
+  "role",
   "surface",
   "run",
   "observed",
@@ -1021,7 +1023,7 @@ const RESULT_NOT_PROJECT_FIELDS = [
 /** The whole rule a call of this tool keeps: one shape records a result, the other retracts one. */
 const RESULT_SHAPE_RULE =
   `${RESULT_RETRACT_RULE} A call with retract takes reason and no other argument. A call ` +
-  "without retract records a result, and it takes issue, check, role, verdict and commit. " +
+  "without retract records a result, and it takes issue, check, verdict and commit. " +
   RESULT_PROJECT_RULE;
 
 const DEPLOY_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -1440,7 +1442,7 @@ export const dispatchToolSpecs = [
       assignee: z
         .string()
         .describe(
-          "Email of the person who answers this issue's asks (someone who has signed in to Dispatch); defaults to your owner when you act for a person, else the parent's assignee, else the project's default assignee. Every project names a default assignee, so a new issue always has one. A parent in another project passes on no assignee. A question on it reaches the person it was handed to, else the issue's assignee, else the project's default assignee. Set it only when a person said who owns the issue."
+          "Email of the issue's assignee (someone who has signed in to Dispatch). This command defaults to your owner, the same-project parent's assignee, or the project's default. A question without an explicit recipient follows the issue's assignee, then the project's default. Set the assignee only when a person said who owns the issue."
         )
         .optional(),
       components: componentsArgument(z).optional(),
@@ -1519,11 +1521,10 @@ export const dispatchToolSpecs = [
       "a reopening status (any status but done), and an external_links write that adds no new " +
       "link (so a link can move to the issue that replaced it); everything else, priority " +
       "included, waits for the reopen. " +
-      "priority is yours to set and a human overrides it. assignee is the person who answers " +
-      "this issue's asks, and every ask on it waits on them until a person hands that ask on. " +
-      "Passing null unassigns the issue, and every ask on it then waits on the project's default " +
-      "assignee: a question reaches the person it was handed to, else the issue's assignee, else " +
-      "the project's default assignee, so every question reaches a person. " +
+      "priority is yours to set and a human overrides it. assignee is the issue's owner. " +
+      "An ask without an explicit recipient waits on the assignee, or on the project's default " +
+      "while the issue is unassigned. Passing null clears the issue's assignee; it does not " +
+      "change asks with an explicit recipient. " +
       "Set the assignee when a person said who owns the work, as you " +
       "file the issue or hand it over. before and after move the issue on " +
       "its project's board: before puts it above that issue, after below, and both together " +
@@ -1594,7 +1595,7 @@ export const dispatchToolSpecs = [
         .nullable()
         .optional()
         .describe(
-          "Email of the person who answers this issue's asks (someone who has signed in to Dispatch); null unassigns the issue, and every ask on it then waits on the project's default assignee. Set it only when a person said who owns the issue, never to move a question off the person holding it."
+          "Email of the issue's assignee (someone who has signed in to Dispatch); null unassigns the issue. Asks without an explicit recipient then wait on the project's default. Set it only when a person said who owns the issue."
         ),
       external_links: z
         .array(z.string({ min: 1 }))
@@ -2538,7 +2539,7 @@ export const dispatchToolSpecs = [
       "Request changes) in the human's Inbox whose question names the document and version, " +
       "followed by the summary; the answer pins a review to that version and arrives as " +
       "artifact.approved or artifact.changes_requested. " +
-      "The request reaches the person it was handed to, else the issue's assignee, else the " +
+      "The request reaches its explicit recipient, else the issue's assignee, else the " +
       "project's default assignee, so it always reaches a person, and this tool's answer names " +
       "that person. " +
       "An open request follows the document: a " +
@@ -2685,7 +2686,6 @@ export const dispatchToolSpecs = [
     example: {
       issue: "DSP-1",
       check: "k1",
-      role: "implementer",
       verdict: "pass",
       commit: "1111111111111111111111111111111111111111",
       negative_control: "Removed the guard and the test failed.",
@@ -2698,6 +2698,10 @@ export const dispatchToolSpecs = [
       "of letters, digits and plain punctuation, and of those leaves out every word that holds " +
       "`://`, a private or Dispatch host, or an issue key of one of its projects; the record keeps " +
       "the whole reading. --dry-run prints the line the record would print, and records nothing. " +
+      "Dispatch records the role that your session holds on the issue. The Legion daemon gives " +
+      "each of its sessions that role. A session that holds no role records its result with no " +
+      "role, and the command says so. The command sends no role. A call that names role is " +
+      "recorded the same way. The command then warns that it did not send the role. " +
       "Name the check by its block id. Where two Verification documents in reach hold that id, " +
       "name it by its canonical reference (dispatch://KEY/artifact/verification-md#b-<id>). " +
       "409 CHECK_AMBIGUOUS names both documents. An id no Verification document of the issue " +
@@ -2795,7 +2799,7 @@ export const dispatchToolSpecs = [
       role: z
         .string({ max: 32 })
         .describe(
-          "Who ran it: implementer, tester, reviewer. At most 32 characters of a-z and -, printed in the pull-request line."
+          "Do not use it. The command does not send it, and warns that it did not. Dispatch records the role that your session holds on the issue. A later release removes this argument."
         )
         .optional(),
       verdict: z
@@ -2917,10 +2921,11 @@ export const dispatchToolSpecs = [
       "with the heads of <n> open pull requests. A pass stands: <answer>.`, where the answer is " +
       "`yes, from <roles>`; `no, as <k> of <h> heads read yes`; `not known, as <k> of <h> heads " +
       "read yes` where a pass and a fail count at one head; or `not known` alone where Dispatch " +
-      "gives no reason, such as a pass at a commit it could not place. A head is one commit, so " +
-      "pull requests at one commit are one head, and <h> can be less than <n>. A pass stands " +
-      "only where each head reads yes. One line for each head follows, `  - #<number> at " +
-      "<commit> (<when Dispatch learned it>): <state>`, the time as `Dispatch read it <time>` " +
+      "gives no reason, such as a pass at a commit it could not place. A head is one commit of " +
+      "one repository, so pull requests at that commit in that repository are one head, and <h> " +
+      "can be less than <n>. A pass stands " +
+      "only where each head reads yes. One line for each compared pull request follows, " +
+      "`  - #<number> at <commit> (<when Dispatch learned it>): <state>`, the time as `Dispatch read it <time>` " +
       "or `GitHub updated it <time>`, or no time where Dispatch names none, and the state as " +
       "`yes, from <roles>. Pass <id> decides it.`; `no, as fail <id> counts " +
       "there.`; `no, as it holds no result.`; `not known, as pass <id> and fail <id> count at " +
@@ -3385,7 +3390,7 @@ export const dispatchToolSpecs = [
       default_assignee: z
         .string()
         .describe(
-          "Email of the person the project's unowned work lands on: a new issue with no assignee, and every question on an issue nobody holds. It must name a person who has signed in to Dispatch. Left out, it falls to the person creating the project, else the person your credential acts for; a credential that acts for nobody must name it."
+          "Email of the project's default assignee. An issue created with no assignee named can fall back to them; so does a question without an explicit recipient on an unassigned issue. They must have signed in to Dispatch. Left out, this falls to the person creating the project, else the person your credential acts for; a credential that acts for nobody must name it."
         )
         .optional(),
     }),
@@ -3607,7 +3612,7 @@ export const dispatchToolSpecs = [
     name: "dispatch_whoami",
     example: {},
     description:
-      "Who Dispatch takes this session for: {session, owner, service, project, project_scope, scopes}. session is the session Dispatch records your writes as. It is the session your credential proved, and the tool says so when that is not the session you run in. owner is the lowercase email of the person you act for, and is the first choice of assignee for issues you create. owner is null under the shared token and under a broker token that names a service and no person. With a null owner, a create with no assignee falls back to the parent's assignee, when the parent is in the issue's own project, and then to the project's default assignee, which every project names, so every issue you create has an assignee. A question on an issue reaches the person it was handed to, else the issue's assignee, else the project's default assignee. service is the subject of the verified service-account token that authenticated you, or the service a broker token naming no person names: a job's identity as its job entry lists it, the Kubernetes account an exchange entry lists, or the fleet of a machine nobody has signed in on; else null. project_scope is a broker token's project scope, and null for every other credential. A job's broker token has the project scope named or public, holds no OAuth scope and writes as its service: a route that needs an OAuth scope refuses it with 403 OAUTH_SCOPE_REQUIRED before Dispatch's project check runs. named names one project, and that check judges its writes as it judges a person's named token's for the same project: it refuses a write that belongs to the deployment, such as a project create, with 403 PROJECT_SCOPE_DEPLOYMENT. public names no one project, so it may write wherever a token that names no project may. An exchange entry's broker token that names its account has the project scope named and no project, and writes as that account wherever a token that names no project may. A machine's broker token that names a service has the project scope person; it may read and is refused every write with SIGN_IN_REQUIRED, which names the command a person signs in on that machine with. project is the project your credential's token names, or null when it names none. A token that names a project also writes other projects' objects, as a credential that names none does. The one exception is a private project that the token does not name. scopes is the OAuth scopes your credential holds, such as those a Dispatch sign-in's person approved, and [] for none; the tool's text names them, and scopes is null where Dispatch names none.",
+      "Who Dispatch takes this session for: {session, owner, service, project, project_scope, scopes}. session is the session Dispatch records your writes as. It is the session your credential proved, and the tool says so when that is not the session you run in. owner is the lowercase email of the person you act for, and is the first choice of assignee for issues you create. owner is null under the shared token and under a broker token that names a service and no person. With a null owner, an issue you create with no assignee named falls back to the same-project parent's assignee, then the project's default. An ask reaches its explicit recipient, else the issue's assignee, else the project's default. service is the subject of the verified service-account token that authenticated you, or the service a broker token naming no person names: a job's identity as its job entry lists it, the Kubernetes account an exchange entry lists, or the fleet of a machine nobody has signed in on; else null. project_scope is a broker token's project scope, and null for every other credential. A job's broker token has the project scope named or public, holds no OAuth scope and writes as its service: a route that needs an OAuth scope refuses it with 403 OAUTH_SCOPE_REQUIRED before Dispatch's project check runs. named names one project, and that check judges its writes as it judges a person's named token's for the same project: it refuses a write that belongs to the deployment, such as a project create, with 403 PROJECT_SCOPE_DEPLOYMENT. public names no one project, so it may write wherever a token that names no project may. An exchange entry's broker token that names its account has the project scope named and no project, and writes as that account wherever a token that names no project may. A machine's broker token that names a service has the project scope person; it may read and is refused every write with SIGN_IN_REQUIRED, which names the command a person signs in on that machine with. project is the project your credential's token names, or null when it names none. A token that names a project also writes other projects' objects, as a credential that names none does. The one exception is a private project that the token does not name. scopes is the OAuth scopes your credential holds, such as those a Dispatch sign-in's person approved, and [] for none; the tool's text names them, and scopes is null where Dispatch names none.",
     arguments: () => ({}),
     strict: true,
   },

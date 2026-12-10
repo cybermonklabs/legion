@@ -43,6 +43,7 @@ go_test(
         "brokerurl_test.go",
         "builds_test.go",
         "helperversion_test.go",
+        "install_child_test.go",
         "install_test.go",
         "main_test.go",
         "secretfile_test.go",
