@@ -1128,3 +1128,44 @@ func TestAHoldsWaitsCarryItsNameAndLeaveTheConnectionItsOwn(t *testing.T) {
 		t.Errorf("%d sessions still carry the hold's name after its transaction ended, want none", named)
 	}
 }
+
+// pairKey is a key of one advisory lock named by two texts, the hashtext of each its own int4
+// key, as ProjectDependenciesKey's statement names a project: ("a", "bc") and ("ab", "c") are two
+// locks, though their texts run together alike when printed bare.
+var pairKey = statementsOf(`hashtext($1), hashtext($2)`, false)
+
+// TestAHoldTakesDistinctKeysWhoseArgumentsPrintAlike: a held transaction of two keys of one
+// statement whose arguments differ, ("a", "bc") and ("ab", "c"), though they print alike bare,
+// holds both locks, and another session can take neither while it is open; a later step that names
+// one of them again takes it no second time.
+func TestAHoldTakesDistinctKeysWhoseArgumentsPrintAlike(t *testing.T) {
+	t.Parallel()
+	s, _ := heldStore(t)
+	ctx := WithTransactionTracking(context.Background())
+	keys := []AdvisoryKey{pairKey.key("pair a bc", "a", "bc"), pairKey.key("pair ab c", "ab", "c")}
+	tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldKeys(keys...), HoldKeys(keys[0]))
+	if err != nil {
+		t.Fatalf("begin holding: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	var pid uint32
+	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the held transaction's backend: %v", err)
+	}
+	other := connectApart(t, s)
+	for _, key := range keys {
+		var taken bool
+		if err := other.QueryRow(context.Background(), `select pg_try_advisory_lock(hashtext($1), hashtext($2))`, key.Args...).Scan(&taken); err != nil {
+			t.Fatalf("try %s from another session: %v", key.What, err)
+		}
+		if taken {
+			t.Errorf("another session took %s while the held transaction was open: the hold left it out", key.What)
+		}
+	}
+	if locks := advisoryLocksOf(t, s, pid); locks != len(keys) {
+		t.Errorf("the held transaction's backend holds %d advisory locks, want %d, one for each distinct key", locks, len(keys))
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+}

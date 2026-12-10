@@ -130,14 +130,17 @@ func ownerKeys(owners events.OwnerRows) []string {
 //
 // A document deleted since its batch was read has no owner left to read, and its block rows and
 // its document_block_versions row went with it (each cascades from artifacts), so there is
-// nothing of it to lock. It sorts documents in place.
+// nothing of it to lock. It sorts documents in place but does not compact the slice: the owner
+// read reuses every id on a retry, and compaction would zero duplicate entries in its tail.
 func lockBlockDocuments(ctx context.Context, tx pgx.Tx, held events.OwnerRows, documents []string) error {
 	slices.Sort(documents)
-	documents = slices.Compact(documents)
 	if err := lockDocumentOwners(ctx, tx, held, `id = any($1::uuid[])`, documents); err != nil {
 		return err
 	}
-	for _, document := range documents {
+	for index, document := range documents {
+		if index > 0 && document == documents[index-1] {
+			continue
+		}
 		if _, err := tx.Exec(ctx, `
 			select 1 from document_block_versions where artifact_id = $1 for no key update
 		`, document); err != nil {
@@ -156,6 +159,7 @@ func blockDocumentOwners(documents []string) ownersRead {
 }
 
 // heldBlockDocuments is lockBlockDocuments of documents, as a held batch's lock (beginHeldBatch).
+// The captured slice keeps every id for the owner read on each retry (blockDocumentOwners).
 func heldBlockDocuments(documents []string) heldLock {
 	return func(ctx context.Context, tx pgx.Tx, held events.OwnerRows) error {
 		return lockBlockDocuments(ctx, tx, held, documents)

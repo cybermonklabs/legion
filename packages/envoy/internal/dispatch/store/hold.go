@@ -547,10 +547,13 @@ waits:
 
 // resolve is each step's keys in the order the step takes them, and each step's owners, every key
 // a step before it holds left out, read in one round trip for the steps of several owners
-// (ownerHoldOrder). It refuses an owner held shared that a later step asks for exclusive.
+// (ownerHoldOrder). A key is the one a step before it holds where both name one statement and
+// arguments Go spells alike (%#v): spelled bare, the arguments of two distinct keys can run
+// together alike - ("a", "bc") and ("ab", "c") - and the later would go unheld. It refuses an owner
+// held shared that a later step asks for exclusive.
 func (r *holdRun) resolve(ctx context.Context, steps []HoldStep) ([][]AdvisoryKey, [][]Owner, error) {
 	modes := map[string]bool{}
-	taken := map[string]bool{}
+	taken := map[[2]string]bool{}
 	ownersOf := make([][]Owner, len(steps))
 	batch := &pgx.Batch{}
 	for index, step := range steps {
@@ -596,7 +599,7 @@ func (r *holdRun) resolve(ctx context.Context, steps []HoldStep) ([][]AdvisoryKe
 			}
 		}
 		for _, key := range step.keys {
-			identity := key.Session + fmt.Sprint(key.Args...)
+			identity := [2]string{key.Session, fmt.Sprintf("%#v", key.Args)}
 			if taken[identity] {
 				continue
 			}

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // deployEventsOf counts the deploy.recorded events of each issue.
@@ -195,6 +196,61 @@ func TestTheFanOutWaitsForItsIssuesOutsideItsTransaction(t *testing.T) {
 	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
 	for _, protocol := range heldOwnerProtocols {
 		t.Run(protocol.name, func(t *testing.T) { requireHeldDeliveryRunOutside(t, protocol, readyHeldFanOut) })
+	}
+}
+
+// TestTheDeployFanOutWorkerWaitsForAnEarlierBuildsRowOutsideItsTransaction runs the fan-out worker
+// as cmd/dispatch starts it (RunDeployFanOut), under a plain context that nothing but the worker
+// marks, beside an earlier build whose writer holds the row of the one issue a recorded deploy owes
+// an event, for storetest.HeldWaitSpan once the worker's backend queues behind it. The worker's
+// batch only tries the row, rolls back and waits for it outside any transaction: the wait is on the
+// row statement with no transaction older than storetest.HeldWaitTransactionBound, the wait and the
+// write after the release run in different virtualtransactions, and once the row is given back the
+// worker announces the deploy on the issue. A worker whose context the pool does not track waits
+// for the row inside the batch's transaction instead, which stays open for the whole hold.
+func TestTheDeployFanOutWorkerWaitsForAnEarlierBuildsRowOutsideItsTransaction(t *testing.T) {
+	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
+	write := readyHeldFanOut(t)
+	issue := write.owner.Key
+	lock := heldOwnerProtocol{name: "protocol-0", legacy: true}.lock(t, write.database, write.owner)
+	broker := events.NewBroker()
+	recorded, unsubscribe := broker.Subscribe()
+	defer unsubscribe()
+	plain := testwait.Context(t)
+	got, samples := storetest.HoldPastTries(t, write.database, 0, lock, func() error {
+		worker, stop := context.WithCancel(plain)
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			RunDeployFanOut(worker, write.database.Pool, broker, nil)
+		}()
+		defer func() {
+			stop()
+			<-stopped
+		}()
+		select {
+		case event, open := <-recorded:
+			if !open {
+				return fmt.Errorf("the broker closed the test's subscription before the worker announced the deploy on %s", issue)
+			}
+			on := ""
+			if event.IssueKey != nil {
+				on = *event.IssueKey
+			}
+			if event.Type != "deploy.recorded" || on != issue {
+				return fmt.Errorf("the worker published %s on issue %q, want deploy.recorded on %s", event.Type, on, issue)
+			}
+			return nil
+		case <-worker.Done():
+			return fmt.Errorf("the worker announced nothing on %s before the test gave up: %w", issue, worker.Err())
+		}
+	})
+	samples.RequireOutside(t, lock.Statement)
+	if got != nil {
+		t.Fatalf("the worker after the hold: %v", got)
+	}
+	if !write.wrote(t) {
+		t.Fatal("the worker published the deploy's event but it is not in the database")
 	}
 }
 

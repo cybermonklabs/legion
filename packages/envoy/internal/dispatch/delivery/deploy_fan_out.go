@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -31,8 +32,13 @@ const DeployFanOutBatch = 50
 const DeployFanOutScan = time.Minute
 
 // RunDeployFanOut appends the events every recorded deploy owes (FanOutDeploys) at each wake and
-// at each DeployFanOutScan, until ctx ends.
+// at each DeployFanOutScan, until ctx ends. It is the fan-out's entry point, so it marks ctx for the
+// pool's transaction tracking (store.WithTransactionTracking), as every background entry point marks
+// its own: beside an earlier build, a batch's owner call then only tries its issues' rows, and the
+// batch rolls back and waits for a busy row outside any transaction (fanOutBatch, store.BusyOf);
+// under an unmarked context that call would wait for the row inside the batch's transaction.
 func RunDeployFanOut(ctx context.Context, pool *store.Pool, broker *events.Broker, wake <-chan struct{}) {
+	ctx = store.WithTransactionTracking(ctx)
 	scan := time.NewTicker(DeployFanOutScan)
 	defer scan.Stop()
 	for {
@@ -104,7 +110,7 @@ var errFanOutMoved = errors.New("the deploy the fan-out batch was read from move
 // fanOutRead is one fan-out batch as read before its transaction: the oldest deploy that owes
 // events, its cursor, and the issues after that cursor (liveCheckIssues).
 type fanOutRead struct {
-	deploy model.Deploy
+	deploy displaymodel.Deploy
 	cursor *string
 	issues []string
 }

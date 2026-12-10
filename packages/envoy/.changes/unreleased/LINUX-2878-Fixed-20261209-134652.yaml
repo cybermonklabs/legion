@@ -11,6 +11,10 @@ body: |-
   The suggestion outcome pass takes its cursor `for update skip locked` and, finding it held by
   another process's page, asks for another pass after its gap instead of waiting, so the work that
   page left is judged up to a minute later.
+  Deploy announcements track their transactions from the worker entry point, so their owner-row
+  waits also retry outside the transaction beside an earlier build. Backfill retries retain every
+  document id when a batch names one document several times. Advisory holds keep distinct argument
+  tuples separate even when their text concatenates to the same value.
 time: 2026-12-09T13:46:52Z
 custom:
     Issue: LINUX-2878

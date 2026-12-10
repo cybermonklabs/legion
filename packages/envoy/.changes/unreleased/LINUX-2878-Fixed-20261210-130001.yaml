@@ -5,6 +5,8 @@ body: |-
   attempt back, the deploy program, owner and head locks taken before it included, waits in
   rollback-only probes and runs the attempt again, for the pull request, run, run jobs, deploy
   record, issue.deployed and head attribution writes.
+  Probe attempts use database timeouts, so a probe that exhausts its budget does not discard its
+  healthy pooled connection.
 time: 2026-12-10T13:00:01Z
 custom:
     Issue: LINUX-2878

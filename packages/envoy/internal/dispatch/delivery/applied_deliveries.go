@@ -151,21 +151,32 @@ func retryClaim[T any](ctx context.Context, pool *store.Pool, attempt func() (T,
 
 // waitForClaim waits for busy's claim in explicit probe transactions that ALWAYS roll back. An
 // implicit insert would commit a claim without its effect, and a redelivery would then lose that
-// effect. Each probe is fresh and holds no other lock. It has the caller's deadline and a
-// whole-attempt budget of SessionLockTry, BEGIN and setup included, and an SQL statement_timeout and
-// lock_timeout of the same span. The statement bound covers successive conflicting writers within
-// one insert, not only each lock acquisition. A 55P03 or 57014 (pg_cancel_backend included), or a
-// probe whose budget ended while ctx still lives, starts a fresh probe only after the rollback.
-// There is no cap on attempts.
+// effect. Each probe is fresh and holds no other lock. Its insert is bounded whole by a local
+// statement_timeout, and each lock it waits for by a local lock_timeout, of SessionLockTry, or what
+// is left before ctx's deadline where that is less (at least a millisecond, since 0 turns a bound
+// off), as waitForOwnerRow bounds an owner row try. The statement bound covers successive
+// conflicting writers within one insert, not only each lock acquisition. A probe ends at its own
+// bound, never at a context of its own: pgx answers a context that ends mid-statement by closing
+// the connection, so a probe context begun before BEGIN, ending before the same-length SQL bounds
+// begun after it, would close a pooled connection at each probe. A 55P03 or 57014
+// (pg_cancel_backend included) starts a fresh probe only after the rollback. ctx keeps its own
+// deadline, and only its end stops the probes, with its error; there is no cap on attempts.
 func waitForClaim(ctx context.Context, pool *store.Pool, busy *claimBusy) error {
+	deadline, bounded := ctx.Deadline()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		probeCtx, cancel := context.WithTimeout(ctx, store.SessionLockTry)
-		err := probeClaim(probeCtx, pool, busy)
-		expired := probeCtx.Err() != nil
-		cancel()
+		bound := store.SessionLockTry
+		if bounded {
+			left := time.Until(deadline)
+			if left <= 0 {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			bound = min(bound, left)
+		}
+		err := probeClaim(ctx, pool, busy, bound)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -173,24 +184,25 @@ func waitForClaim(ctx context.Context, pool *store.Pool, busy *claimBusy) error 
 			return nil
 		}
 		var pgErr *pgconn.PgError
-		if expired || (errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014")) {
+		if errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014") {
 			continue
 		}
 		return err
 	}
 }
 
-// probeClaim never commits, even when its insert succeeds. Its rollback finishes before
-// waitForClaim begins another probe or the effect is tried again.
-func probeClaim(ctx context.Context, pool *store.Pool, busy *claimBusy) error {
+// probeClaim never commits, even when its insert succeeds. Its insert, and each lock that insert
+// waits for, is bounded by bound (waitForClaim). Its rollback finishes before waitForClaim begins
+// another probe or the effect is tried again.
+func probeClaim(ctx context.Context, pool *store.Pool, busy *claimBusy, bound time.Duration) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	batch := &pgx.Batch{}
-	batch.Queue(claimSetTimeout, strconv.FormatInt(store.SessionLockTry.Milliseconds(), 10))
-	batch.Queue(store.StatementTimeoutSetting(store.SessionLockTry))
+	batch.Queue(claimSetTimeout, strconv.FormatInt(store.StatementTimeout(bound).Milliseconds(), 10))
+	batch.Queue(store.StatementTimeoutSetting(bound))
 	batch.Queue(claimInsert, busy.delivery, busy.effect)
 	return tx.SendBatch(ctx, batch).Close()
 }

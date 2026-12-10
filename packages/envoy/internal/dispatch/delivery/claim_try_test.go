@@ -123,3 +123,85 @@ func TestAClaimProbeNeverCommitsItsClaim(t *testing.T) {
 		t.Fatalf("the probe left %d claims after the older writer rolled back, want none", claims)
 	}
 }
+
+// TestBusyClaimProbesEndingAtTheirBoundKeepTheirPooledConnection: an older writer holds a claim
+// while the call's probes (waitForClaim) end at their bound again and again. Each probe ends at its
+// own statement and lock bounds and rolls back, so every probe, and then the effect, runs on the one
+// connection of the call's pool, which opens no other. A probe that ended at a context of its own of
+// the same span, begun before its BEGIN and so ending before the SQL bounds begun after it, would
+// have pgx close its connection mid-statement, and the next probe would wait on a backend the pool
+// opened anew.
+func TestBusyClaimProbesEndingAtTheirBoundKeepTheirPooledConnection(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	const name, delivery = "dispatch-repeated-claim-probes", "repeated-claim-probes"
+	pool := claimSitePool(t, database, name, nil)
+	const backendOf = `select concat_ws('/', pid, backend_start) from pg_stat_activity where pid = pg_backend_pid()`
+	var backend string
+	if err := pool.QueryRow(ctx, backendOf).Scan(&backend); err != nil {
+		t.Fatalf("read the backend of the call's pool: %v", err)
+	}
+	opened := pool.Stat().NewConnsCount()
+	older, olderPID := claimSiteBegin(t, database.Pool)
+	claimSiteHold(t, older, delivery, effectRun)
+	answered := make(chan error, 1)
+	go func() {
+		answered <- UpsertRun(claimSiteContext(context.Background(), delivery), pool, claimSiteRun(4107))
+	}()
+	// Each wait behind the older claim, by the backend and the virtualtransaction it waited in. Four
+	// of them, one of which may be the effect's own 1 ms try, are at least three probes, two of which
+	// ended at their bound before the last began.
+	waits := map[string]string{}
+	testwait.Until(t, "four waits behind the older claim in turn", func() (int, bool) {
+		select {
+		case err := <-answered:
+			t.Fatalf("the call answered %v while the older claim was held", err)
+		default:
+		}
+		rows, err := database.Pool.Query(ctx, `
+			select concat_ws('/', a.pid, a.backend_start), l.virtualtransaction
+			from pg_stat_activity a join pg_locks l on l.pid = a.pid
+			where a.datname = current_database() and a.application_name = $1 and not l.granted
+			  and $2::int = any(pg_blocking_pids(a.pid))`, name, int32(olderPID))
+		if err != nil {
+			t.Fatalf("read the call's waits behind the older claim: %v", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var on, vxid string
+			if err := rows.Scan(&on, &vxid); err != nil {
+				t.Fatalf("read the call's waits behind the older claim: %v", err)
+			}
+			waits[on+" "+vxid] = on
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the call's waits behind the older claim: %v", err)
+		}
+		return len(waits), len(waits) >= 4
+	})
+	if err := older.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the call once the older claim rolled back", answered); err != nil {
+		t.Fatalf("the call once the older claim rolled back: %v", err)
+	}
+	for wait, on := range waits {
+		if on != backend {
+			t.Errorf("the wait %s behind the older claim ran on backend %s, want the pool's one backend %s: a probe closed its connection", wait, on, backend)
+		}
+	}
+	if more := pool.Stat().NewConnsCount() - opened; more != 0 {
+		t.Errorf("the call's pool opened %d connections while the call probed, want none: a probe closed its connection", more)
+	}
+	var after string
+	if err := pool.QueryRow(ctx, backendOf).Scan(&after); err != nil || after != backend {
+		t.Errorf("the call's pool runs on backend %s after the call (%v), want the backend %s it ran on before", after, err, backend)
+	}
+	if claims := claimSiteClaims(t, database.Pool, delivery, effectRun); claims != 1 {
+		t.Errorf("committed claims of %s = %d, want one", effectRun, claims)
+	}
+	if runs := claimSiteCount(t, database.Pool, `select count(*) from delivery_runs where repo = 'acme/widgets' and run_id = 4107`); runs != 1 {
+		t.Errorf("%d delivery runs 4107 stored, want the call's one", runs)
+	}
+}
