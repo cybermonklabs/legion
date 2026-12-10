@@ -20,9 +20,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -62,7 +60,7 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 	sites := findBlockPathVisitSites(t, module)
 
 	if !t.Run("full scan control", func(t *testing.T) {
-		visits, count := measureBlockPathCall(t, dir, binary, sites, nil, "scan", false)
+		visits, count := measureBlockPathCall(t, dir, binary, sites, databases, "scan", false)
 		t.Logf("full scan: %d visits for %d nodes", visits, count.nodes)
 		if visits < int64(count.nodes) || count.nodes == 0 {
 			t.Fatalf("full scan visited %d counted nodes, want at least the document's %d nodes", visits, count.nodes)
@@ -111,7 +109,6 @@ func (d *blockPathDatabases) next(t *testing.T) string {
 }
 
 // measureBlockPathCall subtracts the tree visits shared by setup and teardown in two children.
-// The full scan seeds no document, so it takes no databases.
 func measureBlockPathCall(t *testing.T, dir, binary string, sites blockPathVisitSites, databases *blockPathDatabases, shape string, moved bool) (int64, blockPathCallCount) {
 	t.Helper()
 	before, baseline := runCountedBlockPathChild(t, dir, binary, sites, databases, shape, moved, false)
@@ -125,7 +122,8 @@ func measureBlockPathCall(t *testing.T, dir, binary string, sites blockPathVisit
 	return after - before, called
 }
 
-// runCountedBlockPathChild records coverage for one side of measureBlockPathCall.
+// runCountedBlockPathChild records coverage for one side of measureBlockPathCall. Each child but
+// the full scan's, which seeds no document, is handed the next of databases.
 func runCountedBlockPathChild(t *testing.T, dir, binary string, sites blockPathVisitSites, databases *blockPathDatabases, shape string, moved, call bool) (int64, blockPathCallCount) {
 	t.Helper()
 	profile, err := os.CreateTemp(dir, "profile-*.out")
@@ -144,7 +142,7 @@ func runCountedBlockPathChild(t *testing.T, dir, binary string, sites blockPathV
 		"-test.coverprofile="+profile.Name(), "-test.timeout="+timeout)
 	// Run no other tests alongside the measured call.
 	child.Env = append(os.Environ(), blockPathProbeEnv+"="+arg, "GOMAXPROCS=1")
-	if databases != nil {
+	if shape != "scan" {
 		child.Env = append(child.Env, blockPathDatabaseEnv+"="+databases.next(t))
 	}
 	out, err := child.CombinedOutput()
@@ -190,18 +188,8 @@ func TestBlockPathCountedChild(t *testing.T) {
 		return
 	}
 	ctx := testwait.Context(t)
-	database, err := store.Open(ctx, os.Getenv(blockPathDatabaseEnv))
-	if err != nil {
-		t.Fatalf("open the database the parent cloned, %s: %v", blockPathDatabaseEnv, err)
-	}
-	testcleanup.Add(t, func() {
-		testwait.Returns(t, "every connection of the child's database pool to come back, so the pool closes", database.Pool.Close)
-	})
-	id := createDocument(t, database, "# First")
-	service := newTestServiceOn(t, database)
-	service.settle = stagedAhead
-	holdRoomsResident(t, service)
-	seedServiceText(t, service, id, markdown)
+	database := openParentClone(t, blockPathDatabaseEnv, os.Getenv(blockPathDatabaseEnv))
+	service, id := newResidentReadServiceOn(t, database, markdown)
 	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	room := peer.room()
 	// Collect the room's weak load rendering now, not at an arbitrary point during setup:

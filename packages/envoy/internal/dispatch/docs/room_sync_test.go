@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -20,11 +19,14 @@ import (
 )
 
 // newListenerHub is service's process listener as cmd/dispatch builds it: a pglisten.Hub on a
-// dedicated connection named for service's membership. A test may wrap its Dial before it runs it
-// (startRoomSync).
+// dedicated connection named for service's membership, except that its waits, the backoff before a
+// redial among them, run on a clocktest fake that nothing moves (clocktest.Held), not the real
+// clock. A test whose hub's waits must end sets Clock to a fake it moves. A test may wrap its Dial
+// before it runs it (startRoomSync).
 func newListenerHub(service *Service) *pglisten.Hub {
 	return &pglisten.Hub{
 		Owner: "dispatch test",
+		Clock: clocktest.Held(),
 		Dial: func(ctx context.Context) (*pgx.Conn, error) {
 			return service.store.Pool.Dedicated(ctx, ListenerApplicationPrefix+service.ProcessID())
 		},
@@ -70,13 +72,15 @@ func startRoomSync(t *testing.T, hub *pglisten.Hub, rs *roomSync) (listening <-c
 }
 
 // runRoomSyncOnClock runs rs on a listener hub of its service's (newListenerHub, startRoomSync)
-// whose waits run on hubClock (pglisten.Hub.Clock; nil is the real clock) and returns once its
-// first LISTEN stands: a notification sent before that reaches nobody. stop returns once the hub
-// and rs have returned.
-func runRoomSyncOnClock(t *testing.T, rs *roomSync, hubClock clock.Clock) (stop func()) {
+// whose waits run on hubClock (pglisten.Hub.Clock), or, where hubClock is nil, on the held clock
+// newListenerHub gives it, and returns once its first LISTEN stands: a notification sent before
+// that reaches nobody. stop returns once the hub and rs have returned.
+func runRoomSyncOnClock(t *testing.T, rs *roomSync, hubClock *clocktest.Fake) (stop func()) {
 	t.Helper()
 	hub := newListenerHub(rs.service)
-	hub.Clock = hubClock
+	if hubClock != nil {
+		hub.Clock = hubClock
+	}
 	listening, stop := startRoomSync(t, hub, rs)
 	testwait.Receive(t, "the room sync's listener hub to listen", listening)
 	return stop

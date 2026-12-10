@@ -63,13 +63,7 @@ func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
 		databaseURL = storetest.Open(t).Pool.Config().ConnString()
 	}
 	stacktest.Under(t, stackCap, func(t *testing.T) {
-		database, err := store.Open(context.Background(), databaseURL)
-		if err != nil {
-			t.Fatalf("open the database the parent cloned, %s: %v", deepDeleteDatabaseEnv, err)
-		}
-		testcleanup.Add(t, func() {
-			testwait.Returns(t, "every connection of the child's database pool to come back, so the pool closes", database.Pool.Close)
-		})
+		database := openParentClone(t, deepDeleteDatabaseEnv, databaseURL)
 		artifactID := createDocument(t, database, "# First")
 		service := newTestServiceOnDatabaseOnClock(t, database, nil, clocktest.Held())
 		service.srv.PeerWriteTimeout = socketGiveUp(t)
@@ -158,4 +152,18 @@ func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
 			t.Fatalf("the delete failed the live room: %v", state.failed)
 		}
 	}, deepDeleteDatabaseEnv+"="+databaseURL)
+}
+
+// openParentClone opens, in a child test process, the database at url that its parent cloned for
+// it and handed it under env, which the failure names, and closes the child's pool when t ends.
+func openParentClone(t *testing.T, env, url string) *store.Store {
+	t.Helper()
+	database, err := store.Open(testwait.Context(t), url)
+	if err != nil {
+		t.Fatalf("open the database the parent cloned, %s: %v", env, err)
+	}
+	testcleanup.Add(t, func() {
+		testwait.Returns(t, "every connection of the child's database pool to come back, so the pool closes", database.Pool.Close)
+	})
+	return database
 }

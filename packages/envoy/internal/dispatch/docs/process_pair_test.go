@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -134,7 +135,7 @@ func newSeededProcessPairOnClock(t *testing.T, markdown string, logger *slog.Log
 // runRoomSyncOnClock runs both processes' room sync, as cmd/dispatch does, each on a listener hub
 // whose waits run on hubClock (the function runRoomSyncOnClock): each process's listener makes it
 // a member (roomSyncMembers) and carries what the other announces.
-func (pair processPair) runRoomSyncOnClock(t *testing.T, hubClock clock.Clock) {
+func (pair processPair) runRoomSyncOnClock(t *testing.T, hubClock *clocktest.Fake) {
 	t.Helper()
 	runRoomSyncOnClock(t, newRoomSync(pair.taskA), hubClock)
 	runRoomSyncOnClock(t, newRoomSync(pair.taskB), hubClock)

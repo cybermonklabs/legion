@@ -14,7 +14,6 @@ import (
 
 	"github.com/reearth/ygo/encoding"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -47,7 +46,7 @@ const (
 // runAwarenessOnClock runs service's room sync, as cmd/dispatch does, on a listener hub whose waits
 // run on hubClock (runRoomSyncOnClock), and returns a channel that receives each awareness
 // notification once the service's relay has handled it.
-func runAwarenessOnClock(t *testing.T, service *Service, hubClock clock.Clock) <-chan awarenessMessage {
+func runAwarenessOnClock(t *testing.T, service *Service, hubClock *clocktest.Fake) <-chan awarenessMessage {
 	t.Helper()
 	rs := newRoomSync(service)
 	relay := rs.awareness

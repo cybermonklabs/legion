@@ -69,9 +69,7 @@ func TestASweptCatchUpThatMeetsThisProcessesOwnWriteRecordsTheHead(t *testing.T)
 
 	// Room sync starts with the write in its window, so its first LISTEN's sweep meets it.
 	notes := watchCatchUps(t, service)
-	hub := newListenerHub(service)
-	hub.Clock = clocktest.Held()
-	listening, _ := startRoomSync(t, hub, newRoomSync(service))
+	listening, _ := startRoomSync(t, newListenerHub(service), newRoomSync(service))
 	waitNote(t, notes.reads, artifactID, "the first LISTEN's sweep's read")
 	awaitVerdictUnderLock(t, database, "the sweep's catch-up")
 	if err := tx.Commit(context.Background()); err != nil {
@@ -398,9 +396,7 @@ func TestANotifiedRetryAnsweredByASweptCatchUpRecordsBothHeads(t *testing.T) {
 
 		// Room sync starts with the write in its window, so its first LISTEN's sweep meets it.
 		notes := watchCatchUps(t, service)
-		hub := newListenerHub(service)
-		hub.Clock = clocktest.Held()
-		listening, _ := startRoomSync(t, hub, newRoomSync(service))
+		listening, _ := startRoomSync(t, newListenerHub(service), newRoomSync(service))
 		waitNote(t, notes.reads, artifactID, "the first LISTEN's sweep's read")
 		awaitVerdictUnderLock(t, database, "the sweep's catch-up")
 		if err := tx.Commit(context.Background()); err != nil {

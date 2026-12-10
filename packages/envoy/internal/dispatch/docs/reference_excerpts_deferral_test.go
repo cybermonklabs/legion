@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -23,7 +22,7 @@ func TestADocumentDeferredAfterALongPassWaitsItsWholeBackoff(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	failing := owedDocuments(t, database, 1)[0]
-	persistence := &heldUnreadableStore{VersionedStore: NewPgVersioned(database), document: failing, entered: make(chan struct{}), release: make(chan struct{})}
+	persistence := &heldUnreadableStore{unreadableDocumentStore: newUnreadableDocumentStore(database, failing), entered: make(chan struct{}), release: make(chan struct{})}
 	passClock := newExcerptClock()
 	service := newExcerptServiceOn(t, database, persistence, passClock)
 	base := referenceExcerptRetryBase
@@ -61,30 +60,22 @@ func TestADocumentDeferredAfterALongPassWaitsItsWholeBackoff(t *testing.T) {
 	}
 }
 
-// heldUnreadableStore fails every read of document's stamp, holding the first until letGo is
-// called, so a pass's read of the document waits where the test wants it: entered closes once the
-// first read is held.
+// heldUnreadableStore is an unreadableDocumentStore that holds each stamp read of an unreadable
+// document until letGo is called, so a pass's read of the document waits where the test wants it:
+// entered closes once the first such read is held. Each read then fails as unreadableDocumentStore
+// fails it.
 type heldUnreadableStore struct {
-	VersionedStore
-	document         string
+	unreadableDocumentStore
 	entered, release chan struct{}
 	enter, free      sync.Once
 }
 
 func (s *heldUnreadableStore) DocumentStamp(ctx context.Context, room string) (DocumentStamp, error) {
-	if room != s.document {
-		return s.VersionedStore.DocumentStamp(ctx, room)
+	if s.unreadable[room] {
+		s.enter.Do(func() { close(s.entered) })
+		<-s.release
 	}
-	s.enter.Do(func() { close(s.entered) })
-	<-s.release
-	return DocumentStamp{}, errors.New("injected: the store cannot read this document")
-}
-
-func (s *heldUnreadableStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
-	if room == s.document {
-		return LoadedDocument{}, errors.New("injected: the store cannot read this document")
-	}
-	return s.VersionedStore.LoadDocument(ctx, room)
+	return s.unreadableDocumentStore.DocumentStamp(ctx, room)
 }
 
 // letGo lets the held read, and every one after it, fail at once.

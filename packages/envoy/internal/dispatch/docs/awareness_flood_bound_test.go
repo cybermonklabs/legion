@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -105,7 +104,7 @@ func TestRepeatedAwarenessFloodsDoNotGrowARoomsAwarenessWithoutLimit(t *testing.
 // has held after any awareness notification its relay handled: read once received has returned, so
 // after the purge it runs after each apply (reclaimAwarenessSlots), and before the lane runs the
 // next notification.
-func runAwarenessRecordingHeldClients(t *testing.T, service *Service, room string, hubClock clock.Clock) *atomic.Int64 {
+func runAwarenessRecordingHeldClients(t *testing.T, service *Service, room string, hubClock *clocktest.Fake) *atomic.Int64 {
 	t.Helper()
 	rs := newRoomSync(service)
 	relay := rs.awareness
