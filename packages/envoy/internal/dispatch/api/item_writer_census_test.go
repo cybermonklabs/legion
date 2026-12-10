@@ -65,10 +65,11 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // tells the next why their write is safe, and whoever adds an entry writes the reason the entry
 // above theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Nineteen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
+// Twenty-one entries take no owner lock - nine exceptions, since cmd/dispatch-seed's three loaders
 // share one, the boot rename pass's three statement builders share another, the migration
-// runners' four writers of their version tables share a third and the broker's hold store's five
-// writers share a fourth - and each says why. Everything else on the list holds the item's owner,
+// runners' four writers of their version tables share a third, the broker's hold store's five
+// writers share a fourth and the meaning codes fill's two statement builders share a fifth - and
+// each says why. Everything else on the list holds the item's owner,
 // which is what makes the advisory lock at refs.LockItemOwner enough: those that take it in a
 // transaction they open are rows of the lock table, which proves it by holding it
 // (item_row_owner_lock_test.go), and those that write inside a transaction their caller opened
@@ -223,6 +224,10 @@ var itemRowWriters = map[string]map[string]string{
 	"internal/dispatch/store/cursor_fill.go": {
 		"batch": cursorFillException,
 	},
+	"internal/dispatch/store/meaning_codes_fill.go": {
+		"meaningCodesBatchSQL":  meaningCodesFillException,
+		"reconcileMeaningCodes": meaningCodesFillException,
+	},
 	"internal/dispatch/store/repo_rename_pass.go": {
 		"collisionsOn": repoRenamePassException,
 		"nameWrite":    repoRenamePassException,
@@ -281,6 +286,20 @@ const cursorFillException = "none, and none to take: its table is a boot fill's 
 	"issue_resolved_recompute, or the fields fill's update of priority_members' rows and its last " +
 	"batch's delete of the rows whose issue is gone), which write priority_members or " +
 	"issue_resolved, no item row either"
+
+// meaningCodesFillException is why the meaning codes fill's batch and reconcile (store's
+// meaningCodesBatchSQL and reconcileMeaningCodes) are on the census with no lock. They write one
+// vector set's code and half-precision tables, whose names carry the set's suffix
+// (MeaningCodeSet.CodeTable and HalfvecTable), which is the shape this scan cannot read
+// (unspelledTableWrites): meaning_codes_comment, meaning_codes_document and meaning_halfvecs, or
+// the same with _s<id>, no item row. They read embeddings, comments and artifacts and write none
+// of them, so there is no owner lock for them to take; a batch takes its embeddings rows `for
+// share skip locked` and the codes it deletes `for update skip locked`, and the set's registry row
+// for the length of the batch.
+const meaningCodesFillException = "none, and none to take: its tables are one vector set's meaning " +
+	"code and half-precision tables (meaning_codes_comment, meaning_codes_document and " +
+	"meaning_halfvecs, or the same with the set's _s<id>), no item row; it reads embeddings, comments " +
+	"and artifacts and writes none of them"
 
 // cursorFillTables are the progress tables of the boot fills this release declares on store's
 // CursorFill: priority_members_fill (store.PriorityMembersFill), priority_members_fields_fill
@@ -636,6 +655,10 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"settleOwedStatement": itemRowCallersTransaction,
 	},
 	"internal/dispatch/store/cursor_fill.go": {"batch": itemRowNoOwnerLock},
+	"internal/dispatch/store/meaning_codes_fill.go": {
+		"meaningCodesBatchSQL":  itemRowNoOwnerLock,
+		"reconcileMeaningCodes": itemRowNoOwnerLock,
+	},
 	"internal/dispatch/store/repo_rename_pass.go": {
 		"collisionsOn": itemRowNoOwnerLock,
 		"nameWrite":    itemRowNoOwnerLock,

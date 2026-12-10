@@ -564,6 +564,14 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	// projected, for the fills cursorFillTables declares alone (requireEveryCursorFillDeclared,
 	// which requireEveryWriteIsOnTheStorePath calls).
 	"packages/envoy/internal/dispatch/store/cursor_fill.go#store.*CursorFill.batch: update f.table": {},
+	// The meaning codes fill's batch and reconcile (store/meaning_codes_fill.go), over one vector
+	// set's code and half-precision tables, whose names carry the set's suffix
+	// (MeaningCodeSet.CodeTable and HalfvecTable): meaning_codes_comment, meaning_codes_document
+	// and meaning_halfvecs, or the same with _s<id>, none of which is projected.
+	"packages/envoy/internal/dispatch/store/meaning_codes_fill.go#store.meaningCodesBatchSQL: insert into set.CodeTable(kind)":  {},
+	"packages/envoy/internal/dispatch/store/meaning_codes_fill.go#store.meaningCodesBatchSQL: insert into set.HalfvecTable()":   {},
+	"packages/envoy/internal/dispatch/store/meaning_codes_fill.go#store.reconcileMeaningCodes: delete from set.CodeTable(kind)": {},
+	"packages/envoy/internal/dispatch/store/meaning_codes_fill.go#store.reconcileMeaningCodes: delete from set.HalfvecTable()":  {},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate records
 	// each migration it applies and fills the identity of a row an earlier runner wrote; its test

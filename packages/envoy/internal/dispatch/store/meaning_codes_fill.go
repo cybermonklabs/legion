@@ -57,6 +57,10 @@ const (
 	MeaningCodesPhaseDone      = "done"
 )
 
+// MeaningCodesPhases is every phase, in the order a set moves through them: the words the check
+// on meaning_codes_sets.phase admits.
+var MeaningCodesPhases = []string{MeaningCodesPhaseFill, MeaningCodesPhaseSweep, MeaningCodesPhaseReconcile, MeaningCodesPhaseDone}
+
 // ErrMeaningCodesProgressGone is the registry the fill records its progress in not being there to
 // read: the table gone from the database, or the set's row gone from the table. Nothing in this
 // release deletes either but meaning_codes_drop_set, which retires the set with its tables.

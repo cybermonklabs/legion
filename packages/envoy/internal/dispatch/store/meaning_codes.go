@@ -15,7 +15,8 @@ const (
 	MeaningCodeDocument = "document_block"
 )
 
-// MeaningCodeKinds is both kinds, in the order the fill takes them.
+// MeaningCodeKinds is both kinds, in the order the fill takes them: the words the checks on
+// meaning_codes_sets.kind and meaning_halfvecs.kind admit.
 var MeaningCodeKinds = []string{MeaningCodeComment, MeaningCodeDocument}
 
 // The two stores a vector set's windows live in, as meaning_codes_sets.store names them.
@@ -23,6 +24,9 @@ const (
 	MeaningCodeStoreEmbeddings = "embeddings"
 	MeaningCodeStoreSetRows    = "embedding_set_rows"
 )
+
+// MeaningCodeStores is both stores: the words the check on meaning_codes_sets.store admits.
+var MeaningCodeStores = []string{MeaningCodeStoreEmbeddings, MeaningCodeStoreSetRows}
 
 // MeaningCodeSet is one vector set's meaning codes, as its row of meaning_codes_sets registers
 // them: the tables that hold each window's binary key and half-precision vector, and the store
