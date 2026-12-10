@@ -805,10 +805,7 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 	if bytes.Equal(msg.Data, original.Data) {
 		return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, msg.Data), nil
 	}
-	verdict := edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, original.Data)
-	if verdict.action != framePass {
-		return verdict, nil
-	}
+	verdict := framePasses()
 	if err := socket.canonicalNotice(msg, original, streamID); err != nil {
 		return noticeHold(withheldNoticeNotCanonical), err
 	}
