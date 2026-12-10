@@ -1271,12 +1271,7 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 		}
 		for i, number := range batch {
 			left := numbers[start+i:]
-			pull, present := data.Repository.Pulls["p"+strconv.Itoa(i)]
-			// Absence says nothing about this target; an explicit null follows the refusal path.
-			if !present {
-				cost.missingPullAliases++
-				continue
-			}
+			pull := data.Repository.Pulls["p"+strconv.Itoa(i)]
 			if pull == nil {
 				if err := r.markUnread(ctx, repo, number, started, mergewindow.UnreadState, mergewindow.UnreadReviews); err != nil {
 					return errors.Join(err, r.markReviewsUnread(ctx, repo, left...))

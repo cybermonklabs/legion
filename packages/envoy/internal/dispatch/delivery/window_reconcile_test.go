@@ -1681,7 +1681,7 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 	check("trunk", []string{"CodeQL"}, false, page{reply: `"second-installation"`, body: tool, status: 200})
 }
 
-func TestMissingDirectAliasLeavesFactsUntouched(t *testing.T) {
+func TestMissingDirectAliasMarksThatPullUnread(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	for _, number := range []int{7, 8, 9} {
@@ -1699,10 +1699,6 @@ func TestMissingDirectAliasLeavesFactsUntouched(t *testing.T) {
 	}
 	fake.omitDirect = map[int]bool{8: true}
 	fake.mu.Unlock()
-	var before time.Time
-	if err := r.pool.QueryRow(t.Context(), `select updated_at from pull_request_window_facts where repo = 'acme/widgets' and number = 8`).Scan(&before); err != nil {
-		t.Fatal(err)
-	}
 	repo, err := settingRepo("acme/widgets")
 	if err != nil {
 		t.Fatal(err)
@@ -1711,12 +1707,19 @@ func TestMissingDirectAliasLeavesFactsUntouched(t *testing.T) {
 	if err := r.readDirect(t.Context(), repo, []int{7, 8, 9}, &cost); err != nil {
 		t.Fatal(err)
 	}
-	var after time.Time
 	var unread []string
-	if err := r.pool.QueryRow(t.Context(), `select updated_at, unread from pull_request_window_facts where repo = 'acme/widgets' and number = 8`).Scan(&after, &unread); err != nil {
+	if err := r.pool.QueryRow(t.Context(), `select unread from pull_request_window_facts where repo = 'acme/widgets' and number = 8`).Scan(&unread); err != nil {
 		t.Fatal(err)
 	}
-	if !after.Equal(before) || len(unread) != 0 || cost.missingPullAliases != 1 {
-		t.Fatalf("missing direct alias changed facts: before=%v after=%v unread=%v missing=%d", before, after, unread, cost.missingPullAliases)
+	if !slices.Equal(unread, []string{"reviews", "state"}) {
+		t.Fatalf("missing direct alias left facts readable: unread=%v, want [reviews state]", unread)
+	}
+	for _, number := range []int{7, 9} {
+		if err := r.pool.QueryRow(t.Context(), `select unread from pull_request_window_facts where repo = 'acme/widgets' and number = $1`, number).Scan(&unread); err != nil {
+			t.Fatal(err)
+		}
+		if len(unread) != 0 {
+			t.Fatalf("answered pull #%d marked unread: %v", number, unread)
+		}
 	}
 }
