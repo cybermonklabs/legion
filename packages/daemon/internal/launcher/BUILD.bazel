@@ -70,6 +70,7 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "childstarts_test.go",
+        "claude_opening_test.go",
         "claude_test.go",
         "credential_wait_test.go",
         "daemonend_stray_test.go",

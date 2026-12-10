@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    On PostgreSQL 17 and later, `internal/ompsessions` sends `SET LOCAL transaction_timeout = 0;`
+    as the first SQL statement of each transaction opening before `BEGIN`, eliminating the
+    mid-opening timeout window under inherited `transaction_timeout` values while keeping
+    PostgreSQL 16 on `BEGIN`-first openings with cached startup version selection and
+    `ErrOpeningMetadata` refusal before SQL.
+    A stall while PostgreSQL parses the Query can still end the connection before SQL executes.
+time: 2026-12-08T18:56:46Z
+custom:
+    Issue: pr8182
