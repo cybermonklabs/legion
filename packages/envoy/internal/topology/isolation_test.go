@@ -214,7 +214,7 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	return isolationService{entry: entries[0], token: "test-token-" + string(kind), inbox: inbox, reply: reply}
 }
 
-// Applying as the listed topology service creates all four stores and the durable. Removing
+// Applying as the listed topology service creates every declared store and consumer. Removing
 // only the durable's creates from a static copy of the grant stops the same Apply at that publish.
 func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	t.Parallel()
@@ -235,13 +235,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	require.NoError(t, err)
 	changes, err := reconcile.Apply(testwait.Context(t), js, updater, topology.Declared(), reconcile.FixedNames)
 	require.NoError(t, err)
-	require.Equal(t, []reconcile.Change{
-		{Stream: topology.CIRevisionsStream},
-		{Stream: topology.CIRevisionsStream, Consumer: topology.DispatchCIRevisionsDurable},
-		{Stream: "KV_" + topology.ListenerStateBucket},
-		{Stream: topology.MeasureStream},
-		{Stream: "KV_legion_tasks"},
-	}, changes)
+	require.Equal(t, madeOnEmptyHub(topology.Declared(), reconcile.FixedNames), changes)
 	h.settle(t, topology.Declared())
 	differences, owed, err := reconcile.Check(testwait.Context(t), js, topology.Declared(), reconcile.FixedNames)
 	require.NoError(t, err)
@@ -430,7 +424,8 @@ func TestNoServingGrantReadsTheRevisionsStream(t *testing.T) {
 	// The production row deliberately disables direct gets. Apply a copy with them enabled so
 	// the direct request is answerable, and only the identity's grant causes its refusal.
 	stores := topology.Declared()
-	stores[0] = withStream(stores[0], func(config *nats.StreamConfig) { config.AllowDirect = true })
+	revisions := rowIndex(t, stores, topology.CIRevisionsStream)
+	stores[revisions] = withStream(stores[revisions], func(config *nats.StreamConfig) { config.AllowDirect = true })
 	h.applied(t, stores)
 	payload := []byte("a known private revision")
 	ack, err := h.admin.Publish(revisionSubject(1), payload, nats.Context(testwait.Context(t)))

@@ -18,7 +18,8 @@ import (
 // Difference is one way the hub differs from the table: a stream or a consumer the hub lacks
 // (Field ""), or a field of one that the hub holds at another value than its row declares.
 type Difference struct {
-	// Stream is the stream's name: a stream's own, or KV_<bucket> for a bucket.
+	// Stream is the stream's name: a stream's own, KV_<bucket> for a bucket, or OBJ_<store> for an
+	// object store.
 	Stream string
 	// Consumer is the consumer's name, "" for the stream itself.
 	Consumer string
@@ -47,7 +48,7 @@ func named(stream, consumer string) string {
 
 // Owed is a declared consumer the hub lacks that Check counts as no difference: in the fresh
 // consumer-name mode (FreshNames) its creator makes it, under a fresh name, and Apply never does.
-// Dispatch is the creator of every consumer the table declares.
+// Dispatch's durable is the one such consumer the table declares (freshNamed).
 type Owed struct {
 	// Stream is the stream's name.
 	Stream string
@@ -63,22 +64,28 @@ func (o Owed) String() string {
 // Check reads, through js, the stream of each of stores and each of its declared consumers, and
 // returns one difference for each field that differs from its row (streamFields, consumerFields)
 // and one for each stream and consumer the hub lacks; a missing stream's consumers are missing
-// too. It reads each stream's and consumer's info alone and sends no create, update or delete. ctx
-// bounds each read.
+// too. A bucket's and an object store's stream are read as a stream's, and the metadata each row
+// declares, the table's version and the inputs' digest on every store among it, is compared key
+// by key: a hub applied for other inputs, such as another session age, differs in the digest on
+// every store as well as in each setting the inputs change. It reads each stream's and consumer's
+// info alone and sends no create, update or delete. ctx bounds each read.
 //
 // In the fresh consumer-name mode (FreshNames) it compares a declared consumer the hub holds under
-// its declared name exactly as in the fixed mode, and returns each declared consumer the hub lacks,
-// also where it lacks the consumer's stream, as Owed to its fresh-mode creator, which makes it
-// under a fresh name, and not as a difference. In the fixed mode (FixedNames) nothing is owed.
+// its declared name exactly as in the fixed mode, and returns Dispatch's durable (freshNamed),
+// where the hub lacks it, also where it lacks the durable's stream, as Owed to its fresh-mode
+// creator, which makes it under a fresh name, and not as a difference. Every other declared
+// consumer the hub lacks is a difference in both modes. In the fixed mode (FixedNames) nothing is
+// owed.
 func Check(ctx context.Context, js nats.JetStreamContext, stores []topology.Store, names ConsumerNames) ([]Difference, []Owed, error) {
 	var differences []Difference
 	var owed []Owed
-	lacks := func(stream, consumer string) {
-		if names == FreshNames {
-			owed = append(owed, Owed{Stream: stream, Consumer: consumer})
+	lacks := func(stream string, consumer topology.Consumer) {
+		durable := consumer.Config.Durable
+		if names == FreshNames && freshNamed(stream, consumer) {
+			owed = append(owed, Owed{Stream: stream, Consumer: durable})
 			return
 		}
-		differences = append(differences, Difference{Stream: stream, Consumer: consumer})
+		differences = append(differences, Difference{Stream: stream, Consumer: durable})
 	}
 	for _, store := range stores {
 		name := store.Name()
@@ -86,21 +93,21 @@ func Check(ctx context.Context, js nats.JetStreamContext, stores []topology.Stor
 		if errors.Is(err, nats.ErrStreamNotFound) {
 			differences = append(differences, Difference{Stream: name})
 			for _, consumer := range store.Consumers {
-				lacks(name, consumer.Config.Durable)
+				lacks(name, consumer)
 			}
 			continue
 		}
 		if err != nil {
 			return differences, owed, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
-		for _, field := range streamFields(store.Config(), info.Config) {
+		for _, field := range streamFields(store.Config(), info.Config, info.State.Bytes) {
 			differences = append(differences, field.difference(name, ""))
 		}
 		for _, consumer := range store.Consumers {
 			durable := consumer.Config.Durable
 			deployed, err := js.ConsumerInfo(name, durable, nats.Context(ctx))
 			if errors.Is(err, nats.ErrConsumerNotFound) {
-				lacks(name, durable)
+				lacks(name, consumer)
 				continue
 			}
 			if err != nil {
@@ -170,7 +177,6 @@ func lowers[N number](declared, deployed N) bool {
 
 // The reasons Apply gives for a difference it leaves as the hub holds it.
 const (
-	loweredBytes           = "Apply never lowers a byte limit: the server deletes the stored messages past a lower one"
 	loweredMessages        = "Apply never lowers a message limit: the server deletes the stored messages past a lower one"
 	loweredPerSubject      = "Apply never lowers a per-subject message limit, a bucket's history: the server deletes the stored messages past a lower one at once"
 	loweredAge             = "Apply never lowers an age: the server deletes the stored messages older than a lower one"
@@ -186,15 +192,16 @@ const (
 )
 
 // streamFields are the compared fields in which deployed, a stream's configuration on the hub,
-// differs from declared, its row's, in this order: subjects (as a set),
+// which stores stored bytes, differs from declared, its row's, in this order: subjects (as a set),
 // retention, storage, replicas, discard, age, byte limit, message limit, per-subject message limit,
 // message size, duplicate window, roll-ups, deny delete, deny purge, direct gets, mirror direct
 // gets, each metadata key the row declares, and any source, mirror, republish or subject transform,
 // which no row declares. Every other field, and every metadata key the row does not declare, the
-// server's own "_nats." keys among them, is not compared. declared is first given the server's
-// defaults (withServerDefaults), so that a field a row leaves at Go's zero value equals the value
-// the server stores for it.
-func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig] {
+// server's own "_nats." keys and the notification stream's identity among them, is not compared.
+// declared is first given the server's defaults (withServerDefaults), so that a field a row leaves
+// at Go's zero value equals the value the server stores for it. Apply sets a differing byte limit
+// wherever stored fits under the declared one (belowStored), lower than the deployed one or not.
+func streamFields(declared, deployed nats.StreamConfig, stored uint64) fields[nats.StreamConfig] {
 	declared = withServerDefaults(declared)
 	var f fields[nats.StreamConfig]
 	if !sameSubjects(declared.Subjects, deployed.Subjects) {
@@ -211,7 +218,9 @@ func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig
 		f.add("discard", declared.Discard, deployed.Discard, "", func(c *nats.StreamConfig) { c.Discard = declared.Discard })
 	}
 	limit(&f, "max_age", declared.MaxAge, deployed.MaxAge, loweredAge, func(c *nats.StreamConfig) { c.MaxAge = declared.MaxAge })
-	limit(&f, "max_bytes", declared.MaxBytes, deployed.MaxBytes, loweredBytes, func(c *nats.StreamConfig) { c.MaxBytes = declared.MaxBytes })
+	if !sameLimit(declared.MaxBytes, deployed.MaxBytes) {
+		f.add("max_bytes", declared.MaxBytes, deployed.MaxBytes, belowStored(declared.MaxBytes, stored), func(c *nats.StreamConfig) { c.MaxBytes = declared.MaxBytes })
+	}
 	limit(&f, "max_msgs", declared.MaxMsgs, deployed.MaxMsgs, loweredMessages, func(c *nats.StreamConfig) { c.MaxMsgs = declared.MaxMsgs })
 	limit(&f, "max_msgs_per_subject", declared.MaxMsgsPerSubject, deployed.MaxMsgsPerSubject, loweredPerSubject, func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = declared.MaxMsgsPerSubject })
 	if !sameLimit(declared.MaxMsgSize, deployed.MaxMsgSize) {
@@ -293,6 +302,16 @@ func withServerDefaults(config nats.StreamConfig) nats.StreamConfig {
 		}
 	}
 	return config
+}
+
+// belowStored is why Apply leaves a byte limit as the hub holds it where declared, the declared
+// limit, is below stored, the bytes the stream stores: the server would cut the stored messages to
+// it. It is "" where declared is no limit (0 or less) or stored fits under it.
+func belowStored(declared int64, stored uint64) string {
+	if declared <= 0 || stored <= uint64(declared) {
+		return ""
+	}
+	return fmt.Sprintf("the stream stores %d bytes, more than the declared limit of %d: Apply sets no byte limit below the stored bytes, since the server deletes the stored messages past it", stored, declared)
 }
 
 // refusedIf is reason when refuse holds, and "" otherwise.

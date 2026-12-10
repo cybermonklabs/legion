@@ -2,13 +2,12 @@ package topology_test
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -26,12 +26,9 @@ import (
 // rounded up to 48,424 MiB.
 const revisionsMaxBytes = 50_776_244_224
 
-// inputsOfNone is the value of envoy.topology.inputs for an apply that takes no inputs: "sha256:"
-// and the lowercase hex SHA-256 of the bytes `{}`.
-func inputsOfNone() string {
-	sum := sha256.Sum256([]byte("{}"))
-	return "sha256:" + hex.EncodeToString(sum[:])
-}
+// defaultDigest is the value of envoy.topology.inputs on every store of an apply that takes the
+// default inputs, a session age of 2 hours.
+func defaultDigest() string { return topology.InputsDigest(topology.DefaultInputs()) }
 
 // revisionsRow is the table's row of ENVOY_CI_REVISIONS.
 func revisionsRow(t *testing.T) topology.Store {
@@ -42,13 +39,47 @@ func revisionsRow(t *testing.T) topology.Store {
 // rowNamed is the table's row whose stream is name.
 func rowNamed(t *testing.T, name string) topology.Store {
 	t.Helper()
-	for _, store := range topology.Declared() {
-		if store.Name() == name {
-			return store
+	stores := topology.Declared()
+	return stores[rowIndex(t, stores, name)]
+}
+
+// rowIndex is the index in stores of the row whose stream is name.
+func rowIndex(t *testing.T, stores []topology.Store, name string) int {
+	t.Helper()
+	i := slices.IndexFunc(stores, func(store topology.Store) bool { return store.Name() == name })
+	if i < 0 {
+		t.Fatalf("the table holds no row %s", name)
+	}
+	return i
+}
+
+// literalSubject is a literal subject that pattern, a subject or a subject pattern, matches: each
+// wildcard token, * or >, written as "settled".
+func literalSubject(pattern string) string {
+	tokens := strings.Split(pattern, ".")
+	for i, token := range tokens {
+		if token == "*" || token == ">" {
+			tokens[i] = "settled"
 		}
 	}
-	t.Fatalf("the table holds no row %s", name)
-	return topology.Store{}
+	return strings.Join(tokens, ".")
+}
+
+// madeOnEmptyHub are the changes an apply of stores on an empty hub returns in the consumer-name
+// mode names: each store made, in the table's order, followed by each of its declared consumers
+// the mode makes, every one in the fixed mode and all but Dispatch's durable in the fresh mode.
+func madeOnEmptyHub(stores []topology.Store, names reconcile.ConsumerNames) []reconcile.Change {
+	var changes []reconcile.Change
+	for _, store := range stores {
+		changes = append(changes, reconcile.Change{Stream: store.Name()})
+		for _, consumer := range store.Consumers {
+			if names == reconcile.FreshNames && store.Name() == topology.CIRevisionsStream && consumer.Config.Durable == topology.DispatchCIRevisionsDurable {
+				continue
+			}
+			changes = append(changes, reconcile.Change{Stream: store.Name(), Consumer: consumer.Config.Durable})
+		}
+	}
+	return changes
 }
 
 // hub is a test's own three-member cluster, each member taking testnats.LargeFileStoreLimit,
@@ -147,7 +178,7 @@ func (h *hub) settle(t *testing.T, stores []topology.Store) {
 	t.Helper()
 	for _, store := range stores {
 		config := store.Config()
-		h.cluster.AwaitStream(t, store.Name(), strings.TrimSuffix(config.Subjects[0], ">")+"settled")
+		h.cluster.AwaitStream(t, store.Name(), literalSubject(config.Subjects[0]))
 		for _, consumer := range store.Consumers {
 			testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, consumer.Config.Replicas)
 		}
@@ -287,13 +318,10 @@ func (w *writeWatch) requireNone(t *testing.T, call string) {
 func TestApplyMakesTheRevisionsStreamAndDispatchsDurable(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
-	changes := h.applied(t, topology.Declared())
+	changes := h.applied(t, []topology.Store{revisionsRow(t)})
 	want := []reconcile.Change{
 		{Stream: "ENVOY_CI_REVISIONS"},
 		{Stream: "ENVOY_CI_REVISIONS", Consumer: "dispatch-ci-revisions"},
-		{Stream: "KV_envoy_listener"},
-		{Stream: "ENVOY_MEASURE"},
-		{Stream: "KV_legion_tasks"},
 	}
 	if !slices.Equal(changes, want) {
 		t.Fatalf("the apply returned %v, want %v", changes, want)
@@ -313,8 +341,8 @@ func TestApplyMakesTheRevisionsStreamAndDispatchsDurable(t *testing.T) {
 		{"stream max age", stream.MaxAge, time.Duration(0)},
 		{"stream duplicate window", stream.Duplicates, 2 * time.Minute},
 		{"stream max bytes", stream.MaxBytes, int64(revisionsMaxBytes)},
-		{"stream metadata envoy.topology.version", stream.Metadata["envoy.topology.version"], "1"},
-		{"stream metadata envoy.topology.inputs", stream.Metadata["envoy.topology.inputs"], inputsOfNone()},
+		{"stream metadata envoy.topology.version", stream.Metadata["envoy.topology.version"], "2"},
+		{"stream metadata envoy.topology.inputs", stream.Metadata["envoy.topology.inputs"], defaultDigest()},
 		{"stream mirror", stream.Mirror, (*nats.StreamSource)(nil)},
 		{"stream sources", len(stream.Sources), 0},
 		{"consumer durable", consumer.Durable, "dispatch-ci-revisions"},
@@ -332,97 +360,78 @@ func TestApplyMakesTheRevisionsStreamAndDispatchsDurable(t *testing.T) {
 	}
 }
 
-// The configurations of ENVOY_MEASURE and KV_legion_tasks that #6707's streamset.Declared gives at
-// a51db471 (internal/streamset/streamset.go:93-96, and BucketStreamConfig at :165-199 of
-// legiontasks.Config(3), history 1 on file storage at 3 replicas). Until #6707 is on main the test
-// below compares with these copies.
-var (
-	measureAt6707 = nats.StreamConfig{
-		Name: "ENVOY_MEASURE", Subjects: []string{"envoy-measure.>"}, Retention: nats.LimitsPolicy,
-		MaxBytes: 1 << 20, Storage: nats.FileStorage, Replicas: 3,
+// On an empty three-member hub the apply makes every store the table declares, each stream, bucket
+// and object store as a stream of its row's rendered configuration, a stream before its consumers,
+// and returns one change for each store and consumer it made, in the table's order. Every store
+// then carries the table's version and the default inputs' digest, the notification stream its
+// generation and an identity, each bucket and object store opens through nats.go as one, and
+// Check finds no difference. The members' file store limit, testnats.LargeFileStoreLimit, holds
+// the table's byte limits (reconcile.FileStore).
+func TestApplyMakesEveryDeclaredStoreOnAnEmptyHub(t *testing.T) {
+	t.Parallel()
+	stores := topology.Declared()
+	if need := reconcile.FileStore(stores); need > int64(testnats.LargeFileStoreLimit) {
+		t.Fatalf("the table needs a file store of %d bytes, above the %d of the test hub's members", need, int64(testnats.LargeFileStoreLimit))
 	}
-	legionTasksAt6707 = nats.StreamConfig{
-		Name: "KV_legion_tasks", Subjects: []string{"$KV.legion_tasks.>"}, MaxMsgsPerSubject: 1,
-		MaxBytes: -1, MaxAge: 0, MaxMsgSize: -1, Storage: nats.FileStorage, Replicas: 3,
-		AllowRollup: true, DenyDelete: true, Duplicates: 2 * time.Minute, MaxMsgs: -1,
-		MaxConsumers: -1, AllowDirect: true, Discard: nats.DiscardNew,
+	h := startHub(t)
+	changes := h.applied(t, stores)
+	if want := madeOnEmptyHub(stores, reconcile.FixedNames); !slices.Equal(changes, want) {
+		t.Fatalf("the apply returned %v, want %v", changes, want)
 	}
-)
-
-// driftAt6707 is each setting in which got, a deployed stream, differs from want as #6707's Drift
-// reads them at a51db471 (internal/streamset/streamset.go:322-368 and bucketDrift at :408-439): the
-// copies below want's; a source, a mirror, a republish or a subject transform; a sealed stream or
-// a per-message TTL; the storage and retention; and, for a bucket's stream, its subjects, age,
-// per-subject, byte, size and message limits, roll-ups, deletes, purges, direct gets and discard,
-// and for another stream its subjects and byte limit. A message schedule, which Drift also reads,
-// is a setting nats.go v1.55.0 does not decode.
-func driftAt6707(want, got nats.StreamConfig, bucket bool) []string {
-	var drift []string
-	add := func(setting string, wantValue, gotValue any) {
-		drift = append(drift, fmt.Sprintf("%s is %v, want %v", setting, gotValue, wantValue))
-	}
-	if got.Replicas < want.Replicas {
-		add("num_replicas", want.Replicas, got.Replicas)
-	}
-	if len(got.Sources) > 0 || got.Mirror != nil || got.RePublish != nil || got.SubjectTransform != nil {
-		add("server writes", "none", fmt.Sprintf("sources %d, mirror %v, republish %v, subject transform %v", len(got.Sources), got.Mirror, got.RePublish, got.SubjectTransform))
-	}
-	if got.Sealed {
-		add("sealed", false, true)
-	}
-	if got.AllowMsgTTL {
-		add("allow_msg_ttl", false, true)
-	}
-	if got.Storage != want.Storage {
-		add("storage", want.Storage, got.Storage)
-	}
-	if got.Retention != want.Retention {
-		add("retention", want.Retention, got.Retention)
-	}
-	if !slices.Equal(got.Subjects, want.Subjects) {
-		add("subjects", want.Subjects, got.Subjects)
-	}
-	if got.MaxBytes != want.MaxBytes {
-		add("max_bytes", want.MaxBytes, got.MaxBytes)
-	}
-	if !bucket {
-		return drift
-	}
-	for _, field := range []struct {
-		setting   string
-		want, got any
-	}{
-		{"max_age", want.MaxAge, got.MaxAge},
-		{"max_msgs_per_subject", want.MaxMsgsPerSubject, got.MaxMsgsPerSubject},
-		{"max_msg_size", want.MaxMsgSize, got.MaxMsgSize},
-		{"max_msgs", want.MaxMsgs, got.MaxMsgs},
-		{"allow_rollup_hdrs", want.AllowRollup, got.AllowRollup},
-		{"deny_delete", want.DenyDelete, got.DenyDelete},
-		{"deny_purge", want.DenyPurge, got.DenyPurge},
-		{"allow_direct", want.AllowDirect, got.AllowDirect},
-		{"mirror_direct", want.MirrorDirect, got.MirrorDirect},
-		{"discard", want.Discard, got.Discard},
-	} {
-		if field.want != field.got {
-			add(field.setting, field.want, field.got)
+	for _, store := range stores {
+		config := h.stream(t, store.Name())
+		for key, want := range map[string]string{topology.VersionMetadataKey: topology.Version, topology.InputsMetadataKey: defaultDigest()} {
+			if got := config.Metadata[key]; got != want {
+				t.Errorf("stream %s holds metadata %s %q, want %q", store.Name(), key, got, want)
+			}
+		}
+		switch {
+		case store.Bucket != nil:
+			if _, err := h.admin.KeyValue(store.Bucket.Bucket); err != nil {
+				t.Errorf("open the bucket %s the apply made: %v", store.Bucket.Bucket, err)
+			}
+		case store.ObjectStore != nil:
+			if _, err := h.admin.ObjectStore(store.ObjectStore.Bucket); err != nil {
+				t.Errorf("open the object store %s the apply made: %v", store.ObjectStore.Bucket, err)
+			}
 		}
 	}
-	return drift
+	notifications := h.stream(t, topology.Stream)
+	if got := notifications.Metadata[topology.StreamGenerationMetadataKey]; got != topology.StreamGeneration {
+		t.Errorf("stream %s holds the generation %q, want the table's %q", topology.Stream, got, topology.StreamGeneration)
+	}
+	if notifications.Metadata[topology.StreamIDMetadataKey] == "" {
+		t.Errorf("stream %s holds no identity under %s", topology.Stream, topology.StreamIDMetadataKey)
+	}
+	if differences := h.check(t, stores); len(differences) > 0 {
+		t.Fatalf("after the apply Check returned %v, want nothing", differences)
+	}
 }
 
-// After the apply, ENVOY_MEASURE and KV_legion_tasks are as #6707's declared set gives them, read
-// as its Drift reads them, so its streams check finds no difference on either. The configurations
-// are copied from #6707 at a51db471 (measureAt6707, legionTasksAt6707).
+// After the apply, ENVOY_MEASURE and KV_legion_tasks are as #6707's declared set,
+// internal/streamset's, gives them, read by its own Drift, so its streams check finds no
+// difference on either.
 func TestApplyMakesTheStoresOf6707sDeclaredSetAsItDeclaresThem(t *testing.T) {
 	t.Parallel()
+	names := []string{topology.MeasureStream, "KV_legion_tasks"}
+	var stores []topology.Store
+	for _, name := range names {
+		stores = append(stores, rowNamed(t, name))
+	}
 	h := startHub(t)
-	h.applied(t, topology.Declared())
-	for _, row := range []struct {
-		want   nats.StreamConfig
-		bucket bool
-	}{{measureAt6707, false}, {legionTasksAt6707, true}} {
-		if drift := driftAt6707(row.want, h.stream(t, row.want.Name), row.bucket); len(drift) > 0 {
-			t.Errorf("%s differs from #6707's declared stream at a51db471: %s", row.want.Name, strings.Join(drift, "; "))
+	h.applied(t, stores)
+	declared := streamset.Declared(streamset.Settings{Replicas: 3})
+	for _, name := range names {
+		want, ok := streamset.Find(declared, name)
+		if !ok {
+			t.Fatalf("#6707's declared set holds no stream %s", name)
+		}
+		info, err := h.admin.StreamInfo(name)
+		if err != nil {
+			t.Fatalf("read stream %s: %v", name, err)
+		}
+		if drift := streamset.Drift(want, streamset.Info{StreamInfo: *info}); len(drift) > 0 {
+			t.Errorf("%s differs from #6707's declared stream: %+v", name, drift)
 		}
 	}
 }
@@ -499,7 +508,7 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{"retention", updated(measure, func(c *nats.StreamConfig) { c.Retention = nats.InterestPolicy }), measure, "", "retention", true},
 		{"storage", remade(measure, func(c *nats.StreamConfig) { c.Storage = nats.MemoryStorage }), measure, "", "storage", true},
 		{"replicas", updated(measure, func(c *nats.StreamConfig) { c.Replicas = 1 }), measure, "", "num_replicas", true},
-		{"discard", updated(measure, func(c *nats.StreamConfig) { c.Discard = nats.DiscardNew }), measure, "", "discard", true},
+		{"discard", updated(measure, func(c *nats.StreamConfig) { c.Discard = nats.DiscardOld }), measure, "", "discard", true},
 		{"max age, a bucket's TTL", updated(listener, func(c *nats.StreamConfig) { c.MaxAge = 30 * time.Minute }), listener, "", "max_age", true},
 		{"max bytes", updated(measure, func(c *nats.StreamConfig) { c.MaxBytes = 2 << 20 }), measure, "", "max_bytes", true},
 		{"max messages", updated(measure, func(c *nats.StreamConfig) { c.MaxMsgs = 1000 }), measure, "", "max_msgs", true},
@@ -541,9 +550,8 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 	t.Run("consumer replicas", func(t *testing.T) {
 		t.Parallel()
 		stores := topology.Declared()
-		limited := *stores[0].Stream
-		limited.Retention = nats.LimitsPolicy
-		stores[0].Stream = &limited
+		i := rowIndex(t, stores, revisions)
+		stores[i] = withStream(stores[i], func(c *nats.StreamConfig) { c.Retention = nats.LimitsPolicy })
 		runCheckRow(t, checkRow{"consumer replicas", durableUpdated(func(c *nats.ConsumerConfig) { c.Replicas = 1 }), revisions, durable, "num_replicas", true}, stores)
 	})
 }
@@ -606,7 +614,7 @@ func (h *hub) measureMirror(t *testing.T, messages int) {
 			t.Fatalf("publish to %s: %v", measureOrigin.Name, err)
 		}
 	}
-	mirror := *rowNamed(t, topology.MeasureStream).Stream
+	mirror := rowNamed(t, topology.MeasureStream).Config()
 	mirror.Subjects = nil
 	mirror.Mirror = &nats.StreamSource{Name: measureOrigin.Name}
 	h.cluster.CreateStream(t, mirror)
@@ -672,10 +680,11 @@ func withBucket(row topology.Store, change func(*nats.KeyValueConfig)) topology.
 	return row
 }
 
-// Apply never lowers a byte limit, a message limit, a per-subject message limit, an age or a replica
-// count: it returns an error naming the store, the field and both values, sends no update, and the
-// deployed value stays. The control rows make each store with the field below the row's value,
-// and Apply raises it and returns the change.
+// Apply never lowers a message limit, a per-subject message limit, an age or a replica count: it
+// returns an error naming the store, the field and both values, sends no update, and the deployed
+// value stays. The control rows make each store with the field below the row's value, and Apply
+// raises it and returns the change. A byte limit Apply sets wherever the stored bytes fit under
+// it (TestApplyRefusesALimitBelowTheStoredBytes).
 func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 	t.Parallel()
 	measure := func(t *testing.T) topology.Store { return rowNamed(t, topology.MeasureStream) }
@@ -694,8 +703,6 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 		// held reads the field from the stream after the apply.
 		held func(nats.StreamConfig) string
 	}{
-		{"byte limit", measure, func(c *nats.StreamConfig) { c.MaxBytes = 2 << 20 }, "max_bytes", "2097152", "1048576", true,
-			func(c nats.StreamConfig) string { return fmt.Sprint(c.MaxBytes) }},
 		{"message limit", func(t *testing.T) topology.Store {
 			return withStream(measure(t), func(c *nats.StreamConfig) { c.MaxMsgs = 1000 })
 		}, func(c *nats.StreamConfig) { c.MaxMsgs = 2000 }, "max_msgs", "2000", "1000", true,
@@ -1054,12 +1061,14 @@ func TestApplyRefusesThePushDurablesDeliverSubject(t *testing.T) {
 	}
 }
 
-// withoutConsumers is stores with no declared consumer, for a wait (settle) on what an apply in the
-// fresh consumer-name mode made, which holds no consumer.
-func withoutConsumers(stores []topology.Store) []topology.Store {
+// withoutDispatchsDurable is stores with no durable of Dispatch's, for a wait (settle) on what an
+// apply in the fresh consumer-name mode made, which holds every other declared consumer.
+func withoutDispatchsDurable(stores []topology.Store) []topology.Store {
 	bare := slices.Clone(stores)
 	for i := range bare {
-		bare[i].Consumers = nil
+		bare[i].Consumers = slices.DeleteFunc(slices.Clone(bare[i].Consumers), func(consumer topology.Consumer) bool {
+			return bare[i].Name() == topology.CIRevisionsStream && consumer.Config.Durable == topology.DispatchCIRevisionsDurable
+		})
 	}
 	return bare
 }
@@ -1084,8 +1093,9 @@ func (h *hub) consumersOn(t *testing.T, stream string) []string {
 }
 
 // In the fresh consumer-name mode Dispatch makes its durable under a fresh name, so the apply on an
-// empty hub makes the four stores and no consumer, and returns exactly the four; Check then owes
-// the durable to Dispatch on one line and counts no difference.
+// empty hub makes every store and every declared consumer but Dispatch's durable, intake's
+// durables among them, and returns exactly those; Check then owes the durable to Dispatch on one
+// line and counts no difference.
 func TestApplyMakesNoDurableInTheFreshMode(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
@@ -1093,16 +1103,10 @@ func TestApplyMakesNoDurableInTheFreshMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the fresh-mode apply: %v", err)
 	}
-	want := []reconcile.Change{
-		{Stream: "ENVOY_CI_REVISIONS"},
-		{Stream: "KV_envoy_listener"},
-		{Stream: "ENVOY_MEASURE"},
-		{Stream: "KV_legion_tasks"},
+	if want := madeOnEmptyHub(topology.Declared(), reconcile.FreshNames); !slices.Equal(changes, want) {
+		t.Fatalf("the fresh-mode apply returned %v, want exactly %v", changes, want)
 	}
-	if !slices.Equal(changes, want) {
-		t.Fatalf("the fresh-mode apply returned %v, want exactly the four stores %v", changes, want)
-	}
-	h.settle(t, withoutConsumers(topology.Declared()))
+	h.settle(t, withoutDispatchsDurable(topology.Declared()))
 	if consumers := h.consumersOn(t, topology.CIRevisionsStream); len(consumers) > 0 {
 		t.Fatalf("after the fresh-mode apply %s holds the consumers %v, want none", topology.CIRevisionsStream, consumers)
 	}
@@ -1430,6 +1434,408 @@ func TestAFullRevisionsStreamRefusesARevisionAndKeepsTheStoredOnes(t *testing.T)
 		}
 		if !slices.Equal(msg.Data, data) {
 			t.Fatalf("stored revision %d holds other bytes than it was published with", sequence)
+		}
+	}
+}
+
+// The file store a hub member needs is the sum of every row's byte limit with RaftHeadroom, 10%,
+// above it, rounded up to a byte: ⌈sum × 1.1⌉, read here in integers. The control drops each row in
+// turn, and the file store falls to that of the other rows' limits, so every row counts.
+func TestTheFileStoreHoldsEveryLimitAndItsHeadroom(t *testing.T) {
+	t.Parallel()
+	withHeadroom := func(sum int64) int64 { return sum + (sum+9)/10 }
+	stores := topology.Declared()
+	var sum int64
+	for _, store := range stores {
+		limit := store.Config().MaxBytes
+		if limit <= 0 {
+			t.Fatalf("the row %s has no byte limit, so no file store holds it", store.Name())
+		}
+		sum += limit
+	}
+	all := reconcile.FileStore(stores)
+	if want := withHeadroom(sum); all != want {
+		t.Fatalf("the file store for %d rows of %d bytes is %d bytes, want %d", len(stores), sum, all, want)
+	}
+	t.Logf("the hub's file store: %d bytes (%.2f GiB) for %d rows of %d bytes", all, float64(all)/(1<<30), len(stores), sum)
+	for i, store := range stores {
+		dropped := slices.Delete(slices.Clone(stores), i, i+1)
+		got, want := reconcile.FileStore(dropped), withHeadroom(sum-store.Config().MaxBytes)
+		if got != want || got >= all {
+			t.Errorf("control: without %s the file store is %d bytes, want %d, below the whole table's %d", store.Name(), got, want, all)
+		}
+	}
+}
+
+// Apply refuses a table two of whose streams' subjects overlap before it sends any request: on an
+// empty hub it makes nothing, and its error names both streams and both subjects. The overlapping
+// row is a copy of ENVOY_MEASURE under another name, on envoy-measure.*.copy, placed after every
+// row of the table, so an apply that wrote first would make every other store before nats-server
+// refused it. The control gives the copy a subject of its own, and Apply makes both streams.
+func TestApplyRefusesATopologyWhoseStreamsOverlap(t *testing.T) {
+	t.Parallel()
+	const copied = "ENVOY_MEASURE_COPY"
+	copyOn := func(subject string) topology.Store {
+		return withStream(rowNamed(t, topology.MeasureStream), func(c *nats.StreamConfig) { c.Name, c.Subjects = copied, []string{subject} })
+	}
+	t.Run("overlapping", func(t *testing.T) {
+		t.Parallel()
+		h := startHub(t)
+		watch := h.watchWrites(t)
+		changes, err := h.apply(t, append(topology.Declared(), copyOn("envoy-measure.*.copy")))
+		watch.requireNone(t, "an apply of a table whose streams overlap")
+		var overlap *reconcile.Overlap
+		if !errors.As(err, &overlap) || overlap.Stream != topology.MeasureStream || overlap.Subject != "envoy-measure.>" ||
+			overlap.Other != copied || overlap.OtherSubject != "envoy-measure.*.copy" {
+			t.Fatalf("apply returned the error %v, want an overlap of %s's envoy-measure.> and %s's envoy-measure.*.copy", err, topology.MeasureStream, copied)
+		}
+		for _, named := range []string{topology.MeasureStream, "envoy-measure.>", copied, "envoy-measure.*.copy"} {
+			if !strings.Contains(err.Error(), named) {
+				t.Fatalf("apply's error %q does not name %s", err, named)
+			}
+		}
+		if len(changes) > 0 {
+			t.Fatalf("apply returned the changes %v with its refusal, want none", changes)
+		}
+		info, err := h.admin.AccountInfo()
+		if err != nil {
+			t.Fatalf("read the account: %v", err)
+		}
+		if info.Streams != 0 {
+			t.Fatalf("after the refused apply the hub holds %d streams, want none", info.Streams)
+		}
+	})
+	t.Run("control: a subject of its own", func(t *testing.T) {
+		t.Parallel()
+		h := startHub(t)
+		stores := []topology.Store{rowNamed(t, topology.MeasureStream), copyOn("envoy-measure-copy.>")}
+		if changes := h.applied(t, stores); !slices.Equal(changes, madeOnEmptyHub(stores, reconcile.FixedNames)) {
+			t.Fatalf("the apply returned %v, want both streams made", changes)
+		}
+	})
+}
+
+// storedMessageBytes is the size of each message TestApplyRefusesALimitBelowTheStoredBytes stores:
+// one fits under ENVOY_MEASURE's byte limit of 1 MiB, and three do not.
+const storedMessageBytes = 512 << 10
+
+// Apply sets no byte limit below the bytes a stream stores: where ENVOY_MEASURE, made with no byte
+// limit or one of 4 MiB, stores more than its row's 1 MiB, Apply returns a refusal naming the
+// stream, the field, both limits and the stored bytes, sends no update, and the stream keeps its
+// limit and every message. The controls store less than 1 MiB, and Apply lowers the limit to the
+// row's, returns the change and keeps every message.
+func TestApplyRefusesALimitBelowTheStoredBytes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		deployed int64
+		messages int
+		refused  bool
+	}{
+		{"no byte limit", -1, 3, true},
+		{"a byte limit of 4 MiB", 4 << 20, 3, true},
+		{"control: no byte limit and less stored", -1, 1, false},
+		{"control: a byte limit of 4 MiB and less stored", 4 << 20, 1, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			store := rowNamed(t, topology.MeasureStream)
+			made := store.Config()
+			made.MaxBytes = row.deployed
+			h.cluster.CreateStream(t, made)
+			h.cluster.AwaitStream(t, made.Name, "envoy-measure.stored")
+			for i := range row.messages {
+				if _, err := h.admin.Publish(fmt.Sprintf("envoy-measure.stored.%d", i), slices.Repeat([]byte{'s'}, storedMessageBytes)); err != nil {
+					t.Fatalf("store message %d: %v", i, err)
+				}
+			}
+			before, err := h.admin.StreamInfo(made.Name)
+			if err != nil {
+				t.Fatalf("read stream %s: %v", made.Name, err)
+			}
+			stored := before.State.Bytes
+			declared := fmt.Sprint(store.Config().MaxBytes)
+			watch := h.watchWrites(t)
+			changes, err := h.apply(t, []topology.Store{store})
+			after, readErr := h.admin.StreamInfo(made.Name)
+			if readErr != nil {
+				t.Fatalf("read stream %s: %v", made.Name, readErr)
+			}
+			if after.State.Msgs != uint64(row.messages) {
+				t.Fatalf("after the apply %s holds %d messages, want the %d it stored", made.Name, after.State.Msgs, row.messages)
+			}
+			if !row.refused {
+				if err != nil {
+					t.Fatalf("apply: %v", err)
+				}
+				want := []reconcile.Change{{Stream: made.Name, Field: "max_bytes", From: fmt.Sprint(row.deployed), To: declared}}
+				if !slices.Equal(changes, want) {
+					t.Fatalf("apply returned %v, want %v", changes, want)
+				}
+				if got := fmt.Sprint(after.Config.MaxBytes); got != declared {
+					t.Fatalf("after the apply the byte limit is %s, want the row's %s", got, declared)
+				}
+				return
+			}
+			watch.requireNone(t, "an apply of a byte limit below the stored bytes")
+			var refusal *reconcile.Refusal
+			if !errors.As(err, &refusal) || refusal.Stream != made.Name || refusal.Field != "max_bytes" ||
+				refusal.Deployed != fmt.Sprint(row.deployed) || refusal.Declared != declared {
+				t.Fatalf("apply returned the error %v, want a refusal of the max_bytes of %s", err, made.Name)
+			}
+			for _, named := range []string{made.Name, declared, fmt.Sprint(stored)} {
+				if !strings.Contains(err.Error(), named) {
+					t.Fatalf("apply's error %q does not name %s", err, named)
+				}
+			}
+			if len(changes) > 0 {
+				t.Fatalf("apply returned the changes %v with its refusal, want none", changes)
+			}
+			if after.Config.MaxBytes != row.deployed {
+				t.Fatalf("after the apply the byte limit is %d, want it kept at %d", after.Config.MaxBytes, row.deployed)
+			}
+		})
+	}
+}
+
+// A subject transform, a source or a republish that no row declares, planted on a declared stream
+// the apply made, is removed in place by the next apply: it returns the one change naming the
+// field, the stream holds none of them afterwards and keeps every stored message, and Check finds
+// no difference.
+func TestApplyRemovesATransformASourceOrARepublishNoRowDeclares(t *testing.T) {
+	t.Parallel()
+	const measure = topology.MeasureStream
+	for _, row := range []struct {
+		name, field string
+		plant       func(*nats.StreamConfig)
+	}{
+		{"a subject transform", "subject_transform", func(c *nats.StreamConfig) {
+			c.SubjectTransform = &nats.SubjectTransformConfig{Source: "envoy-measure.>", Destination: "envoy-measure.moved.>"}
+		}},
+		{"a source", "sources", func(c *nats.StreamConfig) { c.Sources = []*nats.StreamSource{{Name: "KV_legion_tasks"}} }},
+		{"a republish", "republish", func(c *nats.StreamConfig) {
+			c.RePublish = &nats.RePublish{Source: "envoy-measure.>", Destination: "measure-copy.>"}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			stores := []topology.Store{rowNamed(t, "KV_legion_tasks"), rowNamed(t, measure)}
+			h.applied(t, stores)
+			for i := range 2 {
+				if _, err := h.admin.Publish(fmt.Sprintf("envoy-measure.kept.%d", i), []byte("kept")); err != nil {
+					t.Fatalf("store message %d: %v", i, err)
+				}
+			}
+			h.updateStream(t, measure, row.plant)
+			changes, err := h.apply(t, stores)
+			if err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			got := make([]changeKey, len(changes))
+			for i, change := range changes {
+				got[i] = changeKey{change.Stream, change.Consumer, change.Field}
+			}
+			if want := []changeKey{{measure, "", row.field}}; !slices.Equal(got, want) {
+				t.Fatalf("apply returned %v, want changes of %v", changes, want)
+			}
+			h.settle(t, stores)
+			info, err := h.admin.StreamInfo(measure)
+			if err != nil {
+				t.Fatalf("read stream %s: %v", measure, err)
+			}
+			if c := info.Config; len(c.Sources) > 0 || c.Mirror != nil || c.RePublish != nil || c.SubjectTransform != nil {
+				t.Fatalf("after the apply %s holds sources %v, mirror %v, republish %v and subject transform %v, want none", measure, c.Sources, c.Mirror, c.RePublish, c.SubjectTransform)
+			}
+			if info.State.Msgs != 2 {
+				t.Fatalf("after the apply %s holds %d messages, want the 2 it stored", measure, info.State.Msgs)
+			}
+			if differences := h.check(t, stores); len(differences) > 0 {
+				t.Fatalf("after the apply Check returned %v, want nothing", differences)
+			}
+		})
+	}
+}
+
+// buildGeneration is the generation the owning build at this head stamps on the notification
+// stream (internal/bus's streamConfigGeneration), which reads the stream's generation before it
+// changes the stream and leaves a stream of a higher one as it is.
+const buildGeneration = 5
+
+// The apply stamps topology.StreamGeneration, 1000 plus the table's version, on the notification
+// stream, a generation above every build's. On a stream an owning build made at its own
+// generation, with its identity, the apply sets the generation, the inputs' digest and the table's
+// version, a change for each, and keeps the identity and every other metadata key; on an empty
+// hub it makes the stream at that generation.
+func TestApplyStampsAGenerationAboveEveryBuild(t *testing.T) {
+	t.Parallel()
+	generation, err := strconv.Atoi(topology.StreamGeneration)
+	if err != nil {
+		t.Fatalf("the table's generation %q is no number: %v", topology.StreamGeneration, err)
+	}
+	version, err := strconv.Atoi(topology.Version)
+	if err != nil {
+		t.Fatalf("the table's version %q is no number: %v", topology.Version, err)
+	}
+	if generation != 1000+version || generation <= buildGeneration {
+		t.Fatalf("the table's generation is %d, want 1000 plus its version %d, above the build's %d", generation, version, buildGeneration)
+	}
+	row := rowNamed(t, topology.Stream)
+	t.Run("a stream a build made", func(t *testing.T) {
+		t.Parallel()
+		h := startHub(t)
+		made := *row.Stream
+		made.Metadata = map[string]string{
+			topology.StreamGenerationMetadataKey: strconv.Itoa(buildGeneration),
+			topology.StreamIDMetadataKey:         "the-builds-stream",
+			"envoy-test.kept":                    "kept",
+		}
+		h.cluster.CreateStream(t, made)
+		h.cluster.AwaitStream(t, made.Name, literalSubject(made.Subjects[0]))
+		changes, err := h.apply(t, []topology.Store{row})
+		if err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		got := make([]changeKey, len(changes))
+		for i, change := range changes {
+			got[i] = changeKey{change.Stream, change.Consumer, change.Field}
+		}
+		want := []changeKey{
+			{topology.Stream, "", "metadata." + topology.StreamGenerationMetadataKey},
+			{topology.Stream, "", "metadata." + topology.InputsMetadataKey},
+			{topology.Stream, "", "metadata." + topology.VersionMetadataKey},
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("apply returned %v, want changes of %v", changes, want)
+		}
+		metadata := h.stream(t, topology.Stream).Metadata
+		for key, want := range map[string]string{
+			topology.StreamGenerationMetadataKey: topology.StreamGeneration,
+			topology.StreamIDMetadataKey:         "the-builds-stream",
+			topology.VersionMetadataKey:          topology.Version,
+			topology.InputsMetadataKey:           defaultDigest(),
+			"envoy-test.kept":                    "kept",
+		} {
+			if metadata[key] != want {
+				t.Errorf("after the apply %s holds metadata %s %q, want %q", topology.Stream, key, metadata[key], want)
+			}
+		}
+	})
+	t.Run("an empty hub", func(t *testing.T) {
+		t.Parallel()
+		h := startHub(t)
+		h.applied(t, []topology.Store{row})
+		metadata := h.stream(t, topology.Stream).Metadata
+		if metadata[topology.StreamGenerationMetadataKey] != topology.StreamGeneration || metadata[topology.StreamIDMetadataKey] == "" {
+			t.Fatalf("the apply made %s with the metadata %v, want the generation %s and an identity", topology.Stream, metadata, topology.StreamGeneration)
+		}
+	})
+}
+
+// recordBytes is the size of each record the limit tests below write, and recordsFullAfter how
+// many such records the limit they set holds: a stored record takes its data, its subject and a
+// few dozen bytes of the file store's own.
+const (
+	recordBytes      = 1000
+	recordsFullAfter = 3
+)
+
+// A bucket the apply made, with every setting of its row but a byte limit of a few values,
+// refuses the put past its limit with nats-server's answer, and keeps every key it took, each
+// with its value.
+func TestABucketTheProvisioningStepMadeRefusesAPutAtItsByteLimitAndKeepsEveryKey(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	bucket := topology.InterestBucket
+	row := withBucket(rowNamed(t, "KV_"+bucket), func(c *nats.KeyValueConfig) { c.MaxBytes = (recordsFullAfter + 1) * (recordBytes + 64) })
+	h.applied(t, []topology.Store{row})
+	kv, err := h.js.KeyValue(bucket)
+	if err != nil {
+		t.Fatalf("open the bucket %s: %v", bucket, err)
+	}
+	stored := map[string][]byte{}
+	var refusal error
+	for n := 1; n <= 4*recordsFullAfter; n++ {
+		key, value := fmt.Sprintf("session-%d", n), slices.Repeat([]byte{byte('a' + n)}, recordBytes)
+		if _, err := kv.Put(key, value); err != nil {
+			refusal = err
+			break
+		}
+		stored[key] = value
+	}
+	if refusal == nil || !strings.Contains(refusal.Error(), "maximum bytes exceeded") {
+		t.Fatalf("after %d stored keys the put answered %v, want nats-server's refusal, maximum bytes exceeded", len(stored), refusal)
+	}
+	if len(stored) == 0 {
+		t.Fatal("the bucket refused the first key")
+	}
+	info, err := h.admin.StreamInfo(row.Name())
+	if err != nil {
+		t.Fatalf("read stream %s: %v", row.Name(), err)
+	}
+	if info.State.Msgs != uint64(len(stored)) {
+		t.Fatalf("the full bucket holds %d records, want the %d keys it took", info.State.Msgs, len(stored))
+	}
+	reader, err := h.admin.KeyValue(bucket)
+	if err != nil {
+		t.Fatalf("open the bucket %s: %v", bucket, err)
+	}
+	for key, value := range stored {
+		entry, err := reader.Get(key)
+		if err != nil {
+			t.Fatalf("read stored key %s: %v", key, err)
+		}
+		if !slices.Equal(entry.Value(), value) {
+			t.Fatalf("stored key %s holds another value than it was put with", key)
+		}
+	}
+}
+
+// At its message limit ENVOY_INTAKE_DELIVERIES, with every setting of its row, discard new among
+// them, but a message limit of a few deliveries, refuses the next publish with nats-server's
+// answer, and keeps every delivery it stored, each at its sequence: its durables, which the apply
+// made, have acknowledged none.
+func TestAStreamAtItsCountLimitRefusesAPublishAndKeepsEveryMessage(t *testing.T) {
+	t.Parallel()
+	row := rowNamed(t, topology.IntakeDeliveriesStream)
+	if row.Stream.MaxMsgs <= 0 || row.Stream.Discard != nats.DiscardNew {
+		t.Fatalf("the row of %s declares a message limit of %d with discard %v, want a limit that refuses the next write", row.Name(), row.Stream.MaxMsgs, row.Stream.Discard)
+	}
+	h := startHub(t)
+	small := withStream(row, func(c *nats.StreamConfig) { c.MaxMsgs = recordsFullAfter })
+	h.applied(t, []topology.Store{small})
+	stored := map[uint64][]byte{}
+	var refusal error
+	for n := 1; n <= 4*recordsFullAfter; n++ {
+		data := slices.Repeat([]byte{byte('a' + n)}, recordBytes)
+		ack, err := h.js.Publish(fmt.Sprintf("envoy.intake.deliveries.github.sender.attempt-%d", n), data)
+		if err != nil {
+			refusal = err
+			break
+		}
+		stored[ack.Sequence] = data
+	}
+	if refusal == nil || !strings.Contains(refusal.Error(), "maximum messages exceeded") {
+		t.Fatalf("after %d stored deliveries the publish answered %v, want nats-server's refusal, maximum messages exceeded", len(stored), refusal)
+	}
+	if len(stored) != recordsFullAfter {
+		t.Fatalf("the stream took %d deliveries, want its limit of %d", len(stored), recordsFullAfter)
+	}
+	info, err := h.admin.StreamInfo(row.Name())
+	if err != nil {
+		t.Fatalf("read stream %s: %v", row.Name(), err)
+	}
+	if info.State.Msgs != uint64(len(stored)) {
+		t.Fatalf("the full stream holds %d deliveries, want the %d it stored", info.State.Msgs, len(stored))
+	}
+	for sequence, data := range stored {
+		msg, err := h.admin.GetMsg(row.Name(), sequence)
+		if err != nil {
+			t.Fatalf("read stored delivery %d: %v", sequence, err)
+		}
+		if !slices.Equal(msg.Data, data) {
+			t.Fatalf("stored delivery %d holds other bytes than it was published with", sequence)
 		}
 	}
 }
