@@ -17,6 +17,7 @@
       "!!packages/contracts/fixtures/live",
       "!!packages/contracts/fixtures/dispatch-frame-property.json",
       "!!packages/contracts/fixtures/dispatch-frame-verdicts.json",
+      "!!packages/contracts/fixtures/dispatch-issue-list-api-capture.json",
       "!!packages/contracts/schemas/dispatch-frame.schema.json",
       "!!packages/contracts/src/dispatch-api.generated.ts",
       "!!packages/contracts/src/dispatch-api-v2.generated.ts",

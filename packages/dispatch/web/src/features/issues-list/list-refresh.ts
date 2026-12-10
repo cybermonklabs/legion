@@ -78,7 +78,8 @@ function pageKey(key: QueryKey): PageKey | undefined {
     controlSet.sort.options.find(({ value }) => value === sort)?.value ?? defaultListAddress.sort;
   const group = first("group");
   address.group =
-    controlSet.group.options.find(({ value }) => value === group)?.value ?? defaultListAddress.group;
+    controlSet.group.options.find(({ value }) => value === group)?.value ??
+    defaultListAddress.group;
   return { address, identity: hashKey([key[1]]), place: key[2] };
 }
 
