@@ -435,24 +435,6 @@ func splitStaging(members []Member) [][]int {
 	return halves
 }
 func (b *Bot) finishStagings(ctx context.Context, repo string) error {
-	if b.Modes[repo] == ModeLand {
-		ended, ok, err := b.Store.LastEndedStaging(ctx, repo)
-		if err != nil {
-			return err
-		}
-		if ok && (ended.Verdict == StagingPassed || ended.Verdict == StagingLands) {
-			for _, m := range ended.Members {
-				id, err := uuid.NewV7()
-				if err != nil {
-					return err
-				}
-				_, err = b.Store.StartTreeCheck(ctx, TreeCheck{Repo: repo, ID: id, Kind: "head", HeadSHA: m.Head, Staging: ended.ID, State: TreePostIntended, Verdict: "head_tested", Conclusion: "success"})
-				if err != nil {
-					return err
-				}
-			}
-		}
-	}
 	if b.Teller != nil {
 		left, err := b.Store.UntoldLeft(ctx, repo, 100)
 		if err != nil {
