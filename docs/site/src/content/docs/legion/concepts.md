@@ -686,13 +686,17 @@ Legion uses GitHub's own review mechanisms rather than labels:
   names no commit, and so is any while the record holds no pull request for the issue. A
   completion is refused whatever head it names when the entry the phase stands on was raised by a
   move back, which asks for that phase's work to be done again.
-- **An implementer that completes with no pull request** is refused (`HANDOFF_NO_PULL_REQUEST`)
-  until one is open on its branch, and so is one whose completion names another commit than the
-  open pull request's head. A completion the daemon held while GitHub could not be read moves its
-  issue only once the pull request stands at the completion's commit. The daemon tells its
+- **An implementer's completion without an eligible own pull request** is refused (`HANDOFF_NO_PULL_REQUEST`).
+  For an open pull request, the head must match the completion's commit.
+  An eligible recorded merge of the change's own pull request can permit completion.
+  A completion held while GitHub was unread still needs an eligible recorded pull request.
+  The daemon tells its
   architect `pull-request-missing`, once per handoff commit while GitHub lists no open pull
   request, and each time the pull request opens or reopens, or its head moves, at a head other
   than the completion's commit, so an issue never waits in `implementing` unnoticed.
+  For a next change limited to an external record, use the
+  [independent-result route](#a-next-change-without-a-pull-request).
+  That route resolves the change's reasons through recorded results, not through this completion.
 - **Review threads** close one by one, and only once the thread's opener (or, for a thread a bot
   opened, Legion's reviewer, or the implementer on a task with no reviewer step) accepts the reply.
 - One limit flags a loop: after `review_round_cap` counted rounds (three by default) the daemon
@@ -887,7 +891,8 @@ Once a day, Legion tells the owning architect each term that still holds the clo
 so that it acts on it.
 For example, it has an eligible agent run a check, or a person approve a reworded check.
 
-**The next change.**
+### The next change
+
 A check that Dispatch computes as failed after a merge, and a production check's `fail`, start the
 next change of the same issue by themselves.
 Legion tells the owning architect at once, and no role reports them.
@@ -896,11 +901,13 @@ with the `legion` tool's `report_defect`.
 A gap found before that goes back as any gap does, and in `accepting` by the owner's return.
 The retro's check gate does not change: a `before_merge` check with no pass at the head is a failed
 check, and the work goes back for it.
-The next change is a new pull request of the same issue, on the same branch `legion/<KEY>`, which
-Legion first moves to the head of the base of the merge the change starts from, the newest merge of the run in the issue's own repository; where the run merged nothing there, Legion does not move the branch, and makes it at the default branch only where GitHub has none.
-It runs the default steps, or the steps of a plan that its owning architect gives for it before its
-first step, and it asks no person to approve the design again.
+A next change for repository work opens a new pull request of the same issue, on the same branch `legion/<KEY>`.
+Legion first moves the branch to the head of the base of the merge the change starts from, the newest merge of the run in the issue's own repository; where the run merged nothing there, Legion does not move the branch, and makes it at the default branch only where GitHub has none.
+It runs the default steps, or the steps of a plan that its owning architect gives before its first step.
+It asks no person to approve the design again.
 Its own pull request needs its own pass of each `before_merge` check.
+A change's own pull request merged before the issue reaches `merging` still runs the ordinary remaining task steps.
+A change with no own pull request and only an external record corrected can use the independent-result route below.
 It starts only after the merge of the reviewed work, and after the merger's completion.
 A next change never starts while another one is open.
 Legion stops no next change for a count: at each multiple of `review_round_cap` next changes, it
@@ -925,7 +932,47 @@ Where neither gives that head, the start waits: Legion starts no role and queues
 The start runs again on its backoff, logging `outbox row waits` at INFO on its first attempt and at DEBUG after, and starts the role at the branch once the issue's merge is recorded with its head or GitHub answers one.
 `legion state --json` shows the wait in the issue's `why`, as `waiting`, until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or the start at the branch has run.
 
-**What changes a check, and who else closes an issue.**
+#### A next change without a pull request
+
+This route applies only to a next change after a retained predecessor merge.
+It must open no pull request of its own and correct only a document or record outside the repository.
+It resolves the reasons for the change through independent results, not through `handoff_complete` without a pull request.
+
+1. The implementer sends the architect the exact changed record, its version and the evidence, then stops.
+   It creates no empty commit or pull request, claims no completion, closes no issue and moves no phase.
+2. The architect asks the issue tester through its role topic, without moving the phase.
+   The tester must not have made the record change.
+   Otherwise, the architect appoints another independent checker and records its identity.
+3. The checker runs the carried checks on exactly that record version.
+   It records actual `dispatch result` entries with the record version, surface, command, observed evidence and negative control.
+   The checks keep their existing `before_merge` and `after_merge` counting and freshness rules.
+   Each result must name a commit that counts under those rules.
+   A comment alone never counts.
+4. The checker inspects conflicting results at that counting commit.
+   If the run disproves an earlier result for the changed record, it sends evidence to an authorized retractor.
+   This is the original recording session, the current Dispatch claimant of the issue where that result was recorded, or a person.
+   The recording issue is not necessarily the issue that owns the check.
+   A replacement checker has no authority merely because it is the checker.
+   The authorized actor uses `dispatch result --retract <id> --reason '<old/new versions and why disproved>'`.
+   Any failure that still applies stays recorded.
+   If no authorized session can act, the architect asks a person for the authorized retraction.
+5. The checker sends the evidence back, without a `test` handoff or `handoff_complete` outside its assigned phase.
+   The architect reads `dispatch results --issue <issue>` and confirms a standing pass for each carried check.
+   The change stays open if a carried check has no result, or its answer is unread or unknown.
+   An invalidated sole pass, an unresolved conflict or a failing carried check also keeps the change open.
+   Defects and requests keep their existing withdrawal requirements.
+6. Once every carried reason resolves, Legion ends every task of the change and returns the issue to `verifying`.
+   No fresh reviewer or architect acceptance step follows.
+   The remaining [close conditions](#the-close) still apply.
+   Legion opens a new production check at the retained merge where the project runs one, once no issue beneath remains in the workflow.
+
+Repository work still needs a new pull request and the normal task steps.
+An own pull request merged before `merging` also keeps those steps.
+An initial code-free root whose work merges through its children still uses its existing empty-commit/pull-request procedure.
+An old pull request approval certifies no changed external evidence.
+
+### What changes a check, and who else closes an issue
+
 Only a new version of the Verification document that a person approves removes or rewords a check,
 and Legion closes nothing over a fail.
 Work that is owed after the merge and is no defect is a check of the Verification document whose
@@ -949,7 +996,9 @@ default.
 The check opens at the first read of the issue's checks after its merge that counts, where no issue
 beneath it is in the workflow.
 A read counts only when each check's basis counts for the recorded merge under [the close rules](#the-close).
-It opens at no read where a check fails or a defect waits: the next change's merge opens its own.
+It opens at no read where a check fails or a defect waits.
+A next change opens its own production check when it merges, or when it ends
+[without a pull request](#a-next-change-without-a-pull-request) at the retained merge.
 The tester is handed it in its own session or, where the issue's plan had no tester step, a fresh
 one.
 A project that sets `off` opens no check, and its close waits for none.
