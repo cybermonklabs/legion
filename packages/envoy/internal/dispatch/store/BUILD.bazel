@@ -35,6 +35,7 @@ go_library(
         "search_items.go",
         "search_items_index.go",
         "search_items_reads.go",
+        "search_keyword_rebuilds.go",
         "session_titles_fill.go",
         "sessions.go",
         "statement_timeout.go",

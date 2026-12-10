@@ -2466,6 +2466,7 @@ What the two processes share, and what each keeps to itself:
   The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below), the embedding queue and the task progress reconciliation claim their own work, the outbox publishes under its hold (above), and the keyword fill and the search table's worker each write under a hold of their own (Background loops, below);
   the embedding queue's coverage pass runs in every process with no lease, each of its steps safe beside another process's, and only the processes whose embedder has the one active identity embed or drop a vector (Search, below);
   the search table's event/mark worker holds `search-items-index` on the shared pool and reserves no lease-pool caller;
+  the keyword indexes' scheduled rebuild holds `search-keyword-rebuild` on the shared pool, rebuilds on the compaction pool and reserves no lease-pool caller;
   the comment on `openLeasePool` (`cmd/dispatch/startup_leases.go`) says which loop is which and why.
 
 - The parent status fix runs once per database, at boot, before the server listens.
@@ -3190,6 +3191,13 @@ It walks the five kinds in key order, each batch one transaction under the same 
 A batch reads at most 200 items (`store.SearchItemsFillBatch`), and the pass sizes each batch by how long the one before it held the lock, since a worker batch waits behind the fill batch that holds it: a pass, a resumed one too, starts at one item, and so does each kind after the first, because the next kind's items cost what the pass has not measured; a batch past 250 ms (`store.SearchItemsFillBatchTarget`) sets the next to its size scaled down by 250 ms over the time it held, down to one item, so one long batch is corrected at once; and a batch under half of that doubles it, up to 200.
 It logs `dispatch: the search items fill began` with its cursor, `dispatch: the search items fill is writing` every 30 s while it runs with the size of its next batch, and `dispatch: the search items fill finished` with its rows, batches and duration; a pass whose record reads done logs `dispatch: the search items fill has nothing to do: every searchable item has its row` and reads nothing else.
 A failure is logged at ERROR and the process serves on, and a record that is gone, its row or its table, is logged once and the process does not try again.
+
+**The keyword indexes' scheduled rebuild** (`api.RunSearchKeywordRebuild`) rebuilds each `bm25` index of the keyword table's partitions (`store.SearchKeywordTable`) with `REINDEX INDEX CONCURRENTLY`, once a day an index (`api.SearchKeywordRebuildInterval`), since such an index's word statistics may still count a row that left a reader's access or was deleted until it is rebuilt.
+One process holds the hold `search-keyword-rebuild` (TTL 15 s, renewed every 5 s, lost 2 s before it lapses) on the shared pool, and every other process tries for it every minute.
+Each pass drops the invalid `<index>_ccnew` an unfinished rebuild left, records each index it sees for the first time in `search_keyword_rebuilds` (due one interval later), rebuilds each index whose newest rebuild is an interval old, oldest first and one at a time, on a connection of the compaction pool named `dispatch-keyword-rebuild` with no statement bound and a lock wait of 60 s, and records each rebuild's start, end and outcome there; a failed rebuild is tried again an hour later.
+The holder waits for the next index due, 10 minutes at most, so a new partition's index is seen within 10 minutes; the schedule counts from the record, so a restart or another holder does not rebuild every index again.
+Where the keyword table does not exist, each pass finds no index and does nothing.
+It reserves no connection of the lease pool, and opens no connection beyond the compaction pool's two.
 
 **The coverage counts loop** (`embedqueue.RunCounts`, Search below) has none of the three shapes above.
 Every process runs it, with an embedder or with none, from the moment the server listens and the registry admits the process, so no start waits for it:

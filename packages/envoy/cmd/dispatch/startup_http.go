@@ -112,7 +112,20 @@ func (state *startupState) prepareServer() {
 			slog.Error("dispatch: start the search table's worker", "error", err)
 		}
 	}()
-	waitIndex := func() { <-indexStopped }
+	// One held job rebuilds each keyword index on its schedule (api.RunSearchKeywordRebuild). It
+	// waits for admission too, and releases its hold before the database closes, so every way out
+	// waits for it with the index worker.
+	rebuildStopped := make(chan struct{})
+	go func() {
+		defer close(rebuildStopped)
+		if err := api.RunSearchKeywordRebuild(ctx, api.SearchKeywordRebuildConfig{
+			Store:   database,
+			Serving: serving,
+		}); err != nil {
+			slog.Error("dispatch: start the keyword indexes' scheduled rebuild", "error", err)
+		}
+	}()
+	waitIndex := func() { <-indexStopped; <-rebuildStopped }
 	// The search coverage counts loop (embedqueue.RunCounts) keeps the counts GET
 	// /api/v1/search/coverage reads: it fills them where no fill has ended, folds the delta rows the
 	// counting triggers write every 10 s, and recounts every kind, each recount starting 11 minutes

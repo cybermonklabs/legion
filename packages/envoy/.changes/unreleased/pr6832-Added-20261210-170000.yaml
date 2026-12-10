@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The server rebuilds each `bm25` index of the keyword table's partitions with `REINDEX INDEX
+  CONCURRENTLY` once a day an index (`api.RunSearchKeywordRebuild`), one process at a time under the
+  hold `search-keyword-rebuild`, since such an index's word statistics may still count a row that
+  left a reader's access or was deleted until it is rebuilt. It records each index's newest
+  rebuild, its start, end and outcome, in `search_keyword_rebuilds` (migration `20261210170000`),
+  from which the schedule counts, drops the invalid index an unfinished rebuild leaves, and runs
+  each rebuild on the compaction pool, so a server opens no more connections to Postgres. Where the
+  keyword table does not exist it finds no index and does nothing.
+time: 2026-12-10T17:00:00Z
+custom:
+    Issue: pr6832
