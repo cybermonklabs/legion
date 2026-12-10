@@ -123,7 +123,7 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 		// Any signed-in person approves a request for it.
 		policytest.Secret("SHARED_KEY", policy.OwnerShared, policy.TierHuman, "shared-v1"),
 	)
-	cur := policytest.Current(t, local)
+	cur := policytest.Bound(t, policytest.Loader(local), brokerStore, stamps)
 
 	brokerMux := http.NewServeMux()
 	brokerServer := httptest.NewServer(brokerMux)
@@ -137,11 +137,14 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	// 70-minute guard outlasts an hour, so the lease is pastTheRun: no slow run sees it close.
 	// Issuers is BROKER_K8S_OIDC_ISSUER naming the rig's one issuer, whose URL a token login's
 	// credential and a pod's enrollment record, as cmd/cipherd wires it.
-	enr := &enroll.Service{
+	enr, err := enroll.New(enroll.Service{
 		Store: brokerStore, Lease: pastTheRun, Pod: ciphertest.ClusterPods(t, issuer.URL(), contractTokenAudience),
 		Issuers:       []oidc.NamedIssuer{{URL: issuer.URL()}},
 		ServiceLogins: map[string]enroll.ServiceLogin{contractDaemonAccount: {Service: "legion-daemon"}},
 		Subjects:      subjects, Policy: subjects.Policy(),
+	}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
 	}
 	enr.Chain = enroll.NewChainVerifier(brokerStore, brokerServer.URL, time.Minute)
 	reqMachine := &requests.Machine{
@@ -170,10 +173,13 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	// A person's machine login waits pending from the rig's clock, which stands still where the rig
 	// was made, for the whole of a test's run, and the race job's 70-minute guard outlasts any
 	// shorter window, so PendingTTL is pastTheRun: no slow run reads a live login expired.
-	mach := &machine.Service{
+	mach, err := machine.New(machine.Service{
 		Store: brokerStore, Enroll: enr, Policy: cur,
 		Audience: brokerServer.URL, Skew: time.Minute, PendingTTL: pastTheRun, CredentialLifetime: 7 * 24 * time.Hour,
 		OAuth: provider, Replay: enr.Replay, Clock: stamps,
+	}, requests.RecordWriter{})
+	if err != nil {
+		t.Fatalf("machine.New: %v", err)
 	}
 	// Dispatch calls the broker as its own listed caller: a projected ServiceAccount token of the
 	// same issuer the broker verifies a pod's with, minted to live well inside the hour a caller's

@@ -1658,16 +1658,20 @@ of the Workspace or out of `BROKER_SIGNIN_DOMAIN` first.
 
 ### Running a subcommand
 
-The broker takes four subcommands, `end-sessions`, `versions` ([A migration recorded under
+The broker takes seven subcommands, `end-sessions`, `versions` ([A migration recorded under
 another file](#a-migration-recorded-under-another-file)), `revoke-dispatch-signins` (step 3 of
-rolling `BROKER_DISPATCH_SIGNIN` back, above) and `profiles check`, which reads the
-file `BROKER_PROFILES_FILE` names and needs no setting; the removed `airlock-check` is refused
-naming `profiles check`, anything else is refused with a usage line, and `envoy-broker` with no
-argument serves. The first three read the broker's database, sign in to it as the server does,
-and bind no listener. `end-sessions` and `versions` read the broker's settings, so either runs in
-any one-off process of the image that has what the serving broker has, all three items below.
-`revoke-dispatch-signins` reads no broker setting but `BROKER_DATABASE_URL`, so it needs the first
-item alone, signing in by RDS IAM token or by password as that item says:
+rolling `BROKER_DISPATCH_SIGNIN` back, above), `profiles check`, which reads the
+file `BROKER_PROFILES_FILE` names and needs no setting, `approvals count`, which reads a file of
+log entries, `policy-config`, which reads a settings file and no setting
+([Ordering a profiles change](#ordering-a-profiles-change)), and `policy-head`, which prints the
+committed policy head's identity ([The committed policy head](#the-committed-policy-head)); the
+removed `airlock-check` is refused naming `profiles check`, anything else is refused with a usage
+line, and `envoy-broker` with no argument serves. The first three and `policy-head` read the
+broker's database, sign in to it as the server does, and bind no listener. `end-sessions` and
+`versions` read the broker's settings, so either runs in any one-off process of the image that has
+what the serving broker has, all three items below. `revoke-dispatch-signins` and `policy-head`
+read no broker setting but `BROKER_DATABASE_URL` (`config.LoadDatabase`), so either needs the
+first item alone, signing in by RDS IAM token or by password as that item says:
 
 - a route to the broker's database, such as any proxy the broker's pods reach it through, and the
   serving broker's `BROKER_DATABASE_URL`, with whatever else it signs in to the database with:
@@ -1688,9 +1692,10 @@ Take those from wherever your deployment keeps them, and run the subcommand wher
 run a one-off process of the image: an exec into a broker pod,
 `kubectl -n <namespace> exec <broker pod> -- envoy-broker end-sessions ada@example.com`, or a
 one-off pod, job or container of the image with those settings in its environment. `end-sessions`
-writes through that login, and `revoke-dispatch-signins` through the broker itself; `versions`
-writes nothing. Run `end-sessions` and `revoke-dispatch-signins` with the image that serves now,
-and `versions` with the image you mean to roll out.
+writes through that login, and `revoke-dispatch-signins` through the broker itself; `versions` and
+`policy-head` write nothing. Run `end-sessions` and `revoke-dispatch-signins` with the image that
+serves now, `versions` with the image you mean to roll out, and `policy-head` with a released
+image, never a build of a branch.
 
 ### A broker that signs nobody in
 
@@ -1721,12 +1726,18 @@ Such a broker:
   `tier=agent` secret for their sessions, and a service's own secret for its pods. A machine
   login, which a person decides on Dispatch's machine-login page, is unchanged.
 - A request still pending from a broker with sign-in on — one an earlier run left, or one a pod
-  still on sign-in queues during a roll — is denied by the next sweep, within
-  `BROKER_SWEEP_SECONDS`, and leaves the approver's Inbox: the session reads `was denied: a person
-  must approve it, and this broker signs nobody in (BROKER_SIGNIN=off)`, and the request records
-  `broker:signin-off` as having decided it. The sweep expires overdue requests first, as on any
+  still on sign-in queues during a roll — is denied by the next sweep of a pod at the committed
+  policy head, within `BROKER_SWEEP_SECONDS`, and leaves the approver's Inbox: the session reads
+  `was denied: a person must approve it, and this broker signs nobody in (BROKER_SIGNIN=off)`, and
+  the request records
+  `broker:signin-off` as having decided it. That denial is a decision of the policy's, made under
+  the committed policy head ([The revision fence](#the-revision-fence)) and recording its
+  `policy_revision`: a pod behind the head, or whose profile generation or configuration cannot
+  reach it, denies nothing at that sweep and takes no policy load for it, and the request is left
+  to the pods at the head. The sweep expires overdue requests first, as on any
   broker, so one whose deadline has passed is normally expired instead; if that expiry fails,
-  the same sweep denies it. No clock bounds the selection, so the database's `created_at` cannot
+  a pod at the committed policy head still denies it. No clock bounds the selection, so the
+  database's `created_at` cannot
   hide a request from it. A grant approved before stays until it ends as any grant does, and a
   request signed for another broker sharing the database, at another `BROKER_PUBLIC_URL`, is
   left to that broker.
@@ -1746,10 +1757,16 @@ never starts without its approval page.
 
 Moving between the two settings is a roll of the broker's pods, and while pods of both kinds
 share the database, a request a person would decide is refused unless it is approved on a pod
-with sign-in on, by a person or by that pod's model judge, before the sweep reaches it. A grant
-approved that way stays when the switch is made, as any grant does. An `off` pod denies at once
-each such request it serves, and its sweep, within `BROKER_SWEEP_SECONDS`, denies each one a pod
-with sign-in on queued that is still pending. A pod cannot tell a request queued in the overlap
+with sign-in on, by a person or by that pod's model judge, before the sweep of a pod at the
+committed policy head reaches it. A grant approved that way stays when the switch is made, as any
+grant does. An `off` pod denies at once each such request it serves, and its sweep, at the committed
+policy head, within `BROKER_SWEEP_SECONDS`, denies each one a pod with sign-in on queued that is
+still pending. `BROKER_SIGNIN` is part of the policy
+configuration, so the new setting comes at a greater profile generation
+([Ordering a profiles change](#ordering-a-profiles-change)), and once the first pod of the new
+setting has committed its head, a pod of the old setting answers `503 POLICY_STALE` to every
+operation the fence covers and its sweep denies nothing: in a roll to sign-in on, no `off` pod
+denies a request a pod with sign-in on queues. A pod cannot tell a request queued in the overlap
 from one an earlier run left, so a cutover that denies nothing queued during it has no overlap:
 stop every pod of the old setting before the first pod of the new one starts.
 
@@ -1757,8 +1774,9 @@ stop every pod of the old setting before the first pod of the new one starts.
   roll the pods. A session denied during the roll reads `BROKER_SIGNIN=off` in its denial and asks
   again once the last `off` pod has stopped.
 - **Turning sign-in off.** Set `BROKER_SIGNIN=off`, unset every `BROKER_SIGNIN_*` setting and
-  the model judge's, and roll the pods. Every request still pending when the first `off` pod's
-  sweep reaches it, whether an earlier run or a pod still on sign-in queued it, is denied.
+  the model judge's, and roll the pods. Every request still pending when the sweep of the first
+  `off` pod at the committed policy head reaches it, whether an earlier run or a pod still on
+  sign-in queued it, is denied.
 
 ## Signing in to RDS by IAM token
 
@@ -2514,6 +2532,148 @@ it to fewer people. The AWS counterpart is a policy of `secretsmanager:CreateSec
 `kms:GenerateDataKey` and `kms:Decrypt` through Secrets Manager on the agent-secrets key, and no
 name or owner condition, so both backends behave alike (unproved: no check runs this policy).
 
+## Ordering a profiles change
+
+A profiles file carries a top-level `generation`, an integer literal from 0 through
+9223372036854775807, PostgreSQL's bigint maximum. A file that writes none is generation 0, the
+legacy baseline, so the file a deployment runs today keeps its meaning unchanged. One generation
+names one file and one policy configuration: a changed file, a changed configuration, and earlier
+content restored all take a greater generation, and a generation never moves back. `null`, a
+negative number, a string, a fraction, an exponent and a number past the maximum are refused naming
+the field.
+
+The pull-request gate runs `profiles check` with both files and both configurations:
+
+```sh
+envoy-broker policy-config descriptor --settings-json new-settings.json >new-descriptor.json  # the image to deploy
+envoy-broker policy-config descriptor --settings-json old-settings.json >old-descriptor.json  # the image that runs
+envoy-broker profiles check profiles.json --against old-profiles.json \
+  --config new-descriptor.json --against-config old-descriptor.json --secrets-json secrets.json
+```
+
+`envoy-broker policy-config settings` prints the settings the image's policy parse reads, one a
+line: the secret store, its prefixes and key, the memory store's file (`BROKER_MEMORY_SECRETS_FILE`),
+the services, the service-account bindings, logins and enrollers, the project check's URL, the
+sign-in, uppercase-names and GitHub-field switches and lists, and `BROKER_VM_SERVICES`. A settings
+file is one JSON object naming each of them, with its
+value as a string and `""` for a setting the deployment leaves unset. It holds the deployment's
+private configuration, so the deployment repository builds it for each run, for that image's own
+list, and commits it nowhere public; it holds no credential, since the list names none. The
+descriptor command reads that file alone, never its environment, and refuses with exit 2, naming
+the key and never its value, a key outside the list, a listed setting the file leaves out and a
+value that is not a string; a value the broker's parser refuses, a required setting given `""`
+among them, exits 1. It prints one line: `descriptor_version`, `digest`, `inputs`, the policy
+configuration with each default resolved, and `defaulted`, the settings given `""` that took the
+image's defaults. The inputs are names, prefixes and switches: the memory store's file path and
+which account proves a service are not among them. Since a default is resolved before the digest,
+a new default in an image changes the digest of an unchanged settings file and needs a greater
+generation, as an edited setting does.
+
+`profiles check` recomputes each descriptor's digest and exits 1 for one that does not match. It
+reads every descriptor version up to its own and refuses a newer one, so run it with the image
+whose descriptor version is the higher of the two: the new image on a roll forward, the running
+image on a rollback. It reports the generation (`profiles check: generation <old> → <new>`) and the
+configuration's digest and each input that changed, old → new. At an equal generation a file whose
+bytes differ, or a configuration that changed, exits 1 naming it; a lower generation exits 1
+whatever changed; a greater generation passes with the changes listed. Without `--config` and
+`--against-config` it writes that the configuration was not compared, and at an equal generation,
+where it cannot know, it writes an `UNKNOWN` line and exits 3, never 0, so a gate that must know
+fails on it. One of the two flags without the other, or both without `--against`, exits 2.
+
+A broker that has no `policy-config descriptor` command exports no descriptor: for the first
+rollout of a broker that has it, compute the old descriptor with the new image on the old settings
+file.
+
+### The committed policy head
+
+`envoy-broker policy-head` reads the head the brokers committed and its revision in one read-only
+transaction and prints the head's identity on one RFC 8785 line, the object each
+`broker: policy revision` line holds as its `identity` field: `identity_version` 1, `revision`,
+`snapshot_digest`, `profile_generation`, `profile_file_digest`, `configuration_digest`,
+`descriptor_version`, and `validated_revision` and `validated_at`, the shared full-validation
+observation, an RFC 3339 UTC time, both null when no observation matches the head. `revision`,
+`profile_generation` and `validated_revision` are base-10 strings, so the whole bigint range stays
+exact. It reads no setting but `BROKER_DATABASE_URL` and signs in as `revoke-dispatch-signins` does
+([Running a subcommand](#running-a-subcommand)), so it needs no new grant.
+
+```sh
+envoy-broker policy-head >head.json
+envoy-broker policy-head --against head.json
+```
+
+`--against <identity file>` compares the content members `snapshot_digest`, `profile_generation`,
+`profile_file_digest`, `configuration_digest` and `descriptor_version`, and exits 0 when they are
+equal and 1 naming each one that differs; exit 1 means only that. `revision` and the validation
+pair are local to a database and to time, so it prints them beside the result and does not compare
+them: a database holding the same snapshot under another revision number passes. Before it reads
+the database it holds the file to exactly the nine members with their types, and a missing, extra
+or mistyped member, an `identity_version` newer than the image's own, or a file that is not JSON
+exits 2 naming the fault; so does a `BROKER_DATABASE_URL` the broker refuses. A database error, or a
+database with no head, exits 3, saying which, in words that name the URL only as `redact.URL`
+prints it. For exits 0 and 1 it prints one RFC 8785 line holding `comparison` (`full`), `result`
+(`equal` or `differs`), `differs` (the sorted names of the content members that differ, empty when
+equal), `reference` (the identity from the file, byte for byte) and `head` (the database's
+identity); exits 2 and 3 print an error and no such line. A consumer decides by the exit status,
+or by `result` and `differs`, and defines no digest or canonicalizer of its own. Run it, as
+`policy-config`, from the released image the broker ships, never from a build of a branch.
+
+### The revision fence
+
+Each pod serves the policy of the revision it last adopted, and every person, judge and automatic
+decision, the sweep's denial on a broker with `BROKER_SIGNIN=off`
+([A broker that signs nobody in](#a-broker-that-signs-nobody-in)), every reuse of a live grant and
+every release (`Values`, `ValuesNarrowed` and the airlock's) runs only under the committed head.
+Its transaction reads the policy head for share before it decides or writes, compares its
+revision, profile generation, file digest and configuration digest with the set the operation
+captured when it started, and holds that lock through its writes, so a revision commit waits for
+it and it never decides under a policy the head
+has moved past. A grant end that the
+policy calls for, such as a judge tag that no longer admits the judge's approval, commits under the
+same lock or not at all. The approval-chain check and the Dispatch reads run before that
+transaction, as they always did, and hold no lock across a network call; Dispatch's project
+answers are checked again for their own age at their use, and an answer older than its bound
+refuses the operation as an unreachable Dispatch does.
+The model judge's own checks (who may request the names, whether the judge may decide them, and
+for how long) are made again under the fenced set, from that set and the group memberships the
+process holds, with no network call under the lock. A judge approval commits only when they pass.
+A judge denial commits when they deny the request by that set's policy, with that set's reason, or
+when they pass and the denial is the model's verdict, which the scope digest binds; a denial that
+only the run's own checks made, under a set the head has moved past, writes nothing, and the
+request waits for its person. A revision that changes none of these outcomes refuses nothing. A
+judge refusal of its own checks fences first, so a pod behind the head takes its catch-up load
+before it hands the request on.
+
+A pod that finds the head moved loads the policy once and runs the operation again under the new
+set. A pod still behind after that load, or whose profile generation or configuration cannot reach
+the head, answers `503 POLICY_STALE` and commits nothing: on the API, on the approval page (which
+names the records it decided and the ones it did not), at the airlock's proxy and on
+`POST /v1/secrets/{name}/reread`. The sweep's denial takes no load and answers no caller: a pod
+behind the head, or one that cannot reach it, denies nothing at that sweep, logs
+`broker sweeper: denied no pending request, since this pod is behind the committed policy head; they are left to the pods at the head`
+at INFO, and leaves the requests pending for the pods at the head. A proxy call served from a value
+the proxy already holds is no release, reads no head and keeps every check it made before. Each
+request's creation, decision (the sweep's denial among them), `grant.used` row and
+`broker: released a grant` line carries `policy_revision`, the revision it ran under; a reuse keeps
+the revision of the grant's own decision.
+
+Approvals, by a person or the judge, and the three releases also need a current shared full
+validation of the head. When this pod holds the head's revision and the head's last full
+validation began 600 seconds ago or more, they refuse with `503 POLICY_STALE` at once, with no
+load. A pod behind the head takes its one catch-up load first, as above, and that full load
+validates the head anew, so its operation usually goes through. When no full load validated the
+head's revision, as after a reread committed a new one, they take the one catch-up load, whose
+full load validates it, and refuse only if the head is still unvalidated or moved again after
+that load. A request's creation, a reuse and a denial take no part in that bound and keep every
+other check.
+
+A pod of an older profile generation stays healthy on `GET /healthz` but answers `POLICY_STALE`
+to every operation the fence covers, so a rollout that leaves such pods running answers 503s until
+they are gone. Roll the fence out in two steps: first the build that carries it, with the profiles
+file unchanged at generation 0, on every pod; only once no older image runs, a profiles file at
+generation 1. A new pod checks its generation and its first complete load against the head before
+it serves, and an equal generation with other bytes fails its start; recover by deploying the
+corrected content, or the earlier content, at a greater generation. No pod ever lowers the head.
+
 ## Changing the proxy's hosts
 
 Every intermediate Cipher's proxy signs with carries name constraints, marked critical, of two
@@ -2709,7 +2869,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: the narrowing check was skipped enrollment=… name=… reason=… error=…` | At INFO, each time trouble, never a refusal, ended that check. `reason=` is one of ten, and each is the whole reason it ended: `the requester could not be read`; `this broker has no <type> minter` (`github-app` or `github-installations`, the profile's source's type); `this enrollment has made more checks than its bound allows` (five at once, one more every twelve seconds, counting checks of both types, though a `github-installations` check reads the secret store and not GitHub); `the stored value could not be read` (the secret store out of reach, or refusing the broker); `the stored value is not an App id and private key the minter can read`, or, for a `github-installations` secret, `the stored value is not installation tokens the minter can read`, which the secret's owner fixes by storing a new value, as they do for a release's `mint failed … class=stored-value`; `the stored installation token is within the margin of its expiry` (a `github-installations` token with 20 minutes or less left, which the minter's next write mends, so the person is asked); `the check's time ran out, or its caller went away, before GitHub answered` (the check's budget is ten seconds for the whole check and five for one mint, and a caller that goes away ends it too); `GitHub refused the App rather than the narrowing` (a 401 to the App's own token, a 403, or a 404 — the App's key, its clock or its installation, and nothing a caller mends by narrowing differently); or `GitHub's answer decided nothing about the narrowing` (a transport failure, a 5xx, or a rate limit). `error=` is there only where something failed, so the two reasons that need no failure carry none. `name=` is the secret the check had reached, and empty where it had reached none. The request then takes the path it took before this check existed: the person is asked, and the release makes the refusal. Nothing is wrong with the request, so one line needs no action; a run of them says GitHub, the secret store or the bounds are leaving the verdict unreached. |
 | `broker: a profile's permission was left out, since the installation does not hold it name=<NAME> account=<account> permission=<entry>` | At WARN, from a release of a GitHub profile, once in each broker process when an entry starts being left out: the cut of the profile's permissions to what the installation on that account holds leaves out an entry the process has not logged for that profile and account. `permission` is the permission alone, such as `issues`, where the installation holds none of it, or the permission and the level the profile asks for, such as `contents:write`, where the installation holds a lower level, which the token holds in its place. The releases after it that leave the same entry out write nothing, until the line below ends it, and a broker process that starts writes it again at its first release that leaves the entry out. The token was released without what the line names. Every release's answer names the entries its cut left out in `github_left_out`, by profile and then by account, `{"<NAME>": {"<account>": ["<entry>", …]}}`, a field present only where a cut left something out, whether or not that release wrote this line. The App's owner grants the permission on that account, or the profiles file stops asking for it. |
 | `broker: a profile's permission is no longer left out name=<NAME> account=<account> permission=<entry>` | At INFO, once, when an entry the line above named stops being left out: a release of the profile mints a token for that account and its cut no longer leaves the entry out, since the installation holds it now or the profile no longer asks for it. A release that mints nothing for the account changes nothing of its entries, and a release that asks for less than the profile, as a read-only `github_app` field does ([Earlier clients' github_app field](#earlier-clients-github_app-field)), says nothing of an entry it did not ask for. A release that leaves the entry out again writes the line above again. |
-| `broker: grant log …` | At INFO, once for each request decision, each `request.judged` row and each grant end. Every line carries the event's `kind`, its `actor`, whichever of the enrollment, request and grant ids the row names, and `raw`, the audit row's own detail; it carries no audit id and no timestamp, since the line is written once the row has committed and the log keeps its own time. The rest is what the writer of that line had in hand, which differs by line: a `request.created` line adds the session and its person, the service the broker verified, the service the session's credential claims (`claimed_service`), the secrets and how each was decided, the state, the approver, the lifetime, the reason and the detail; a `request.granted` or `request.denied` line adds the session and its person, the claimed service, the state, the approver, who decided, the lifetime, the reason and the detail, and neither the verified service nor the secrets; a `request.cancelled` or `request.expired` line adds the state, the detail and, for a cancel, who decided; a `request.judged` line, written for every judge run that reached a verdict, its hand-overs to a person and its failed checks included, adds the session and its person, the claimed service, and the grant where the verdict granted one; a `grant.revoked` or `grant.withheld` line adds nothing more, except the session's person when a person's revoke ended it. A reader joins a line to its request's own `request.created` line by `request_id` for the rest, or reads that row from `GET /v1/grant-log`, which joins the tables and holds every field. The line is the copy a deployment's log pipeline keeps of the rows that route answers from the `audit` table, so a closed period's decisions can be read without the database ([the audit record](/legion/broker/concepts/#the-audit-record)). A release (`grant.used`) writes the line below instead, and an enrollment row writes none. |
+| `broker: grant log …` | At INFO, once for each request decision, each `request.judged` row and each grant end. Every line carries the event's `kind`, its `actor`, whichever of the enrollment, request and grant ids the row names, and `raw`, the audit row's own detail; it carries no audit id and no timestamp, since the line is written once the row has committed and the log keeps its own time. The rest is what the writer of that line had in hand, which differs by line: a `request.created` line adds the session and its person, the service the broker verified, the service the session's credential claims (`claimed_service`), the secrets and how each was decided, the state, the approver, the lifetime, the reason and the detail, whose `raw` holds the request's target (`target`, empty for none), its GitHub narrowing (`github_narrowing`, null for none) and, for a request that waits for a decision, its deadline (`pending_expires_at`); a `request.granted` or `request.denied` line adds the session and its person, the claimed service, the state, the approver, who decided, the lifetime, the reason and the detail, and neither the verified service nor the secrets; a `request.created`, `request.granted` or `request.denied` line written under a committed policy revision also carries that revision (`policy_revision`, an exact decimal string, in the line and in its `raw`); a `request.cancelled` or `request.expired` line adds the state, the detail and, for a cancel, who decided; a `request.judged` line, written for every judge run that reached a verdict, its hand-overs to a person and its failed checks included, adds the session and its person, the claimed service, and the grant where the verdict granted one; a `grant.revoked` or `grant.withheld` line adds nothing more, except the session's person when a person's revoke ended it. A reader joins a line to its request's own `request.created` line by `request_id` for the rest, or reads that row from `GET /v1/grant-log`, which joins the tables and holds every field. The line is the copy a deployment's log pipeline keeps of the rows that route answers from the `audit` table, so a closed period's decisions can be read without the database ([the audit record](/legion/broker/concepts/#the-audit-record)). A release (`grant.used`) writes the line below instead, and an enrollment row writes none. |
 | `broker: a pending request's record is signed for another broker address; it is ended, and its session's new request replaces it request=… record_id=… new_request=… enrollment=…` | At INFO, once for each pending request the broker ended because its record is signed for another broker address: its session asked a broker at another `BROKER_PUBLIC_URL` that shares this database, or this broker before its public URL changed, and then asked this broker again for one of its names, where no person and no judge could decide the request it left waiting. The broker cancelled that request, recording itself as the one who decided it, with a detail that says the broker moved, and wrote the `broker: grant log` line of its `request.cancelled` row beside this one. `request` is the ended request, `record_id` its record, `new_request` the request the session is referred to now (the one its ask made, pending, granted or denied; the pending request of this broker the ask joined or was refused `REQUEST_PENDING` for; or the request of the live grant the ask was answered with), and `enrollment` the enrollment that asked. The line is written once the end has committed, so an ask whose transaction failed writes none; each value is an id, and the line holds no secret value, no token and no request object. It needs no action: the broker cleared a request its session left behind when it moved. |
 | `broker: a grant's approval chain does not verify; it releases nothing grant=… record_id=… enrollment=… at=<values, airlock or reuse> reason=…` | At WARN, each time a release finds that a grant's whole approval chain no longer verifies. `at` says where: `values`, the session's own release, answered `403 GRANT_CHAIN_INVALID`; `airlock`, the airlock proxy's read of the values it swaps in, which the proxy answers the same; or `reuse`, the broker's check of a live grant it would hand back to a new request for the same names, which passes that grant over for the next newest and, with none left, asks afresh. `grant` is the grant, `record_id` the record its chain rests on, `enrollment` the enrollment that holds it, and `reason` the refusal's text, which names the link that failed. Most often that is `aud does not match`: the grant's record was signed for another `BROKER_PUBLIC_URL`, by a broker at another address that shares this database or by this broker before its public URL changed, and the grant's session, which asks here now, still holds it. A database failure during the check writes no such line, and the line holds no secret value, no token and no request object. |
 | `group members read group=<address> members=<n> result=<result>` | At INFO with `result=ok`, and at WARN otherwise: one line for each read of a group a served secret names, when a five-minute read of the namespace first names the group and once an hour after that ([A group's secret](/legion/broker/concepts/#a-groups-secret)). `members` is how many members the broker holds for the group after the read, since a failed read keeps the last good read's members. `result` names what refused a read: `no directory account` (`BROKER_DIRECTORY_ACCOUNT` is unset), `the token mint for <account> answered <code> …` with IAM's status and reason (`IAM_PERMISSION_DENIED` where the broker's identity holds no Token Creator on the reader account), or `the Directory answered <code> …` with Google's status and reason (where the reader account holds no Groups Reader role, among other causes). A group whose last `result=ok` line is more than 2 hours old admits nobody. |
@@ -2729,8 +2889,9 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: a machine-login route holds the person to their own logins, since Dispatch could not say whether the person is a restricted member route=<list or revoke> person=<email> error=…` | At WARN, at most once a minute for each person: Dispatch's machine-login page listed, or revoked, a machine login while Dispatch did not answer what kind of member the person is, or answered what the broker cannot read. The broker then holds the person to their own machines' and pods' logins, as it holds a restricted member: they still list and end those, and a service's login is off their list and `404 NOT_FOUND` to their revoke until Dispatch answers. What remains meanwhile for a service's login is cluster access: delete the service's pods, or remove its account from `BROKER_SERVICE_LOGINS` and redeploy the broker. |
 | `approval page: Dispatch could not say whether the person may decide secret requests login=<email> error=…` | At WARN: the broker's approval page answered `503`, showing no request, because Dispatch did not say what kind of member the signed-in person is within the 2 seconds the page waits for it. It shows requests again once Dispatch answers. |
 | `broker sweeper: ended an enrollment whose lease lapsed enrollment_id=… kind=… runtime_id=… slot=… lease_expired_at=… grants_revoked=… requests_cancelled=… left_dormant=… handed_to=…` | A session stopped renewing (a pod that is gone, a box whose `agent-secrets renew` stopped) while a broker was serving; the sweep ended it, revoking its grants and cancelling its pending requests. `left_dormant=true` says it left them for the session's next enrollment instead, and a non-empty `handed_to` that it handed them to that enrollment, a running pod of the same Legion claim ([Concepts](/legion/broker/concepts/#requests-and-grants)). A lease that ran out while no broker was serving is not ended ([when no broker is serving](/legion/broker/concepts/#when-no-broker-is-serving)). |
-| `broker sweeper: end lapsed enrollments sweep=lapsed-enrollments error=…`, and the failure lines of the six other sweeps | At WARN, when one of the seven sweeps the sweeper runs every `BROKER_SWEEP_SECONDS` fails after its run before did not. That sweep logs nothing more until it succeeds, which writes `broker sweeper: a sweep that failed succeeded again`, so a database that stays away for an hour is two lines for each sweep and not one for each run. Each sweep's line has its own message and `sweep`: `broker sweeper: end lapsed enrollments` (`lapsed-enrollments`), `broker sweeper: end dormant enrollments` (`dormant-enrollments`), `broker sweeper: expire or deny pending requests` (`pending-requests`: the expiry of overdue requests and, with `BROKER_SIGNIN=off`, the denial of the rest), `broker sweeper: expire pending machine logins` (`pending-machine-logins`), `broker sweeper: delete spent OAuth state` (`spent-oauth-state`), `broker sweeper: delete expired browser sessions` (`expired-browser-sessions`) and `broker sweeper: delete the placeholders of grants that have ended` (`ended-grant-placeholders`). A sweep the broker's shutdown cuts short logs nothing. |
+| `broker sweeper: end lapsed enrollments sweep=lapsed-enrollments error=…`, and the failure lines of the six other sweeps | At WARN, when one of the seven sweeps the sweeper runs every `BROKER_SWEEP_SECONDS` fails after its run before did not. That sweep logs nothing more until it succeeds, which writes `broker sweeper: a sweep that failed succeeded again`, so a database that stays away for an hour is two lines for each sweep and not one for each run. Each sweep's line has its own message and `sweep`: `broker sweeper: end lapsed enrollments` (`lapsed-enrollments`), `broker sweeper: end dormant enrollments` (`dormant-enrollments`), `broker sweeper: expire or deny pending requests` (`pending-requests`: the expiry of overdue requests and, with `BROKER_SIGNIN=off` and at the committed policy head, the denial of the rest), `broker sweeper: expire pending machine logins` (`pending-machine-logins`), `broker sweeper: delete spent OAuth state` (`spent-oauth-state`), `broker sweeper: delete expired browser sessions` (`expired-browser-sessions`) and `broker sweeper: delete the placeholders of grants that have ended` (`ended-grant-placeholders`). A sweep the broker's shutdown cuts short logs nothing. |
 | `broker sweeper: a sweep that failed succeeded again sweep=<sweep>` | At INFO: the first run of that sweep that succeeds after its failure line. `sweep` names it as that line did. |
+| `broker sweeper: denied no pending request, since this pod is behind the committed policy head; they are left to the pods at the head requests=<n> detail=…` | At INFO, from a pod with `BROKER_SIGNIN=off`, once for each sweep that found `requests` pending requests to deny while this pod's policy is behind the committed head, or of a profile generation or configuration that cannot reach it ([The revision fence](#the-revision-fence)); `detail` is the head check's answer. That sweep's denial wrote nothing, took no policy load and added no failure of `pending-requests`. The requests stay pending: a pod at the head with `BROKER_SIGNIN=off` denies them at its sweep, and one with sign-in on lists them for their approvers. Through a roll to sign-in on, a pod of the old setting logs it at each sweep that finds a pending request to deny, until it stops ([A broker that signs nobody in](#a-broker-that-signs-nobody-in)). |
 | `broker: gave back the time no broker was serving to every lease still running when the last broker served gap=… last_serving_at=… enrollments=…` | At INFO, on the first beat after more than three sweeps in which no broker beat: every broker process was down, or none could reach the database. Each enrollment not revoked whose lease was still running at `last_serving_at` had its lease moved on by `gap`, but no further than `BROKER_LEASE_SECONDS` from now; `enrollments` counts them. Their sessions renew as before. |
 | `broker: the serving clock could not beat; it retries every interval and logs again once it beats error=… timed_out=…` | At WARN: this process could not record its beat, usually because the database is out of reach. A beat may take at most one `BROKER_SWEEP_SECONDS`; `timed_out=true` says it ran out of that (its deadline, or a lock or statement past it), as when another transaction holds this process's row, while the other brokers go on beating. It retries every `BROKER_SWEEP_SECONDS` and logs `broker: the serving clock beats again` once it does. |
 | `broker reread rate replicas=<n> every=<interval> burst=10` | At INFO, at this pod's first beat of the serving clock and then each time the number of pods it counts changes: the limits it now serves `POST /v1/secrets/{name}/reread` at. `every` is how often the broker-wide bucket takes one reread back, and an address's own bucket takes one back every twice that. A pod that has not beaten yet serves at the two-pod rate ([Running more than one pod](#running-more-than-one-pod)). |
@@ -2748,6 +2909,10 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: the other pods were not told to reread a secret secret=… error=…` | At WARN, **not a failed request**: the reread this pod was asked for read the secret's tags and answered a session 200, or `503 REQUEST_ENDED` when its request ended during the value read alone, or ran after the `202` a call with no proof is answered, and only the Postgres `NOTIFY` that tells the other pods failed. The retag is in force here and reaches the others at their own next reload. |
 | `broker: a notification's reread of a secret did not run secret=… sender=… error=…` | At WARN, on no request at all: another pod told this one to reread a secret and the reread failed. This pod goes on serving the tags it last read until its own five-minute reload. |
 | `broker: reread a secret a peer fanned out secret=… sender=… cause=fan-out` | At INFO, on no request at all: another pod told this one to reread a secret, and the reread ran. It is written for a name the policy refuses, or that the store does not hold, as well, since the reread ran all the same. A reread asked of this pod through `POST /v1/secrets/{name}/reread`, and its own five-minute reload, write no line when they run, so this line is how to tell the reads a peer fanned out to this pod from its own; each reread counts as a `describe` in `broker_policy_store_reads_total` ([Metrics](#metrics)). It says the reread ran, not which tags it read: on Secret Manager a reread can succeed while still reading the old tags. |
+| `broker: policy revision identity=<RFC 8785 object>` | At INFO, when a pod first adopts a committed policy revision and each time its revision changes, never for a later validation of the same revision. `identity` is the head identity of [The committed policy head](#the-committed-policy-head) as one string, its validation pair the one in force at the adoption; copy it whole into the file `envoy-broker policy-head --against` reads. `broker_policy_revision` holds the same revision ([Metrics](#metrics)). |
+| `broker: policy head moved during load error=…` | At INFO, from the five-minute reload: the committed head moved after this load began listing, so this load committed nothing and the pod adopts the head at its catch-up or next load. It is no store failure, and the reload writes no `agent secret policy load failed; previous policy kept` line for it. |
+| `broker: reread secret deferred until the policy catches up name=… error=…` | At WARN, after `POST /v1/secrets/{name}/reread` answered `202`: the reread found this pod behind the committed head and could not adopt the head in this call, because its profile generation or configuration cannot reach the head or the head moved again during its catch-up load, so it changed nothing. The pod adopts the head at its next load that can reach it. |
+| `broker: <operation>: the policy is behind the committed revision error=…` | At WARN, with each `503 POLICY_STALE` the API answers ([The revision fence](#the-revision-fence)): the pod was still behind the head after its one catch-up load. The judge writes its own lines for an approval or a refusal it did not apply for this reason, and the request then waits for its person. |
 | `broker: a second signal arrived while the broker was still starting up, so it is stopping without a drain: it had not begun serving when that signal was read` | At ERROR: two signals reached a process that had not finished booting, so it exited non-zero without draining. The line says what was true when the second signal was read, which is what the process can observe; a boot that bound its socket in the two statements after that read logs it too. The lines above it say how far the boot got. Expected only when someone or something stopped a pod twice during startup. |
 | `broker: signalled while starting up, before it had bound anything stage=…` | One signal reached the process before it bound its socket, so it finished the stage it was in and stopped cleanly, serving nothing and running no drain. `stage` is `the first policy load` or `the catch-up policy load`. |
 
@@ -3270,7 +3435,9 @@ own listing.
 | `broker_answers_total` | counter | `outcome`, `code`, `caller_class`, and `port` on the edge's | Each answer the broker's code writes on the API port, on the edge and on the airlock's proxy port. The edge's samples carry `port="edge"`, and the API port's and the proxy port's carry no `port`, so `broker_answers_total{port!="edge"}` reads the private ports alone and an alert on refusals there is not fired by traffic from the internet. The answers Go's HTTP server writes itself before that code runs are not counted ([Refusals and the answer id](#refusals-and-the-answer-id)). `outcome` is `served` (below 400), `refused` (a refusal the `broker: answer refused` line records, and at the edge also the `404` and `405` its router answers, which write no refusal line), `rate_limited` (a `429`, and the device grant's `slow_down`), `pending` (the device grant's `authorization_pending`, a machine's poll while its person has not decided), `cancelled` (an answer to a request whose caller went away before the broker finished it, which writes no line: a held read of a request, `GET /v1/requests/{id}?wait=`, whose caller went away before its wait ran out or in the half second after it, and a session's reread, a release of a grant's values, a read of the pending list, an OAuth request (a token revocation, `POST /v1/oauth/revoke`, among them) and a grant's revoke whose caller went away; one that reached the broker's bound first, 45 seconds or its route's shorter bound ([Request bounds](#request-bounds)), is `failed`, with its line; a read of a request with no wait is never counted here, and one whose caller left while the broker looked its enrollment up or recorded its proof's jti is `failed`, under `caller_class` `unauthenticated`, with the `verify proof failed` line) or `failed` (500 and above, but a `cancelled` one). The airlock's proxy port counts a caller-ended answer as `cancelled` too: an answer of 500 and above that the proxy wrote itself, not one it carried, to a command that had closed its connection or ended its request first, such as the `503 GRANT_UNREADABLE` or `503 HOLD_UNCHECKABLE` of a read whose command went away, which writes the proxy's caller-ended line at INFO in place of its ERROR line ([Health and logs](#health-and-logs)); one whose read the proxy's 25-second bound ended is `failed`. `code` is a refusal's code, as its line names it, or the code the airlock's proxy port names for a failure of its own, such as `UPSTREAM_UNREACHABLE`. Every other answer's `code` is `HTTP_<status>`. `caller_class` is as the refusal line names it. A call the proxy carried to a service counts as `served`, with the service's own status as its `HTTP_<status>`. |
 | `broker_mint_attempts_total` | counter | `type`, `outcome`, `attempt` | Each attempt of each call a minter makes to GitHub or Google ([the mint retry](#the-mint-retry)). `type` is the secret's type. `outcome` is `ok`, `upstream` (an answer of 500 or above, a `408`, no answer, an answer it could not use, or no answer before the caller's deadline, such as the broker's bound on the request, [Request bounds](#request-bounds)), `rate_limited`, `refused` (a `4xx` that is no `408` and no rate limit) or `cancelled` (the caller went away). `attempt` is `1`, `2` or `3`. |
 | `broker_unservable_secrets` | gauge | `secret`, `reason`, `owner` | One series of value 1 for each secret the broker refuses to serve now. `secret` is the secret's whole name in the store, or `profile:<NAME>` for a refused profile, as the `agent secret policy refused` line names it, `reason` is that line's reason, and `owner` its owner tag, empty for `owner-tag-missing` and `owner-tag-malformed`. A secret that becomes servable, or leaves the store, is gone from the next scrape, and a reread of a name nobody created adds no series. Nor does a secret waiting for its value in the ten minutes after its creation (`agent secret policy waiting for a value`), which is no refusal, nor a source served only through its profiles. |
-| `broker_policy_store_reads_total` | counter | `read` | Each call the policy makes to the secret store, a failed one too: `list` for a load of the whole namespace, `describe` for one secret's reread, and `value` for one type secret's value ([the value read](#the-value-read)). It is how to see that this pod read the store: the broker logs no line for a load, or for a reread asked of this pod, whose secrets it serves. A reread another pod fanned out to this one writes `broker: reread a secret a peer fanned out` once it has run, whatever it found ([Health and logs](#health-and-logs)), and counts as a `describe` here as the pod's own rereads do. On Secret Manager each of them spends the project's read quota. A `list` is one `ListSecrets` for each page and one `GetSecretVersion` for each secret, and a `describe` is one `GetSecret` and one `GetSecretVersion`. A `value` is one `GetSecret`, or none when this pod read that secret in the 30 seconds before, and then the `AccessSecretVersion` that reads the value, which counts against Secret Manager's separate access quota. |
+| `broker_policy_store_reads_total` | counter | `read` | Each call the policy makes to the secret store, a failed one too: `list` for a load of the whole namespace, `describe` for one secret read on its own, by a reread or by a load, which describes each source whose listing differs from the committed head's and each name a reread or an earlier describe changed within the store's listing lag, and `value` for one type secret's value ([the value read](#the-value-read)). It is how to see that this pod read the store: a load, or a reread asked of this pod, whose secrets it serves, writes no line for the read itself; one that adopts a revision this pod did not hold writes `broker: policy revision` ([Health and logs](#health-and-logs)), and one that validates the revision it holds writes nothing. A reread another pod fanned out to this one writes `broker: reread a secret a peer fanned out` once it has run, whatever it found ([Health and logs](#health-and-logs)), and counts as a `describe` here as the pod's own rereads do. On Secret Manager each of them spends the project's read quota. A `list` is one `ListSecrets` for each page and one `GetSecretVersion` for each secret, and a `describe` is one `GetSecret` and one `GetSecretVersion`. A `value` is one `GetSecret`, or none when this pod read that secret in the 30 seconds before, and then the `AccessSecretVersion` that reads the value, which counts against Secret Manager's separate access quota. |
+| `broker_policy_revision` | gauge | | The committed policy revision this pod last adopted, an exact integer; each adoption also writes `broker: policy revision` ([Health and logs](#health-and-logs)). Pods at different values serve different policies until the one behind adopts the head. |
+| `broker_policy_age_seconds` | gauge | | The age, read from the database at each scrape with a two-second limit, of the shared full validation of the head, when that validation's revision is this pod's adopted revision; `NaN` when it is not, when no full load validated the head, or when the read fails. At 600 seconds or older, approvals and releases answer `503 POLICY_STALE` at once, with no load; at `NaN` because this pod is behind a head it can reach or no full load validated the head, each takes one catch-up load and refuses only if the head is still unvalidated or moved again after it ([The revision fence](#the-revision-fence)). |
 | `broker_nats_callout_decisions_total` | counter | `kind`, `outcome`, `reason` | Each NATS connection the auth service answered, where the broker runs it. `kind` is the credential the connection presented: `session`, `service` or `none`. `outcome` is `admitted` or `refused`, and `reason` is a refusal's one fixed word (empty when admitted), such as `waiting_bound` for one refused at once because the replica already held 1024 requests waiting for a decision, or `hold_unknown` for a client other than the operator refused while the NATS writer hold's row cannot be read (`BROKER_NATS_HOLD_READ` true only). |
 | `broker_nats_callout_seconds` | histogram | | How long the auth service took to answer one connection, from the request reaching the replica. Its buckets straddle the decision's 1.5-second budget and the two seconds the hub waits for an answer. |
 | `broker_nats_callout_dropped_total` | counter | `reason` | Each authorization request the auth service answered not at all; the hub refuses that client at its own timeout. `reason` is `past_bounds` (the replica already held 1024 requests waiting and 1024 being refused), `hub_gave_up` (the hub had stopped waiting for the answer, read from the hub's own clock, so no skew between the broker's clock and the hub's counts here), `unopened` (not sealed to the service's curve key), `not_a_request`, or `pending_limit` (dropped by the NATS client on arrival, past the subscription's pending limits). The count moves every second whether or not the log takes writes. The broker logs the first drop in a minute, at WARN, `natscallout: dropped authorization requests unanswered` with each reason's count since the last such line and each reason's first drop (`<reason>_first`); a replica that stops logs what it counted since its last line. |
@@ -3315,6 +3482,14 @@ the broker.
   for itself, so take the largest value across pods and alert while it is 1. A broker whose
   `BROKER_NATS_HOLD_READ` is false reads no row and reports 0. Every client but the operator is
   refused while it stands, so this alert is a page rather than a ticket.
+- **A policy nobody validates:** `broker_policy_age_seconds`, the age of the head's last shared
+  full validation as each pod sees it. At 600 seconds or more, that pod's approvals and releases
+  refuse with `503 POLICY_STALE` at once, with no load; at `NaN`, because the pod is behind a head
+  it can reach or no full load validated the head, each takes one catch-up load and refuses only if
+  the head is still unvalidated or moved again after it. Take the smallest value across pods, since
+  one pod's full load validates the head for every pod at that revision, and alert when it stays at
+  or above 600 seconds, or `NaN` on every pod, for a few minutes. Approvals and releases stop while
+  it stands at 600 seconds or more, so this alert is a page rather than a ticket.
 
 ## Running more than one pod
 

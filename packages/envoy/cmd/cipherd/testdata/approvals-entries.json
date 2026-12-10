@@ -1,0 +1,280 @@
+[
+  {
+    "insertId": "insert-1",
+    "jsonPayload": {
+      "actor": "session:00000000-0000-4000-8000-000000000001",
+      "approver": "ada@example.com",
+      "claimed_service": "legion-daemon",
+      "enrollment_id": "00000000-0000-4000-8000-000000000001",
+      "kind": "request.created",
+      "lifetime_seconds": 900,
+      "message": "broker: grant log",
+      "raw": "{\"secrets\":[\"EXAMPLE_KEY_A\",\"EXAMPLE_KEY_B\"],\"service\":\"legion-daemon\",\"state\":\"pending\"}",
+      "reason": "the reason the session signed",
+      "request_id": "00000000-0000-4000-8000-000000000002",
+      "secrets": [
+        {
+          "decision": "approval",
+          "name": "EXAMPLE_KEY_A"
+        },
+        {
+          "decision": "approval",
+          "name": "EXAMPLE_KEY_B"
+        }
+      ],
+      "service": "legion-daemon",
+      "session": {
+        "kind": "pod",
+        "runtime_id": "00000000-0000-4000-8000-000000000003",
+        "session_id": "00000000-0000-4000-8000-000000000004"
+      },
+      "state": "pending",
+      "time": "2026-11-24T23:22:13.345706257Z"
+    },
+    "timestamp": "2026-11-24T23:22:13.345911627Z"
+  },
+  {
+    "insertId": "insert-2",
+    "jsonPayload": {
+      "actor": "human:ada@example.com",
+      "approver": "ada@example.com",
+      "claimed_service": "legion-daemon",
+      "decided_by": "ada@example.com",
+      "enrollment_id": "00000000-0000-4000-8000-000000000001",
+      "grant_id": "00000000-0000-4000-8000-000000000005",
+      "kind": "request.granted",
+      "lifetime_seconds": 900,
+      "message": "broker: grant log",
+      "raw": "{\"detail\":\"\",\"record_id\":\"0000000000000000000000000000000000000000000000000000000000000001\"}",
+      "reason": "the reason the session signed",
+      "request_id": "00000000-0000-4000-8000-000000000002",
+      "session": {
+        "kind": "pod",
+        "runtime_id": "00000000-0000-4000-8000-000000000003",
+        "session_id": "00000000-0000-4000-8000-000000000004"
+      },
+      "state": "granted",
+      "time": "2026-11-24T23:25:43.667336271Z"
+    },
+    "timestamp": "2026-11-24T23:25:43.667563482Z"
+  },
+  {
+    "insertId": "insert-derived",
+    "jsonPayload": {
+      "actor": "session:00000000-0000-4000-8000-000000000001",
+      "approver": "ada@example.com",
+      "claimed_service": "legion-daemon",
+      "enrollment_id": "00000000-0000-4000-8000-000000000001",
+      "kind": "request.created",
+      "lifetime_seconds": 900,
+      "message": "broker: answered the github_app field of an earlier agent-secrets",
+      "raw": "{\"secrets\":[\"EXAMPLE_KEY_A\",\"EXAMPLE_KEY_B\"],\"service\":\"legion-daemon\",\"state\":\"pending\"}",
+      "reason": "the reason the session signed",
+      "request_id": "00000000-0000-4000-8000-999999999999",
+      "secrets": [
+        {
+          "decision": "approval",
+          "name": "EXAMPLE_KEY_A"
+        },
+        {
+          "decision": "approval",
+          "name": "EXAMPLE_KEY_B"
+        }
+      ],
+      "service": "legion-daemon",
+      "session": {
+        "kind": "pod",
+        "runtime_id": "00000000-0000-4000-8000-000000000003",
+        "session_id": "00000000-0000-4000-8000-000000000004"
+      },
+      "state": "pending",
+      "time": "2026-11-24T23:23:13.345911627Z"
+    },
+    "timestamp": "2026-11-24T23:23:13.345911627Z"
+  },
+  {
+    "insertId": "insert-3",
+    "jsonPayload": {
+      "actor": "session:00000000-0000-4000-8000-000000000006",
+      "approver": "ada@example.com",
+      "claimed_service": "legion-daemon",
+      "enrollment_id": "00000000-0000-4000-8000-000000000006",
+      "kind": "request.created",
+      "lifetime_seconds": 900,
+      "message": "broker: grant log",
+      "raw": "{\"secrets\":[\"EXAMPLE_KEY_C\"],\"service\":\"legion-daemon\",\"state\":\"pending\"}",
+      "reason": "the reason the session signed",
+      "request_id": "00000000-0000-4000-8000-000000000007",
+      "secrets": [
+        {
+          "decision": "approval",
+          "name": "EXAMPLE_KEY_C"
+        }
+      ],
+      "service": "legion-daemon",
+      "session": {
+        "kind": "pod",
+        "runtime_id": "00000000-0000-4000-8000-000000000008",
+        "session_id": "00000000-0000-4000-8000-000000000009"
+      },
+      "state": "pending",
+      "time": "2026-11-30T16:40:17.341590749Z"
+    },
+    "timestamp": "2026-11-30T16:40:17.341960604Z"
+  },
+  {
+    "insertId": "insert-4",
+    "jsonPayload": {
+      "actor": "human:ada@example.com",
+      "approver": "ada@example.com",
+      "claimed_service": "legion-daemon",
+      "decided_by": "ada@example.com",
+      "enrollment_id": "00000000-0000-4000-8000-000000000006",
+      "grant_id": "00000000-0000-4000-8000-000000000010",
+      "kind": "request.granted",
+      "lifetime_seconds": 900,
+      "message": "broker: grant log",
+      "raw": "{\"detail\":\"\",\"record_id\":\"0000000000000000000000000000000000000000000000000000000000000002\"}",
+      "reason": "the reason the session signed",
+      "request_id": "00000000-0000-4000-8000-000000000007",
+      "session": {
+        "kind": "pod",
+        "runtime_id": "00000000-0000-4000-8000-000000000008",
+        "session_id": "00000000-0000-4000-8000-000000000009"
+      },
+      "state": "granted",
+      "time": "2026-11-30T16:40:35.547216175Z"
+    },
+    "timestamp": "2026-11-30T16:40:35.547578089Z"
+  },
+  {
+    "insertId": "insert-5",
+    "jsonPayload": {
+      "actor": "session:00000000-0000-4000-8000-000000000006",
+      "approver": "ada@example.com",
+      "claimed_service": "legion-daemon",
+      "enrollment_id": "00000000-0000-4000-8000-000000000006",
+      "kind": "request.created",
+      "lifetime_seconds": 900,
+      "message": "broker: grant log",
+      "raw": "{\"secrets\":[\"EXAMPLE_KEY_C\"],\"service\":\"legion-daemon\",\"state\":\"pending\"}",
+      "reason": "the reason the session signed",
+      "request_id": "00000000-0000-4000-8000-000000000011",
+      "secrets": [
+        {
+          "decision": "approval",
+          "name": "EXAMPLE_KEY_C"
+        }
+      ],
+      "service": "legion-daemon",
+      "session": {
+        "kind": "pod",
+        "runtime_id": "00000000-0000-4000-8000-000000000008",
+        "session_id": "00000000-0000-4000-8000-000000000009"
+      },
+      "state": "pending",
+      "time": "2026-11-30T16:48:57.358261768Z"
+    },
+    "timestamp": "2026-11-30T16:48:57.358734073Z"
+  },
+  {
+    "insertId": "insert-6",
+    "jsonPayload": {
+      "actor": "session:00000000-0000-4000-8000-000000000006",
+      "enrollment_id": "00000000-0000-4000-8000-000000000006",
+      "grant_id": "00000000-0000-4000-8000-000000000010",
+      "kind": "grant.revoked",
+      "message": "broker: grant log",
+      "raw": "{}",
+      "request_id": "00000000-0000-4000-8000-000000000007",
+      "time": "2026-11-30T16:47:19.512691417Z"
+    },
+    "timestamp": "2026-11-30T16:47:19.512884625Z"
+  },
+  {
+    "insertId": "insert-7",
+    "jsonPayload": {
+      "actor": "human:ada@example.com",
+      "approver": "ada@example.com",
+      "claimed_service": "legion-daemon",
+      "decided_by": "ada@example.com",
+      "enrollment_id": "00000000-0000-4000-8000-000000000006",
+      "grant_id": "00000000-0000-4000-8000-000000000012",
+      "kind": "request.granted",
+      "lifetime_seconds": 900,
+      "message": "broker: grant log",
+      "raw": "{\"detail\":\"\",\"record_id\":\"0000000000000000000000000000000000000000000000000000000000000003\"}",
+      "reason": "the reason the session signed",
+      "request_id": "00000000-0000-4000-8000-000000000011",
+      "session": {
+        "kind": "pod",
+        "runtime_id": "00000000-0000-4000-8000-000000000008",
+        "session_id": "00000000-0000-4000-8000-000000000009"
+      },
+      "state": "granted",
+      "time": "2026-11-30T16:53:58.1396804Z"
+    },
+    "timestamp": "2026-11-30T16:53:58.140305522Z"
+  },
+  {
+    "insertId": "insert-8",
+    "jsonPayload": {
+      "call_reason": "the reason the session signed",
+      "command": ["example-command"],
+      "enrollment": "00000000-0000-4000-8000-000000000013",
+      "grant": "00000000-0000-4000-8000-000000000014",
+      "message": "broker: released a grant",
+      "names": ["EXAMPLE_KEY_D"],
+      "reason": "the reason the session signed",
+      "request": "00000000-0000-4000-8000-000000000015",
+      "time": "2026-11-26T18:38:37.552604341Z"
+    },
+    "timestamp": "2026-11-26T18:38:37.552891800Z"
+  },
+  {
+    "insertId": "insert-9",
+    "jsonPayload": {
+      "actor": "session:00000000-0000-4000-8000-000000000016",
+      "approver": "ada@example.com",
+      "claimed_service": "legion-daemon",
+      "enrollment_id": "00000000-0000-4000-8000-000000000016",
+      "kind": "request.created",
+      "lifetime_seconds": 900,
+      "message": "broker: grant log",
+      "raw": "{\"github_narrowing\":null,\"pending_expires_at\":\"2026-12-07T06:27:55.383851Z\",\"secrets\":[\"DEMO_API_KEY\"],\"service\":\"legion-daemon\",\"state\":\"pending\",\"target\":\"\"}",
+      "reason": "Capture approval-count fixtures",
+      "request_id": "00000000-0000-4000-8000-000000000017",
+      "secrets": [
+        {
+          "decision": "approval",
+          "name": "DEMO_API_KEY"
+        }
+      ],
+      "service": "legion-daemon",
+      "session": {
+        "kind": "pod",
+        "runtime_id": "00000000-0000-4000-8000-000000000018"
+      },
+      "severity": "INFO",
+      "state": "pending",
+      "time": "2026-12-06T18:27:55.38760543Z"
+    },
+    "timestamp": "2026-12-06T18:27:55.38760543Z"
+  },
+  {
+    "insertId": "insert-9",
+    "jsonPayload": {
+      "actor": "broker",
+      "detail": "no answer before the request expired",
+      "enrollment_id": "00000000-0000-4000-8000-000000000016",
+      "kind": "request.expired",
+      "message": "broker: grant log",
+      "raw": "{}",
+      "request_id": "00000000-0000-4000-8000-000000000017",
+      "severity": "INFO",
+      "state": "expired",
+      "time": "2026-12-06T18:28:08.402062143Z"
+    },
+    "timestamp": "2026-12-06T18:28:08.402062143Z"
+  }
+]

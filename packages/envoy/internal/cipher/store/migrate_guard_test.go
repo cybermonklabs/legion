@@ -807,9 +807,10 @@ func (m schemaMigration) reading(t *testing.T, holderPID uint32) func() (migrati
 }
 
 // On a broker_schema_migrations an earlier runner created, the ALTER TABLE that adds the identity
-// columns takes ACCESS EXCLUSIVE on the table, and a request's read of the table
-// (requests.writtenBeforeMigration13) queues behind that lock. The runner commits the ALTER in a
-// short transaction of its own, so the lock is gone before any pending migration runs: here the
+// columns takes ACCESS EXCLUSIVE on the table, and every read of the table queues behind that
+// lock, a request's of an earlier release among them (its rollout bridge for migration 0013 read
+// the table on each ask beside a live grant). The runner commits the ALTER in a short
+// transaction of its own, so the lock is gone before any pending migration runs: here the
 // pending migration records, while it runs, how many ACCESS EXCLUSIVE locks on the table are
 // granted, and finds none. The control is a table this runner created, which needs no ALTER and
 // reads none either; with the ALTER back in the run's one transaction, the first row reads 1.

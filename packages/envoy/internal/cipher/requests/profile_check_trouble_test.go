@@ -144,25 +144,30 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 			name: "the verdict mint answers after the check's own bound",
 			trouble: func(t *testing.T, f *profileFixture) {
 				// The check's mint bound and the release's bound run on a fake clock the stand-in
-				// moves by an hour, the length of each, once it holds a token request: the check's
-				// verdict mint first, the release's mint second. The check's budget is two hours,
-				// so the move ends the mint's own bound and not the budget. The stand-in holds every
-				// token request until the case ends, so the bound is what ends each call, however
-				// slow the machine. The hold is let go at cleanup, before the stand-in's own close,
-				// which the fixture registered earlier (cleanups run last first).
+				// moves by a minute, the length of each, once it holds a token request: the check's
+				// verdict mint first, the release's mint second. The check's budget is two minutes,
+				// so the move ends the mint's own bound and not the budget. The policy runs on the
+				// same clock (onClock), as cmd/cipherd's does, and the approval and the release's
+				// fence read its validation a minute old, well inside the 600-second bound
+				// (requests.PolicyAgeLimit), so what ends each call is the mint's bound alone. The
+				// stand-in holds every token request until the case ends, so the bound is what
+				// ends each call, however slow the machine. The hold is let go at cleanup, before
+				// the stand-in's own close, which the fixture registered earlier (cleanups run last
+				// first).
 				fake := clocktest.New(time.Now())
-				f.Clock, f.NarrowingCheckBudget, f.NarrowingCheckMint = fake, 2*time.Hour, time.Hour
+				f.onClock(t, fake)
+				f.NarrowingCheckBudget, f.NarrowingCheckMint = 2*time.Minute, time.Minute
 				held := make(chan struct{})
 				t.Cleanup(func() { close(held) })
 				f.stand.answersTokensWith(func(w http.ResponseWriter, _ int) bool {
-					fake.Advance(time.Hour)
+					fake.Advance(time.Minute)
 					<-held
 					w.WriteHeader(http.StatusInternalServerError)
 					return true
 				})
 			},
 			reason:       "the check's time ran out, or its caller went away, before GitHub answered",
-			releaseBound: time.Hour,
+			releaseBound: time.Minute,
 			want:         requests.ErrMintFailed,
 			status:       "502 MINT_FAILED",
 		},

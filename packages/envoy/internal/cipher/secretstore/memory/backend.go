@@ -42,6 +42,10 @@ func (c config) Store() string        { return Name }
 func (c config) Prefix() string       { return c.prefix }
 func (c config) SecondPrefix() string { return c.second }
 
+// KeySelection is none: the memory store has no key of its own, and its file's path locates
+// values rather than selecting a key.
+func (c config) KeySelection() string { return "" }
+
 // SourcePrefixes are the two prefixes behind the store's lead (Source), memory:<prefix>, second ""
 // when no second prefix is read: a memory source's name begins after memory:, whatever a prefix
 // spells.

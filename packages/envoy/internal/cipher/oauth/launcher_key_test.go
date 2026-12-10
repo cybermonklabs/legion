@@ -211,12 +211,18 @@ func newLauncherAPI(t *testing.T, pool *pgxpool.Pool) *launcherAPI {
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "launcher-api-key")
 	accounts := ciphertest.ClusterPods(t, issuer.URL(), launcherAPIAudience)
-	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: accounts, Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, ServiceLogins: map[string]enroll.ServiceLogin{ciphertest.DaemonAccount: {Service: "legion-daemon"}}}
-	rules := policytest.Current(t, memory.New())
+	enr, err := enroll.New(enroll.Service{Store: st, Lease: time.Hour, Pod: accounts, Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, ServiceLogins: map[string]enroll.ServiceLogin{ciphertest.DaemonAccount: {Service: "legion-daemon"}}}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
+	rules := policytest.BoundCurrent(t, memory.New(), st)
 	provider := ciphertest.NewOAuthProvider(t, st, issuer)
-	logins := &machine.Service{
+	logins, err := machine.New(machine.Service{
 		Store: st, Enroll: enr, Policy: rules, Audience: srv.URL, Skew: time.Minute,
 		PendingTTL: 15 * time.Minute, CredentialLifetime: time.Hour, OAuth: provider, Replay: enr.Replay,
+	}, requests.RecordWriter{})
+	if err != nil {
+		t.Fatalf("machine.New: %v", err)
 	}
 	// Every row logs one person and one service in from one address many times, which the
 	// launcher limits' buckets would refuse 429 long before the rows are done.

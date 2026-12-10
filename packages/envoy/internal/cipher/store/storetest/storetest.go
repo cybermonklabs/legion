@@ -539,6 +539,17 @@ func Exec(statements ...string) func(t testing.TB, st *store.Store, recordID str
 	}
 }
 
+// RejectRevisions makes every insert into st's policy_revisions fail, by a trigger of the test's
+// own that raises 'fixture insert refused', so a commit that would write a revision fails at that
+// insert and rolls back whole.
+func RejectRevisions(t testing.TB, st *store.Store) {
+	t.Helper()
+	if _, err := st.Pool.Exec(context.Background(), `create function reject_revision() returns trigger language plpgsql as $$ begin raise exception 'fixture insert refused'; end $$;
+		create trigger reject_revision before insert on policy_revisions for each row execute function reject_revision()`); err != nil {
+		t.Fatalf("refuse every policy revision insert: %v", err)
+	}
+}
+
 // ForgeRequestSignature writes a copy of record recordID whose embedded request object carries an
 // altered signature, under the id its own body hashes to (the append-only trigger refuses updates,
 // not inserts), with an approved event by the record's own approver, and returns the copy's id.

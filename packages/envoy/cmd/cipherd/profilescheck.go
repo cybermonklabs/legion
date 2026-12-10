@@ -26,7 +26,8 @@ const (
 
 // profilesCheckForm is the subcommand as a person writes it, which its usage line and every
 // message that points at it name.
-const profilesCheckForm = profilesCommand + " " + profilesCheckCommand + " <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]"
+const profilesCheckForm = profilesCommand + " " + profilesCheckCommand + " <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]] [--" +
+	configFlag + " <descriptor> --" + againstConfigFlag + " <old descriptor>]"
 
 // profilesCheckUsage is the one line every usage error of the subcommand prints, in the form the
 // end-sessions usage line takes.
@@ -43,6 +44,18 @@ const privateUpstreamFlag = "private-upstream"
 // BROKER_AIRLOCK_CLUSTER_RANGES gives the broker, against which each private destination's address
 // is judged.
 const clusterRangesFlag = "cluster-ranges"
+
+// configFlag and againstConfigFlag are the flags that give the subcommand the policy
+// configuration's two descriptors, each the line `policy-config descriptor` prints: the
+// configuration the file is deployed with, and the one in force beside the --against file.
+const (
+	configFlag        = "config"
+	againstConfigFlag = "against-config"
+)
+
+// configNotCompared names the comparison a run without --config and --against-config does not
+// make.
+const configNotCompared = "the policy configuration was not compared (no --" + configFlag + " and --" + againstConfigFlag + ")"
 
 // removedAirlockCheckCommand is the subcommand that checked the airlock's rules file, which the
 // profiles file replaced: it is refused naming `profiles check`, so a deployment's pull-request
@@ -117,7 +130,7 @@ const removedAirlockCheckCommand = "airlock-check"
 // boot refuses - and a --cluster-ranges value its parser refuses, each with the refusal, which
 // quotes no part of a URL a credential can sit in and no element of the ranges. It reads no
 // configuration, opens no database and binds nothing: the file, the --against file, the
-// --secrets-json file and the flags are all it reads.
+// --secrets-json file, the two descriptor files and the flags are all it reads.
 //
 // With --against it also writes, under the heading widens, each row of a name's allow under the
 // file that its allow under the old file does not cover (proxyrules.Covers), for each name behind
@@ -130,6 +143,22 @@ const removedAirlockCheckCommand = "airlock-check"
 // The old file is decoded and held to no rule (policy.DecodeProfiles): it may be one this broker
 // refuses, proxy blocks the kinds replaced among them (policy.Profiles.LegacyProxy), and the report
 // would otherwise refuse the pull request that moves it to kinds.
+//
+// With --against it also orders the change by the files' generations (policy.Profiles.Generation)
+// and compares the policy configuration the two run with: --config names the descriptor of the
+// configuration the file is deployed with and --against-config the one in force, each the line
+// `policy-config descriptor` prints, which it reads only up to this binary's own descriptor
+// version and recomputes the digest of (readDescriptorFile), refusing a newer version or a digest
+// that does not match with exit 1. The report writes the generation, old → new, and the
+// configuration's digest and each input that changed, old → new (configurationChanges). A changed
+// file needs a greater generation, and so does a changed configuration: at an equal generation a
+// file or a configuration that differs exits 1 naming it, and a lower generation exits 1 whatever
+// changed. At an equal generation without the two descriptors it cannot know whether the
+// configuration changed, and writes an UNKNOWN line saying it was not compared and exits 3
+// (exitUnknown), never 0; at a greater generation it writes that the configuration was not
+// compared and passes. One of the two flags without the other, or both without --against, is a
+// usage error. Run it with the image whose descriptor version is the higher of the two. A file
+// checked alone is validated alone: no generation, configuration or UNKNOWN line of theirs.
 //
 // A dpop block's tie to a private destination is the boot's to check with its own
 // BROKER_PROXY_PRIVATE_UPSTREAM: given that value as --private-upstream, this runs the boot's whole
@@ -144,28 +173,29 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 	secretsJSON := flags.String("secrets-json", "", "the agent secrets, their annotations and the expireTime of one scheduled for deletion, as gcloud secrets list --format='json(name,annotations,expireTime)' prints them: the policy load's rules read each secret's owner, type (or the older kind), max-grant, default-grant, proxy-narrowed and proxy tags, and a secret with an expireTime is not read, as the load's list leaves it out")
 	upstreamFlag := flags.String(privateUpstreamFlag, "", "the <host>=<url> entries the broker's BROKER_PROXY_PRIVATE_UPSTREAM holds, against which the dpop blocks' hosts and each destination's address are checked")
 	clusterRanges := flags.String(clusterRangesFlag, "", "the value BROKER_AIRLOCK_CLUSTER_RANGES gives the broker, comma-separated CIDR prefixes, against which each destination's address is checked")
-	// The subcommand's form puts the file first and the flag after it, and flag.Parse stops at
-	// the first argument that is not a flag, so the files are taken out one at a time and what
-	// follows each is parsed again. A flag then works wherever it is written, and a second file
-	// is still a usage error rather than an argument that is quietly ignored.
-	var files []string
-	rest := args
-	for {
-		if err := flags.Parse(rest); err != nil {
-			// Parse has written what it refused and then the usage line.
-			return 2
-		}
-		if flags.NArg() == 0 {
-			break
-		}
-		files = append(files, flags.Arg(0))
-		rest = flags.Args()[1:]
+	newConfig := flags.String(configFlag, "", "the line `policy-config descriptor` prints for the configuration the file is deployed with, computed with the image that deploys it")
+	oldConfig := flags.String(againstConfigFlag, "", "the line `policy-config descriptor` prints for the configuration in force beside the --against file, computed with the image that runs it")
+	path, ok := oneFileArg(flags, args)
+	if !ok {
+		return 2
 	}
-	if len(files) != 1 || strings.TrimSpace(files[0]) == "" {
+	againstPath := strings.TrimSpace(*against)
+	compared := againstPath != ""
+	// The two descriptors come together and beside --against, which they compare the
+	// configuration of; a flag given blank names no file.
+	configured := false
+	flags.Visit(func(f *flag.Flag) { configured = configured || f.Name == configFlag || f.Name == againstConfigFlag })
+	newConfigPath, oldConfigPath := strings.TrimSpace(*newConfig), strings.TrimSpace(*oldConfig)
+	switch {
+	case configured && (newConfigPath == "" || oldConfigPath == ""):
+		fmt.Fprintf(stderr, "%s: --%s and --%s name the two descriptors of one comparison, each a file, and are given together\n", profilesCheckName, configFlag, againstConfigFlag)
+		flags.Usage()
+		return 2
+	case configured && !compared:
+		fmt.Fprintf(stderr, "%s: --%s and --%s compare the configuration beside the file --against names, and were given without --against\n", profilesCheckName, configFlag, againstConfigFlag)
 		flags.Usage()
 		return 2
 	}
-	path := strings.TrimSpace(files[0])
 	// The destinations are read here and not by a flag.Value, whose refusal the flag package
 	// writes with the value quoted whole: config.ParsePrivateUpstreams, the parser config.Load
 	// reads the setting with, refuses quoting no part of a URL a credential can sit in. A flag
@@ -262,14 +292,26 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 	}
 	var old policy.Profiles
 	oldName := "an empty profiles file, so every kind and profile reads as added"
-	compared := strings.TrimSpace(*against) != ""
+	var newDescriptor, oldDescriptor *configDescriptor
 	if compared {
-		name := strings.TrimSpace(*against)
-		if old, err = readProfilesFile(name, policy.DecodeProfiles); err != nil {
+		if old, err = readProfilesFile(againstPath, policy.DecodeProfiles); err != nil {
 			fmt.Fprintf(stderr, "%s: %v\n", profilesCheckName, err)
 			return 1
 		}
-		oldName = name
+		oldName = againstPath
+	}
+	if configured {
+		for _, d := range []struct {
+			flag, path string
+			into       **configDescriptor
+		}{{configFlag, newConfigPath, &newDescriptor}, {againstConfigFlag, oldConfigPath, &oldDescriptor}} {
+			read, err := readDescriptorFile(d.path)
+			if err != nil {
+				fmt.Fprintf(stderr, "%s: --%s %v\n", profilesCheckName, d.flag, err)
+				return 1
+			}
+			*d.into = &read
+		}
 	}
 	fmt.Fprintf(stdout, "%s: %s is valid: %s and %s\n", profilesCheckName, path, counted(len(now.Names()), "profile"), counted(len(now.Kinds()), "kind"))
 	if namespaces := now.Namespaces(); len(namespaces) > 0 {
@@ -290,16 +332,32 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%s: UNKNOWN: %s\n", profilesCheckName, line)
 	}
 	fmt.Fprintf(stdout, "%s: compared against %s\n", profilesCheckName, oldName)
+	var configChanges []string
+	if compared {
+		if configChanges, err = writeOrder(stdout, old, now, oldDescriptor, newDescriptor); err != nil {
+			fmt.Fprintf(stderr, "%s: %v\n", profilesCheckName, err)
+			return 1
+		}
+	}
 	writeFileChanges(stdout, old, now)
 	uncompared, kindsAlone := 0, 0
 	if compared {
 		uncompared, kindsAlone = writeWidens(stdout, old, now, tags, oldName, path)
 	}
+	var refusals []string
 	if tags != nil {
 		if leaving := writeServed(stdout, old, now, tags, oldName, path); len(leaving) > 0 {
-			fmt.Fprintf(stderr, "%s: %s: %s leaving the proxy: %s\n", profilesCheckName, path, counted(len(leaving), "name"), strings.Join(leaving, ", "))
-			return 1
+			refusals = append(refusals, fmt.Sprintf("%s leaving the proxy: %s", counted(len(leaving), "name"), strings.Join(leaving, ", ")))
 		}
+	}
+	if compared {
+		refusals = append(refusals, orderFaults(old, now, oldName, configChanges)...)
+	}
+	if len(refusals) > 0 {
+		for _, refusal := range refusals {
+			fmt.Fprintf(stderr, "%s: %s: %s\n", profilesCheckName, path, refusal)
+		}
+		return 1
 	}
 	var unread []string
 	if len(unknown) > 0 {
@@ -313,9 +371,96 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(unread) > 0 {
 		fmt.Fprintf(stderr, "%s: %s: UNKNOWN: not read (no --secrets-json): %s; nothing it read is refused\n", profilesCheckName, path, strings.Join(unread, ", and "))
+	}
+	// At an equal generation the configuration must be equal too, which only the two descriptors
+	// show; at a greater generation any configuration may follow.
+	configUnknown := compared && newDescriptor == nil && now.Generation() == old.Generation()
+	if configUnknown {
+		fmt.Fprintf(stderr, "%s: %s: UNKNOWN: %s, and the file's generation %d is %s's: an equal generation needs an equal configuration; nothing it read is refused\n",
+			profilesCheckName, path, configNotCompared, now.Generation(), oldName)
+	}
+	if len(unread) > 0 || configUnknown {
 		return exitUnknown
 	}
 	return 0
+}
+
+// oneFileArg parses args with flags and answers the one file they name, trimmed, with the file
+// before, between or after the flags: flag.Parse stops at the first argument that is not a flag,
+// so each file is taken out and what follows it is parsed again. A flag then works wherever it is
+// written, and a second file is a usage error rather than an argument that is quietly ignored. It
+// answers false, a usage error (exit 2), once the usage line is written: by Parse, after what it
+// refused, or here for a file missing, blank or given twice.
+func oneFileArg(flags *flag.FlagSet, args []string) (string, bool) {
+	var files []string
+	rest := args
+	for {
+		if err := flags.Parse(rest); err != nil {
+			return "", false
+		}
+		if flags.NArg() == 0 {
+			break
+		}
+		files = append(files, flags.Arg(0))
+		rest = flags.Args()[1:]
+	}
+	if len(files) != 1 || strings.TrimSpace(files[0]) == "" {
+		flags.Usage()
+		return "", false
+	}
+	return strings.TrimSpace(files[0]), true
+}
+
+// writeOrder writes what orders the change, after the line naming the file it is compared
+// against: the generation, old → new or unchanged, and the policy configuration, its digest
+// unchanged or old → new and then each input that changed, old → new, or that it was not compared
+// when no descriptors were given (oldConfig and newConfig nil). It answers the changed inputs.
+func writeOrder(out io.Writer, old, now policy.Profiles, oldConfig, newConfig *configDescriptor) ([]string, error) {
+	if was, is := old.Generation(), now.Generation(); was == is {
+		fmt.Fprintf(out, "%s: generation %d, unchanged\n", profilesCheckName, is)
+	} else {
+		fmt.Fprintf(out, "%s: generation %d → %d\n", profilesCheckName, was, is)
+	}
+	if newConfig == nil {
+		fmt.Fprintf(out, "%s: policy configuration not compared (no --%s and --%s)\n", profilesCheckName, configFlag, againstConfigFlag)
+		return nil, nil
+	}
+	if oldConfig.digest == newConfig.digest {
+		fmt.Fprintf(out, "%s: policy configuration unchanged: %s\n", profilesCheckName, newConfig.digest)
+		return nil, nil
+	}
+	changes, err := configurationChanges(*oldConfig, *newConfig)
+	if err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(out, "%s: policy configuration %s → %s\n", profilesCheckName, oldConfig.digest, newConfig.digest)
+	for _, change := range changes {
+		fmt.Fprintf(out, "%s: policy configuration: %s\n", profilesCheckName, change)
+	}
+	return changes, nil
+}
+
+// orderFaults is why the change cannot activate after the file in force, oldName: a generation
+// lower than the old file's, which never moves back, since a rollback restores earlier content at
+// a greater generation; and, at an equal generation, a file whose bytes differ and a
+// configuration that changed (configChanges, which only two compared descriptors give), naming
+// each input that did. One generation names one file and one configuration.
+func orderFaults(old, now policy.Profiles, oldName string, configChanges []string) []string {
+	was, is := old.Generation(), now.Generation()
+	switch {
+	case is < was:
+		return []string{fmt.Sprintf("generation %d is lower than %s's generation %d: a generation never moves back, and a rollback restores earlier content at a greater generation", is, oldName, was)}
+	case is > was:
+		return nil
+	}
+	var faults []string
+	if now.FileDigest() != old.FileDigest() {
+		faults = append(faults, fmt.Sprintf("the file changed at %s's generation %d: a changed file needs a greater generation", oldName, was))
+	}
+	if len(configChanges) > 0 {
+		faults = append(faults, fmt.Sprintf("the policy configuration changed at %s's generation %d: a changed configuration needs a greater generation: %s", oldName, was, strings.Join(configChanges, "; ")))
+	}
+	return faults
 }
 
 // eachOf is n things in words where each is meant: "1 profile", "each of 2 profiles".

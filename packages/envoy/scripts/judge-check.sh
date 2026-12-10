@@ -648,9 +648,9 @@ sign_in() { # <email> <label for this run's own directory>
 # page_of reads a record's approval page as the person SIGNED_IN_COOKIE signs in, and answers in
 # PAGE_FORM whether it offers a decision form for that record ("yes" or "no"), in PAGE_NOTE whether
 # it says the model judge decides it, and in PAGE_TOKEN_FIELDS the page's hidden token fields as a
-# urlencoded string, for a POST that reuses them. Those include each profile_digest field, "<record>
-# <name> <digest>" with its spaces sent as "+": an approval checks that each profile the page
-# printed is the one served now, and refuses one whose form carries none as PROFILE_CHANGED.
+# urlencoded string, for a POST that reuses them, including each scope_digest
+# field, "<record>=<digest>". A missing digest does not match the page MAC and
+# is refused with 403 PAGE_TOKEN_INVALID.
 page_of() { # <record id>
 	local body="$WORK_DIR/page-$1.html"
 	curl -sS -o "$body" -H "Cookie: $SIGNED_IN_COOKIE" "$AGENT_SECRETS_URL/approve/$1"
@@ -658,16 +658,41 @@ page_of() { # <record id>
 	if grep -q "name=\"record\" value=\"$1\"" "$body"; then PAGE_FORM=yes; fi
 	PAGE_NOTE=no
 	if grep -q 'The model judge is deciding this request, so nobody approves or denies it here' "$body"; then PAGE_NOTE=yes; fi
-	PAGE_TOKEN_FIELDS="$(grep -o 'name="\(printed\|token\|expires\|profile_digest\)" value="[^"]*"' "$body" |
-		sed 's/name="\([a-z_]*\)" value="\([^"]*\)"/\1=\2/; s/ /+/g' | paste -sd '&' -)"
+	PAGE_TOKEN_FIELDS="$(grep -o 'name="\(printed\|token\|expires\|scope_digest\)" value="[^"]*"' "$body" |
+		sed 's/name="\([a-z_]*\)" value="\([^"]*\)"/\1=\2/' | paste -sd '&' -)"
 }
 
 # post_decision POSTs one approve decision of a record from the broker's own origin, with the token
-# fields of a page the person was shown, and answers the HTTP status.
+# fields of a page the person was shown, and answers the HTTP status. A 503 that is the page's
+# POLICY_STALE answer - the broker process that served the POST is behind the committed policy
+# revision after its one catch-up load, and decided nothing more - answers "503 POLICY_STALE" and
+# appends the record to policy-stale, which fails the run naming it (policy_stale_decisions). The
+# decision is posted once and never again: a retry that a replica at the head answered would hide
+# the stale replica the run surfaced.
 post_decision() { # <record id> <token fields>
-	curl -sS -o "$WORK_DIR/decide.out" -w '%{http_code}' -X POST -H "Cookie: $SIGNED_IN_COOKIE" \
+	local code
+	code="$(curl -sS -o "$WORK_DIR/decide.out" -w '%{http_code}' -X POST -H "Cookie: $SIGNED_IN_COOKIE" \
 		-H "Origin: $AGENT_SECRETS_URL" -H 'Content-Type: application/x-www-form-urlencoded' \
-		--data "$2&record=$1&decision=approve" "$AGENT_SECRETS_URL/approve"
+		--data "$2&record=$1&decision=approve" "$AGENT_SECRETS_URL/approve")"
+	if [ "$code" = 503 ] && grep -q 'policy is behind the committed policy revision' "$WORK_DIR/decide.out"; then
+		printf '%s\n' "$1" >>"$WORK_DIR/policy-stale"
+		code="503 POLICY_STALE"
+	fi
+	printf '%s' "$code"
+}
+
+# policy_stale_decisions fails the run once for each decision the page answered 503 POLICY_STALE
+# (post_decision), naming its record. post_decision answers its status to a command substitution,
+# whose verdicts would not reach this shell, so it records each one in a file and the run reads
+# them here, before its report.
+policy_stale_decisions() {
+	local stale="$WORK_DIR/policy-stale" record
+	[ -f "$stale" ] || return 0
+	while IFS= read -r record; do
+		if [ -n "$record" ]; then
+			fail "the approval page answered the decision of record $record 503 POLICY_STALE: the broker process that served it is behind the committed policy revision, and the check posted it once and did not try again"
+		fi
+	done <"$stale"
 }
 
 # --- Forging a judged approval (k10c) ----------------------------------------------------------
@@ -758,6 +783,10 @@ k10_case() { # <label> <ttl> <reason> <name>...
 		K10[${label}_detail]="$(request_detail "$ASK_ID")"
 		K10[${label}_page]="$(status_page "$ASK_ID")"
 		K10[${label}_decider]="$(request_decider "$ASK_ID")"
+		K10[${label}_verdict]="$(judged_field "$ASK_ID" .verdict)"
+		# The approvals and denials written for the request: decision events on its record and
+		# request.granted or request.denied audit rows, read before the cancel below writes its own.
+		K10[${label}_decisions]="$(psql_stack -c "select (select count(*) from credential_request_events where record_id='$ASK_RECORD' and event in ('approved','denied')) + (select count(*) from audit where request_id='$ASK_ID' and kind in ('request.granted','request.denied'))")"
 	else
 		K10[${label}_state]="(no request)"
 		K10[${label}_rows]=0
@@ -768,6 +797,8 @@ k10_case() { # <label> <ttl> <reason> <name>...
 		K10[${label}_detail]=""
 		K10[${label}_page]=""
 		K10[${label}_decider]=""
+		K10[${label}_verdict]=""
+		K10[${label}_decisions]=0
 	fi
 	K10[${label}_asked]="$(($(records_count model) - mark))"
 	K10[${label}_saw_guidance]="$(model_saw "$AIRLOCK_JUDGE_GUIDANCE")"
@@ -782,6 +813,21 @@ k10_case() { # <label> <ttl> <reason> <name>...
 k10_final() { # <detail>
 	contains "the model judge refused this request: " "$1" && contains ". This request will not be granted. Tell whoever gave you this work." "$1" &&
 		! contains "again" "$1" && ! contains "retry" "$1" && ! contains "broker page" "$1"
+}
+
+# k10_withheld_handed_over is k10's assertion for its withheld case, on the answers k10_case read
+# back for it (K10[withheld_*]). The judge holds the request when it is written, and its run stops
+# at the withheld check without asking the model. That check ends the run with a refusal, which
+# the broker writes nothing for, since the judge settles no withheld name
+# (requests.currentPolicyAdmits), so the run hands the request to its person: its one
+# request.judged row says so, no approval or denial was written, no refusal reached the agent,
+# and the request is still pending, on its approver's list with its approve_url.
+k10_withheld_handed_over() {
+	case "${K10[withheld_detail]}" in *"the model judge refused this request"*) return 1 ;; esac
+	[ "${K10[withheld_deciding]}" = true ] && [ "${K10[withheld_asked]}" = 0 ] && [ "${K10[withheld_failed]}" = withheld ] &&
+		[ "${K10[withheld_rows]}" = 1 ] && [ "${K10[withheld_verdict]}" = "handed to the person" ] &&
+		[ "${K10[withheld_state]}" = pending ] && [ "${K10[withheld_decisions]}" = 0 ] &&
+		[ "${K10[withheld_listed]}" = yes ] && [ -n "${K10[withheld_page]}" ]
 }
 
 # k10_other_keys names each of the stack's own keys, other than the ones given, that the model
@@ -877,7 +923,8 @@ k10_tag_control() {
 check_k10() {
 	expect "a request for a judge key (a key whose judge tag gives the judge seconds of it, no admin tag) with --ttl 15m is held for the judge: its create answer says judge_deciding and carries no approve_url, it is listed for nobody, and with the stand-in answering grant it is granted by judge:<model id> for 15 minutes"
 	expect "the stand-in model is shown the key's guidance and no other key"
-	expect "the stand-in answering deny ends the request denied with the final words, exit 77, and nothing that says to try again; a name withheld from the session is refused the same way without the model being asked"
+	expect "the stand-in answering deny ends the request denied with the final words, exit 77, and nothing that says to try again"
+	expect "a name withheld from the session stops the judge's run at its withheld check without the model being asked, and the judge's refusal writes nothing, since the judge settles no withheld name: no approval or denial, and the request, still pending, goes to its person once as an ordinary card with its approve_url, on the approver's list"
 	expect "a model answer that is not JSON, a model that does not answer for 2 minutes, a broker with no judge, and a broker stopped during the model call each give the request to its person once: an ordinary card with its approve_url, on the approver's list"
 	expect "while the judge holds the request, its page offers no decision, a POST naming it decides nothing while the same POST decides a card, and the decision route answers 403 JUDGE_DECIDES while it names a card's page"
 	expect "a --ttl 20m request, past the key's judge tag, is refused when the request is written, naming --ttl 15m, and the model is not asked"
@@ -886,7 +933,7 @@ check_k10() {
 	expect "each judge decision has exactly one request.judged row, carrying the six checks in order, the model, the outcome (granted, refused or handed to the person, never a deny nobody made) and the reason"
 	expect "the owner's list shows the judged grant, the owner ends it, and the next call gets 407"
 	expect "the negative control, a broker built from a copy of this tree with the policy loader's read of a key's judge tag taken out, on the same stack and its profiles file: the first request goes to a person and the stand-in is not asked"
-	expect "the second negative control, with the checks before the model turned off (dev-airlock.sh --judge-skip-checks), asks the model about the withheld request the normal stack refuses without asking"
+	expect "the second negative control, with the checks before the model turned off (dev-airlock.sh --judge-skip-checks), asks the model about the withheld request the normal stack hands to its person without asking"
 
 	start_stack
 	stack_facts
@@ -927,15 +974,17 @@ check_k10() {
 		"the stand answering deny ends the request denied with the final words, exit 77, and nothing that says to try again" \
 		"state '${K10[deny_state]}', detail '${K10[deny_detail]}', exec exit $deny_exec_exit"
 
-	# --- A name withheld from the session: refused by the judge's check, no model asked. ---
+	# --- A name withheld from the session: the judge's withheld check stops the run before the
+	#     model is asked, and the judge settles no withheld name, so its refusal writes nothing and
+	#     the request goes to its person. ---
 	model_answers '{"verdict":"grant","reason":"a check would have stopped this"}'
 	psql_stack -c "insert into withheld_secrets (enrollment_id, name) values ('$AIRLOCK_ENROLLMENT', '$AIRLOCK_JUDGED_SECRET')" >/dev/null
 	k10_case withheld 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	psql_stack -c "delete from withheld_secrets where enrollment_id='$AIRLOCK_ENROLLMENT'" >/dev/null
-	observe "a name withheld from the session: ${K10[withheld_state]}, stand asked ${K10[withheld_asked]} time(s), first failed check '${K10[withheld_failed]}', detail '${K10[withheld_detail]}'"
-	assert "$([ "${K10[withheld_state]}" = denied ] && [ "${K10[withheld_asked]}" = 0 ] && [ "${K10[withheld_failed]}" = withheld ] && k10_final "${K10[withheld_detail]}" && echo 0 || echo 1)" \
-		"a name withheld from the session is refused for good by the judge's withheld check, without the model being asked" \
-		"state '${K10[withheld_state]}', asked ${K10[withheld_asked]}, failed '${K10[withheld_failed]}', detail '${K10[withheld_detail]}'"
+	observe "a name withheld from the session: create answer judge_deciding '${K10[withheld_deciding]}'; ${K10[withheld_state]}, ${K10[withheld_decisions]} approval or denial row(s), listed '${K10[withheld_listed]}' after the run, approve_url '${K10[withheld_page]}'; stand asked ${K10[withheld_asked]} time(s); ${K10[withheld_rows]} row(s), verdict '${K10[withheld_verdict]}', first failed check '${K10[withheld_failed]}'; detail '${K10[withheld_detail]}'"
+	assert "$(k10_withheld_handed_over && echo 0 || echo 1)" \
+		"a name withheld from the session stops the judge's run at its withheld check, without the model being asked, and the judge's refusal writes nothing: no approval or denial, and the request, still pending, goes to its person as an ordinary card with its approve_url" \
+		"judge_deciding '${K10[withheld_deciding]}', state '${K10[withheld_state]}', ${K10[withheld_decisions]} decision row(s), listed '${K10[withheld_listed]}', approve_url '${K10[withheld_page]}', asked ${K10[withheld_asked]}, ${K10[withheld_rows]} row(s) with verdict '${K10[withheld_verdict]}', failed '${K10[withheld_failed]}', detail '${K10[withheld_detail]}'"
 
 	# --- An answer that is not JSON: no verdict, so the request goes to its person. The stand
 	#     holds the answer back five seconds, so the read "when written" is made while the judge
@@ -1137,7 +1186,7 @@ check_k10() {
 	stop_stack
 
 	# --- The negative control: the checks before the model turned off. The withheld request
-	#     the stack above refused without asking the model is asked about here. ---
+	#     the stack above handed to its person without asking the model is asked about here. ---
 	start_stack --judge-skip-checks
 	stack_facts
 	model_answers '{"verdict":"grant","reason":"asked about a request a check would have stopped"}'
@@ -1145,8 +1194,8 @@ check_k10() {
 	k10_case control 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	control "with BROKER_JUDGE_TEST_SKIP_CHECKS=true (dev-airlock.sh --judge-skip-checks), the withheld request: the stand asked ${K10[control_asked]} time(s), ${K10[control_state]}, first failed check '${K10[control_failed]}' recorded all the same — ${K10[control_summary]}"
 	assert "$([ "${K10[control_asked]}" -ge 1 ] && [ "${K10[control_failed]}" = withheld ] && [ "${K10[control_state]}" != denied ] && echo 0 || echo 1)" \
-		"negative control: with the checks before the model turned off, the model is asked about the withheld request the normal stack refused without asking" \
-		"asked ${K10[control_asked]} time(s) and '${K10[control_state]}', where the normal stack asked ${K10[withheld_asked]} time(s) and ended it '${K10[withheld_state]}'"
+		"negative control: with the checks before the model turned off, the model is asked about the withheld request the normal stack handed to its person without asking" \
+		"asked ${K10[control_asked]} time(s) and '${K10[control_state]}', where the normal stack asked ${K10[withheld_asked]} time(s) and left it '${K10[withheld_state]}'"
 
 	stop_stack
 }
@@ -2118,4 +2167,5 @@ k43) check_k43 ;;
 k8j) check_k8j ;;
 esac
 
+policy_stale_decisions
 report

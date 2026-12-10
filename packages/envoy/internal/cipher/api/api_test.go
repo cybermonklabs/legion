@@ -145,7 +145,11 @@ func newProfiledTestServer(t *testing.T, file string, adjust func(*api.Deps), pr
 // newTestServerOf is newProfiledTestServer on clk: the clock the answer recorder reads each
 // request's arrival on (answer.MiddlewareOn) and the server counts a held read's wait on
 // (api.Deps.Clock), nil for clock.Real(). A test of the hold hands it a clocktest.Fake
-// (newHoldServer). providerOptions configure its OAuth provider, as newProfiledTestServer's do.
+// (newHoldServer). The policy and the request machine keep the real clock, so the 600-second
+// fence (requests.PolicyAgeLimit) reads the policy's validation on the clock its loads stamp it
+// with, and the policy's reload ticker is no timer of clk's, whose armed timers a hold or a
+// route-bound test reads as the server's own. providerOptions configure its OAuth provider, as
+// newProfiledTestServer's do.
 func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
 	t.Helper()
 	st := storetest.Open(t)
@@ -155,12 +159,11 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 		policytest.Secret("WORKER_TOKEN", policy.OwnerShared, policy.TierAgent, "worker-v1"),
 		policytest.Secret("SHARED_KEY", policy.OwnerShared, policy.TierHuman, "shared-v1"),
 	)
-	var cur *policy.Current
-	if file == "" {
-		cur = policytest.Current(t, local)
-	} else {
-		cur = policytest.ProfiledCurrent(t, local, file)
+	loader := policytest.Loader(local)
+	if file != "" {
+		loader.Profiles = policytest.Profiles(t, file)
 	}
+	cur := policytest.Bound(t, loader, st, nil)
 
 	mux := http.NewServeMux()
 	// Behind the answer recorder (answer.Middleware), which cmd/cipherd wraps the mux in, inside
@@ -186,8 +189,11 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 	// outside it is a pod no login here launches (POD_NOT_LAUNCHED).
 	servicesByAccount := map[string]string{workerAccount: "legion-daemon", otherAccount: "legion-daemon"}
 	subjects := identities(t)
-	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: pods.PodVerifier([]string{podAudience}), Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}},
-		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, Subjects: subjects, Policy: subjects.Policy()}
+	enr, err := enroll.New(enroll.Service{Store: st, Lease: time.Hour, Pod: pods.PodVerifier([]string{podAudience}), Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}},
+		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, Subjects: subjects, Policy: subjects.Policy()}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
 	enr.Chain = enroll.NewChainVerifier(st, srv.URL, time.Minute)
 	// Wired as cmd/cipherd/main.go wires the enrollment route, so the route refuses a name another
 	// principal holds, unless a test pairs that principal's account with the enrolling pod's
@@ -218,11 +224,14 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	provider := ciphertest.NewOAuthProvider(t, st, issuer, providerOptions...)
-	mach := &machine.Service{
+	mach, err := machine.New(machine.Service{
 		Store: st, Enroll: enr, Policy: cur,
 		Audience: srv.URL, Skew: time.Minute, PendingTTL: 15 * time.Minute, CredentialLifetime: 7 * 24 * time.Hour,
 		OAuth: provider, Replay: enr.Replay,
 		ApprovalsWithoutGeneration: machine.NewApprovalsWithoutGeneration(registry),
+	}, requests.RecordWriter{})
+	if err != nil {
+		t.Fatalf("machine.New: %v", err)
 	}
 
 	deps := api.Deps{

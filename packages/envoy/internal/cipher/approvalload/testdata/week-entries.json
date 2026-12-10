@@ -1,0 +1,272 @@
+[
+  {
+    "insertId": "insert-1",
+    "jsonPayload": {
+      "actor": "session:00000000-0000-4000-8000-000000000001",
+      "claimed_service": "legion-daemon",
+      "enrollment_id": "00000000-0000-4000-8000-000000000001",
+      "kind": "request.created",
+      "lifetime_seconds": 43200,
+      "message": "broker: grant log",
+      "raw": "{\"secrets\":[\"EXAMPLE_KEY_A\"],\"service\":\"legion-daemon\",\"state\":\"granted\"}",
+      "request_id": "00000000-0000-4000-8000-000000000002",
+      "secrets": [
+        {
+          "decision": "automatic",
+          "name": "EXAMPLE_KEY_A"
+        }
+      ],
+      "service": "legion-daemon",
+      "session": {
+        "kind": "pod",
+        "runtime_id": "00000000-0000-4000-8000-000000000003"
+      },
+      "state": "granted",
+      "time": "2026-11-24T00:00:25.565079043Z"
+    },
+    "timestamp": "2026-11-24T00:00:25.565397453Z"
+  },
+  {
+    "insertId": "insert-2",
+    "jsonPayload": {
+      "actor": "session:00000000-0000-4000-8000-000000000004",
+      "approver": "ada@example.com",
+      "claimed_service": "box",
+      "enrollment_id": "00000000-0000-4000-8000-000000000004",
+      "kind": "request.created",
+      "lifetime_seconds": 900,
+      "message": "broker: grant log",
+      "person": "ada@example.com",
+      "raw": "{\"person\":\"ada@example.com\",\"secrets\":[\"EXAMPLE_KEY_B\"],\"state\":\"pending\"}",
+      "reason": "the reason the session signed",
+      "request_id": "00000000-0000-4000-8000-000000000005",
+      "secrets": [
+        {
+          "decision": "approval",
+          "name": "EXAMPLE_KEY_B"
+        }
+      ],
+      "session": {
+        "kind": "session",
+        "runtime_id": "box-1.example.internal"
+      },
+      "state": "pending",
+      "time": "2026-11-24T00:09:16.225184556Z"
+    },
+    "timestamp": "2026-11-24T00:09:16.225496967Z"
+  },
+  {
+    "insertId": "insert-3",
+    "jsonPayload": {
+      "actor": "human:ada@example.com",
+      "approver": "ada@example.com",
+      "claimed_service": "box",
+      "decided_by": "ada@example.com",
+      "enrollment_id": "00000000-0000-4000-8000-000000000004",
+      "grant_id": "00000000-0000-4000-8000-000000000006",
+      "kind": "request.granted",
+      "lifetime_seconds": 900,
+      "message": "broker: grant log",
+      "person": "ada@example.com",
+      "raw": "{\"detail\":\"\",\"record_id\":\"0000000000000000000000000000000000000000000000000000000000000001\"}",
+      "reason": "the reason the session signed",
+      "request_id": "00000000-0000-4000-8000-000000000005",
+      "session": {
+        "kind": "session",
+        "runtime_id": "box-1.example.internal"
+      },
+      "state": "granted",
+      "time": "2026-11-24T00:09:31.407885899Z"
+    },
+    "timestamp": "2026-11-24T00:09:31.408167482Z"
+  },
+  {
+    "insertId": "insert-4",
+    "jsonPayload": {
+      "actor": "session:00000000-0000-4000-8000-000000000007",
+      "decided_by": "session:00000000-0000-4000-8000-000000000007",
+      "detail": "cancelled by the requesting session",
+      "enrollment_id": "00000000-0000-4000-8000-000000000007",
+      "kind": "request.cancelled",
+      "message": "broker: grant log",
+      "raw": "{}",
+      "request_id": "00000000-0000-4000-8000-000000000008",
+      "state": "cancelled",
+      "time": "2026-11-24T00:39:42.393877902Z"
+    },
+    "timestamp": "2026-11-24T00:39:42.394137726Z"
+  },
+  {
+    "insertId": "insert-5",
+    "jsonPayload": {
+      "actor": "session:00000000-0000-4000-8000-000000000009",
+      "claimed_service": "box",
+      "detail": "EXAMPLE_KEY_C: a reason is necessary; ask again with --reason",
+      "enrollment_id": "00000000-0000-4000-8000-000000000009",
+      "kind": "request.created",
+      "lifetime_seconds": 900,
+      "message": "broker: grant log",
+      "person": "ada@example.com",
+      "raw": "{\"person\":\"ada@example.com\",\"secrets\":[\"EXAMPLE_KEY_C\"],\"state\":\"denied\"}",
+      "request_id": "00000000-0000-4000-8000-000000000010",
+      "secrets": [
+        {
+          "decision": "deny",
+          "name": "EXAMPLE_KEY_C"
+        }
+      ],
+      "session": {
+        "kind": "session",
+        "runtime_id": "box-1.example.internal"
+      },
+      "state": "denied",
+      "time": "2026-11-24T04:02:36.207298465Z"
+    },
+    "timestamp": "2026-11-24T04:02:36.207432425Z"
+  },
+  {
+    "insertId": "insert-6",
+    "jsonPayload": {
+      "actor": "broker:release-recheck",
+      "enrollment_id": "00000000-0000-4000-8000-000000000011",
+      "grant_id": "00000000-0000-4000-8000-000000000012",
+      "kind": "grant.revoked",
+      "message": "broker: grant log",
+      "raw": "{\"reason\":\"grant is expired, revoked, or its session ended: EXAMPLE_KEY_D's profile changed since this grant was decided\"}",
+      "request_id": "00000000-0000-4000-8000-000000000013",
+      "time": "2026-11-24T14:48:40.558783751Z"
+    },
+    "timestamp": "2026-11-24T14:48:40.559067115Z"
+  },
+  {
+    "insertId": "insert-7",
+    "jsonPayload": {
+      "actor": "session:00000000-0000-4000-8000-000000000014",
+      "enrollment_id": "00000000-0000-4000-8000-000000000014",
+      "grant_id": "00000000-0000-4000-8000-000000000015",
+      "kind": "grant.revoked",
+      "message": "broker: grant log",
+      "raw": "{}",
+      "request_id": "00000000-0000-4000-8000-000000000016",
+      "time": "2026-11-24T21:55:03.860408553Z"
+    },
+    "timestamp": "2026-11-24T21:55:03.860643110Z"
+  },
+  {
+    "insertId": "insert-8",
+    "jsonPayload": {
+      "actor": "session:00000000-0000-4000-8000-000000000017",
+      "approver": "ada@example.com",
+      "claimed_service": "legion-daemon",
+      "enrollment_id": "00000000-0000-4000-8000-000000000017",
+      "kind": "request.created",
+      "lifetime_seconds": 900,
+      "message": "broker: grant log",
+      "raw": "{\"secrets\":[\"EXAMPLE_KEY_E\",\"EXAMPLE_KEY_F\"],\"service\":\"legion-daemon\",\"state\":\"pending\"}",
+      "reason": "the reason the session signed",
+      "request_id": "00000000-0000-4000-8000-000000000018",
+      "secrets": [
+        {
+          "decision": "approval",
+          "name": "EXAMPLE_KEY_E"
+        },
+        {
+          "decision": "approval",
+          "name": "EXAMPLE_KEY_F"
+        }
+      ],
+      "service": "legion-daemon",
+      "session": {
+        "kind": "pod",
+        "runtime_id": "00000000-0000-4000-8000-000000000019",
+        "session_id": "00000000-0000-4000-8000-000000000020"
+      },
+      "state": "pending",
+      "time": "2026-11-24T23:22:13.345706257Z"
+    },
+    "timestamp": "2026-11-24T23:22:13.345911627Z"
+  },
+  {
+    "insertId": "insert-9",
+    "jsonPayload": {
+      "actor": "human:ada@example.com",
+      "approver": "ada@example.com",
+      "claimed_service": "legion-daemon",
+      "decided_by": "ada@example.com",
+      "enrollment_id": "00000000-0000-4000-8000-000000000017",
+      "grant_id": "00000000-0000-4000-8000-000000000021",
+      "kind": "request.granted",
+      "lifetime_seconds": 900,
+      "message": "broker: grant log",
+      "raw": "{\"detail\":\"\",\"record_id\":\"0000000000000000000000000000000000000000000000000000000000000002\"}",
+      "reason": "the reason the session signed",
+      "request_id": "00000000-0000-4000-8000-000000000018",
+      "session": {
+        "kind": "pod",
+        "runtime_id": "00000000-0000-4000-8000-000000000019",
+        "session_id": "00000000-0000-4000-8000-000000000020"
+      },
+      "state": "granted",
+      "time": "2026-11-24T23:25:43.667336271Z"
+    },
+    "timestamp": "2026-11-24T23:25:43.667563482Z"
+  },
+  {
+    "insertId": "insert-10",
+    "jsonPayload": {
+      "actor": "human:ada@example.com",
+      "approver": "ada@example.com",
+      "claimed_service": "legion-daemon",
+      "decided_by": "ada@example.com",
+      "enrollment_id": "00000000-0000-4000-8000-000000000022",
+      "kind": "request.denied",
+      "lifetime_seconds": 28800,
+      "message": "broker: grant log",
+      "raw": "{\"detail\":\"\",\"record_id\":\"0000000000000000000000000000000000000000000000000000000000000003\"}",
+      "reason": "the reason the session signed",
+      "request_id": "00000000-0000-4000-8000-000000000023",
+      "session": {
+        "kind": "pod",
+        "runtime_id": "00000000-0000-4000-8000-000000000024",
+        "session_id": "00000000-0000-4000-8000-000000000025"
+      },
+      "state": "denied",
+      "time": "2026-11-25T16:25:21.842474856Z"
+    },
+    "timestamp": "2026-11-25T16:25:21.842783856Z"
+  },
+  {
+    "insertId": "insert-11",
+    "jsonPayload": {
+      "actor": "launcher:00000000-0000-4000-8000-000000000026",
+      "enrollment_id": "00000000-0000-4000-8000-000000000027",
+      "grant_id": "00000000-0000-4000-8000-000000000028",
+      "kind": "grant.revoked",
+      "message": "broker: grant log",
+      "person": "ada@example.com",
+      "raw": "{}",
+      "request_id": "00000000-0000-4000-8000-000000000029",
+      "session": {
+        "kind": "session",
+        "runtime_id": "box-2.example.internal"
+      },
+      "time": "2026-11-29T21:41:48.501403191Z"
+    },
+    "timestamp": "2026-11-29T21:41:48.501700706Z"
+  },
+  {
+    "insertId": "insert-12",
+    "jsonPayload": {
+      "call_reason": "the reason the session signed",
+      "command": ["example-command"],
+      "enrollment": "00000000-0000-4000-8000-000000000030",
+      "grant": "00000000-0000-4000-8000-000000000031",
+      "message": "broker: released a grant",
+      "names": ["EXAMPLE_KEY_G"],
+      "reason": "the reason the session signed",
+      "request": "00000000-0000-4000-8000-000000000032",
+      "time": "2026-11-26T18:38:37.552604341Z"
+    },
+    "timestamp": "2026-11-26T18:38:37.552891800Z"
+  }
+]

@@ -97,7 +97,7 @@ func TestSourceFormatRecordedOnMain(t *testing.T) {
 			if err != nil {
 				t.Fatalf("List: %v", err)
 			}
-			loader := policy.Loader{Store: store, Prefix: row.prefix}
+			loader := policy.Loader{Store: store, Configuration: policy.Configuration{Prefix: row.prefix}}
 			set, err := loader.Load(ctx)
 			if err != nil {
 				t.Fatalf("Load: %v", err)

@@ -43,23 +43,40 @@ const (
 // alphabet (a 32-symbol subset of A-Z2-9 with the easily-confused characters removed) as XXXX-XXXX.
 var codePattern = regexp.MustCompile(`^[A-Z2-9]{4}-[A-Z2-9]{4}$`)
 
+// RequestsRecordWriter and RequestsPendingEnder are the requests package's RecordWriter and
+// enroll.PendingEnder, the writers of the credential-request tables, which newFixture builds its
+// services with. record_writer_test.go's TestMain, in package machine_test, sets them before any
+// test runs: a test in this package cannot import requests, which imports this package.
+var (
+	RequestsRecordWriter RecordWriter
+	RequestsPendingEnder enroll.PendingEnder
+)
+
 // newFixture wires a Service against a fresh Postgres schema: a real enroll.Service wired with
 // its ChainVerifier (so AuthenticateLauncher's own issuance-chain re-verification is the genuine
 // thing, not a stub), and the policy of an empty namespace — a machine login's own decision never
 // consults the secret policy (it always requires approval), so the fixture needs only a versioned
-// policy.
+// policy. Both services write the record tables through the requests package's writers, as
+// cmd/cipherd builds them.
 func newFixture(t *testing.T) *Service {
 	t.Helper()
 	st := storetest.Open(t)
 
-	enr := &enroll.Service{Store: st, Lease: time.Hour, Subjects: identities(t)}
+	enr, err := enroll.New(enroll.Service{Store: st, Lease: time.Hour, Subjects: identities(t)}, RequestsPendingEnder)
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
 	enr.Chain = enroll.NewChainVerifier(st, testAudience, time.Minute)
 
-	return &Service{
-		Store: st, Enroll: enr, Policy: policytest.Current(t, memory.New()),
+	svc, err := New(Service{
+		Store: st, Enroll: enr, Policy: policytest.BoundCurrent(t, memory.New(), st),
 		Audience: testAudience, Skew: time.Minute, PendingTTL: 10 * time.Minute, CredentialLifetime: 24 * time.Hour,
 		Replay: enr.Replay,
+	}, RequestsRecordWriter)
+	if err != nil {
+		t.Fatalf("New: %v", err)
 	}
+	return svc
 }
 
 // identities is the identity registry of the three providers, each trusting no issuer and
@@ -712,7 +729,10 @@ func TestASweepWhileADecisionHoldsItsRowLockCommits(t *testing.T) {
 		t.Fatalf("open the sweep's pool: %v", err)
 	}
 	defer sweepPool.Close()
-	sweeper := &Service{Store: &store.Store{Pool: sweepPool}}
+	sweeper, err := New(Service{Store: &store.Store{Pool: sweepPool}}, RequestsRecordWriter)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
 
 	holder, err := svc.Store.Pool.Begin(ctx)
 	if err != nil {

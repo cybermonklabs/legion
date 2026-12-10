@@ -47,7 +47,7 @@ everything the broker depends on, and its generated configuration reference list
 with its default.
 
 `envoy-broker` with no argument serves.
-It takes four subcommands in place of serving; one of them, `envoy-broker versions`, is in the
+It takes seven subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".
 `envoy-broker end-sessions <login>` ends every browser session that login holds on the approval
 page and prints how many it ended;
@@ -58,7 +58,7 @@ sign-in issued, and prints how many it revoked: step 3 of rolling `BROKER_DISPAT
 the operate page's "What to run".
 It reads no broker setting but `BROKER_DATABASE_URL`, signs in to the database as the broker does,
 binds no listener and applies no migration.
-`envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]`
+`envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]] [--config <descriptor> --against-config <old descriptor>]`
 reads a profiles file with the broker's own code and exits 1, naming the kind or the profile and
 the field, or the parse position, when the broker would not serve that file: its parser holds the
 results profile `DISPATCH_RESULTS_TOKEN` to a name and a proxy block of kind `dpop`, and the
@@ -156,8 +156,155 @@ the boot's rules for it: one exact host, a non-empty `allow` list none of whose 
 Its host must also be one private destination's, which only the broker's own
 `BROKER_PROXY_PRIVATE_UPSTREAM` names: `--private-upstream '<host>=<url> ...'` checks that too, and
 without the flag each such profile gets one line saying its tie to the destination was not checked.
-`profiles check` reads no configuration, opens no database and binds nothing.
+A profiles file may write a top-level `generation`, an integer literal from 0 through
+9223372036854775807 (PostgreSQL's bigint maximum), which orders the files a deployment activates;
+a file that writes none is generation 0, the legacy baseline, and `null`, a negative number, a
+string, a fraction, an exponent or a number past the maximum is refused naming the field, by the
+reader of the file and by the reader of the `--against` file alike.
+With `--against` the report writes the generation, `profiles check: generation <old> → <new>`, or
+`profiles check: generation <n>, unchanged`.
+A changed file needs a greater generation: at an equal generation a file whose bytes differ exits 1,
+and so does a lower generation, whatever changed; restoring earlier content is a change too, at a
+greater generation.
+`--config` and `--against-config` compare the policy configuration as well: each names the line
+`envoy-broker policy-config descriptor` prints (below), the new one computed with the image that
+will deploy the file and the old one with the image that runs the file in force.
+The check recomputes each digest from its `descriptor_version` and `inputs`, exits 1 for a digest
+that does not match, and refuses a `descriptor_version` newer than its own, naming the image to run
+it with: run it with the image whose descriptor version is the higher of the two.
+The report writes the configuration's digest, unchanged or old → new, and each input that changed,
+`profiles check: policy configuration: <input> <old> → <new>`; at an equal generation a changed
+configuration exits 1 naming those inputs, and at a greater generation it passes.
+Without the two flags it writes that the configuration was not compared, and at an equal generation
+it cannot know, so it writes an `UNKNOWN` line saying so and exits 3, never 0.
+One of the two flags without the other, or both without `--against`, is a usage error, exit 2.
+A file checked without `--against` is validated alone, with no generation or configuration line.
+`profiles check` reads no configuration, opens no database and binds nothing: its files and its
+flags are all it reads.
 The removed `envoy-broker airlock-check` exits 2 naming `profiles check`.
+`envoy-broker approvals count --from <day> --to <day> <file>` counts the person decisions of the
+UTC days `--from` to `--to` (the period `[from 00:00, the day after to 00:00)`), and the waits that
+asked for them, from the broker's `broker: grant log` lines in a file: a JSON array of log entries
+as `gcloud logging read --format=json` writes them, of which it reads each entry whose
+`jsonPayload.message` is `broker: grant log` and no other, ordered by the entries' timestamps.
+A wait is a `request.created` line that gives one of its names decision `approval`, a judge-held
+request among them; a person decision is a `request.granted` or `request.denied` line whose
+`decided_by` is a person's login, the email address the approval page signed them in with, and
+never the judge's, the broker's own (`broker:policy`, `broker:signin-off`) or a session's.
+It prints the waits and the person decisions in total, the number of waits whose
+`request.created` line records no target or GitHub narrowing, the person decisions of requests
+that are no wait of the period (`person decisions on no wait of the period`, which the total
+counts and no class or name does), the waits and person decisions by repeat class in a fixed
+order and by secret name in name order (a wait of several names under each), and each wait it
+could put in no class, with the request it lacks expiry evidence for.
+The package documentation of `internal/cipher/approvalload` defines the eight repeat classes and
+the key a wait is classed by: its enrollment, its names, its target and its GitHub narrowing, which
+every `request.created` line names (`target`, `""` for none, and `github_narrowing`, `null` for
+none, with `pending_expires_at` on a pending one); a line written before them is keyed by
+enrollment and names alone, and its class is labelled scope-unverified.
+A day that is not a date or a `--to` before `--from` exits 2 with the usage line; a file that cannot
+be read, or that is not a JSON array of log entries, exits 1 naming why.
+`approvals count` reads no configuration, opens no database and binds nothing.
+`envoy-broker policy-config settings` prints, one a line, every setting the broker's policy parse
+reads in this build (`config.LoadPolicyInputs`, which the boot runs): the secret store, its
+prefixes and key, the memory store's file (`BROKER_MEMORY_SECRETS_FILE`), the registered services,
+`BROKER_SERVICE_ACCOUNT_SECRETS`, the service logins and enrollers, the project check's URL, the
+sign-in, uppercase-names and GitHub-field switches and lists, and the identity providers' service
+bindings (`BROKER_VM_SERVICES`).
+It holds no credential and no setting whose value is one, and no sign-in client setting.
+`envoy-broker policy-config descriptor --settings-json <file>` reads that file and nothing else,
+never the process environment: one JSON object naming every listed setting, each a string, `""` for
+a setting the deployment leaves unset.
+It prints one RFC 8785 line, `descriptor_version`, `digest` (`sha256:` and the hex SHA-256 of the
+canonical `{"descriptor_version", "inputs"}`), `inputs`, the policy configuration with each default
+resolved, and `defaulted`, the settings given `""` that took this binary's defaults, which no digest
+covers.
+The inputs are the store, its prefix and second prefix, the source prefixes, the key selection, the
+registered services, the service-account restrictions, whether project checks run, the uppercase
+names, the service enrollers, the sign-in switch and the three GitHub-field settings; the memory
+store's file path, which locates values, and which account proves a service, which is identity, are
+not among them.
+A key outside the list, a listed setting the file leaves out, a value that is not a string and a
+file that is not one JSON object exit 2, naming the key and never its value; a value the parser
+refuses, a required setting given `""` among them, exits 1 in the parser's words.
+A deployment builds its settings file privately for each run, for that image's own list, and
+commits it nowhere public; a new default in an image changes the digest of an unchanged settings
+file, as an edited setting does, and so needs a greater profiles generation.
+For the first fence rollout, when the running broker exports nothing, the old descriptor is the new
+image's on the old settings file.
+`policy-config` opens no database, network connection or credential and binds nothing.
+
+Before serving, the broker commits its complete observed policy under one database head.
+The head binds each profile generation to the exact profile-file and configuration digests;
+a lower generation or equal-generation conflicting digest refuses startup and prints both identities.
+Only a successful complete full load may activate a greater generation, including a rollback.
+Three first loads whose starting head moves all refuse startup with the moved-head reason.
+Each adoption writes `broker: policy revision` with one `identity` field holding the canonical
+nine-member identity string; a later validation of that same revision writes no new adoption line.
+`broker_policy_revision` is the exact integer revision this process adopted.
+The committing transaction writes one `policy.changed` audit row per served name whose effective
+owner, tier, requesters, max-grant or judge changed; the first revision writes none.
+Creation, terminal policy decisions and releases record their captured revision as a decimal string;
+existing request rows stay null, and successful reuse keeps the original decision revision.
+The head orders observed snapshots, not provider writes, so an older store observation can commit.
+A full load describes each source whose listing differs from the head before it rebuilds the set.
+On Google that costs two metadata reads per differing source, in addition to the listing.
+While replicas disagree, the head can alternate with each catch-up operation and each flip is audited.
+Google states no maximum convergence time; the driver's six-hour `ListLag` is its chosen anchor window.
+
+Every decision, reuse and release runs in a transaction that reads the policy head for share before
+it decides or writes, compares its revision, profile generation and both digests with the set the
+operation captured, and holds the lock through its writes; a grant end the policy calls for commits
+under it or not at all.
+The sweep's denial on a broker with `BROKER_SIGNIN=off` is such a decision too, recording its
+revision on each request it denies.
+A process that finds the head moved loads once and runs the operation again; one still behind, or
+whose generation or configuration cannot reach the head, answers `503 POLICY_STALE` and commits
+nothing.
+The sweep's denial takes no load: a process behind the head, or one that cannot reach it, denies
+nothing in that sweep and logs `broker sweeper: denied no pending request, since this pod is behind
+the committed policy head; they are left to the pods at the head` at INFO.
+Approvals and releases also refuse with `POLICY_STALE` at once, with no load, when the process
+holds the head's revision and the head's shared full validation began 600 seconds ago or more;
+a process behind the head takes its one catch-up load first, whose full load validates the head
+anew, so its operation usually goes through.
+When no full load validated the head, they take the one catch-up load and refuse only if the head
+is still unvalidated or moved again after it; creation, reuse and denials keep every other check
+but not that bound.
+`broker_policy_age_seconds` reports that validation's age, or `NaN` when it is not this process's
+revision or cannot be read.
+
+`envoy-broker policy-head` reads that head and its revision in one read-only transaction and
+prints the head's identity on one RFC 8785 line, the object a `broker: policy revision` line
+holds as its `identity` field: `identity_version` 1, `revision`, `snapshot_digest`,
+`profile_generation`, `profile_file_digest`, `configuration_digest`, `descriptor_version`, and
+`validated_revision` and `validated_at`, the shared full-validation observation, an RFC 3339 UTC
+time, both null when no observation matches the head.
+`revision`, `profile_generation` and `validated_revision` are base-10 strings, so the whole bigint
+range stays exact.
+It reads no broker setting but `BROKER_DATABASE_URL` (`config.LoadDatabase`) and signs in to the
+database as the broker does, as `revoke-dispatch-signins` does, so it needs no new grant; it binds
+no listener and applies no migration.
+A `BROKER_DATABASE_URL` that reader refuses exits 2 before anything connects; a database error, or
+a database with no head, exits 3, saying which, and names the URL only as `redact.URL` prints it.
+`envoy-broker policy-head --against <identity file>` first holds the file, before any database
+read, to exactly the nine members with their types: a missing, extra or mistyped member, a bigint
+that is not a base-10 string from 0 through 9223372036854775807 with no sign and no leading zero,
+an `identity_version` newer than the binary's own and a file that is not JSON each exit 2 naming
+the fault.
+It compares the content members `snapshot_digest`, `profile_generation`, `profile_file_digest`,
+`configuration_digest` and `descriptor_version`, each as its RFC 8785 value, and exits 0 when they
+are equal and 1 naming each one that differs; exit 1 means only that.
+`revision` and the validation pair are local to a database and to time, so it prints them beside
+the result and does not compare them.
+For exit 0 and exit 1 it prints one RFC 8785 line, `comparison` (`full`), `result` (`equal` or
+`differs`), `differs` (the sorted names of the content members that differ, empty when equal),
+`reference` (the identity file's text, byte for byte, its final newline included) and `head` (the
+database's identity); exits 2 and 3 print an error and no such line.
+A consumer decides by the exit status, or by `result` and `differs`, and defines no digest or
+canonicalizer of its own.
+Run `policy-config` and `policy-head` from the released image the broker ships, never from a build
+of a branch; this repository's tests run them on fixture settings alone.
 
 For a local stack (Postgres in Docker, or one you run named by `DEV_BROKER_POSTGRES_URL`, the
 memory store over a file the script writes, and the clients), run
