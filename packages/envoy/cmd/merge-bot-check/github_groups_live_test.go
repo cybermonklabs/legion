@@ -26,7 +26,6 @@ func TestGithubGroupsLiveCreatesAndMeasuresTheWholeGroup(t *testing.T) {
 			var rules map[string]any
 			b, _ := json.Marshal(fixture.Ruleset)
 			json.Unmarshal(b, &rules)
-			rules["rules"] = append(rules["rules"].([]any), map[string]any{"type": "merge_queue", "parameters": map[string]int{"max_entries_to_build": 50, "max_entries_to_merge": 50}})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				defer mu.Unlock()
