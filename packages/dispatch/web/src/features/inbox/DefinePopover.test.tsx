@@ -318,8 +318,7 @@ test("an input method's Escape or Tab in a page field leaves the popover and the
   expect(link).toHaveFocus();
 });
 
-// A page field that takes Tab and Shift+Tab itself, as an editor's list indent and outdent do,
-// hears them before the popover, which leaves each key the field took and the field's focus alone.
+// The field stands in for an editor's list indent and outdent.
 test("a page field that takes Tab and Shift+Tab itself keeps each key and the focus, and the popover stays open", async () => {
   const user = userEvent.setup();
   restores.push(

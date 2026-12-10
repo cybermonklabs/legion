@@ -403,8 +403,7 @@ export function DefinePopover({
     };
     // Tab from the page, as it bubbles: the focused field or editor hears it first, and a Tab it
     // takes itself (`defaultPrevented`), as a list's indent or a reference pick does, stays its
-    // own. Any other Tab enters the popover's first link, Shift+Tab its last, and either its own
-    // frame where it has none.
+    // own.
     const onTabIn = (event: KeyboardEvent) => {
       if (event.key !== "Tab" || event.defaultPrevented) return;
       if (event.altKey || event.ctrlKey || event.metaKey) return;
