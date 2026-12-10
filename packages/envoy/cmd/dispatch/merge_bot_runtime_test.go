@@ -39,6 +39,7 @@ var runtimeControls = map[string]runtimeControl{
 	"always-split":                {"red", "one", "server", []runtimeMutation{{runtimeBot + "cause.go", "if len(leave) > 0 {", "if len(leave) > 0 { return CauseSplits, nil }; if len(leave) > 0 {"}}},
 	"never-split":                 {"red", "two", "server", []runtimeMutation{{runtimeBot + "cause.go", "if several || !c.Complete {", "if several { return CauseLands, nil }; if several || !c.Complete {"}}},
 	"hold-unrelated":              {"red", "unrelated", "server", []runtimeMutation{{runtimeBot + "cause.go", "return CauseLands, nil", "return CauseSplits, nil"}}},
+	"hold-ignored":                {"staging", "held-unit", "server", []runtimeMutation{{runtimeBot + "staging_selection.go", "out.Members = EligibleAfterStagingHolds(kept, group.BaseSHA, holds)", "out.Members = kept"}}},
 	"retry-without-record":        {"red", "one", "server", []runtimeMutation{{runtimeBot + "staging_judge.go", "if err != nil || !ok {", "if false && (err != nil || !ok) {"}}},
 	"retry-other-key":             {"red", "wrong-key", "server", []runtimeMutation{{runtimeBot + "staging_judge.go", "!spawn.CacheHit && spawn.Key == pair.Key", "!spawn.CacheHit"}}},
 	"retry-cache-hit":             {"red", "cache-hit", "server", []runtimeMutation{{runtimeBot + "staging_judge.go", "!spawn.CacheHit && spawn.Key == pair.Key", "spawn.Key == pair.Key"}}},
@@ -125,7 +126,7 @@ func TestMergeBotStagingRuntime(t *testing.T) {
 	for _, sub := range []struct {
 		name string
 		run  func(*testing.T)
-	}{{"group", runtimeGroup}, {"red", runtimeRed}, {"tree", runtimeTree}, {"tell", runtimeTell}, {"recovery", runtimeRecovery}, {"inactive", runtimeInactive}, {"refs", runtimeRefs}} {
+	}{{"group", runtimeGroup}, {"staging", runtimeStaging}, {"red", runtimeRed}, {"tree", runtimeTree}, {"tell", runtimeTell}, {"recovery", runtimeRecovery}, {"inactive", runtimeInactive}, {"refs", runtimeRefs}} {
 		if *mergeBotRuntimeControl != "" && runtimeControls[*mergeBotRuntimeControl].Subtest != sub.name {
 			continue
 		}
@@ -167,6 +168,66 @@ func runtimeGroup(t *testing.T) {
 	report := h.cli("merge-bot-staging", "--repo", runtimeRepo, "--day", s.StartedAt.UTC().Format(time.DateOnly))
 	h.assert("cli-shows-staging", "c-group", nil, strings.Contains(report, s.ID.String()) && strings.Contains(report, "passed"), report)
 	h.checkStaging(s)
+}
+
+func runtimeStaging(t *testing.T) {
+	if !runtimeSelect(t, "staging", "held-unit") {
+		return
+	}
+	t.Run("held-unit", func(t *testing.T) {
+		h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "held-unit", Failure: "missing", Members: 1}, true)
+		mainBefore := h.origin.Git(t, h.bare, "rev-parse", "refs/heads/main")
+		first := h.awaitStaging("one unit to end unknown", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
+		h.assert("one-unit-ends-unknown", "c-staging-runtime", nil,
+			first.Verdict == mergebot.StagingUnknown && len(first.Members) == 1 && first.Members[0].Number == 1, first)
+
+		h.mu.Lock()
+		h.visible = 2
+		p := h.pulls[1]
+		h.mu.Unlock()
+		h.publishPull(p)
+		h.publish("pull_request_review", map[string]any{
+			"action": "submitted", "repository": map[string]any{"full_name": runtimeRepo, "name": "widgets", "owner": map[string]any{"login": "acme"}},
+			"review":       map[string]any{"id": 702, "state": "approved", "submitted_at": h.day.Add(-time.Hour), "commit_id": p.Head, "user": map[string]any{"login": "alice"}},
+			"pull_request": map[string]any{"number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": "feature-2"}, "base": map[string]any{"ref": "main"}},
+		})
+		testwait.Until(t, "the other unit to be recorded ready", func() (withOutput[string], bool) {
+			group, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), runtimeRepo)
+			ready := found && slices.ContainsFunc(group.Members, func(m mergebot.Member) bool { return m.Number == p.Number && m.Head == p.Head })
+			return readWith(fmt.Sprintf("%+v %v", group, err), h.process.Output), err == nil && ready
+		})
+
+		var claim time.Time
+		if err := h.database.Pool.QueryRow(t.Context(), `select claimed_at from merge_bot_staging_claims where repo=$1`, runtimeRepo).Scan(&claim); err != nil {
+			t.Fatal(err)
+		}
+		// Claims precede serialized steps. Three newer claims establish two complete
+		// decision opportunities after both units were ready, without a timed sleep.
+		for range 3 {
+			after := claim
+			testwait.Until(t, "the next staging decision opportunity", func() (withOutput[string], bool) {
+				err := h.database.Pool.QueryRow(t.Context(), `select claimed_at from merge_bot_staging_claims where repo=$1`, runtimeRepo).Scan(&claim)
+				return readWith(fmt.Sprintf("claim=%v after=%v err=%v", claim, after, err), h.process.Output), err == nil && claim.After(after)
+			})
+		}
+
+		rows := h.stagings()
+		heldAgain, otherProceeded, sameBase := false, false, first.BaseSHA == h.base
+		for _, s := range rows {
+			if s.ID == first.ID {
+				continue
+			}
+			sameBase = sameBase && s.BaseSHA == first.BaseSHA
+			heldAgain = heldAgain || slices.ContainsFunc(s.Members, func(m mergebot.Member) bool { return m.Number == 1 && m.Head == first.Members[0].Head })
+			if len(s.Members) == 1 && s.Members[0].Number == p.Number && s.Members[0].Head == p.Head && s.SHA != "" && len(s.Pushes) > 0 && !s.Pushes[0].SentAt.IsZero() {
+				otherProceeded = true
+			}
+		}
+		h.assert("held-unit-is-omitted", "c-staging-runtime", []string{"hold-ignored"}, !heldAgain, rows)
+		h.assert("other-ready-unit-proceeds", "c-staging-runtime", []string{"hold-ignored"}, otherProceeded, rows)
+		mainAfter := h.origin.Git(t, h.bare, "rev-parse", "refs/heads/main")
+		h.assert("held-unit-main-unchanged", "c-staging-runtime", nil, sameBase && mainBefore == mainAfter, map[string]any{"before": mainBefore, "after": mainAfter, "same_base": sameBase})
+	})
 }
 func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	h.t.Helper()

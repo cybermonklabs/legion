@@ -976,9 +976,11 @@ Its live reader uses `DISPATCH_URL` and `DISPATCH_TOKEN` ([route](../../internal
 All four report routes and the bot's GitHub read adapter are read-only with respect to GitHub.
 
 `TestMergeBotStagingRuntime` runs the Dispatch server, conflict worker, checker and operator CLI against private Postgres, NATS, a local git origin and recorded GitHub responses.
-Its `group`, `red`, `tree`, `tell`, `recovery`, `inactive` and `refs` subtests retain process, HTTP and CLI traces plus `assertions.json` under the test's undeclared outputs directory.
+Its `group`, `staging`, `red`, `tree`, `tell`, `recovery`, `inactive` and `refs` subtests retain process, HTTP and CLI traces plus `assertions.json` under the test's undeclared outputs directory.
 `-control <name>` builds one deliberately faulty executable through a Go source overlay, leaving the assertions and independent git-patch oracle unchanged.
-Only `red`, `tree` and `recovery` use `merge_bot_runtime_fast`: one-second bot ticks, two-second staging polls and a ten-second run-start grace, preserving the production ratios.
+The `staging/held-unit` scenario ends one unit as `unknown`, leaves main unchanged, and stages another ready unit without the held unit.
+Its `hold-ignored` control skips the selector's hold filter and must fail the progress assertion, even when transactional admission rejects the held group.
+Only `staging`, `red`, `tree` and `recovery` use `merge_bot_runtime_fast`: one-second bot ticks, two-second staging polls and a ten-second run-start grace, preserving the production ratios.
 
 `DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` name the deployment's approval check: the name of a check run, and the GitHub App, by its id, whose run of it counts.
 Both are set or neither; unset, approval is a standing approving review in every repository.
