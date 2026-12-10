@@ -13,7 +13,7 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type ListIssuesV2Page, type ListIssuesV2Query } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { projectIssuesQuery } from "../../api/queries";
+import { BOARD_MOVE_KEY, projectIssuesQuery } from "../../api/queries";
 import {
   MIN_REFETCH_INTERVAL_MS,
   refreshQueries,
@@ -190,7 +190,7 @@ function rig(overrides: Partial<ListAddress> = {}, source = rows(), readRanks = 
     await waitFor(() => expect(gates[index]).toBeDefined());
     const mutation = client
       .getMutationCache()
-      .findAll({ mutationKey: ["board-move"], status: "pending" })[0]!;
+      .findAll({ mutationKey: BOARD_MOVE_KEY, status: "pending" })[0]!;
     if (refusal === undefined) server = ranked(held(), address);
     await act(async () => {
       if (refusal === undefined) gates[index]!.resolve({ ...issue, key: source[0]!.key });

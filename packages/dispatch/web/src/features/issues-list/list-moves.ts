@@ -4,10 +4,6 @@ import {
   type DragEndEvent,
   getClientRect,
   type Modifier,
-  MouseSensor,
-  TouchSensor,
-  useSensor,
-  useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { hashKey, type QueryKey, useQueryClient } from "@tanstack/react-query";
@@ -28,7 +24,13 @@ import {
 } from "react";
 
 import { issueProject } from "../../lib/issue-key";
-import { type RankMoveAdapter, type RankMovePlan, useRankMove } from "../issue/rank-moves";
+import {
+  type MoveResult,
+  type RankMoveAdapter,
+  type RankMovePlan,
+  useRankMove,
+} from "../issue/rank-moves";
+import { useDragSensors, useDropClickGuard } from "../project/drag-gesture";
 import { ISSUE_ROW_ATTRIBUTE } from "../project/issues-table-model";
 import { closeRefPreview } from "../refs/RefPreview";
 import { useKeymap } from "../shell/keymap";
@@ -40,13 +42,18 @@ import type { ListPage } from "./list-pages";
 
 type Pages = readonly { readonly key: QueryKey; readonly page: ListPage }[];
 interface RankWriter {
-  move(
-    key: string,
-    plan: RankMovePlan<Pages>,
-    onPlaced?: () => void
-  ): Promise<{ landed: boolean; refusal?: unknown }>;
+  move(key: string, plan: RankMovePlan<Pages>, onPlaced?: () => void): Promise<MoveResult>;
 }
 type Placement = (rows: readonly ListIssue[], from: number) => number;
+
+/** What a move of the row holding the focus follows: the row, the element that held the focus,
+ *  the index among the rows held it was placed at, and whether it was revealed there. */
+interface Follow {
+  readonly at: number;
+  readonly from: Element | null;
+  readonly key: string;
+  revealed: boolean;
+}
 
 /** The list's rank controls and their shared cache adapter. */
 export interface ListMoves {
@@ -111,7 +118,9 @@ function placeInPages(pages: Pages, key: string, placement: Placement, address: 
 /** The list's adapter and keys, shared by its project-specific rank writers. Each writer uses
  *  the moved issue's project key, so that project's board waits too. A second press keeps its
  *  issue and direction, waits for the first answer and page reads, then plans from those rows.
- *  The first placement happens in the press itself, before any asynchronous work. */
+ *  The first placement happens in the press itself, before any asynchronous work. A move of the
+ *  row that holds the focus asks `reveal` for that row once `rows` hold it where it was placed,
+ *  so the line it is shown at is its new one, and the focus follows it there. */
 export function useListMoves(
   address: ListAddress,
   rows: readonly ListIssue[],
@@ -123,7 +132,7 @@ export function useListMoves(
   const writers = useRef(new Map<string, RankWriter>());
   const pending = useRef<Promise<void> | undefined>(undefined);
   const changed = useRef<readonly QueryKey[]>([]);
-  const follow = useRef<{ key: string; from: Element | null } | undefined>(undefined);
+  const follow = useRef<Follow | undefined>(undefined);
   const [error, setError] = useState<string>();
   const [announcement, setAnnouncement] = useState("");
   const enabled = address.sort === "rank";
@@ -167,6 +176,7 @@ export function useListMoves(
     const run = async () => {
       const writer = writers.current.get(issueProject(key));
       if (writer === undefined) return;
+      let followed: Follow | undefined;
       const result = await writer.move(
         key,
         (pages) => {
@@ -185,12 +195,14 @@ export function useListMoves(
           if (
             from?.closest(`[${ISSUE_ROW_ATTRIBUTE}]`)?.getAttribute(ISSUE_ROW_ATTRIBUTE) === key
           ) {
-            follow.current = { key, from };
-            reveal(key);
+            followed = { at: position, from, key, revealed: false };
+            follow.current = followed;
           }
         }
       );
       if (result.landed) setError(undefined);
+      // A move rolled back leaves the row where it was: nothing follows it to a place it left.
+      else if (follow.current === followed) follow.current = undefined;
     };
     const turn = pending.current === undefined ? run() : pending.current.then(run);
     pending.current = turn;
@@ -221,6 +233,11 @@ export function useListMoves(
       },
     }))
   );
+  // The rows hold the placement: the row stands at its new line, which `reveal` scrolls to once,
+  // and the focus follows the row once it is drawn. The cache's observers hear of the placement
+  // a task after the press, so a render before then, of the announcement, still holds the rows
+  // as they were, and waits. A reader who moved the focus elsewhere meanwhile keeps it, and
+  // nothing is revealed for them.
   useLayoutEffect(() => {
     const target = follow.current;
     if (target === undefined) return;
@@ -228,6 +245,11 @@ export function useListMoves(
     if (active !== target.from && active !== document.body) {
       follow.current = undefined;
       return;
+    }
+    if (rows.findIndex((row) => row.key === target.key) !== target.at) return;
+    if (!target.revealed) {
+      target.revealed = true;
+      reveal(target.key);
     }
     const row = root.current?.querySelector<HTMLElement>(
       `[${ISSUE_ROW_ATTRIBUTE}="${CSS.escape(target.key)}"]`
@@ -288,32 +310,9 @@ export function ListMoveRows({
   children: ReactNode;
   moves: ListMoves;
 }): ReactNode {
-  const sensors = useSensors(
-    useSensor(MouseSensor, { activationConstraint: { distance: 8 } }),
-    useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } })
-  );
+  const sensors = useDragSensors();
   const keys = useMemo(() => moves.rows.map((row) => row.key), [moves.rows]);
-  const dropped = useRef(false);
-  useEffect(() => {
-    const forget = () => {
-      dropped.current = false;
-    };
-    const cancelClick = (event: MouseEvent) => {
-      if (!dropped.current) return;
-      dropped.current = false;
-      if (event.target instanceof Node && moves.root.current?.contains(event.target)) {
-        event.preventDefault();
-      }
-    };
-    window.addEventListener("keydown", forget, true);
-    window.addEventListener("pointerdown", forget, true);
-    window.addEventListener("click", cancelClick, true);
-    return () => {
-      window.removeEventListener("keydown", forget, true);
-      window.removeEventListener("pointerdown", forget, true);
-      window.removeEventListener("click", cancelClick, true);
-    };
-  }, [moves.root]);
+  const markDropClick = useDropClickGuard(moves.root);
   return createElement(
     Fragment,
     null,
@@ -324,15 +323,13 @@ export function ListMoveRows({
         autoScroll: { threshold: { x: 0, y: 0.2 } },
         collisionDetection: closestCenter,
         modifiers: [verticalMove],
-        onDragCancel: () => {
-          dropped.current = true;
-        },
+        onDragCancel: markDropClick,
         onDragEnd: (event) => {
-          dropped.current = true;
+          markDropClick();
           moves.onDragEnd(event);
         },
         onDragStart: () => {
-          dropped.current = true;
+          markDropClick();
           closeRefPreview();
         },
         sensors,

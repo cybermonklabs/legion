@@ -4,11 +4,13 @@ import type { RefreshTarget } from "../../api/query-refresh";
 import type { DispatchEvent, UserState } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
+import { priorityLanes } from "../project/board-model";
 import {
   controlSet,
   defaultListAddress,
   type ListAddress,
   type ListParameter,
+  listParameterValues,
 } from "./list-declaration";
 import {
   compareListGroups,
@@ -60,27 +62,23 @@ function pageKey(key: QueryKey): PageKey | undefined {
     return undefined;
   }
   const parameters = key[1] as ListParameter[];
-  const values: Record<string, string[]> = {};
-  for (const [name, value] of parameters) {
-    values[name] ??= [];
-    values[name].push(value);
-  }
+  const first = (name: string) => listParameterValues(parameters, name)[0];
   const address = { ...defaultListAddress };
   for (const filter of controlSet.filters) {
-    const value = values[filter.serverKey] ?? [];
+    const value = listParameterValues(parameters, filter.serverKey);
     if (filter.key === "assignee") address.assignee = value[0] ?? "";
     else address[filter.key] = value;
   }
-  address.roots = values.roots?.[0] === "true" || undefined;
-  address.parent = values.parent?.[0];
-  address.ancestor = values.ancestor?.[0];
-  address.view = values.pinned?.[0] === "true" ? "pinned" : "all";
+  address.roots = first("roots") === "true" || undefined;
+  address.parent = first("parent");
+  address.ancestor = first("ancestor");
+  address.view = first("pinned") === "true" ? "pinned" : "all";
+  const sort = first("sort");
   address.sort =
-    controlSet.sort.options.find(({ value }) => value === values.sort?.[0])?.value ??
-    defaultListAddress.sort;
+    controlSet.sort.options.find(({ value }) => value === sort)?.value ?? defaultListAddress.sort;
+  const group = first("group");
   address.group =
-    controlSet.group.options.find(({ value }) => value === values.group?.[0])?.value ??
-    defaultListAddress.group;
+    controlSet.group.options.find(({ value }) => value === group)?.value ?? defaultListAddress.group;
   return { address, identity: hashKey([key[1]]), place: key[2] };
 }
 
@@ -136,7 +134,6 @@ function cachedPins(client: QueryClient | undefined): ReadonlySet<string> {
 }
 
 const NO_PINS: ReadonlySet<string> = new Set();
-const POSSIBLE_PRIORITIES = [0, 1, 2, 3, null] as const;
 
 /** Only fields the selected order reads need be present. Secondary events have updated_at and
  *  membership on their envelope, not a pretend issue row in their payload. */
@@ -215,7 +212,8 @@ const DISPLAY_FIELDS: Readonly<Record<string, true>> = {
   created_at: true,
 };
 
-/** The places of the held pages `event` can change (the refresh table of R3). */
+/** The places of the held pages `event` can change: the pages it can enter, leave, move
+ *  across or redraw a row of. */
 function affectedPlaces(
   event: DispatchEvent,
   key: PageKey,
@@ -351,7 +349,7 @@ function affectedPlaces(
   // Five explicit possibilities, not a fabricated known-null value. Their union reaches only
   // pages the issue could enter or leave; known status, labels, assignee and visibility still
   // rule out nonmembers before any page is selected.
-  for (const resolvedPriority of priority === undefined ? POSSIBLE_PRIORITIES : [priority]) {
+  for (const resolvedPriority of priority === undefined ? priorityLanes : [priority]) {
     const candidate = {
       ...next,
       status: next.status,

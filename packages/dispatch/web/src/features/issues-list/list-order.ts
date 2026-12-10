@@ -1,4 +1,5 @@
 import { ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import type { ListIssuesV2Page } from "../../api/client";
 import { issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -150,19 +151,17 @@ export function listPosition(row: ListPosition, address: Pick<ListAddress, "grou
   return fields.join(",");
 }
 
-// strings.TrimSpace's Unicode White_Space set. JS trim differs at U+0085 and U+FEFF.
-const SERVER_SPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
-
-/** `model.CanonicalLogin`: trim, then lower ASCII alone. Unicode lowercasing would make the
- *  Kelvin sign in one person's login equal another person's k. */
+/** `model.CanonicalLogin`: trim as Go's `strings.TrimSpace` does (`goTrimSpace`, not `trim`:
+ *  `GO_TRIM_SPLIT`), then lower ASCII alone. Unicode lowercasing would make the Kelvin sign in
+ *  one person's login equal another person's k. */
 export function listLogin(login: string): string {
-  return login.replace(SERVER_SPACE, "").replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  return goTrimSpace(login).replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
 
 /** ECMAScript's Unicode ignore-case matching uses SimpleFold, as the server's EqualFold does.
  *  No normalization or full fold: dotted I stays distinct, and ß does not become two s's. */
 function labelPattern(label: string): RegExp {
-  const trimmed = label.replace(SERVER_SPACE, "");
+  const trimmed = goTrimSpace(label);
   return new RegExp(`^(?:${trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})(?![\\s\\S])`, "iu");
 }
 
@@ -170,11 +169,11 @@ function labelPattern(label: string): RegExp {
  *  none named keeps every project. A caller that knows an event's project and not its issue
  *  (a pin) reads it without the rest of the predicate. */
 export function listProjectFilter(values: readonly string[]): (project: string) => boolean {
-  const projects = values.map((project) => project.replace(SERVER_SPACE, ""));
+  const projects = values.map(goTrimSpace);
   return (project) => projects.length === 0 || projects.includes(project);
 }
 
-export interface ListReader {
+interface ListReader {
   readonly visibleProjects: readonly string[] | null;
   readonly signedInLogin?: string;
   readonly pinnedKeys: ReadonlySet<string>;
@@ -207,7 +206,7 @@ export function listIssuePredicate(
   const values = (name: string) => listParameterValues(parameters, name);
   const included = values("label").map(labelPattern);
   const excluded = values("without_label").map(labelPattern);
-  const selectedAssignee = (values("assignee")[0] ?? "").replace(SERVER_SPACE, "");
+  const selectedAssignee = goTrimSpace(values("assignee")[0] ?? "");
   const assignee = selectedAssignee === "me" ? reader.signedInLogin : selectedAssignee;
   const login = assignee === undefined ? undefined : listLogin(assignee);
   const inProjects = listProjectFilter(values("project"));

@@ -3,7 +3,7 @@ import { useCallback } from "react";
 
 import type { ApiError } from "../../api/client";
 import { projectIssuesQueryKey } from "../../api/queries";
-import type { IssueSummary, StatusChangeAnswer } from "../../api/types";
+import type { IssueSummary, StatusChangeAnswer, UpdateIssueInput } from "../../api/types";
 import {
   cardHasParentOrOpenChild,
   isParentStatusConflict,
@@ -26,6 +26,14 @@ type MovePlan = RankMovePlan<readonly IssueSummary[]>;
  *  already in its cell. A move that ends with its card not placed - kept, cancelled, or refused
  *  before it was placed - does not tell it. A keyboard move says then where the card landed. */
 type OnPlaced = () => void;
+
+/** A move the board model makes (`moveIssue`, `moveIssueToLane`) as a plan's answer: the list
+ *  with the card placed, and the change the PATCH sends. */
+function asRankPlan(
+  moved: { issues: IssueSummary[]; input: UpdateIssueInput } | undefined
+): { rows: readonly IssueSummary[]; input: UpdateIssueInput } | undefined {
+  return moved === undefined ? undefined : { rows: moved.issues, input: moved.input };
+}
 
 /** `issues` with each issue a status change moved but the card `key` at the status and under the
  *  parent Dispatch answered for it, each where it stands in the list, so the list keeps its rank
@@ -218,10 +226,7 @@ export function useBoardMoves(
     (key: string, targetStatus: IssueStatus, insertionIndex: number, onPlaced?: OnPlaced) =>
       commit(
         key,
-        (issues) => {
-          const moved = moveIssue(issues, key, targetStatus, insertionIndex, isVisible);
-          return moved === undefined ? undefined : { rows: moved.issues, input: moved.input };
-        },
+        (issues) => asRankPlan(moveIssue(issues, key, targetStatus, insertionIndex, isVisible)),
         onPlaced
       ),
     [commit, isVisible]
@@ -236,17 +241,10 @@ export function useBoardMoves(
     ) =>
       commit(
         key,
-        (issues) => {
-          const moved = moveIssueToLane(
-            issues,
-            key,
-            targetStatus,
-            targetLane,
-            insertionIndex,
-            isVisible
-          );
-          return moved === undefined ? undefined : { rows: moved.issues, input: moved.input };
-        },
+        (issues) =>
+          asRankPlan(
+            moveIssueToLane(issues, key, targetStatus, targetLane, insertionIndex, isVisible)
+          ),
         onPlaced
       ),
     [commit, isVisible]

@@ -1,6 +1,6 @@
 import { ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
 
-import { statusLabel } from "../project/board-model";
+import { laneKey, laneLabel, priorityLanes, statusLabel } from "../project/board-model";
 
 export const ISSUE_LIST_PAGE_SIZE = 100;
 
@@ -35,13 +35,7 @@ export const controlSet = {
       serverKey: "priority",
       label: "Priority",
       multiple: true,
-      options: [
-        { value: "0", label: "P0" },
-        { value: "1", label: "P1" },
-        { value: "2", label: "P2" },
-        { value: "3", label: "P3" },
-        { value: "none", label: "No priority" },
-      ],
+      options: priorityLanes.map((lane) => ({ value: laneKey(lane), label: laneLabel(lane) })),
     },
     { key: "label", serverKey: "label", label: "Has label", multiple: true },
     { key: "nolabel", serverKey: "without_label", label: "Does not have label", multiple: true },
@@ -218,7 +212,7 @@ export function issuesListRankQueryKey(issues: readonly string[]) {
   return ["issues-list-rank", ...issues] as const;
 }
 
-/** R8's rank marks describe the delivery-rank answer, never a client-computed place. */
+/** The rank marks' words: they describe the delivery-rank answer, never a client-computed place. */
 export const rankWords = {
   own: "Own rank",
   inherited: "Rank from",

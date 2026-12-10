@@ -7,7 +7,7 @@ import {
   replaceEqualDeep,
   useQueries,
 } from "@tanstack/react-query";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type ListIssuesV2Page, type ListIssuesV2Query } from "../../api/client";
 import { boardMovesSettled } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
@@ -384,7 +384,7 @@ function showNothing(
 }
 
 /**
- * One staged wave (plan v61, "The position filter for deep pages"). It starts at the earliest
+ * One staged wave of the list's reads by position. It starts at the earliest
  * marked page: one whose fetch waits, that an event marked (its query is invalidated), that an
  * earlier wave left marked, or that the list holds no answer of yet. From there on it builds a
  * staged chain the list does not show. Page by page in order, it reads a marked page from the
@@ -510,7 +510,7 @@ async function wave(chain: ListChain): Promise<boolean> {
   return false;
 }
 
-export interface IssueListPages {
+interface IssueListPages {
   readonly items: ListIssue[];
   readonly pages: readonly (ListPage | undefined)[];
   readonly visibleProjects: readonly string[] | null;
@@ -532,8 +532,13 @@ export function useIssueListPages(address: ListAddress): IssueListPages {
   const [held, setHeld] = useState({ count: 1, identity });
   if (held.identity !== identity) setHeld({ count: 1, identity });
   const count = held.identity === identity ? held.count : 1;
-  const requested = useRef({ count, identity });
-  if (requested.current.identity !== identity) requested.current = { count: 1, identity };
+  // The page count last asked for, and whether a call to read the next page was refused only
+  // because a held page was reading: the table asks once per count of rows held
+  // (`DataTable`'s `onNearEnd`), so that call is made again once the read settles.
+  const requested = useRef({ count, identity, refused: false });
+  if (requested.current.identity !== identity) {
+    requested.current = { count: 1, identity, refused: false };
+  }
   const reads = useQueries({
     queries: Array.from({ length: count }, (_, place) => issueListPageQuery(address, place)),
   });
@@ -557,17 +562,21 @@ export function useIssueListPages(address: ListAddress): IssueListPages {
   const hasMore = last !== undefined && (last.items?.length ?? 0) > 0 && joined.length < last.total;
   const fetching = reads.some((read) => read.isFetching);
   const loadNext = useCallback(() => {
-    if (
-      !hasMore ||
-      fetching ||
-      requested.current.identity !== identity ||
-      requested.current.count !== count
-    ) {
+    if (!hasMore || requested.current.identity !== identity || requested.current.count !== count) {
       return;
     }
-    requested.current.count = count + 1;
+    if (fetching) {
+      requested.current.refused = true;
+      return;
+    }
+    requested.current = { count: count + 1, identity, refused: false };
     setHeld({ count: count + 1, identity });
   }, [count, fetching, hasMore, identity]);
+  useEffect(() => {
+    if (fetching || !requested.current.refused) return;
+    requested.current.refused = false;
+    loadNext();
+  }, [fetching, loadNext]);
   const retry = async () => {
     await Promise.all(
       reads.filter((read) => read.isError).map((read) => read.refetch({ cancelRefetch: false }))

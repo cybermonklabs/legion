@@ -61,6 +61,10 @@ export { flexRender };
 /** The extra rows drawn past each edge of a virtual window, here and in the Dismissed Inbox. */
 export const WINDOW_OVERSCAN = 12;
 
+/** How near the end of the rows it holds the visible range comes before the table asks for more
+ *  (`onNearEnd`): within this many held rows of the last. */
+const NEAR_END_ROWS = 20;
+
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};
 const NONE_UNLOADED: readonly string[] = [];
@@ -484,8 +488,9 @@ export interface DataTableProps<Row> {
   readonly scrollTestId: string;
   /** A next page exists. Without one, nearing the end sends no read. */
   readonly hasMore?: boolean;
-  /** Once the visible range is within 20 held rows of the end, once per growing row count and
-   *  per view. Overscan is not visible, and re-renders or scrolling back do not send it again. */
+  /** Once the visible range is within `NEAR_END_ROWS` held rows of the end, once per growing row
+   *  count and per view. Overscan is not visible, and re-renders or scrolling back do not send
+   *  it again. */
   readonly onNearEnd?: () => void;
   /** What the box says when no row is listed. */
   readonly empty: ReactNode;
@@ -847,7 +852,7 @@ export function DataTable<Row>({
       onNearEnd === undefined ||
       visibleRow === undefined ||
       heldRows <= nearEnd.current.rows ||
-      heldRows - visibleRow - 1 > 20
+      heldRows - visibleRow - 1 > NEAR_END_ROWS
     ) {
       return;
     }

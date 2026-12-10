@@ -1,10 +1,10 @@
 /**
  * A sideways scroll box a test sizes, an open panel that scrolls down laid out as a browser lays
- * it out, the `ResizeObserver` that tells a box it changed, the end of a windowed table's scroll,
- * and every scroll a page is asked for. happy-dom lays nothing out, so `scrollWidth`,
- * `clientWidth` and `clientHeight` read 0 and `scrollLeft` and `scrollTop` take any number, and
- * its `ResizeObserver` never calls back; a rule that reads them only runs where a test says how
- * big the box is and when that changed.
+ * it out, the Issues table laid out as a window lays it, the `ResizeObserver` that tells a box it
+ * changed, a windowed table's scroll and its end, and every scroll a page is asked for. happy-dom
+ * lays nothing out, so `scrollWidth`, `clientWidth` and `clientHeight` read 0 and `scrollLeft`
+ * and `scrollTop` take any number, and its `ResizeObserver` never calls back; a rule that reads
+ * them only runs where a test says how big the box is and when that changed.
  */
 
 import { spyOn } from "bun:test";
@@ -100,6 +100,42 @@ export function layOutScrollBox(element: HTMLElement, box: ScrollBox): void {
     },
     scrollWidth: { configurable: true, get: () => box.scroll },
   });
+}
+
+/** The scroll a browser makes and reports: happy-dom scrolls no box, so the test moves it and
+ *  fires the event the virtualizer reads its window from. */
+export function scrollBoxTo(box: HTMLElement, top: number): void {
+  act(() => {
+    box.scrollTop = top;
+    box.dispatchEvent(new Event("scroll"));
+  });
+}
+
+/**
+ * Lays the Issues table out as a window would, which happy-dom does not: its box (the
+ * `issues-table-scroll` the table names) `box` px tall, each line it draws (`data-index`) `row`
+ * px tall, which the virtualizer measures it at, and every other element as happy-dom lays it.
+ * Answers what puts happy-dom's own heights back.
+ */
+export function layOutIssuesTable({ box, row }: { box: number; row: number }): () => void {
+  const own = (["clientHeight", "offsetHeight"] as const).map((name) => {
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name);
+    Object.defineProperty(HTMLElement.prototype, name, {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.dataset.testid === "issues-table-scroll") return box;
+        if (name === "offsetHeight" && this.dataset.index !== undefined) return row;
+        return descriptor?.get?.call(this) ?? 0;
+      },
+    });
+    return [name, descriptor] as const;
+  });
+  return () => {
+    for (const [name, descriptor] of own) {
+      if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
+      else Reflect.deleteProperty(HTMLElement.prototype, name);
+    }
+  };
 }
 
 /** How long a windowed table waits after its box's last scroll event to mark the scroll ended:

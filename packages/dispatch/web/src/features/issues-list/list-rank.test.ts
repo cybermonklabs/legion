@@ -119,7 +119,7 @@ async function rig(
   };
 }
 
-test("R8 read: one request per loaded page, unchanged keys reuse it, changed keys reread only that page", async () => {
+test("rank read: one request per loaded page, unchanged keys reuse it, changed keys reread only that page", async () => {
   const r = await rig();
   expect(r.requests.map(({ issues }) => issues)).toEqual([fixture.page_keys[0]!]);
   act(() => r.hook.result.current.pages.loadNext());
@@ -163,7 +163,7 @@ test("R8 read: one request per loaded page, unchanged keys reuse it, changed key
 });
 
 for (const completion of ["rank first", "page first", "hidden tab"] as const) {
-  test(`R8 coordinated refresh: ${completion} reads only the changed page's final ordered keys once`, async () => {
+  test(`rank coordinated refresh: ${completion} reads only the changed page's final ordered keys once`, async () => {
     const capture = await readListCapture();
     // Schema-derived move within this small page, not a rewritten captured event.
     const captured = capture.refresh.find((row) => row.id === "E2")!.event;
@@ -240,7 +240,7 @@ for (const completion of ["rank first", "page first", "hidden tab"] as const) {
 }
 
 for (const id of ["E3", "E4"] as const) {
-  test(`R8 rank-only refresh: ${id} rereads ranks when the list page is unchanged`, async () => {
+  test(`rank-only refresh: ${id} rereads ranks when the list page is unchanged`, async () => {
     const capture = await readListCapture();
     const event = capture.refresh.find((row) => row.id === id)!.event;
     await onFakeClock(async () => {
@@ -265,7 +265,7 @@ for (const id of ["E3", "E4"] as const) {
 // A page Retry resumes the marked wave: one read of the page the event marked, whose answer's
 // new keys read their rank once, and nothing for the page whose keys stayed. Under the app's
 // defaults, which give a failed read two quick retries, the failed read is one request.
-test("R8 page Retry: a failed read of a changed page is one request, and its Retry reads that page and its new keys' rank once each", async () => {
+test("rank page Retry: a failed read of a changed page is one request, and its Retry reads that page and its new keys' rank once each", async () => {
   const capture = await readListCapture();
   const captured = capture.refresh.find((row) => row.id === "E2")!.event;
   const moved = {
@@ -333,7 +333,7 @@ test("R8 page Retry: a failed read of a changed page is one request, and its Ret
   });
 });
 
-test("R8 retitle refresh: a page GET with unchanged keys sends no rank request", async () => {
+test("rank retitle refresh: a page GET with unchanged keys sends no rank request", async () => {
   const capture = await readListCapture();
   const retitled = capture.refresh.find((row) => row.id === "E1")!.event;
   await onFakeClock(async () => {
@@ -356,7 +356,7 @@ test("R8 retitle refresh: a page GET with unchanged keys sends no rank request",
   });
 });
 
-test("R8 read: malformed answers become a query error instead of reaching a rank row", async () => {
+test("rank read: malformed answers become a query error instead of reaching a rank row", async () => {
   const r = await rig();
   r.answer({
     order: [{ issue: "BRAVO-61", inherits: true }],
@@ -375,7 +375,7 @@ test("R8 read: malformed answers become a query error instead of reaching a rank
   );
 });
 
-test("R8 read: boundary validation rejects wrong nested fields and accepts either unread code", async () => {
+test("rank read: boundary validation rejects wrong nested fields and accepts either unread code", async () => {
   const r = await rig();
   const options = issueListRankQuery(fixture.page_keys[0]!);
   for (const bad of [
@@ -411,7 +411,7 @@ test("R8 read: boundary validation rejects wrong nested fields and accepts eithe
   }
 });
 
-test("R8 refresh: only rank, done-boundary, link and access changes mark the affected page's rank read", async () => {
+test("rank refresh: only rank, done-boundary, link and access changes mark the affected page's rank read", async () => {
   const capture = await readListCapture();
   const event = (id: string) => capture.refresh.find((row) => row.id === id)!.event;
   const linkChange: DispatchEvent = {
@@ -503,7 +503,7 @@ test("R8 refresh: only rank, done-boundary, link and access changes mark the aff
   }
 });
 
-test("R8 retry: retrying an unread continuation reads that page's ranks alone", async () => {
+test("rank retry: retrying an unread continuation reads that page's ranks alone", async () => {
   const r = await rig();
   r.answer(fixture.unread);
   act(() => r.hook.result.current.pages.loadNext());
@@ -524,7 +524,7 @@ test("R8 retry: retrying an unread continuation reads that page's ranks alone", 
   expect(r.list).toHaveBeenCalledTimes(2);
 });
 
-test("R8 scheduler: an initial in-flight answer is checked after arrival; rank debt uses the shared clock and visibility", async () => {
+test("rank scheduler: an initial in-flight answer is checked after arrival; rank debt uses the shared clock and visibility", async () => {
   const capture = await readListCapture();
   const move = capture.refresh.find((row) => row.id === "E2")!.event;
   await onFakeClock(async () => {
@@ -570,7 +570,7 @@ test("R8 scheduler: an initial in-flight answer is checked after arrival; rank d
   });
 });
 
-test("R8 scheduler: an event during the post-move rank read compares the page ranks held when it sent", async () => {
+test("rank scheduler: an event during the post-move rank read compares the page ranks held when it sent", async () => {
   const capture = await readListCapture();
   const captured = capture.refresh.find((row) => row.id === "E2")!.event;
   await onFakeClock(async () => {
@@ -635,7 +635,7 @@ test("R8 scheduler: an event during the post-move rank read compares the page ra
   });
 });
 
-test("R8 coordinated refresh: an unanswered rank read settles after the page has changed keys", async () => {
+test("rank coordinated refresh: an unanswered rank read settles after the page has changed keys", async () => {
   const capture = await readListCapture();
   const captured = capture.refresh.find((row) => row.id === "E2")!.event;
   // Schema-derived move within the small fixture page, not a rewritten capture.

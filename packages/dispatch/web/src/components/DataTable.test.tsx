@@ -19,7 +19,12 @@ import {
 import { MOUSE_CSS, SIZE_CSS, sizeUnder } from "../__tests__/control-size";
 import { DEPLOY_NAMES, DEPLOY_NOUN } from "../__tests__/deploy-table";
 import { openList, optionNames, rows as optionsOf, pickNamed } from "../__tests__/list-picks";
-import { endWindowScroll, installResizeObserver, watchScrolls } from "../__tests__/scroll-box";
+import {
+  endWindowScroll,
+  installResizeObserver,
+  scrollBoxTo,
+  watchScrolls,
+} from "../__tests__/scroll-box";
 import { sortableRowPlace } from "../features/issues-list/list-moves";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { useKeymapScope } from "../features/shell/keymap";
@@ -1170,15 +1175,6 @@ function manyDeploys(count: number): Deploy[] {
   }));
 }
 
-/** The scroll a browser makes and reports: happy-dom scrolls no box, so the test moves it and
- *  fires the event the virtualizer reads its window from. */
-function scrollBoxTo(box: HTMLElement, top: number): void {
-  act(() => {
-    box.scrollTop = top;
-    box.dispatchEvent(new Event("scroll"));
-  });
-}
-
 /** The place each drawn line of `table` says it holds among the table's rows. */
 const places = (table: HTMLElement) =>
   [...table.querySelectorAll("tbody tr[data-index]")].map((line) =>
@@ -1465,18 +1461,23 @@ function layOutServerDeploys(heights: ReadonlyMap<number, number>): void {
   restores.push(() => point.mockRestore());
 }
 
-test("a place survives stationary pointer boundary events, and a reader who leaves it gets normal resize compensation", async () => {
-  // happy-dom lays out no table: these row heights and the rendered spacers define its geometry.
-  // The browser regression exercises the real layout and ResizeObserver delivery.
+/**
+ * Draws `ServerDeploys` over 100 deploys, translated as `translations` says, laid out as a
+ * browser would (`linesTall`, `layOutServerDeploys`) with each row at its height in `heights`,
+ * its box as tall as what it holds and moved by `scrollTo` as a browser moves it, its observers
+ * told of a change when a row says so (`installResizeObserver`), and scrolled 1,200 px down.
+ */
+function drawHeldServerDeploys(translations?: ReadonlyMap<string, number>) {
   const sizes = installResizeObserver();
   restores.push(sizes.restore);
   linesTall(600);
   const heights = new Map<number, number>();
   layOutServerDeploys(heights);
   const modelRef = createRef<DataTableModel<Deploy>>();
-  const user = userEvent.setup();
   const deploys = manyDeploys(100);
-  const view = draw(<ServerDeploys modelRef={modelRef} rows={deploys} />);
+  const view = draw(
+    <ServerDeploys modelRef={modelRef} rows={deploys} translations={translations} />
+  );
   const virtualizer = modelRef.current?.virtualizer;
   if (virtualizer === undefined) throw new Error("table model missing");
   const box = screen.getByTestId("server-deploys-scroll");
@@ -1489,6 +1490,14 @@ test("a place survives stationary pointer boundary events, and a reader who leav
   });
   restores.push(() => scroll.mockRestore());
   scrollBoxTo(box, 1200);
+  return { box, deploys, heights, modelRef, sizes, view, virtualizer };
+}
+
+test("a place survives stationary pointer boundary events, and a reader who leaves it gets normal resize compensation", async () => {
+  // happy-dom lays out no table: these row heights and the rendered spacers define its geometry.
+  // The browser regression exercises the real layout and ResizeObserver delivery.
+  const { box, deploys, heights, modelRef, sizes, view, virtualizer } = drawHeldServerDeploys();
+  const user = userEvent.setup();
   const row = screen.getByRole("row", { name: /\bd35\b/ });
   const root = row.closest("table")?.parentElement;
   if (root == null) throw new Error("anchor root missing");
@@ -1532,30 +1541,12 @@ test("sortable translations do not scroll a held place, but real growth still do
   // happy-dom lays out and paints no table: the row heights, the rendered spacers and each row's
   // translation define its geometry (`layOutServerDeploys`). A drag's translation moves no row in
   // the layout, so no step below scrolls the box but d21's growth, by exactly that growth, once.
-  const sizes = installResizeObserver();
-  restores.push(sizes.restore);
-  linesTall(600);
-  const heights = new Map<number, number>();
-  layOutServerDeploys(heights);
-  const modelRef = createRef<DataTableModel<Deploy>>();
+  const held = drawHeldServerDeploys(new Map());
+  const { box, deploys, heights, modelRef, sizes, view, virtualizer } = held;
   const user = userEvent.setup();
-  const deploys = manyDeploys(100);
   const sortable = (translations: ReadonlyMap<string, number>) => (
     <ServerDeploys modelRef={modelRef} rows={deploys} translations={translations} />
   );
-  const view = draw(sortable(new Map()));
-  const virtualizer = modelRef.current?.virtualizer;
-  if (virtualizer === undefined) throw new Error("table model missing");
-  const box = screen.getByTestId("server-deploys-scroll");
-  Object.defineProperty(box, "scrollHeight", {
-    configurable: true,
-    get: () => 60 + deploys.length * LINE_PX + heights.size * LINE_PX,
-  });
-  const scroll = spyOn(box, "scrollTo").mockImplementation((options) => {
-    if (typeof options === "object" && options.top !== undefined) box.scrollTop = options.top;
-  });
-  restores.push(() => scroll.mockRestore());
-  scrollBoxTo(box, 1200);
   const line = (id: string): HTMLElement => {
     const drawn = box.querySelector<HTMLElement>(`[data-deploy-row="${id}"]`);
     if (drawn === null) throw new Error(`${id} is not drawn`);

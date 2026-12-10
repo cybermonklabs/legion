@@ -194,8 +194,9 @@ const renderings = (
             {row.original.issue.title}
           </span>
         </Link>
-        {across ? <RankMark issueKey={row.original.issue.key} /> : null}
-        {across ? null : (
+        {across ? (
+          <RankMark issueKey={row.original.issue.key} />
+        ) : (
           <span className="flex flex-wrap items-center gap-1">
             {row.original.issue.open_asks > 0 ? (
               <AttentionBadge count={row.original.issue.open_asks} />
@@ -480,10 +481,17 @@ const layouts = new Map<string, LayoutColumns>();
 export function issueTableLayout(
   columns: readonly ListingColumnId[],
   opens?: readonly IssueTableColumnId[],
-  widths: IssueTableWidths = {},
-  actions = ROW_ACTIONS_WIDTH,
-  pins?: readonly IssueTableColumnId[],
-  selects = true
+  {
+    widths = {},
+    actions = ROW_ACTIONS_WIDTH,
+    pins,
+    selects = true,
+  }: {
+    readonly widths?: IssueTableWidths;
+    readonly actions?: number;
+    readonly pins?: readonly IssueTableColumnId[];
+    readonly selects?: boolean;
+  } = {}
 ): LayoutColumns {
   const name = `${columns.join(" ")}|${opens === undefined ? "*" : opens.join(" ")}|${JSON.stringify(widths)}|${actions}|${pins === undefined ? "*" : pins.join(" ")}|${selects}`;
   const built = layouts.get(name);

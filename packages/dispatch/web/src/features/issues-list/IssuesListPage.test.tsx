@@ -5,10 +5,14 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { appQueryClient } from "../../__tests__/app-query-client";
+import { holdNotifications } from "../../__tests__/commits";
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { endWindowScroll } from "../../__tests__/scroll-box";
+import { issue as issuePick } from "../../__tests__/issue-picks";
+import { endWindowScroll, layOutIssuesTable, scrollBoxTo } from "../../__tests__/scroll-box";
+import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type ListIssuesV2Page, type ListIssuesV2Query } from "../../api/client";
+import type { Issue } from "../../api/types";
 import { sessionClaim } from "../issue-page/issue-fixtures";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { IssuesListPage } from "./IssuesListPage";
@@ -81,15 +85,17 @@ function page(items: ListIssue[], total: number, limit = 100): ListIssuesV2Page 
   return { items, limit, offset: 0, total, visible_projects: ["CORE"] };
 }
 
-/** Draws `/issues` with each read of the list answered by `answer`, the box laid out 600 px tall
- *  and each of its lines `LINE_PX`, as a window would lay them (happy-dom lays nothing out).
- *  Answers the places in the chain the page read, in order - 0 for a read with no position,
- *  else the page after the one whose next-to-last row `CORE-<n>` the position names, n + 1 a
- *  multiple of 100 - and the registry's read, which it must not make. `client` has no retry
- *  unless a row hands it the page's own defaults (`appQueryClient`). */
+/** Draws `entry`, `/issues` unless a row names another address of it, with each read of the list
+ *  answered by `answer`, the box laid out 600 px tall and each of its lines `LINE_PX`, as a window
+ *  would lay them (happy-dom lays nothing out). Answers the places in the chain the page read, in
+ *  order - 0 for a read with no position, else the page after the one whose next-to-last row
+ *  `CORE-<n>` the position names, n + 1 a multiple of 100 - and the registry's read, which it must
+ *  not make. `client` has no retry unless a row hands it the page's own defaults
+ *  (`appQueryClient`). */
 function drawList(
   answer: (place: number) => Promise<ListIssuesV2Page>,
-  client: QueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client: QueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  entry = "/issues"
 ) {
   const places: number[] = [];
   const list = spyOn(api, "listIssuesV2").mockImplementation(async (sent) => {
@@ -113,23 +119,9 @@ function drawList(
       read_at: "2026-09-10T00:00:00Z",
     })
   );
-  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
-  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
-    configurable: true,
-    get() {
-      return this.dataset.testid === "issues-table-scroll" ? 600 : (height?.get?.call(this) ?? 0);
-    },
-  });
-  const offset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
-    configurable: true,
-    get() {
-      if (this.dataset.testid === "issues-table-scroll") return 600;
-      return this.dataset.index === undefined ? (offset?.get?.call(this) ?? 0) : LINE_PX;
-    },
-  });
+  const laidOut = layOutIssuesTable({ box: 600, row: LINE_PX });
   const view = render(
-    <MemoryRouter initialEntries={["/issues"]}>
+    <MemoryRouter initialEntries={[entry]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <IssuesListPage />
@@ -143,13 +135,7 @@ function drawList(
     list.mockRestore();
     agents.mockRestore();
     ranks.mockRestore();
-    for (const [name, descriptor] of [
-      ["clientHeight", height],
-      ["offsetHeight", offset],
-    ] as const) {
-      if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
-      else Reflect.deleteProperty(HTMLElement.prototype, name);
-    }
+    laidOut();
   });
   return { agents, client, places };
 }
@@ -159,15 +145,6 @@ const drawnKeys = () =>
   [...document.querySelectorAll("[data-issue-key]")].map((row) =>
     row.getAttribute("data-issue-key")
   );
-
-/** The scroll a browser makes and reports: happy-dom scrolls no box, so the row moves it and
- *  fires the event the virtualizer reads its window from. */
-function scrollBoxTo(box: HTMLElement, top: number): void {
-  act(() => {
-    box.scrollTop = top;
-    box.dispatchEvent(new Event("scroll"));
-  });
-}
 
 test("the list shows its loading state while its first page is out, then its rows", async () => {
   const answer = Promise.withResolvers<ListIssuesV2Page>();
@@ -353,4 +330,84 @@ test("nearing the end of a list whose first page holds its every row reads nothi
   scrollBoxTo(screen.getByTestId("issues-table-scroll"), 86 * LINE_PX);
   await endWindowScroll();
   expect(places).toEqual([0]);
+});
+
+// A refetch of a held page sets the list fetching, and a near-end call made then is refused; the
+// table makes that call once per count of rows held, so the list makes it again itself once the
+// refetch settles.
+test("nearing the end of the rows held while a held page reads again reads the next page once that read settles, and not before", async () => {
+  // The second page starts with the first page's last row, CORE-100, and reads 101 rows.
+  const refetch = Promise.withResolvers<ListIssuesV2Page>();
+  let firstPageReads = 0;
+  const { client, places } = drawList(async (place) => {
+    if (place !== 0) return page(issues(51, 99), 150, 101);
+    firstPageReads += 1;
+    return firstPageReads === 1 ? page(issues(100), 150) : refetch.promise;
+  });
+  const table = await screen.findByRole("table", { name: "Issues table" });
+  await waitFor(() => expect(drawnKeys()[0]).toBe("CORE-1"));
+  // An event's read of the first page, held out.
+  act(() => void client.invalidateQueries({ queryKey: ["issues-list"] }));
+  await waitFor(() => expect(places).toEqual([0, 0]));
+  // Rows 80 to 89 in view: within 20 of the last row held, while the first page reads again.
+  scrollBoxTo(screen.getByTestId("issues-table-scroll"), 80 * LINE_PX);
+  await endWindowScroll();
+  expect(places).toEqual([0, 0]);
+  await act(async () => refetch.resolve(page(issues(100), 150)));
+  await waitFor(() => expect(places).toEqual([0, 0, 1]));
+  await waitFor(() => expect(table).toHaveAttribute("aria-rowcount", String(1 + 150)));
+});
+
+/**
+ * Moves `key` one row by Shift+`direction` in the list grouped by status, and answers every
+ * offset its box was scrolled to. CORE-1 to CORE-9 are todo and CORE-10 to CORE-13 in progress:
+ * lines 0 to 9, the todo heading and its rows, `LINE_PX` each, fill the 600 px box from its top;
+ * line 10 is the in-progress heading and lines 11 to 14 its rows, drawn below the box in the
+ * window's overscan. A line below the box is scrolled into view with its end at the box's bottom
+ * edge (`align: "auto"`): to its end less 600. The press runs as in a browser: the cache's
+ * observers hear of the placement a task later (`holdNotifications`), after the press's own
+ * render of its announcement.
+ */
+async function scrollsOfMove(key: string, direction: "J" | "K"): Promise<unknown[]> {
+  const rows = [...issues(9), ...issues(4, 9).map((row) => ({ ...row, status: "in_progress" }))];
+  const gate = Promise.withResolvers<Issue>();
+  const patch = answerIssuePatches().mockImplementation(() => gate.promise);
+  restores.push(() => patch.mockRestore());
+  const { client } = drawList(
+    async () => page(rows, rows.length),
+    undefined,
+    "/issues?group=status"
+  );
+  await waitFor(() => expect(drawnKeys()).toContain(key));
+  const box = screen.getByTestId("issues-table-scroll");
+  Object.defineProperty(box, "scrollHeight", { configurable: true, value: 60 + 15 * LINE_PX });
+  const scrollTo = spyOn(box, "scrollTo").mockImplementation(() => {});
+  restores.push(() => scrollTo.mockRestore());
+  const row = document.querySelector<HTMLElement>(`[data-issue-key="${key}"]`);
+  if (row === null) throw new Error(`the list drew no row for ${key}`);
+  act(() => row.focus());
+  const notices = holdNotifications();
+  try {
+    await userEvent.setup().keyboard(`{Shift>}${direction}{/Shift}`);
+  } finally {
+    notices.tell();
+  }
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+  const tops = scrollTo.mock.calls.map(([options]) => (options as ScrollToOptions).top);
+  await act(async () => gate.resolve({ ...issuePick, key }));
+  await waitFor(() => expect(client.getMutationCache().findAll({ status: "pending" })).toEqual([]));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  return tops;
+}
+
+// Shift+K on CORE-11 makes it the first row of its group, whose heading line `DataTable` keeps
+// with that first row: the move scrolls to the row's own line, 11, not to the heading's, 10.
+test("a move that makes a row below the view the first of its group scrolls its own line into view, not its group's heading", async () => {
+  expect([...new Set(await scrollsOfMove("CORE-11", "K"))]).toEqual([12 * LINE_PX - 600]);
+});
+
+// Shift+J on CORE-11 moves it from line 12 to line 13: the move scrolls to the line the row
+// stands at once the move is drawn, not the line it left, which would leave it below the view.
+test("a move of a row below the view scrolls the line it moved to into view", async () => {
+  expect([...new Set(await scrollsOfMove("CORE-11", "J"))]).toEqual([14 * LINE_PX - 600]);
 });

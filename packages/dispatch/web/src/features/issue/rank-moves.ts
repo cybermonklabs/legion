@@ -32,9 +32,10 @@ export type RankMovePlan<Rows> = (
   rows: Rows
 ) => { rows: Rows; input: UpdateIssueInput } | undefined;
 
-export type RankMoveWrite = (variables: BoardMoveVariables) => Promise<Issue | null>;
+type RankMoveWrite = (variables: BoardMoveVariables) => Promise<Issue | null>;
 
-interface MoveResult {
+/** How a move ended: whether its PATCH landed, and the refusal that rolled it back. */
+export interface MoveResult {
   readonly landed: boolean;
   readonly refusal?: unknown;
 }

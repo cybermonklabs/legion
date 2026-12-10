@@ -148,7 +148,9 @@ for (const [id, expectedPlaces] of Object.entries(CASES)) {
         .map((query) => query.queryKey[2])
         .sort((a, b) => Number(a) - Number(b));
       expect<readonly unknown[]>(selected, fixture.command).toEqual(expectedPlaces);
-      expect(targets.every((target) => target.queryKey[0] !== "issues")).toBe(true);
+      // The list's own refresh reaches its pages and no other feature's reads.
+      const own = issuesListRefreshTargets(event, fixture.login);
+      expect(own.filter((target) => target.queryKey[0] !== "issues-list")).toEqual([]);
       if (fixture.retained) {
         expect(event).toEqual(capture.retained.event);
         expect(Object.hasOwn(event, "issue_list")).toBe(false);
@@ -501,7 +503,7 @@ test("E39–E41 share one real unlink response without editing captured events",
   for (const fixture of comments) expect(fixture.event).toEqual(comments[0]!.event);
 });
 
-// The refresh's properties (plan v61, "The properties of the refresh, and their test"): the list's
+// The refresh's properties, P1 to P4, over the whole of it: the list's
 // own pages (`useIssueListPages`) and their rank reads (`useIssueListRanks`), the app's event
 // targets (`eventRefreshTargets`), the app's query defaults (`APP_QUERY_DEFAULTS`, its retries
 // among them) and the shared scheduler (`refreshQueries`), driven against an in-memory server of
@@ -762,7 +764,7 @@ async function modelRig() {
     owed = new Set();
     expectFresh();
   };
-  /** The pages the refresh table selects for `event` now: what an event can change (R3). */
+  /** The pages the refresh table selects for `event` now: the pages an event can change. */
   const marks = (event: DispatchEvent): ReadonlySet<number> => {
     const places = new Set<number>();
     for (const target of issuesListRefreshTargets(event, MODEL_LOGIN)) {

@@ -9,7 +9,7 @@ import {
 
 import { issuePatchRequest, type WriteRequest } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
-import { boardMoveMutationKey } from "../../api/queries";
+import { BOARD_MOVE_KEY, boardMoveMutationKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Issue, IssuePriority } from "../../api/types";
 import { type Shape, shape } from "../writes/tab-storage";
@@ -220,9 +220,6 @@ function pickIn(
  *  its change (`BoardMoveVariables`, `moveChange`). */
 type BoardMove = Mutation;
 
-/** The key every board move carries (`boardMoveMutationKey`), whatever its project. */
-const boardMoves = boardMoveMutationKey("").slice(0, 1);
-
 /** What `move` changes, as its press names it: the issue (`key`) and its change (`input`) of the
  *  variables the press holds; undefined where they name no issue. */
 function moveChange(
@@ -249,7 +246,7 @@ function movePicks(move: BoardMove): IssueFieldPick[] {
 /** Every board move of the client not yet answered, in the order they were made: waiting its
  *  turn in its board's scope - its write not yet in the store (`state.isPaused`) - or out. */
 function pendingMoves(client: QueryClient): BoardMove[] {
-  return client.getMutationCache().findAll({ mutationKey: boardMoves, status: "pending" });
+  return client.getMutationCache().findAll({ mutationKey: BOARD_MOVE_KEY, status: "pending" });
 }
 
 /** The project of the query under `queryKey` where it is one of a project's lists
@@ -806,7 +803,7 @@ function begin(client: QueryClient, writes: Writes): Watch {
     const unanswered =
       event.type === "updated" && event.action.type === "success" && event.action.data === null;
     if (!unanswered && !watching(watch) && watch.waiting.size === 0) return;
-    if (!matchMutation({ mutationKey: boardMoves }, move)) return;
+    if (!matchMutation({ mutationKey: BOARD_MOVE_KEY }, move)) return;
     if (unanswered) landedMove(client, watch, move);
     if (watch.waiting.size > 0) sendWaiting(client, watch);
     if (!watching(watch)) return;

@@ -7215,8 +7215,10 @@ test("a project's table, given no layout, opens with every registry column but U
 
 test("the widths a layout names reach the layout it builds, over the registry's and the listing columns'", () => {
   const built = issueTableLayout(["project", "moved"], ["key", "title", "moved"], {
-    claim: { min: 112, size: 112 },
-    moved: { min: 104, size: 120 },
+    widths: {
+      claim: { min: 112, size: 112 },
+      moved: { min: 104, size: 120 },
+    },
   });
   expect([built.sizes?.claim, built.minimums?.claim]).toEqual([112, 112]);
   expect([built.sizes?.moved, built.minimums?.moved]).toEqual([120, 104]);

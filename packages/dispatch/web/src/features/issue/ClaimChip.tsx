@@ -105,6 +105,15 @@ interface ClaimChipProps {
   live?: boolean;
 }
 
+/** A claim drawn as the value of a row of Details (`inRow` inside `NoTooltips`): a block of text,
+ *  not a flex box, so a part that does not fit breaks across lines as a sentence does rather than
+ *  moving whole to a line of its own. Below 1280 px the holder's name, an inline link, takes 6 px
+ *  of padding above and below for a finger (`styles.css`'s `.dispatch-inline-link`), which moves
+ *  no line: the 28 px line keeps that padded box off the letters of the lines above and below it,
+ *  which text-sm's own 20 px line would let it reach into. From 1280 px the link has no padding,
+ *  and the line is text-sm's own. */
+const DETAILS_CLAIM_CLASS = `block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5 ${pageInkText}`;
+
 /**
  * "Claimed by <holder> · <age>" wherever an issue is shown: the issue header's state row, a
  * List row, a Board card. The holder is drawn by `AgentName`, as every agent is: its current
@@ -187,7 +196,7 @@ function CachedClaimChip({ author = false, claim, inRow = false, wraps = false }
     <span
       className={
         inDetails
-          ? `block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5 ${pageInkText}`
+          ? DETAILS_CLAIM_CLASS
           : `${pillClassName("selected-label", page !== null, true, pill.wrapped)} min-w-0 max-w-full gap-1`
       }
       data-testid="issue-claim"
@@ -290,14 +299,7 @@ function LiveClaimChip({
     <span
       className={
         inDetails
-          ? // A block of text, not a flex box, so a part that does not fit breaks across lines as
-            // a sentence does rather than moving whole to a line of its own. Below 1280 px the
-            // holder's name, an inline link, takes 6 px of padding above and below for a finger
-            // (`styles.css`'s `.dispatch-inline-link`), which moves no line: the 28 px line keeps
-            // that padded box off the letters of the lines above and below it, which text-sm's
-            // own 20 px line would let it reach into. From 1280 px the link has no padding, and
-            // the line is text-sm's own.
-            `block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5 ${pageInkText}`
+          ? DETAILS_CLAIM_CLASS
           : // Every pill is in the shape that wraps (`pillClassName`'s `wraps`), so Since can move
             // under Holder; inside `NoTooltips` its tone is the new issue page's (`onPage`).
             `${pillClassName(takeable ? "label" : "selected-label", page !== null, true, pill.wrapped)} min-w-0 max-w-full gap-1`

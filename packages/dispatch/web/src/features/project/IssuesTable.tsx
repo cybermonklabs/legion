@@ -156,7 +156,7 @@ const ISSUE_TABLE_PAGER: PagerOptions = {
 /** What the Issues list's controls draw their options from (`IssuesTable`'s `controls`): the rows
  *  the list holds, which offer their labels and assignees, and the projects the reader may see,
  *  which are the project filter's options (`features/issues-list/IssuesListControls.tsx`). */
-export interface AcrossHeld {
+interface AcrossHeld {
   readonly rows: readonly ListIssue[];
   readonly visibleProjects: readonly string[] | null;
 }
@@ -369,9 +369,7 @@ function WholeIssuesTable({
   const columnsLayout = issueTableLayout(
     listingColumns(listing, priorityTitles !== undefined),
     ownLayout?.opens,
-    ownLayout?.widths,
-    actions,
-    ownLayout?.pins
+    { actions, pins: ownLayout?.pins, widths: ownLayout?.widths }
   );
   // One stored layout per project, one per layout a caller names, and one for every other scoped
   // table: the work advancing any priority is one table, so a reader who drags a column on it
@@ -1056,14 +1054,11 @@ function AcrossIssuesTable({
   const text = useAgentText();
   const rows = useMemo(() => buildItems(pages.items, text.label), [pages.items, text]);
   const openedLabels = useOpenedGroups();
-  const columnsLayout = issueTableLayout(
-    listingColumns(listing, false),
-    ACROSS_OPENS,
-    undefined,
-    0,
-    ACROSS_PINS,
-    false
-  );
+  const columnsLayout = issueTableLayout(listingColumns(listing, false), ACROSS_OPENS, {
+    actions: 0,
+    pins: ACROSS_PINS,
+    selects: false,
+  });
   const layout = useTableLayout(tableStorageKey(ACROSS_LAYOUT_KEY), columnsLayout);
   const columns = useIssueTableColumns(
     undefined,
@@ -1090,8 +1085,12 @@ function AcrossIssuesTable({
     state: SERVER_VIEW,
     viewKey: listingName(listing),
   });
+  // The row's own line, never the heading line of its group, which `DataTable` keeps with the
+  // group's first row (`serverOrder`).
   const moves = useListMoves(listing.across, pages.items, layout.scrollRef, (key) => {
-    const index = model.displayRows.findIndex((entry) => entry.row.id === key);
+    const index = model.displayRows.findIndex(
+      (entry) => entry.serverGroup === undefined && entry.row.id === key
+    );
     if (index !== -1) model.virtualizer.scrollToIndex(index, { align: "auto" });
   });
   // A page after the first that failed leaves the rows before it on the screen, under the

@@ -60,7 +60,7 @@ type RankPage = ListIssuesV2Page & Pick<ListPage, "rankPlacement">;
 
 const timestamp = z.string().refine(isTimestamp);
 const pullRequest = z.object({ repository: z.string(), number: z.number().int().positive() });
-const entry = z.object({
+const entrySchema = z.object({
   issue: z.string(),
   rank_inputs: z.array(z.string()),
   done_boundary: z.array(z.string()),
@@ -69,12 +69,12 @@ const answerSchema: z.ZodType<DeliveryRankAnswer> = z.union([
   z.object({
     order: z.array(
       z.discriminatedUnion("inherits", [
-        entry.extend({
+        entrySchema.extend({
           inherits: z.literal(false),
           rank_source: z.undefined().optional(),
           rank_chain: z.array(z.never()).length(0),
         }),
-        entry.extend({
+        entrySchema.extend({
           inherits: z.literal(true),
           rank_source: z.string(),
           rank_chain: z.array(z.object({ issue: z.string(), blocked_by: z.string() })),

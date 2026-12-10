@@ -79,76 +79,88 @@ export function RankMark({ issueKey }: { issueKey: string }): ReactNode {
   else if (answer !== undefined && "unread" in answer) reason = answer.unread.reason;
   else if (answer !== undefined && entry === undefined) reason = rankWords.missing;
 
+  // Source: the rank the issue takes, its own or the one it inherits.
+  let source: ReactNode = null;
+  if (entry !== undefined) {
+    source = entry.inherits ? (
+      <div className="min-w-0">
+        {rankWords.inherited} <ReferenceLink reference={`dispatch://${entry.rank_source}`} />
+      </div>
+    ) : (
+      <div>{rankWords.own}</div>
+    );
+  }
+  let content: ReactNode = null;
+  if (reason !== undefined) {
+    content = (
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2" role="status">
+        <span>
+          {rankWords.notRead}: {reason}
+        </span>
+        <button
+          className="shrink-0 underline"
+          {...heldPress(read.isFetching, () => {
+            retried.current = true;
+            void read.refetch({ cancelRefetch: false });
+          })}
+          ref={retryRef}
+          type="button"
+        >
+          {rankWords.retry}
+        </button>
+      </div>
+    );
+  } else if (answer !== undefined) {
+    content = (
+      <>
+        {source}
+        {entry === undefined || entry.rank_chain.length === 0 ? null : (
+          <CappedGroup
+            {...context.opened.stateFor(`rank-chain:${issueKey}`)}
+            className="flex min-w-0 flex-wrap gap-x-2 gap-y-1"
+            label={rankWords.chain}
+            name="rank-chain"
+          >
+            {entry.rank_chain.map((link, at) => (
+              <span className="min-w-0 max-w-full" key={`${link.issue}:${link.blocked_by}:${at}`}>
+                {link.issue} {rankWords.blockedBy} {link.blocked_by}
+              </span>
+            ))}
+          </CappedGroup>
+        )}
+        {lending.length === 0 ? null : (
+          <CappedGroup
+            {...context.opened.stateFor(`rank-lending:${issueKey}`)}
+            className="flex min-w-0 flex-wrap gap-x-2 gap-y-1"
+            label={rankWords.lending}
+            name="rank-lending"
+          >
+            {lending.map((lent) => (
+              <span
+                className="min-w-0 max-w-full"
+                key={`${lent.pull_request.repository}#${lent.pull_request.number}`}
+              >
+                {rankWords.lent} <ReferenceLink reference={`dispatch://${lent.lender}`} />
+                {" · "}
+                {rankWords.stack} {lent.stack.repository}#{lent.stack.number}
+                {" · "}
+                {rankWords.trunk} {lent.stack.trunk}
+                {" · "}
+                {rankWords.pass} <Timestamp at={lent.pass_at} />
+              </span>
+            ))}
+          </CappedGroup>
+        )}
+      </>
+    );
+  }
+
   return (
     <div
       className={`min-h-4 min-w-0 space-y-1 text-xs [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`}
       ref={root}
     >
-      {reason !== undefined ? (
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2" role="status">
-          <span>
-            {rankWords.notRead}: {reason}
-          </span>
-          <button
-            className="shrink-0 underline"
-            {...heldPress(read.isFetching, () => {
-              retried.current = true;
-              void read.refetch({ cancelRefetch: false });
-            })}
-            ref={retryRef}
-            type="button"
-          >
-            {rankWords.retry}
-          </button>
-        </div>
-      ) : answer === undefined ? null : (
-        <>
-          {entry === undefined ? null : entry.inherits ? (
-            <div className="min-w-0">
-              {rankWords.inherited} <ReferenceLink reference={`dispatch://${entry.rank_source}`} />
-            </div>
-          ) : (
-            <div>{rankWords.own}</div>
-          )}
-          {entry === undefined || entry.rank_chain.length === 0 ? null : (
-            <CappedGroup
-              {...context.opened.stateFor(`rank-chain:${issueKey}`)}
-              className="flex min-w-0 flex-wrap gap-x-2 gap-y-1"
-              label={rankWords.chain}
-              name="rank-chain"
-            >
-              {entry.rank_chain.map((link, at) => (
-                <span className="min-w-0 max-w-full" key={`${link.issue}:${link.blocked_by}:${at}`}>
-                  {link.issue} {rankWords.blockedBy} {link.blocked_by}
-                </span>
-              ))}
-            </CappedGroup>
-          )}
-          {lending.length === 0 ? null : (
-            <CappedGroup
-              {...context.opened.stateFor(`rank-lending:${issueKey}`)}
-              className="flex min-w-0 flex-wrap gap-x-2 gap-y-1"
-              label={rankWords.lending}
-              name="rank-lending"
-            >
-              {lending.map((lent) => (
-                <span
-                  className="min-w-0 max-w-full"
-                  key={`${lent.pull_request.repository}#${lent.pull_request.number}`}
-                >
-                  {rankWords.lent} <ReferenceLink reference={`dispatch://${lent.lender}`} />
-                  {" · "}
-                  {rankWords.stack} {lent.stack.repository}#{lent.stack.number}
-                  {" · "}
-                  {rankWords.trunk} {lent.stack.trunk}
-                  {" · "}
-                  {rankWords.pass} <Timestamp at={lent.pass_at} />
-                </span>
-              ))}
-            </CappedGroup>
-          )}
-        </>
-      )}
+      {content}
     </div>
   );
 }

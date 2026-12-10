@@ -394,9 +394,12 @@ export const projectDefaultAssigneesQuery = () =>
     queryFn: () => api.listProjectDefaultAssignees(),
   });
 
+/** The key root every board move carries, whatever its project (`boardMoveMutationKey`). */
+export const BOARD_MOVE_KEY = ["board-move"] as const;
+
 /** The mutation key every board move on `project` carries; `projectIssuesQuery` waits on it. */
 export const boardMoveMutationKey = (project: string): readonly unknown[] => [
-  "board-move",
+  ...BOARD_MOVE_KEY,
   project,
 ];
 
@@ -438,7 +441,7 @@ export const projectIssuesQuery = (project: string, labels: readonly string[], o
 export function boardMovesSettled(context: QueryFunctionContext, project?: string): Promise<void> {
   const { client } = context;
   const filters = {
-    mutationKey: project === undefined ? ["board-move"] : boardMoveMutationKey(project),
+    mutationKey: project === undefined ? BOARD_MOVE_KEY : boardMoveMutationKey(project),
   };
   if (client.isMutating(filters) === 0) {
     return Promise.resolve();

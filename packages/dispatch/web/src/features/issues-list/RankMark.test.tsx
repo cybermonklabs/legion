@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { layOutIssuesTable } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type ListIssuesV2Page } from "../../api/client";
 import { IssuesTable } from "../project/IssuesTable";
@@ -52,23 +53,9 @@ async function draw(
   const ranks = spyOn(api, "readDeliveryRank").mockImplementation(answer);
   const list = spyOn(api, "listIssuesV2").mockResolvedValue(page);
   spyOn(api, "listAgents").mockResolvedValue([]);
-  // happy-dom has no layout. Use the table's real 64 px estimate and a 600 px viewport,
-  // as IssuesListPage.test.tsx does, so these three actual virtual rows mount.
-  for (const name of ["clientHeight", "offsetHeight"] as const) {
-    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name);
-    Object.defineProperty(HTMLElement.prototype, name, {
-      configurable: true,
-      get() {
-        if (this.dataset.testid === "issues-table-scroll") return 600;
-        if (name === "offsetHeight" && this.dataset.index !== undefined) return 64;
-        return descriptor?.get?.call(this) ?? 0;
-      },
-    });
-    restores.push(() => {
-      if (descriptor === undefined) Reflect.deleteProperty(HTMLElement.prototype, name);
-      else Object.defineProperty(HTMLElement.prototype, name, descriptor);
-    });
-  }
+  // happy-dom has no layout. Use the table's real 64 px estimate and a 600 px viewport, so these
+  // three actual virtual rows mount.
+  restores.push(layOutIssuesTable({ box: 600, row: 64 }));
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -95,7 +82,7 @@ for (const address of [
   { ...defaultListAddress, sort: "-updated", group: "status", status: ["todo"] },
   { ...defaultListAddress, sort: "priority", group: "priority", label: ["lantern"] },
 ] satisfies ListAddress[]) {
-  test(`R8 drawing: server rank facts, not positions, under ${address.sort}/${address.group}`, async () => {
+  test(`rank mark drawing: server rank facts, not positions, under ${address.sort}/${address.group}`, async () => {
     const r = await draw(undefined, address);
     await waitFor(() =>
       expect(within(r.row("BRAVO-61")).getByText("Own rank")).toBeInTheDocument()
@@ -136,7 +123,7 @@ for (const address of [
   });
 }
 
-test("R8 drawing: pending metadata claims no own rank and offers no Retry before its answer", async () => {
+test("rank mark drawing: pending metadata claims no own rank and offers no Retry before its answer", async () => {
   const pending = Promise.withResolvers<unknown>();
   const r = await draw(() => pending.promise);
   expect(within(r.row("BRAVO-61")).queryByText("Own rank")).not.toBeInTheDocument();
@@ -148,7 +135,7 @@ test("R8 drawing: pending metadata claims no own rank and offers no Retry before
 });
 
 for (const failure of ["unread", "failed"] as const) {
-  test(`R8 not-read: ${failure} shows its reason and Retry sends one new rank request, not a page read`, async () => {
+  test(`rank mark not-read: ${failure} shows its reason and Retry sends one new rank request, not a page read`, async () => {
     let attempts = 0;
     const r = await draw(async () => {
       attempts += 1;
@@ -176,7 +163,7 @@ for (const [first, outcome] of [
   ["failed", "failure"],
   ["failed", "success"],
 ] as const) {
-  test(`R8 keyboard Retry: ${first} keeps its line and focus while held, then ${outcome} answers the Retry hand-off`, async () => {
+  test(`rank mark keyboard Retry: ${first} keeps its line and focus while held, then ${outcome} answers the Retry hand-off`, async () => {
     const retried = Promise.withResolvers<unknown>();
     let attempts = 0;
     const reason = first === "unread" ? fixture.unread.unread.reason : "The rank reader is busy.";
@@ -235,7 +222,7 @@ for (const [first, outcome] of [
 
 // The app's defaults give a failed read two quick retries, 500 ms apart (`queryRetry`); the rank
 // read takes none. Its rows say so with Retry, and each press is one request.
-test("R8 not-read under the app's defaults: a failed rank read is one request, and each Retry press one more", async () => {
+test("rank mark not-read under the app's defaults: a failed rank read is one request, and each Retry press one more", async () => {
   jest.useFakeTimers();
   try {
     const r = await draw(
@@ -283,7 +270,7 @@ for (const [name, land, drawn] of [
       ).toEqual(["BRAVO-6 blocked_by ALPHA-81", "ALPHA-81 blocked_by ALPHA-1"]),
   ],
 ] as const) {
-  test(`R8 drag: ${name} answered under a held drag leaves every row's rank as drawn until the drop, then draws`, async () => {
+  test(`rank mark drag: ${name} answered under a held drag leaves every row's rank as drawn until the drop, then draws`, async () => {
     const read = Promise.withResolvers<unknown>();
     const r = await draw(() => read.promise);
     const unchanged = () => {
@@ -342,7 +329,7 @@ for (const [name, land, drawn] of [
   });
 }
 
-test("R8 drawing: long chains reuse CappedGroup, preserve chain order and open in place", async () => {
+test("rank mark drawing: long chains reuse CappedGroup, preserve chain order and open in place", async () => {
   const links = Array.from({ length: 12 }, (_, at) => ({
     issue: `ALPHA-${at + 100}`,
     blocked_by: `ALPHA-${at + 101}`,

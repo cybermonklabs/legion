@@ -512,8 +512,7 @@ test("a host records current sizes before a commit correction or an observed cor
     const scroller = scrollerRef.current;
     if (scroller === null) throw new Error("scroller missing");
     scroller.scrollTop = 100;
-    const row = document.querySelector<HTMLElement>('[data-row="r7"]');
-    if (row === null) throw new Error("r7 missing");
+    const row = rowOf("r7");
     anchor.current?.keepRow(row);
     const top = viewportTop("r7");
     view.rerender(
@@ -541,8 +540,8 @@ test("the compensation hand-off ends on release, a claimed box and unmount", () 
   let releaseClaim: (() => void) | undefined;
   try {
     const scroller = scrollerRef.current;
-    const row = document.querySelector<HTMLElement>('[data-row="r7"]');
-    if (scroller === null || row === null) throw new Error("row or scroller missing");
+    const row = rowOf("r7");
+    if (scroller === null) throw new Error("scroller missing");
     scroller.scrollTop = 100;
     anchor.current?.keepRow(row);
     anchor.current?.keepRow(row);
@@ -581,8 +580,8 @@ test("a disabled or missing held row returns compensation without reviving the o
   const view = render(draw());
   try {
     const scroller = scrollerRef.current;
-    const row = document.querySelector<HTMLElement>('[data-row="r7"]');
-    if (scroller === null || row === null) throw new Error("row or scroller missing");
+    const row = rowOf("r7");
+    if (scroller === null) throw new Error("scroller missing");
     scroller.scrollTop = 100;
     anchor.current?.keepRow(row);
     enabled = false;
@@ -610,8 +609,8 @@ test("replacing the hand-off callback or the scroller ref releases the previous 
   const view = render(<List onHeldPlaceChange={first} rows={ids(12)} scroller={scrollerRef} />);
   const scroller = scrollerRef.current;
   try {
-    const row = document.querySelector<HTMLElement>('[data-row="r7"]');
-    if (scroller === null || row === null) throw new Error("row or scroller missing");
+    const row = rowOf("r7");
+    if (scroller === null) throw new Error("scroller missing");
     scroller.scrollTop = 100;
     anchor.current?.keepRow(row);
     view.rerender(<List onHeldPlaceChange={second} rows={ids(12)} scroller={scrollerRef} />);
