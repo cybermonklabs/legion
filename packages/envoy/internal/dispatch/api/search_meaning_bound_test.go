@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -70,7 +71,7 @@ func endSearchStatementsAt(t *testing.T, at time.Duration) {
 	t.Helper()
 	bound := searchStatementBound
 	searchStatementBound = at
-	t.Cleanup(func() { searchStatementBound = bound })
+	testcleanup.Add(t, func() { searchStatementBound = bound })
 }
 
 // splitSearchStatementsAtACut points searchStatementBound at meaning+keyword and
@@ -82,7 +83,7 @@ func splitSearchStatementsAtACut(t *testing.T, meaning, keyword time.Duration) {
 	t.Helper()
 	budget := searchKeywordBudgetAtACut
 	searchKeywordBudgetAtACut = keyword
-	t.Cleanup(func() { searchKeywordBudgetAtACut = budget })
+	testcleanup.Add(t, func() { searchKeywordBudgetAtACut = budget })
 	endSearchStatementsAt(t, meaning+keyword)
 }
 
@@ -235,7 +236,7 @@ func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 	ctx := context.Background()
 	healthy := searchMeaningScan
 	searchMeaningScan = []string{`set local statement_timeout = 'not a duration'`}
-	t.Cleanup(func() { searchMeaningScan = healthy })
+	testcleanup.Add(t, func() { searchMeaningScan = healthy })
 
 	before := database.Pool.Stat().AcquiredConns()
 	tx, err := directServer(deps).beginMeaningScan(ctx)
@@ -405,7 +406,7 @@ func TestASearchWhoseClientLeftIsNotATimeout(t *testing.T) {
 	endSearchStatementsAt(t, time.Millisecond)
 	release := holdMeaningStatements(t, database)
 	ctx, leave := context.WithCancel(context.Background())
-	t.Cleanup(leave)
+	testcleanup.Add(t, leave)
 	answer := searchBeforeTheBinaryDeadline(t, handler,
 		aliceSearch(context.WithValue(ctx, leaveKey{}, leave), "/api/v1/search", "q=wibbleflorp"))
 	release()
@@ -1469,7 +1470,7 @@ type statementTraceHold struct {
 
 func newStatementTraceHold(t *testing.T) *statementTraceHold {
 	hold := &statementTraceHold{arrived: make(chan struct{}), gate: make(chan struct{})}
-	t.Cleanup(hold.release)
+	testcleanup.Add(t, hold.release)
 	return hold
 }
 
