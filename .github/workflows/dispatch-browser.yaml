@@ -199,7 +199,7 @@ jobs:
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
       # visual-guard.e2e.ts reads the OpenAPI document assembled from the committed entries.
-      # It has no budget of its own; the job's sum counts it at its measured maximum, 2 s.
+      # The job's sum counts it at its measured maximum, 2 s.
       - name: Generate Dispatch API types
         run: bun packages/contracts/scripts/gen-api.ts
       # why: .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
@@ -936,7 +936,7 @@ jobs:
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
       # visual.e2e.ts imports visual-guard.ts, which reads the assembled OpenAPI document.
-      # It has no budget of its own; the job's sum counts it at its measured maximum, 2 s.
+      # The job's sum counts it at its measured maximum, 2 s.
       - name: Generate Dispatch API types
         run: bun packages/contracts/scripts/gen-api.ts
       - name: Build contracts for dispatch e2e
