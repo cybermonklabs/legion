@@ -488,8 +488,9 @@ its own workers at one.
 Run wall-clock tests with one worker so that other rows do not affect the readings.
 `e2e/main-thread-hold.ts` fails a measuring row of `e2e/heavy-bodies.e2e.ts` or
 `e2e/nested-directive.e2e.ts` if the run uses more than one worker.
-The two workspace specs, `e2e/inbox-dismissed-timing.e2e.ts` and `e2e/tab-work-task-time.e2e.ts`
-read their own clocks and take the one worker from the command.
+`e2e/agent-workspace-timing.e2e.ts`, `e2e/agent-workspace-budget.e2e.ts`,
+`e2e/inbox-dismissed-timing.e2e.ts` and `e2e/tab-work-task-time.e2e.ts` read their own clocks and
+take the one worker from the command.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
 `bun run e2e -- --project=chromium-alone e2e/agent-workspace-budget.e2e.ts --workers=1`.
