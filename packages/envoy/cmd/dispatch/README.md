@@ -872,6 +872,17 @@ Its candidate readiness requires an affirmative mergeability answer at the curre
 `GET /api/v2/merge-bot/shadow` reads the print-only comparison: actual required-workflow runs, their recorded membership and causes, recorded bot proposals, and the reasons the day cannot stand.
 Both routes and the bot's GitHub adapter are read-only with respect to GitHub.
 
+The merge bot stores group and staging members in the same lowercase JSON row format, including their delivery rank and lower stacked member.
+The staging-prefix index reads that format to find both an exact tested group and a larger tested group with that prefix.
+The tree-check discovery pass creates head-check intents for ended `passed` and `lands` stagings in bounded batches, retaining each member's pull-request number and tested commit.
+The staging finalizer owns departures and ref deletion, not head-check creation.
+The conflict worker binds its socket before reporting its actual listening address, so port zero works without a free-port race.
+
+`TestMergeBotStagingRuntime` runs the Dispatch server, conflict worker, checker and operator CLI against private Postgres, NATS, a local git origin and recorded GitHub responses.
+Its `group`, `red`, `tree`, `tell`, `recovery`, `inactive` and `refs` subtests retain process, HTTP and CLI traces plus `assertions.json` under the test's undeclared outputs directory.
+`-control <name>` builds one deliberately faulty executable through a Go source overlay, leaving the assertions and independent git-patch oracle unchanged.
+Only `red`, `tree` and `recovery` use `merge_bot_runtime_fast`: one-second bot ticks, two-second staging polls and a ten-second run-start grace, preserving the production ratios.
+
 `DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` name the deployment's approval check: the name of a check run, and the GitHub App, by its id, whose run of it counts.
 Both are set or neither; unset, approval is a standing approving review in every repository.
 A repository of `DISPATCH_MERGE_WINDOW_REPOS` whose rules require a check of that name is in check mode (`mergewindow.Ready`), and every other one stays in review mode.
