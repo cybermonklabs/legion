@@ -15,6 +15,7 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/scripts" "$root/packages/daemon/cmd/legion"
   ln -s "$build_script" "$root/.github/scripts/release-build-legion.sh"
   ln -s "$script_dir/release-push.sh" "$root/.github/scripts/release-push.sh"
+  ln -s "$script_dir/../legion-release-stamps.json" "$root/.github/legion-release-stamps.json"
   printf 'module example.com/daemon\n\ngo 1.22\n' > "$root/packages/daemon/go.mod"
   cat > "$root/packages/daemon/cmd/legion/main.go" <<'GO'
 package main

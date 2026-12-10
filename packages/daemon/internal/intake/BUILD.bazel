@@ -114,6 +114,7 @@ go_test(
         "write_id_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//:go_work",  # keep
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
         "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -121,11 +122,21 @@ go_test(
         "//packages/envoy:dispatch_listener_go_srcs",  # keep
     ],
     embed = [":intake"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds in the checkout (testcheckout), with the
+    # runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # The daemon's tools (bazel/tools/defs.bzl, go_tools) and that Go SDK, each first on PATH.
+    tools = [
+        "gh",
+        "go",
+        "jj",
+        "omp",
+        "tmux",
+        "uv",
+    ],
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/blockers",

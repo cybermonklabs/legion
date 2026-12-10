@@ -50,6 +50,7 @@ go_library(
         "model_token.go",
         "operator.go",
         "pod_logs.go",
+        "prepush_list.go",
         "probe_boot.go",
         "probe_image.go",
         "project.go",
@@ -219,6 +220,8 @@ go_test(
         "p0_bound_test.go",
         "passed_deadline_test.go",
         "phase_entry_test.go",
+        "prepush_list_test.go",
+        "prepush_step_test.go",
         "probe_boot_test.go",
         "probe_image_test.go",
         "project_test.go",
@@ -251,6 +254,9 @@ go_test(
         "//:.github/go-release-targets.json",  # keep
         "//:.github/workflows/release.yaml",  # keep
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
+        # The CLI builds itself and lists its release dependencies in the checkout.
+        "//:go_work",  # keep
+        "//packages/daemon:legion_go_srcs",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/daemon:docker/gh",  # keep
         "//packages/daemon:docker/jj",  # keep
@@ -259,11 +265,21 @@ go_test(
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     embed = [":legion_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds in the checkout (testcheckout), with the
+    # runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # The daemon's tools (bazel/tools/defs.bzl, go_tools) and that Go SDK, each first on PATH.
+    tools = [
+        "gh",
+        "go",
+        "jj",
+        "omp",
+        "tmux",
+        "uv",
+    ],
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/api",
@@ -390,6 +406,14 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/textcheck:__pkg__",
     ],
+)
+
+# The version of the gh whose help testdata/gh-help saves, which the lint configuration's
+# //.github/scripts:check_gh_version holds to the worker image's gh row.
+# keep
+exports_files(
+    ["testdata/gh-help/VERSION"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

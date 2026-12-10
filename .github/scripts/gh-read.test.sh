@@ -19,7 +19,6 @@
 # starts when the case does. The last case reads the real one, on a GitHub runner only.
 #
 # Run from anywhere: .github/scripts/gh-read.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -38,25 +37,34 @@ at_least() { [ "$1" -ge "$2" ] && echo true || echo false; }
 # runner_worker_case: the case that reads the job's start off the real Runner.Worker. It holds only
 # where this harness runs under the job's Runner.Worker, on a step's own shell: a Bazel test is a
 # child of the Bazel server, not of the step that runs bazel, so no Runner.Worker is among its
-# parents. Under Bazel (TEST_SRCDIR) the case says so and passes over; the test job runs the complete
-# native harness on the step's shell (.github/workflows/ci-job-test.yaml), and its default path
-# calls this case.
+# parents. Under Bazel (TEST_SRCDIR) the case says so and passes over; the lint job's step "Read
+# the job's start off the real Runner.Worker" (`.github/workflows/ci.yaml#lint`) runs it with
+# --runner-worker, on its own shell, alone.
 runner_worker_case() {
   echo "case: on a GitHub runner, the job's start is read off the real Runner.Worker"
   if [ "${GITHUB_ACTIONS:-}" != true ]; then
     echo "  SKIP: not on a GitHub runner (GITHUB_ACTIONS is not true)"
   elif [ -n "${TEST_SRCDIR:-}" ]; then
-    echo "  SKIP: under Bazel no Runner.Worker is among this test's parents; the test job's complete native harness runs this case by default"
+    echo "  SKIP: under Bazel no Runner.Worker is among this test's parents; the lint job's step runs this case with --runner-worker"
   else
-    # This harness's step runs inside ci.yaml's test job, whose limit is 30 minutes, so a job still
-    # running started less than 30 minutes ago and no later than now.
-    local now deadline
+    # This harness's step runs inside a job whose limit its JOB_TIMEOUT_MINUTES gives (the lint
+    # job's env in ci.yaml), so a job still running started less than that limit ago and no later
+    # than now. The case reads the limit from that variable and refuses one that is unset or is no
+    # whole number of minutes, rather than wait within a limit of its own.
+    local now deadline limit=${JOB_TIMEOUT_MINUTES:-}
+    if ! [[ $limit =~ ^[1-9][0-9]*$ ]]; then
+      check "reads the job's limit from JOB_TIMEOUT_MINUTES, which is '$limit', not a whole number of minutes above 0" false
+      return
+    fi
+    limit=$((limit * 60))
     now=$(date +%s)
-    if deadline=$(JOB_TIMEOUT_MINUTES=30 bash -c 'source "$1"; _gh_read_deadline' _ "$script_dir/gh-read.sh"); then
-      deadline=${deadline%% *}
+    # STEP_TIMEOUT_MINUTES empty: the deadline read is the job's own, not a step's.
+    if deadline=$(STEP_TIMEOUT_MINUTES='' bash -c 'source "$1"; _gh_read_deadline' _ "$script_dir/gh-read.sh"); then
       check "finds this job's Runner.Worker" true
-      check "whose start is no later than now" "$(at_least "$((now + 1))" "$((deadline - 1800))")"
-      check "and less than the job's 30 minutes ago" "$(at_least "$((deadline - 1800))" "$((now - 1800))")"
+      check "and reads the job's own deadline" "$([ "${deadline#* }" = job ] && echo true || echo false)"
+      deadline=${deadline%% *}
+      check "whose start is no later than now" "$(at_least "$((now + 1))" "$((deadline - limit))")"
+      check "and less than the job's limit ago" "$(at_least "$((deadline - limit))" "$((now - limit))")"
     else
       check "finds this job's Runner.Worker ($deadline)" false
     fi

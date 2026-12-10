@@ -1,0 +1,20 @@
+# The required-target CI definition shared by the mechanism and native push fixtures.
+name: CI
+on: [pull_request, merge_group]
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Plan the required targets
+        run: |
+          bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- plan \
+            --configurations .github/ci/configurations.json \
+            --workflow .github/workflows/ci.yaml \
+            --cold-seconds .github/ci/cold-seconds.tsv
+  shard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps: []
+  lint:
+    runs-on: ubuntu-24.04
+    steps: []

@@ -90,7 +90,7 @@ A settings set without that key is not refused anywhere: Oh My Pi reads `@defaul
 built-in chat role and the session starts, silently, on a model that is no model of this
 directory's and reachable from no pod.
 
-A bump of `.omp-pin` moves each `modelRoles` line in `overlay.yml` to the newest model of the same
+A bump of the `omp` row of `.github/ci-tools.yaml` moves each `modelRoles` line in `overlay.yml` to the newest model of the same
 family the new pin catalogues (`omp models anthropic` on the new build) and the model route
 serves, never to another family, and adds that model to `enabledModels` and to `models.yml` and
 `models-key-file.yml`. A gateway serves only the ids it was set up for and answers any other with

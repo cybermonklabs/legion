@@ -2,7 +2,7 @@
   "schema_version": 1,
   "origin": {
     "repository": "cybermonklabs/legion",
-    "head_sha": "d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd",
+    "head_sha": "1da3054315baabe702181749b357d7a921dd2fec",
     "event": "capture",
     "run_id": 1,
     "attempt": 1,
@@ -10,12 +10,12 @@
     "invocation": "browser-retry-0000",
     "architecture": "x64",
     "command": "test",
-    "bazel_uuid": "d3ce6f17-724b-4737-ba2d-5e5fdc091123"
+    "bazel_uuid": "5e9c2646-b58b-4f6c-9e7d-a8a74780a819"
   },
   "directories": [
     {
       "path": "testlogs/d000001",
-      "source": "/legion/scratch/tmp/infra-7803/bazel-root/24ae75e2f8df1fcca995afb2f0da922f/execroot/_main/bazel-out/k8-fastbuild/testlogs/browser_retry_test",
+      "source": "/legion/scratch/tmp/infra-7803/bazel-root/07f5e9905e427ea6d2d931507b3fb77d/execroot/_main/bazel-out/k8-fastbuild/testlogs/browser_retry_test",
       "origins": [
         {
           "bep_event": 17,
@@ -25,8 +25,8 @@
       "members": [
         {
           "path": "testlogs/d000001/test.cache_status",
-          "sha256": "4d11d88e40173a3f7a694069a1ec69cb25ecf995afc237eb16bfc71b414c4f81",
-          "bytes": 181
+          "sha256": "7a71a0548ffe488352a1c704043da4b7288c4efb41604fc75bd4020bdb1122a8",
+          "bytes": 178
         },
         {
           "path": "testlogs/d000001/test.log",
@@ -66,7 +66,7 @@
           "output": 0,
           "reference": {
             "name": "test.log",
-            "uri": "file:///legion/scratch/tmp/infra-7803/bazel-root/24ae75e2f8df1fcca995afb2f0da922f/execroot/_main/bazel-out/k8-fastbuild/testlogs/browser_retry_test/test.log"
+            "uri": "file:///legion/scratch/tmp/infra-7803/bazel-root/07f5e9905e427ea6d2d931507b3fb77d/execroot/_main/bazel-out/k8-fastbuild/testlogs/browser_retry_test/test.log"
           },
           "path": "testlogs/d000001/test.log",
           "directory": "testlogs/d000001",
@@ -77,7 +77,7 @@
           "output": 1,
           "reference": {
             "name": "test.xml",
-            "uri": "file:///legion/scratch/tmp/infra-7803/bazel-root/24ae75e2f8df1fcca995afb2f0da922f/execroot/_main/bazel-out/k8-fastbuild/testlogs/browser_retry_test/test.xml"
+            "uri": "file:///legion/scratch/tmp/infra-7803/bazel-root/07f5e9905e427ea6d2d931507b3fb77d/execroot/_main/bazel-out/k8-fastbuild/testlogs/browser_retry_test/test.xml"
           },
           "path": "testlogs/d000001/test.xml",
           "directory": "testlogs/d000001",
@@ -88,7 +88,7 @@
           "output": 2,
           "reference": {
             "name": "test.outputs/playwright-report.json",
-            "uri": "file:///legion/scratch/tmp/infra-7803/bazel-root/24ae75e2f8df1fcca995afb2f0da922f/execroot/_main/bazel-out/k8-fastbuild/testlogs/browser_retry_test/test.outputs/playwright-report.json"
+            "uri": "file:///legion/scratch/tmp/infra-7803/bazel-root/07f5e9905e427ea6d2d931507b3fb77d/execroot/_main/bazel-out/k8-fastbuild/testlogs/browser_retry_test/test.outputs/playwright-report.json"
           },
           "path": "testlogs/d000001/test.outputs/playwright-report.json",
           "directory": "testlogs/d000001",
@@ -99,7 +99,7 @@
           "output": 3,
           "reference": {
             "name": "test.outputs_manifest__MANIFEST",
-            "uri": "file:///legion/scratch/tmp/infra-7803/bazel-root/24ae75e2f8df1fcca995afb2f0da922f/execroot/_main/bazel-out/k8-fastbuild/testlogs/browser_retry_test/test.outputs_manifest/MANIFEST"
+            "uri": "file:///legion/scratch/tmp/infra-7803/bazel-root/07f5e9905e427ea6d2d931507b3fb77d/execroot/_main/bazel-out/k8-fastbuild/testlogs/browser_retry_test/test.outputs_manifest/MANIFEST"
           },
           "path": "testlogs/d000001/test.outputs_manifest/MANIFEST",
           "directory": "testlogs/d000001",

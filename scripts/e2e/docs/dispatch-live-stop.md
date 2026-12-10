@@ -45,7 +45,7 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 
 - `LIVE_STOP_CHROMIUM` defaults to `/usr/local/bin/chromium`.
   `LEGION_TEST_OMP` defaults to `/opt/omp/bin/omp`.
-  For the queue proof, set `LEGION_TEST_OMP` to `bin/omp` from the archive at `.omp-pin`, not the pod's older `omp.real`.
+  For the queue proof, set `LEGION_TEST_OMP` to `bin/omp` from the archive the `omp` row of `.github/ci-tools.yaml` pins, not the pod's older `omp.real`.
   The evidence records its absolute path and SHA-256.
 
 - `LEGION_E2E_NATS_BIN` can name a local `nats-server`.

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "metrics",
@@ -48,6 +48,7 @@ go_test(
         "segments_test.go",
         "slot_wait_idle_test.go",
         "splitting_test.go",
+        "statement_timing_gate_test.go",
         "statement_timing_test.go",
     ],
     data = glob(["testdata/**"]) + [
@@ -70,6 +71,19 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
+)
+
+# Job envoy-go-build (unit envoy-go-build/compile-only): metrics' tests built with the benchdb tag
+# and not run, so statement_timing_test.go compiles in a required target: no unit's configuration
+# sets benchdb (docs/testing.md, "A test that needs a corpus database"). A build target, tagged
+# manual: envoy-go's legs leave it out of the tests they run.
+# keep
+go_test_part(
+    name = "metrics_benchdb_build",
+    of = "metrics_test",
+    args = [],
+    gotags = ["benchdb"],
+    tags = ["manual"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

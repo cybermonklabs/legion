@@ -1,42 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
-go_test(
-    name = "bazel-cache_test",
-    srcs = [
-        "artifacts_test.go",
-        "bundle_test.go",
-        "daily_test.go",
-        "harness_test.go",
-        "job_test.go",
-        "main_test.go",
-        "ran_diff_test.go",
-        "ran_test.go",
-        "state_test.go",
-        "untrusted_test.go",
-        "upload_test.go",
-        "zip_test.go",
-    ],
-    data = [
-        # GitHub's captured answers (testdata/github), the captured artifacts and uploads
-        # (testdata/artifacts, testdata/uploads), Bazel's captured outputs (testdata/bazel) and the
-        # Playwright reports (testdata/playwright, testdata/playwright-projects).
-        "//tools:bazelci_testdata",  # keep
-    ],
-    embed = [":bazel-cache_lib"],
-    deps = [
-        "//tools/bazelci/bep",
-        "//tools/bazelci/bucket",
-        "//tools/bazelci/bucket/bucketfake",
-        "//tools/bazelci/bytehours",
-        "//tools/bazelci/execlog",
-        "//tools/bazelci/github",
-        "//tools/bazelci/s3record",
-        "//tools/internal/testcheckout",
-        "@com_github_klauspost_compress//zstd",
-        "@org_golang_google_protobuf//encoding/protowire",
-    ],
-)
-
 go_library(
     name = "bazel-cache_lib",
     srcs = [
@@ -44,6 +7,9 @@ go_library(
         "bundle.go",
         "credentials.go",
         "daily.go",
+        "follow.go",
+        "follow_linux.go",
+        "follow_other.go",
         "index.go",
         "invocation.go",
         "main.go",
@@ -51,6 +17,7 @@ go_library(
         "ran.go",
         "ran_diff.go",
         "upload.go",
+        "verdict.go",
         "zip.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-cache",
@@ -70,4 +37,49 @@ go_binary(
     name = "bazel-cache",
     embed = [":bazel-cache_lib"],
     visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "bazel-cache_test",
+    srcs = [
+        "artifacts_test.go",
+        "bundle_test.go",
+        "daily_test.go",
+        "follow_linux_test.go",
+        "follow_other_test.go",
+        "follow_test.go",
+        "harness_test.go",
+        "job_test.go",
+        "main_test.go",
+        "ran_diff_test.go",
+        "ran_test.go",
+        "recorder_test.go",
+        "state_test.go",
+        "untrusted_test.go",
+        "upload_test.go",
+        "verdict_test.go",
+        "zip_test.go",
+    ],
+    data = ["//tools/bazelci:fixtures"],  # keep
+    embed = [":bazel-cache_lib"],
+    tools = ["bazel_remote"],  # keep
+    deps = [
+        "//tools/bazelci/bep",
+        "//tools/bazelci/bucket",
+        "//tools/bazelci/bucket/bucketfake",
+        "//tools/bazelci/bytehours",
+        "//tools/bazelci/execlog",
+        "//tools/bazelci/github",
+        "//tools/bazelci/s3record",
+        "//tools/internal/testcheckout",
+        "@com_github_bazelbuild_remote_apis//build/bazel/remote/execution/v2:execution",
+        "@com_github_klauspost_compress//zstd",
+        "@org_golang_google_genproto_googleapis_bytestream//:bytestream",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//credentials/insecure",
+        "@org_golang_google_grpc//status",
+        "@org_golang_google_protobuf//encoding/protowire",
+        "@org_golang_google_protobuf//proto",
+    ],
 )

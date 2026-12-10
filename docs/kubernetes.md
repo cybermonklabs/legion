@@ -27,9 +27,9 @@ Every Legion agent process under `runtime: kubernetes` — architect, planner, i
 It carries:
 
 - the pinned OMP fork build the daemon's default `omp_invocation` names
-  — the linux-x64 archive of the release the single pin source `.omp-pin` names, fetched at build time from that release's download address and checked against the Dockerfile's `ARG OMP_SHA256` (a bump of `.omp-pin` moves that digest in the same commit), and laid out as a tmux host's `mise x github:cybermonklabs/oh-my-pi@<version>` lays it out;
+  — the linux-x64 archive of the release the single pin source, the `omp` row of `.github/ci-tools.yaml`, names, fetched at build time from that release's download address and checked against that row's digest, which every build of the image passes as its `OMP_SHA256` (`bazel-pins build-args`; a bump moves the version and the digest in that row in the same commit), and laid out as a tmux host's `mise x github:cybermonklabs/oh-my-pi@<version>` lays it out;
   installed at `/opt/omp/bin/omp` (`LEGION_OMP_PATH`).
-  A figure measured on that binary names its build: read the source at the fork tag `.omp-pin` names (`git ls-remote --tags https://github.com/cybermonklabs/oh-my-pi.git 'v<version>'`), and compare `"$LEGION_OMP_PATH" --version` with the pin, since a pod's binary can be another build.
+  A figure measured on that binary names its build: read the source at the fork tag the `omp` row names (`git ls-remote --tags https://github.com/cybermonklabs/oh-my-pi.git 'v<version>'`), and compare `"$LEGION_OMP_PATH" --version` with the pin, since a pod's binary can be another build.
 
 - `legion` (`packages/daemon`), compiled from the same commit at `go.work`'s Go version, static, at `/opt/legion/bin/legion` — the `legion` on `PATH` and the image's `ENTRYPOINT` — with the `agent-secrets` client beside it at `/opt/legion/bin/agent-secrets`.
   It links the commit it was built from: `docker run --rm ghcr.io/cybermonklabs/legion-worker@sha256:… version` prints `legion (devel) commit <sha>`.
@@ -113,6 +113,22 @@ It carries:
   Such a push copies bytes already on the pod's disk, and a later push of them to a host through the git wrapper meets the hook again.
   A cleared push runs the destination repository's own hooks, and a hook there that pushes onward runs the real git with no wrapper and no leak guard, since git puts its own exec path (`/usr/lib/git-core`) first on a hook's `PATH`.
   Every other push gets the leak guard;
+
+- the push step that hook runs once the leak guard clears a push that is not local, for a destination on the deployment's trusted list (`prepush-repositories.txt`, [Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)):
+  `/opt/legion/githooks/prepush-check`, root's, beside the hook in the same root-owned directory (`packages/daemon/docker/githooks/prepush-check`).
+  `legion leak-check pre-push` reads the list after the leak guard has cleared the push, and for a URL the list does not hold it starts nothing, prints nothing and reads nothing more (`prepushStepOf`, `packages/daemon/cmd/legion/leak_check.go`).
+  For a listed destination it execs the script in its own place, so the hook's exit status is the script's, with git's update lines on standard input, byte for byte as git handed them to the hook, and three arguments: the remote's name, the URL, and the remote-tracking ref of the destination's default branch.
+  That ref is `refs/remotes/<remote>/HEAD` when git names a remote, for a push to a URL that ref of the first remote, in `git remote` order, whose URL names the same listed repository, and empty for none (`Guard.DefaultBranchRef`, `packages/daemon/internal/leakguard/push.go`).
+  Its reads, `git remote` and `git remote get-url`, share one bound of 5 seconds, and a read that fails or reaches the bound prints one `prepush:` line, `prepush: the default branch's remote-tracking ref was not read within 5 s` for the bound, and leaves the ref empty.
+  A list that cannot be read trusts no repository, with one `prepush:` line that says so.
+  A script that cannot start, since its standard input cannot be kept for it or the exec fails, prints `prepush: the push step could not start (<what failed>), not checked` and lets the push go on with exit 0.
+  The script reads each pushed commit's own `bazel/prepush.sh` out of that commit and runs it as `bazel/prepush.sh <commit> <ref>` once on each pushed commit, all of them under one bound of 240 seconds, and prints `prepush: started at <epoch seconds>, bound 240 s` and then one line for each commit: pass, FAIL, or why it was not checked or is incomplete.
+  A commit whose tree holds no `bazel/prepush.sh` is incomplete, and the push goes on.
+  The verdict is that script's exit status alone: 0 a pass, 1 a FAIL, 3 incomplete, and any other status incomplete.
+  After the work's session is killed, the script reads each commit's native failure records before it removes anything, so a check that failed before a kill still refuses the push.
+  With no ref, or one the repository lacks, it prints `prepush: no remote-tracking ref of the destination's default branch here, not checked`.
+  It exits 0 when no commit is a FAIL, so an incomplete run, a missing remote-tracking ref and the bound let the push go on; 1 for a FAIL, with a line below the checks' own output that names each failing commit; and 128 plus the signal for a SIGINT, SIGTERM or SIGHUP that stopped it; git stops the push on any status but 0.
+  It runs its work in a session of its own under `setsid -w timeout -k 10 215`, kills every process left in that session with `pkill -s` and reads that session's id with `ps`, so the image installs `procps` (`pkill`, `ps`) and `util-linux` (`setsid`) for it (`worker.Dockerfile`);
 
 - the rules engine that hook and those wrappers run:
   `legion leak-check` is the shell door to `packages/daemon/internal/leakguard`, and the engine the rules run through, gitleaks, is linked into the `legion` binary as a library, so no pod can meet an absent engine.
@@ -199,6 +215,7 @@ It carries:
   A push can also print one `legion leak-check:` line on standard error if the guard could not read a fork's parent, and one if it could not remove a scratch repository.
   Neither line refuses the push or counts as one of the three answers.
   `legion leak-check pre-push` exits 0 with nothing printed for a push that can only write to a local path, which it clears before the guard runs.
+  For a push the guard cleared to a destination on the trusted list, its status is then the push step's, the status of the script it execs in its own place (the push step, above).
   `scripts/e2e/leak-guard-image-job.sh` drives all of this on a published digest, such a push included, as one Job of this section's own shape ([Running a workload in the cluster from a role](#running-a-workload-in-the-cluster-from-a-role));
 
 - `mise` at `/usr/local/bin/mise`, the binary the Dockerfile's `tools` stage checks against `ARG MISE_SHA256` (the build itself resolves no pin with it):
@@ -255,7 +272,7 @@ It carries:
 - WebKit's host libraries:
   the 56 Debian packages Playwright 1.64.1, the version `packages/dispatch` locks, names for WebKit on Debian 13, so a role runs the Dispatch browser suite's WebKit projects as the runtime user, which cannot run Playwright's `install-deps`.
   The image carries the libraries and not the browser, which `bun run e2e:install` downloads.
-  The build launches that Playwright's WebKit once ([The image is probed before it publishes](#the-image-is-probed-before-it-publishes)), so a Playwright bump whose WebKit needs a library the image lacks fails the `worker-image` job;
+  The build launches that Playwright's WebKit once ([The image is probed before it publishes](#the-image-is-probed-before-it-publishes)), so a Playwright bump whose WebKit needs a library the image lacks fails the image's build, and with it CI's image target `//packages/daemon:worker_image`;
 
 - a generic toolchain for the repositories the workers work, specific to none of them:
   `uv` and `uvx`; `node`, `npm`, `npx` and `corepack` from Node 24 LTS, with `pnpm`, `pnpx`, `yarn` and `yarnpkg` linked to corepack's shims (the links `corepack enable` would write, which uid 1000 cannot);
@@ -849,7 +866,7 @@ The version does not show this, because every release of the fork's 18.18.6 line
 The check needs a daemon of this release or later.
 Such a daemon refuses an image whose `legion` is older than this release before this check, because that `legion` confirms another daemon API contract.
 This check refuses an image whose `legion` has this daemon's API contract but prints no `omp-session-id` mark.
-The Oh My Pi that this release's `.omp-pin` names takes the flag, so with the setting the runtime refuses only a worker image built on an older pin.
+The Oh My Pi that this release's `omp` row of `.github/ci-tools.yaml` names takes the flag, so with the setting the runtime refuses only a worker image built on an older pin.
 Without the setting, the runtime does not judge the two marks.
 It logs both on the line of every passed probe, `sandbox runtime: the worker image passed its probe`.
 A probe pod whose container exits 75 (`bootprobe.NoVerdictExit`) is a transient attempt, not a refusal: the daemon logs `boot probe failed transiently; waiting to run it again` with the detail `pod <name> exited 75 with no verdict: …`, and runs a new probe pod after the retry's wait, 10 s doubling, within the six attempts.
@@ -959,7 +976,7 @@ The step checks `yq` with `--version` rather than `-v`, which is mikefarah's ver
 It reruns only when the toolchain or an earlier layer changes, so a commit that only rebuilds `legion` needs no package registry.
 A WebKit check runs in a build stage of its own, `webkit-check`, as `legion`, on the same base as the image.
 It downloads the WebKit build of the Playwright `packages/dispatch` locks, about 90 MB from Playwright's CDN, into a scratch directory it removes, and launches it once, headless, through Playwright's own host validation (`packages/daemon/docker/webkit-launch.mjs`).
-So a change that moves `packages/dispatch` to a Playwright whose WebKit needs a library the image lacks fails the `worker-image` job of its merge group.
+So a change that moves `packages/dispatch` to a Playwright whose WebKit needs a library the image lacks fails the image target `//packages/daemon:worker_image` in its merge group.
 Playwright checks that download against no hash, so nothing it writes may reach the image:
 only the launch's one line, `webkit: Playwright <version> launched WebKit <version>`, crosses, as a marker file the runtime stage binds, prints and checks right after the toolchain step and the Claude Code pin.
 That bind is what makes BuildKit build the stage at all.
@@ -1013,15 +1030,14 @@ Where the digest is published:
 
 - the job summary of every run that pushes the image:
   `release.yaml`'s run on `main` or a dispatched `Worker Image` run (Actions → the run → Summary);
-  the `worker-image` job of a merge group's `ci.yaml` run builds and probes the image, pushes nothing and records no digest;
+  CI's image target `//packages/daemon:worker_image` builds and probes the image with no output, so it pushes nothing and records no digest;
 
 - the body of the `legion-v<version>` GitHub release, under "Worker image", when `release.yaml` released `legion` in the same run, written only after that digest's attestation verifies (`gh release view legion-v<version> --json body -q .body`);
 
 - `docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` for a `sha-` or `<legion version>` worker-image tag.
 
 Every run that pushes the worker image publishes its `sha-<12 hex of the built commit>` tag.
-This includes `release.yaml` runs and dispatched `Worker Image` runs.
-A merge group's build publishes no tag.
+This includes `release.yaml` runs and dispatched `Worker Image` runs; the image target pushes no tag.
 
 Only a `main` run adds a `<legion version>` tag, through `release.yaml`'s `worker_image_release` job.
 It tags the exact digest that the run's `worker_image` job pushed.
@@ -1070,43 +1086,39 @@ The attestation is separate from the image's own BuildKit provenance, which the 
 `.github/workflows/worker-image.yaml` builds on the GitHub-hosted runner with `docker/setup-buildx-action` and `docker/build-push-action` (the pair `release-envoy-listener.yaml` uses).
 Its layer cache is the GitHub Actions cache under the image's own scope (`cache-from: type=gha,scope=worker-image`).
 Only a build on `main` writes it, only the final image's layers (`cache-to: type=gha,mode=min,scope=worker-image,ignore-error=true`);
-a merge group's or a branch's build reads what main wrote and writes none, and GitHub never lets a `main` run restore a branch's entries, so no build off `main` can put a layer into the attested release build (`.github/ci-notes/ci-job-worker-image.md`, "Why only main writes the layer cache").
+a branch's build reads what main wrote and writes none, and GitHub never lets a `main` run restore a branch's entries, so no build off `main` can put a layer into the attested release build.
 The image is pushed with the workflow's own `GITHUB_TOKEN`: no third-party builder, no project variable, no extra credential.
 It runs (1) from `release.yaml` on every `main` run (its push paths include every file the image builds from):
 a build-only call beside the `publish` job, linking the plugin pair `legion_build` decided, then an attest-only call after `publish`;
-(2) from the `worker-image` job of `ci.yaml` on the first attempt of a merge group whose change reaches that job's Bazel targets (its `worker_image` output): the image target `//packages/daemon:worker_image`, whose data hold every file the build reads, and the job's step files, `//.github/ci/jobs:worker-image_steps`
-— building and probing the group's commit, and pushing and attesting nothing
-— and (3) by `gh workflow run worker-image.yaml --ref <ref>`, which builds that ref's head, pushes its `sha-` tag and attests it.
+and (2) by `gh workflow run worker-image.yaml --ref <ref>`, which builds that ref's head, pushes its `sha-` tag and attests it.
 `e2e.yaml`'s `head-worker-image` job makes that dispatch on the e2e run's branch before each kind proof that reads its own head's image.
-No pull request run builds the image (`.github/ci-notes/ci-job-worker-image.md`, "Why the job runs on merge groups only").
-Builds of one commit share one concurrency group, and no run cancels a build that has started.
-`.github/ci-notes/ci-job-worker-image.md`, "Why the build is grouped by commit and never cancelled", says when a newer run replaces one that waits.
+No other workflow of this repository calls it, so no pull request or merge group runs it.
+Builds of one commit share one concurrency group, and no run cancels a build that has started; the build job's comment in `worker-image.yaml` says when a newer run replaces one that waits.
+
+CI checks the build as the image target `//packages/daemon:worker_image`: the same build (the context, the Dockerfile, the platform, the build arguments, and the pins `bazel-pins` prints) with no output.
+With the job's step files, `//.github/ci/jobs:worker-image_steps`, it is the pattern set `worker-image/worker-image` of the `x86-64-worker-image` configuration in `.github/ci/configurations.json`, which a `shard` job of `ci.yaml` runs when the run's plan requests it; the remote cache decides whether a requested target runs (`.github/ci-notes/ci.md` lists the request rules and the cache contract).
+The Dockerfile's last step runs `legion probe-image`, so the target builds and probes the image, and it pushes and attests nothing.
 The files the image builds from are every context source `worker.Dockerfile` copies:
 the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
 the packages it copies whole — the Dockerfile (`packages/daemon/docker/**`), the two plugins and what they bundle (`packages/pi-envoy/**`, `packages/pi-legion/**`, `packages/pi-shared/**`, `packages/envoy-client/**`, `packages/contracts/**`), the skills (`skills/**`) and the prepack that stages them (`scripts/pi-plugin-prepack.sh`);
-the OMP pin (`.omp-pin`); the Go module the image compiles `legion` from (`packages/daemon/**`, but for its `_test.go` files and every `testdata` directory, which the `.dockerignore` drops) and its build inputs;
-the context's `.dockerignore`; and the workflows (`worker-image.yaml`, and `ci.yaml`, which calls it on a merge group).
+the pins the build passes and the program that reads them (`.github/ci-tools.yaml`, `MODULE.bazel.lock`, `tools/bazelci/pins/**` and `tools/bazelci/cmd/bazel-pins/**`); the Go module the image compiles `legion` from (`packages/daemon/**`, but for its `_test.go` files and every `testdata` directory, which the `.dockerignore` drops) and its build inputs;
+the context's `.dockerignore`; and the workflow, `worker-image.yaml`.
 What a pod executes is part of the image's behaviour
 — the command a Sandbox pod runs, the launch probes `legion probe-image` runs in the image's final step and in the Go daemon's probe Sandbox, and every package they import
-— so a change to any of it builds the image in its merge group, and a change that breaks the image fails that merge group rather than merging and publishing nothing.
+— so a change to any of it reaches the image target, which every merge group requests, and a change that breaks the image fails its merge group rather than merging and publishing nothing.
 The Go build inputs are `go.work`, `go.work.sum`, and `packages/envoy` (copied whole for the `agent-secrets` binary the image also builds):
 the image compiles the Go `legion` at `go.work`'s Go version, so a change that moves it past the build stage's Go fails its merge group rather than the next image build.
-`.github/scripts/check-image-trigger-paths.sh` (the lint job of `ci.yaml`) parses the Dockerfile and fails when trigger (1)'s push paths or the data of trigger (2)'s image target miss a file it reads, so these lists cannot drift from it.
-It does not hold trigger (2) to the other direction, a file the build does not read (one the `.dockerignore` drops, or one no `COPY` names):
-it reads the `worker-image` job as one that does more than build an image, passes that direction over for it, and prints that it did.
-The image target's data name `packages/daemon`, `packages/envoy` and `packages/pi-legion` by their `context_tree` aggregates, and `packages/contracts` by its `context_files` filegroup, which leave out the Go test files and the `testdata` directories the `.dockerignore` drops, so a change to only those builds no image.
-Those aggregates still hold the other files the `.dockerignore` drops there, so a merge group that touches only one of them (under `packages/envoy/infra/`, or a changelog fragment) builds the image too: a run that costs runner time and misses no test.
-Trigger (2) selects by the change from main's commit under the merge group (the merge base that `ci.yaml`'s base step finds with `.github/scripts/edited-migrations-base.sh`) to the group's head, which holds the queued pull request's whole change and those of any entries ahead of it, so a pull request whose last push touched none of those files still gets the build.
-The `worker-image` job of `ci.yaml` grants the called workflow every scope it declares, `packages: write` among them, since GitHub refuses a caller that grants less, and a merge group's build pushes nothing with it.
-The `attest` job's `id-token` and `attestations` scopes reach a merge group's run only if a change drops that job's `if:`, and its attestation then names the queue's branch (`refs/heads/gh-readonly-queue/main/…`), which the verify command above refuses (`.github/ci-notes/ci-job-worker-image.md`, "Why the workflow declares these permissions").
+`.github/scripts/check-image-trigger-paths.sh` (the lint job of `ci.yaml`) parses the Dockerfile and fails when trigger (1)'s push paths miss a file it reads, so that list cannot drift from it.
+The image target's data name `packages/daemon`, `packages/envoy` and `packages/pi-legion` by their `context_tree` aggregates, and `packages/contracts` by its `context_files` filegroup, which leave out the Go test files and the `testdata` directories the `.dockerignore` drops, so a change to only those reaches no image target.
+Those aggregates still hold the other files the `.dockerignore` drops there, so a change that touches only one of them (under `packages/envoy/infra/`, or a changelog fragment) reaches the image target too: a run that costs runner time and misses no test.
 
 The hosted build retries selected downloads without changing their integrity checks.
 If a required download still fails after its retries, the build fails.
 
-**The image is built only by this workflow, on the GitHub-hosted runner.**
+**The image is built only in CI, on GitHub-hosted runners: by this workflow, and, with no output, by its image target.**
 Never build it on a workstation — no `docker build`, `docker buildx`, or `docker compose build`:
 an unrelated buildx job took the devbox host to load 646 on 2026-09-12 and the Legion daemon with it (the CI runner is not a workstation).
-Iterate on a branch by dispatching the build there (trigger 3, `gh workflow run worker-image.yaml --ref <branch>`), not by pushing to a pull request, whose run builds no image;
+Iterate on a branch by dispatching the build there (trigger 2, `gh workflow run worker-image.yaml --ref <branch>`), which pushes an image you can pull; a pull request's run pushes no image;
 check the Dockerfile and workflow statically (`hadolint`, and actionlint with the command in `.github/ci-notes/README.md`, which runs the actionlint, the shellcheck and the severity that CI runs) and run `bun test` for the TypeScript.
 A branch's dispatch pushes the `sha-` tag of the branch's head, and its attestation names the branch, so the verify command above refuses it:
 pin a deployment only to a digest a run on `main` built.
@@ -1114,7 +1126,7 @@ Pulling and running the published image locally is fine.
 Read a failed build's log before you run it again.
 A dispatched or `release.yaml` build that failed for a cause outside the change, such as a lost runner (`docs/testing.md`, "A CI job that failed with no log at all") or a download that still failed after its retries, is re-run once with `gh run rerun <run-id> --failed`;
 a failure the change caused needs a fix and a new build.
-A merge group's build is never re-run: a re-run attempt of a merge-group run skips this job (`github.run_attempt == '1'`), and the queue tests the change again only in a new group, which builds the image again (`.github/ci-notes/ci.md`, "Why a re-run attempt of a merge-group run is refused in a step").
+A merge group's image target is never run again: a re-run attempt of a merge-group run skips its `shard` jobs (`github.run_attempt == '1'`), and the queue tests the change again only in a new group (`.github/ci-notes/ci.md`, "Why a re-run attempt of a merge-group run is refused in a step").
 In a `release.yaml` run, `--failed` keeps the build jobs' recorded outputs, and a failed `publish` reruns whole, each step safe to repeat:
 npm reuses a published version, the tag step accepts its own tag, the push to `main` pushes nothing once `main` holds that version, and the release step reuses a published release.
 A whole-run rerun of `release.yaml`, or a `workflow_dispatch` of it while main's tip still carries a `legion-v` tag, re-executes `legion_build`, which reads that tag and decides the same version (`release-push.sh version` releases again a tag that names the run's commit;
@@ -1577,7 +1589,7 @@ under `cloudsql-iam` the probe's pod mounts no session key and is told no pointe
 
 A resumed Oh My Pi session runs the model its launch names, not the one it last used.
 Every launch of a pod's Oh My Pi names one with `--model`: `@default` (`agentArgv`, `internal/runtime/sandbox/manifest.go`).
-The Oh My Pi `.omp-pin` names restores a session's saved model only for a launch that names none (`TestAResumeNamingItsModelOutlivesADroppedSavedModel`, `internal/runtime/sandbox/model_omp_test.go`, measures both on that build).
+The Oh My Pi the `omp` row of `.github/ci-tools.yaml` names restores a session's saved model only for a launch that names none (`TestAResumeNamingItsModelOutlivesADroppedSavedModel`, `internal/runtime/sandbox/model_omp_test.go`, measures both on that build).
 Only such a launch is refused, in `--mode rpc`, when the profile no longer has that model (`Could not restore model <provider>/<model>`, exit 1).
 So a change to the pods' model route (`runtime.kubernetes.pod`, `provider_keys`) that drops a model a session last used fails none of its resumes.
 
@@ -1795,7 +1807,7 @@ The turn that was refused stays refused, and the session's next run, the daemon'
 The return sends the session's history to the model again, the content it refused included, so the turn may be refused again; how often is not measured.
 If it is, that model cools again.
 
-That needs an Oh My Pi build with the router, which gives extensions `ctx.models.recordFailure`; `.omp-pin` names one, `18.18.6-sami.20261209-063202`.
+That needs an Oh My Pi build with the router, which gives extensions `ctx.models.recordFailure`; the `omp` row of `.github/ci-tools.yaml` names one, `18.18.6-sami.20261209-063202`.
 A build with the router from before `18.18.6-sami.20261209-063202` makes the return only at the session's next run: a task whose run goes on for hours stays on the fallback for all of it.
 On a build without it, such as an older release that an operator's own `omp_invocation` names for a tmux daemon or for `legion controller start`, the plugin records nothing and logs one warning for each such refusal, and that build's own fallback is all the session has: after a refusal that lands after the text, the session's next turn goes to the model that refused.
 Before its router serves the turn on the next route, Oh My Pi sends a classifier refusal (Anthropic's `refusal` stop) to the model that refused it up to two more times, at once and inside `retry.maxRetries`; an OpenAI `cyber_policy` refusal it never sends again.
@@ -6065,7 +6077,7 @@ On such a volume a provision is not always the issue's first: `workspace-init` k
 The clone is under `/legion/repos/github.com/<owner>/<repo>`, and every container mounts the issue
 volume at `/legion`.
 Each role's Secret, `<sandbox>-<role>-boot`, holds that role's launcher token and its gh bundle:
-for every directory of the bundle, `github-hosts-<dir>`, gh's `hosts.yml` carrying a GitHub App installation token under user `x-access-token`, and `github-config-<dir>`, a `config.yml` of `version: "1"`, then `github-renames`, the configured renames the bundle's root holds as `renames.txt`, and `github-default`, the directory the issue's repository routes to.
+for every directory of the bundle, `github-hosts-<dir>`, gh's `hosts.yml` carrying a GitHub App installation token under user `x-access-token`, and `github-config-<dir>`, a `config.yml` of `version: "1"`, then `github-renames`, the configured renames the bundle's root holds as `renames.txt`, `prepush-repositories`, the deployment's trusted list the root holds as `prepush-repositories.txt`, and `github-default`, the directory the issue's repository routes to.
 A directory names a GitHub owner, and the bundle holds no repository directory.
 The bundle holds one directory per owner the role's App is installed on, one more per owner a configured rename moved a repository away from while the project serves the name it moved to, and one for the issue's recorded owner, less every directory GitHub refuses the role's App a lease for: an owner whose installation GitHub answers for as not installed, suspended, granted none of the permissions a lease asks for, or refusing those permissions is left out of that role's bundle, said once on the daemon's stderr, where the directory of the role's own repository refused fails its launch instead.
 A directory is named for its owner's login, lowercased, and takes every login GitHub serves an account under: up to 39 letters, digits, hyphens and underscores, beginning with a letter or digit, so a managed user's login, which ends in `_<shortcode>` (`mona-cat_octo`), names one too.
@@ -6084,7 +6096,7 @@ Each mint asks for what the App's installation on that owner is granted of the s
 The `roles` container mounts each role `<r>`'s own volumes under its directory of `/var/run/legion/roles`:
 `/var/run/legion/roles/<r>/launcher` (volume `launcher-<r>`, read-only:
 the launcher token, as `LAUNCHER_TOKEN`), `/var/run/legion/roles/<r>/gh` (`gh-<r>`, read-only:
-the role's gh bundle, each directory's two keys as `<dir>/hosts.yml` and `<dir>/config.yml`), `/var/run/legion/roles/<r>/private` (`private-<r>`, memory), `/var/run/legion/roles/<r>/state` (`state-<r>`, memory) and, only when the pod enrolls with the secrets broker, `/var/run/legion/roles/<r>/agent-secrets` (`agent-secrets-key-<r>`, memory).
+the role's gh bundle, each directory's two keys as `<dir>/hosts.yml` and `<dir>/config.yml`, and `renames.txt` and `prepush-repositories.txt` in its root, each file at the volume's mode 0440), `/var/run/legion/roles/<r>/private` (`private-<r>`, memory), `/var/run/legion/roles/<r>/state` (`state-<r>`, memory) and, only when the pod enrolls with the secrets broker, `/var/run/legion/roles/<r>/agent-secrets` (`agent-secrets-key-<r>`, memory).
 One disk `emptyDir`, `role-homes`, is at `/var/run/legion/roles/.homes`.
 A microVM issue pod whose deployment sets `runtime.kubernetes.sandbox.microvm.metadata` also mounts the projected token volume `workload-identity-token`, read-only, at `/var/run/legion/roles/workload-identity`, where no role's namespace shows it ([The pod-local metadata endpoint](#the-pod-local-metadata-endpoint)).
 An issue pod whose `session_database` names a `writer_audience` also mounts the projected token volume `session-writer-token`, read-only, at `/var/run/legion/roles/session-writer`, where no role's namespace shows it ([What `cloudsql-iam` puts in a pod](#what-cloudsql-iam-puts-in-a-pod)).
@@ -6288,8 +6300,20 @@ What the broker can already issue is [The Dispatch identity the broker can issue
 `dispatch://INFRA-267` is where Legion's pods and its daemon get tokens of their own, and Dispatch already accepts one, as that section says.
 
 Every role is told `LEGION_GH_OWNERS_DIR=/var/run/legion/gh`, the bundle's root (its own, bound there in its namespaces), `GH_CONFIG_DIR` at the issue's repository's owner's directory under it (the table above), and `LEGION_GH_PATH=/usr/local/bin/gh`, the image's real gh.
-The root holds at most one directory per owner account the role's App is installed on, since an owner other than the one the issue's repository routes to whose lease GitHub definitively refuses (its installation suspended, granted none of the role's permissions, or the permissions refused) gets none, while a refusal of that owner's lease fails the whole bundle (`mintBundle` and `leaveOutReason`, `internal/appauth/credential.go`), and one file of its own, `renames.txt`, the configured renames the project's pairs resolve to, which both wrappers route a moved repository by and read from there and from nowhere else (`ghconfig.PairsFile`; the role Secret's `github-renames` key, projected like the gh files).
-The `gh` first on its PATH is `/opt/legion/bin/gh`, which runs `legion gh`:
+The root holds at most one directory per owner account the role's App is installed on, since an owner other than the one the issue's repository routes to whose lease GitHub definitively refuses (its installation suspended, granted none of the role's permissions, or the permissions refused) gets none, while a refusal of that owner's lease fails the whole bundle (`mintBundle` and `leaveOutReason`, `internal/appauth/credential.go`), and two files of its own: `renames.txt`, the configured renames the project's pairs resolve to, which both wrappers route a moved repository by and read from there and from nowhere else (`ghconfig.PairsFile`; the role Secret's `github-renames` key, projected like the gh files), and `prepush-repositories.txt`, the deployment's trusted list (below).
+
+`prepush-repositories.txt` is `prepush_repositories` of the daemon's `legion.yaml`: the repositories a push from the pod runs the push step for, one URL a line (`ghconfig.PrepushRepositoriesFile`; the role Secret's `prepush-repositories` key, projected like the gh files).
+With no key the list is `https://github.com/cybermonklabs/legion.git` alone, and `prepush_repositories: []` trusts none.
+The loader refuses an entry that is no repository URL, at the daemon's boot and in `legion config check`, naming the key and the entry's index and never the entry: a github.com URL `leakguard.RepoFromURL` reads an owner and a name from, or another host's `<scheme>://<host>/<path>` of any scheme but `file` or `<host>:<path>`, with no space or control character.
+A github.com URL a push names is trusted when the list holds the same owner and name, compared without case, in any spelling `leakguard.RepoFromURL` reads, and any other URL only when the list holds that exact URL (`prepushTrusted` and `prepushSameRepository`, `cmd/legion/prepush_list.go`).
+Each launch writes the list into every role's Secret, the empty list too, and each refresh rewrites it where the Secret holds another, so a daemon restarted under another list reaches every pod that projects it within the refresher's minute.
+No role can change the file: the `roles` container mounts the gh volume read-only, and role-init binds the role's gh directory at `/var/run/legion/gh`, read-only as its source is, so a write, a rename over the file and its removal each answer `EROFS`, from the role's namespaces and from a further one of its own.
+The projected file, mode 0440, belongs to a user no role's namespace maps, so a role's chmod of it answers `EPERM`: gVisor enforces no read-only mount on a chmod, so in a gVisor pod that ownership, and not the mount, is what refuses it (`TestARoleRunsInNamespacesOfItsOwn`, `internal/launcher/roleinit_test.go`, holds the mount's refusals, and the chmod's where the kernel refuses one through a read-only mount).
+`legion` reads the list at that fixed path alone, `/var/run/legion/gh/prepush-repositories.txt`, which only a build moves, at link time (`-ldflags "-X main.prepushRepositoriesFile=<path>"`), and no environment variable, configuration home, git setting or remote name names it (`readPrepushRepositories`); a missing or empty file trusts no repository.
+A pod made before the key existed projects no list, so it trusts no repository until its next pod, and that is no drift: the gh projection's reading reads no such item (`ghProjectionOf`), so the release that brings the list replaces no pod.
+A launch with no owner directory, the controller's of a project with no GitHub owner, has an empty gh directory and so no list.
+
+The `gh` first on a role's PATH is `/opt/legion/bin/gh`, which runs `legion gh`:
 it reads the real gh's own help to route every repository the command targets to one credential directory (see docs/deployment.md, "What a pane's gh, git and jj are"): the owner's, or the directory of the owner a configured rename moved a repository to, each repository routed on its own, and the issue owner's when no repository is named.
 It runs the real gh through a private Unix-socket relay with that directory's token, linked into the temporary `GH_CONFIG_DIR`, and sets `LEGION_GH_ROUTED_DIR` for Legion's own child readers.
 The relay revalidates eligible REST reads from the shared issue-volume cache and applies the session's hourly REST budget.
@@ -6350,7 +6374,7 @@ One credential is the pod's and not a role's: the exchange token of `runtime.kub
 Each role's session is registered bound to that role's own key: the thumbprint of the key the role's shim names at its hello, which the daemon sends with every write of the registration.
 The broker refuses a trade for a session proved with any other key, so a sibling role that holds the pod's exchange token and its own key is refused another role's session.
 Set `exchange_audience` only as [Operator configuration](#operator-configuration) says under that key: once your daemon, its worker image and its broker run a release that holds plan E's t-e-53, t-e-39 and t-e-41, as this release does, and once the broker's `BROKER_POD_REGISTRARS` lists the daemon as a registrar of its pods.
-The worker image's Oh My Pi must also take `--session-id`, as the Oh My Pi that this release's `.omp-pin` names does.
+The worker image's Oh My Pi must also take `--session-id`, as the Oh My Pi that this release's `omp` row of `.github/ci-tools.yaml` names does.
 The daemon already holds each session id to the claim of its project that first recorded it (t-e-54) and registers no session another of its claims holds.
 That closes a direct mint only: the roles of one issue are no boundary against code a sibling plants in another role's process, which then runs with that role's key as it runs with that role's tokens ([Trust model](#trust-model-the-provisioning-token) lists what a plant reaches).
 Through the helper, every git a role runs, the setup command's ([Configuration](#configuration)) and an agent's own clone of another repository included, answers `https://github.com/<owner>/…` from the role's own files when `<owner>` is an owner the role's gh files hold a directory for (in an issue pod, an owner both role Apps are installed on) and the role's App is installed on that repository;
@@ -11239,7 +11263,7 @@ each issue's pod (every role of it alike) and the image probe's.
     In the daemon and the worker image, t-e-53 makes a role trade with its own key, and t-e-39 has the daemon choose each Oh My Pi role's session id rather than take its agent's report.
     Before t-e-53, a role's own trade is refused.
     The worker image's Oh My Pi must also take `--session-id`: the cybermonklabs/oh-my-pi releases from `v18.18.6-sami.20261117-074351` take it.
-    The Oh My Pi that this release's `.omp-pin` names takes it.
+    The Oh My Pi that this release's `omp` row of `.github/ci-tools.yaml` names takes it.
     While the key is set, the boot's image probe refuses an image whose Oh My Pi does not take the flag ([The image is probed before it publishes](#the-image-is-probed-before-it-publishes)).
     In the broker, t-e-41 (dispatch://INFRA-4424) binds each session name registered at `POST /v1/oauth/exchange/pod-sessions` to the daemon that registered it.
     Before t-e-41, any `BROKER_SERVICE_LOGINS` account can register a pod, its own daemon's among them, for another claim's session.
@@ -12041,7 +12065,7 @@ With it the shim makes itself the child subreaper of everything it starts and re
 Every child the shim waits for itself (Oh My Pi, the secrets keygen and renewer) starts through one guard that this reaper passes over (`internal/subreaper`), so no such child's exit is taken from its own wait.
 The memory guard of this pod tells the shim's own children from the orphans the shim adopts, and may end an adopted orphan as it may end one that PID 1 adopted ([The memory guard in the controller's pod](#the-memory-guard-in-the-controllers-pod)).
 In a microVM its launcher is also given `--microvm` and, where the deployment sets `runtime.kubernetes.sandbox.microvm.metadata`, the metadata endpoint's two flags, and then serves that endpoint from the projected token it mounts at `/var/run/legion/workload-identity` ([The pod-local metadata endpoint](#the-pod-local-metadata-endpoint)).
-Its role Secret, `legion-<project>-controller-controller-boot`, holds the launcher's token and its gh bundle (each owner's `github-hosts-<owner>` and `github-config-<owner>`, the review App's read-only `hosts.yml` and `config.yml` for every owner that App is installed on and for an owner a configured rename moved a repository away from, each token reaching every repository that owner's installation holds, `github-renames`, the bundle's configured renames, and `github-default`, the first owner), refreshed every minute as every role's are, and is the only Secret its launch writes:
+Its role Secret, `legion-<project>-controller-controller-boot`, holds the launcher's token and its gh bundle (each owner's `github-hosts-<owner>` and `github-config-<owner>`, the review App's read-only `hosts.yml` and `config.yml` for every owner that App is installed on and for an owner a configured rename moved a repository away from, each token reaching every repository that owner's installation holds, `github-renames`, the bundle's configured renames, `prepush-repositories`, the deployment's trusted list, and `github-default`, the first owner), refreshed every minute as every role's are, and is the only Secret its launch writes:
 there is no provisioning `-boot` Secret.
 Its Sandbox owns a volume of its own, where an issue's owns none (`issue-legion-<project>-controller`, from its one `issue` claim template, of `runtime.kubernetes.issue_volume` and `storage_class`), mounted at `/legion`, which is the working root the controller runs in, so what one of its pods leaves there the next one finds;
 its session is a row in the session database like every other, not anything on that volume.

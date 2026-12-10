@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "admit",
@@ -181,6 +182,9 @@ go_test(
         "worker_claim_test.go",
     ],
     data = [
+        # heldReasonsIn asks testtypes for record's compiled dependencies.
+        ":record_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
         "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
         "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
@@ -188,11 +192,21 @@ go_test(
         "//packages/daemon/internal/workflow:all_files",  # keep
     ],
     embed = [":admit"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds in the checkout (testcheckout), with the
+    # runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # The daemon's tools (bazel/tools/defs.bzl, go_tools) and that Go SDK, each first on PATH.
+    tools = [
+        "gh",
+        "go",
+        "jj",
+        "omp",
+        "tmux",
+        "uv",
+    ],
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",
@@ -228,6 +242,13 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# The package testtypes.CompiledDependencies lists, including its imported packages.
+# keep
+go_srcs(
+    name = "record_go_srcs",
+    deps = ["//packages/daemon/internal/record"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

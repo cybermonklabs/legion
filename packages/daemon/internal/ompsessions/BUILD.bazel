@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "ompsessions",
@@ -42,13 +43,27 @@ go_test(
         "-test.skip",
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        # The statement guard lists this library and store for its type checks.
+        ":libraries_go_srcs",  # keep
+        "//:go_work",  # keep
+    ],
     embed = [":ompsessions"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds in the checkout (testcheckout), with the
+    # runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # The daemon's tools (bazel/tools/defs.bzl, go_tools) and that Go SDK, each first on PATH.
+    tools = [
+        "gh",
+        "go",
+        "jj",
+        "omp",
+        "tmux",
+        "uv",
+    ],
     deps = [
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
@@ -70,5 +85,18 @@ go_test_part(
         "-test.run",
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
         "-test.v",
+    ],
+    # This part runs only the client against its servers, not the statement guard.
+    data = glob(["testdata/**"]),
+    env = {},
+)
+
+# Checkout packages listed by statements_test.go's testtypes.CompiledDependencies.
+# keep
+go_srcs(
+    name = "libraries_go_srcs",
+    deps = [
+        ":ompsessions",
+        "//packages/daemon/internal/store",
     ],
 )

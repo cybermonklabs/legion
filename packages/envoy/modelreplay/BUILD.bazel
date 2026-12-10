@@ -32,6 +32,8 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":modelreplay"],
+    # The pinned Quint first on PATH and its evaluator as QUINT_HOME (bazel/tools/defs.bzl).
+    tools = ["quint"],
     deps = [
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",

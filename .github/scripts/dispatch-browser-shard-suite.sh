@@ -1,50 +1,48 @@
 #!/usr/bin/env bash
-# One shard leg of the Dispatch browser suite: the stacks' binaries, the lane's projects, the
-# Playwright run over this leg's share of their row time, the row count the merge job reads,
-# and the memory and CPU sampler this leg starts and reads back.
+# One shard leg of the Dispatch browser suite: the file store its stacks write uploads to, the
+# lane's projects, the Playwright run over this leg's share of their row time, its reports, and
+# the memory and CPU sampler this leg starts and reads back.
 #
 # Who runs it, and what it takes:
 #
 #   .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <connections> <legs>
 #
-# <shard> is this leg's number out of the job's legs, the shard job's `${{ matrix.shard }}`: it
-# is the `--shard` numerator below, and it names the blob report this leg writes, the row count
-# file beside it and the title of the sampler's readings. <lane> is the run's lane: the
-# workflow's own `lane` input where it is `pull-request` or `full`, and `references` for the
-# reference rows, which the pull-request lane's legs run after their own rows in a run of their
-# own (the targets `e2e_references_shard_<n>`). It decides which projects run, whether the run is
-# held to the `@pr` rows and whether it is held to the references lane's spec files, and an
-# unknown one ends this script below. A references run follows the pull-request run in one job,
-# which left its reports, record, stacks' run directories and traces where this run writes its own
-# and uploaded them already: this run removes them first, before anything of its own is written.
-# <connections> is the connection limit each stack's Postgres must allow, which the binaries job
-# reads and hands on as `${{ needs.binaries.outputs.connections }}`, because this job's container
-# has no Go to compute it with; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
-# <legs> is how many legs the shard job runs, its `${{ strategy.job-total }}`: the `--shard`
-# denominator below. The job's matrix is the one place the count is written, and this argument
-# is how it reaches Playwright
+# The targets //packages/dispatch:e2e_full_shard_<shard> run it, through
+# .github/scripts/dispatch-browser-target.sh --in-image, which placed the binaries, the dashboard
+# and the contracts' dist in the checkout and runs this in the browser image, from
+# packages/dispatch: the root the Playwright config path and the reporter paths below are read
+# from.
+#
+# <shard> is this leg's number out of the lane's legs: it is the `--shard` numerator below, and it
+# names the blob report this leg writes, the row count file beside it and the title of the
+# sampler's readings. <lane> is `full`, the lane ci.yaml's shards and the nightly run, and the
+# one lane with targets. The `pull-request` and `references` arms below have none, since the full
+# lane holds every one of their rows, and stay as
+# the lists packages/dispatch/web/src/__tests__/reference-lane.ts reads. The lane decides which
+# projects run, whether the run is held to the `@pr` rows and whether it is held to the
+# references lane's spec files, and an unknown one ends this script below. <connections> is the
+# connection limit each stack's Postgres must allow, the configuration's fixed
+# DISPATCH_E2E_PG_CONNECTIONS, which dispatch-browser-target.sh held to the store's own count.
+# <legs> is how many legs the lane has, the `--shard` denominator below, written once in
+# packages/dispatch/BUILD.bazel (_SHARDS)
 # (.github/ci-notes/dispatch-browser.md#where-the-leg-count-is-written-and-how-it-was-chosen).
 #
-# All four are arguments rather than keys of the step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives.
+# It writes its reports where Bazel keeps them, under $TEST_UNDECLARED_OUTPUTS_DIR, which the
+# shard job keeps as test.outputs/ of the target: the blob report (blob-report/), which ci.yaml's
+# browser-report job merges, the JSON report (playwright-report.json, which
+# dispatch-browser-target.sh names), the rows it selected and ran (rows/), its record (record/)
+# and the traces of its failed rows (test-results/). The scripts it calls (the file store's wait
+# and check, the record) read and write under $RUNNER_TEMP, as they did in a job's step: here
+# that is the test's own $TEST_TMPDIR.
 #
-# The step keeps its own `timeout-minutes` and its working directory, packages/dispatch, which
-# is the root the Playwright config path and the reporter path below are read from.
-#
-# It reads two variables the runner sets for every step: $RUNNER_TEMP, under which this leg's
-# reports, record and run directory are written, and $GITHUB_WORKSPACE, the checkout the sampler
-# and the stacks' binaries are read from.
-#
-# Run from packages/dispatch, with $RUNNER_TEMP and $GITHUB_WORKSPACE set:
-#   ../../.github/scripts/dispatch-browser-shard-suite.sh 1 full 100 6
-# CI runs it in dispatch-browser.yaml's shard job, at the step "Browser-test dispatch dashboard
-# (shard ${{ matrix.shard }} of ${{ strategy.job-total }})".
+# Run from packages/dispatch under bazel test, through dispatch-browser-target.sh:
+#   bazel test --config=ci <the flags of .github/ci/configurations.json's x86-64-browser-full> \
+#     //packages/dispatch:e2e_full_shard_1
 set -euo pipefail
 
 usage() {
   echo "::error::dispatch-browser-shard-suite.sh takes this leg's shard number, the run's" \
-    "lane, the stacks' connection limit and the job's leg count:" \
+    "lane, the stacks' connection limit and the lane's leg count:" \
     ".github/scripts/dispatch-browser-shard-suite.sh" \
     "<shard> <pull-request|full|references> <connections> <legs>. It was given: $*"
   exit 1
@@ -56,62 +54,54 @@ lane=$2
 connections=$3
 legs=$4
 [[ "$legs" =~ ^[1-9][0-9]*$ ]] || {
-  echo "::error::<legs> is the shard job's leg count, \${{ strategy.job-total }}, a positive" \
-    "whole number, not '$legs'"
+  echo "::error::<legs> is the lane's leg count, _SHARDS of packages/dispatch/BUILD.bazel, a" \
+    "positive whole number, not '$legs'"
   exit 1
 }
 
-# $RUNNER_TEMP holds everything this step writes, the run directory the stack pool
-# makes (mkdtempSync in os.tmpdir(), in e2e/harness-pool.ts's startPool) among it, which is what
-# the upload steps below read. TMPDIR is exported on the command line, not in this
-# step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget gives.
-export TMPDIR="$RUNNER_TEMP"
+root=$(cd "$(dirname "$0")/../.." && pwd)
+out=$TEST_UNDECLARED_OUTPUTS_DIR
+export RUNNER_TEMP=$TEST_TMPDIR
 # The stacks' logs stay after a green run as well as a red one (e2e/global-teardown.ts), so the
-# record step after this one keeps each stack's postgres.log, which holds every reset's own lines
-# (e2e/seed.ts) and the plan of any slow statement of one, whatever the leg did.
+# record below keeps each stack's postgres.log, which holds every reset's own lines (e2e/seed.ts)
+# and the plan of any slow statement of one, whatever the leg did.
 export DISPATCH_E2E_KEEP_LOGS=1
-# A references run follows the pull-request run in one job, which left its output here, uploaded
-# already (the header says what), so the lane clears it before it writes any of its own.
-if [ "$lane" = references ]; then
-  rm -rf "$RUNNER_TEMP/leg-report" "$RUNNER_TEMP/dispatch-e2e-record" "$RUNNER_TEMP"/dispatch-e2e-run-* e2e/test-results
-fi
-# The two directories this step's output is sorted into, each of them one artifact
-# below: the leg's report, which the merge job reads, and the record of what the run
-# left behind. One directory per artifact because only the first line of a multi-line
-# `path:` is translated into the container's own filesystem - the step below says what
-# that cost when it was not done.
-mkdir -p "$RUNNER_TEMP/leg-report/rows" "$RUNNER_TEMP/dispatch-e2e-record"
-# The sampler, started as a background process of this step's own shell and killed by
-# the trap below, as the alone job starts and kills it. It writes memory-samples.txt
-# and cpu-samples.txt into the directory it is given, which the record below is, and
-# the reading at the end of this step takes them from there.
-"$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-samples.sh" sample "$RUNNER_TEMP/dispatch-e2e-record" &
+mkdir -p "$out/rows" "$RUNNER_TEMP/dispatch-e2e-record"
+# The file store every stack PUTs its bucket in and writes the uploaded files to, the image's own
+# weed, started here and stopped by the trap below; why its flags are these is
+# .github/ci-notes/dispatch-browser.md#the-file-store-the-shard-job-starts-and-the-flags-it-needs.
+# Its address and bucket are the configuration's DISPATCH_E2E_FILE_STORE_ENDPOINT and
+# DISPATCH_E2E_FILE_STORE_BUCKET, the port and the bucket the wait script reads.
+mkdir -p "$RUNNER_TEMP/weed"
+weed server -s3 -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 -s3.port=18333 \
+  -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
+  -master.raftHashicorp -master.raftBootstrap \
+  > "$RUNNER_TEMP/weed.log" 2>&1 &
+weed=$!
+trap 'kill "$weed" 2>/dev/null || true' EXIT
+# Three minutes hold the port wait's 120 s and the 24 s the wait takes once the store answers
+# (.github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object).
+(cd "$root" && timeout 180 .github/scripts/dispatch-browser-wait-for-store.sh)
+# The sampler, started as a background process of this shell and killed by the trap below, as the
+# alone leg starts and kills it. It writes memory-samples.txt and cpu-samples.txt into the
+# directory it is given, which the record below is, and the reading at the end takes them from
+# there.
+"$root/.github/scripts/dispatch-browser-samples.sh" sample "$RUNNER_TEMP/dispatch-e2e-record" &
 sampler=$!
-trap 'kill "$sampler" 2>/dev/null || true' EXIT
-# This image's own PostgreSQL 18 with pgvector, through e2e/harness-postgres.ts's
-# binaries provider: initdb and pg_ctl live in that directory alone, and a job inside a
-# container has no docker to run the image provider's digest with.
+trap 'kill "$sampler" "$weed" 2>/dev/null || true' EXIT
+# The image's own PostgreSQL 18 with pgvector, through e2e/harness-postgres.ts's binaries
+# provider: initdb and pg_ctl live in that directory alone, and a leg inside the image has no
+# docker to run the image provider's digest with.
 export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
-# Read in the binaries job, since this container has no Go (e2e/harness-postgres.ts).
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
-# What the binaries job built, which run-server.sh, run-signin-issuer.sh and run-broker.sh
-# execute instead of building: the server and the sign-in issuer by their paths, the broker's
-# three by the directory that holds them.
-export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
-export DISPATCH_E2E_ISSUER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dev-oidc-issuer"
-export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
-# The blob report this leg hands the merge job. Its name carries the leg, so the legs'
-# reports keep their own names when the merge job downloads them into one directory.
-export PLAYWRIGHT_BLOB_OUTPUT_DIR="$RUNNER_TEMP/leg-report/blob-report"
+# The blob report this leg hands browser-report. Its name carries the leg, so the legs' reports
+# keep their own names when browser-report gathers them into one directory.
+export PLAYWRIGHT_BLOB_OUTPUT_DIR="$out/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-shard-$shard.zip"
 # Where e2e/shard-reporter.ts writes this leg's two row lists, shard-<N>.selection.jsonl and
-# shard-<N>.ran.jsonl: the rows/ directory the upload carries beside the blob report, as it
-# carries the row count written below. The merge job's reading one holds the legs' lists
-# against each other (packages/dispatch/e2e/tools/leg-rows.ts), which is what sees a row of the
-# selection that no leg ran or that two ran; the row count cannot, since it counts only what the
-# legs ran.
-export DISPATCH_E2E_LEG_ROWS_DIR="$RUNNER_TEMP/leg-report/rows"
+# shard-<N>.ran.jsonl, beside the row count written below: what a reader of one leg opens to see
+# which rows it was given and which it ran.
+export DISPATCH_E2E_LEG_ROWS_DIR="$out/rows"
 # The lane's projects, named rather than left to the config, and the one place each
 # lane's list is written. An unknown lane ends the step here rather than running the
 # default set under a name nobody meant, and this is the one place that refuses it now
@@ -128,17 +118,13 @@ export DISPATCH_E2E_LEG_ROWS_DIR="$RUNNER_TEMP/leg-report/rows"
 # `--grep '@pr'` on the pull-request lane alone is what holds that lane to the rows a
 # pull request is answered by: every stubbed row carries the tag, and so do the
 # real-stack rows of the journeys that must be seen on a pull request. Playwright
-# applies a command-line grep **on top of** a project's own, never in place of it -
-# measured at this branch's base, 475d7609, where `iphone` listed 109 rows and 4 of
-# them under `--grep '@pr'`, and `webkit` 40 rows and 7 of them, and again at this
-# head, 23f2d137, where `iphone` listed 119 and the same 4, and `webkit` 40 and the
-# same 7 - so the two tagged projects keep their own axis and the command's grep
-# selects the rows that carry both tags.
-# Every row without the tag runs on the full lane, which `ci.yaml` runs for every
-# merge group and the nightly runs daily, so `main` is gated exactly as it was and what
-# a displaced row loses is feedback on the pull request itself
-# (dispatch://INFRA-1407, departure 1). `e2e/__tests__/pull-request-lane.test.ts` holds
-# the lane to its budget by listing the config with this same grep.
+# applies a command-line grep **on top of** a project's own, never in place of it, so the
+# two tagged projects keep their own axis and the command's grep selects the rows that carry
+# both tags.
+# No target runs the pull-request lane: every row, with the tag or without it, runs on
+# the full lane, which every run of `ci.yaml` requests and the nightly runs daily.
+# `e2e/__tests__/pull-request-lane.test.ts` holds the lane to its budget by listing the
+# config with this same grep.
 case "$lane" in
   pull-request)
     projects="--project=chromium --project=iphone --project=stub --project=stub-phone"
@@ -160,18 +146,16 @@ case "$lane" in
     # The eleven spec files the reference framework's Verification document names, the
     # nine of the reading list's walk (e2e/reading-rows.ts), and main's parse-count walk,
     # which holds every page those rows draw to no parse of a stored text on the page's
-    # own thread, and the one place they are written: dispatch-browser.yaml's shard job runs
-    # them after the pull-request rows, on the legs of a pull request whose run does not run the
-    # full lane, whose `chromium` project holds every one of them, so that document's
-    # checks read CI at the head rather than a run of an hour and a half by hand. Every
-    # Chromium row of them, `@pr` or not, so no grep. Each is a Playwright file
-    # filter, a regular expression matched against a spec's absolute path, and each
-    # matches the one file of that name under e2e/ and no other. The rows' targets name the same
-    # data as every lane's (packages/dispatch's :e2e_data), so a file added to this list needs no
+    # own thread, and the one place they are written. No target runs this arm: the full lane's
+    # `chromium` project holds every one of them, and every run requests the full lane's legs.
+    # Every Chromium row of them, `@pr` or not, so no grep.
+    # Each is a Playwright file filter, a regular expression matched against a spec's
+    # absolute path, and each matches the one file of that name under e2e/ and no other. The
+    # full lane's legs hold packages/dispatch's :e2e_data, so a file added to this list needs no
     # entry anywhere else to be read by them, and surface-lists.test.ts holds the list's files to
-    # the sources the covered writing boxes draw. A reading spec this list does not name runs on
-    # no pull request, so the walk's gate reads this arm the same way and
-    # fails naming it (packages/dispatch/e2e/__tests__/reading-walk.test.ts).
+    # the sources the covered writing boxes draw. The walk's gate reads this arm the same way
+    # and fails naming a reading spec it does not name
+    # (packages/dispatch/e2e/__tests__/reading-walk.test.ts).
     projects="--project=chromium"
     lane_grep=""
     lane_files="e2e/bare-references.e2e.ts e2e/btw.e2e.ts e2e/mention-composer.e2e.ts
@@ -201,12 +185,13 @@ esac
 # the pull-request lane, ten in the full one and one in the references one. The
 # `default: false` each `-alone` project carries (the three entries of
 # `packages/dispatch/e2e/playwright.config.ts#aloneProjects`) is what keeps them out of a run
-# that names no project, which this is not. The alone job names them, one machine each.
+# that names no project, which this is not. The alone targets name them, one at a time.
 #
 # `list` beside `blob`: the blob reporter prints nothing, and this leg's row count is
-# read from the list reporter's `Running N tests using M workers` line, which the merge
-# job reports against the merged report's own count. $projects and $lane_files are left
-# unquoted on purpose, to split into words.
+# read from the list reporter's `Running N tests using M workers` line. `json` beside them: the
+# report that playwright-report.json holds, in which a row that failed and passed on its retry
+# shows as one, where Bazel records the leg's pass. $projects and $lane_files are left unquoted on
+# purpose, to split into words.
 #
 # `./e2e/failure-reporter.ts` beside them, and it has to be named HERE: a `--reporter`
 # on the command line REPLACES the config's reporter list rather than adding to it
@@ -233,21 +218,28 @@ esac
 # below are written. The `||` writes the status and lets the pipeline succeed. Each side
 # of a pipeline is its own subshell, so a variable set in the left-hand one does not
 # survive it, which is why the status goes into a file; the script exits on it at the end.
+# Playwright runs through the target's own Bun (`bun x`): the browser image carries no bunx, and
+# the target's runfiles hold @bun's bun alone.
 rm -f "$RUNNER_TEMP/suite-status"
-{ bunx playwright test --config e2e/playwright.config.ts $projects $lane_grep $lane_files --shard=$shard/$legs --workers 4 \
-    --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts 2>&1 ||
+{ bun x playwright test --config e2e/playwright.config.ts $projects $lane_grep $lane_files --shard=$shard/$legs --workers 4 \
+    --reporter=list,blob,json,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts --output "$out/test-results" 2>&1 ||
     echo "$?" > "$RUNNER_TEMP/suite-status"; } | tee "$RUNNER_TEMP/playwright-log.txt"
 status=0
 [ ! -f "$RUNNER_TEMP/suite-status" ] || status=$(cat "$RUNNER_TEMP/suite-status")
 kill "$sampler" 2>/dev/null || true
-# The row count this leg printed, for the merge job's first reading. It travels beside
-# the blob report, in a directory of its own so that `merge-reports` sees zips alone.
+# The row count this leg printed, in a directory of its own beside the blob report, so that
+# `merge-reports` sees zips alone.
 sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$RUNNER_TEMP/playwright-log.txt" |
-  tail -n 1 > "$RUNNER_TEMP/leg-report/rows/shard-$shard.txt"
-# The sampler's two readings, titled with this leg so a run's notices say which
-# machine each is from. After the suite and before the exit below, so this step still
-# ends on the suite's own status.
+  tail -n 1 > "$out/rows/shard-$shard.txt"
+# The sampler's two readings, titled with this leg so a run's notices say which leg each is from,
+# then what the run left behind, kept under the leg's record. After the suite and before the exit
+# below, so this leg still ends on the suite's own status.
 title="shard $shard"
 [ "$lane" != references ] || title="shard $shard references"
-"$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-samples.sh" report "$RUNNER_TEMP/dispatch-e2e-record" "$title"
+"$root/.github/scripts/dispatch-browser-samples.sh" report "$RUNNER_TEMP/dispatch-e2e-record" "$title"
+"$root/.github/scripts/dispatch-browser-shard-record.sh"
+cp -R "$RUNNER_TEMP/dispatch-e2e-record" "$out/record"
+# After the run: a write the stacks made that grew the store's collection fails the leg
+# (.github/ci-notes/dispatch-browser.md#why-the-file-store-is-checked-again-after-the-browser-step).
+(cd "$root" && timeout 120 packages/envoy/internal/tests3/one-collection.sh check dispatch-e2e-objects "$RUNNER_TEMP/weed.log")
 exit "$status"

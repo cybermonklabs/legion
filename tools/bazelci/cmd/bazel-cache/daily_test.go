@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/tools/bazelci/bep"
 	"github.com/sjawhar/legion/tools/bazelci/bucket"
 )
 
@@ -264,11 +266,9 @@ func TestDailyTakesNoDigestThatIsNoSHA256FromARow(t *testing.T) {
 	}
 }
 
-// A test the daily run fails by the one failure rule is a failure, though Bazel's own status of it
-// is no failure: a TestResult with no status (NO_STATUS, as a TestResult Bazel writes with none),
-// which the upload records as a failure too. A target the build events name as tested whose test
-// never ran in the invocation (here Bazel's persistent action cache served each one, a real
-// capture: no test spawn, so no key) has no daily result, a missing comparison.
+// A missing TestResult verdict is not a daily failure verdict, although the uploader
+// conservatively records a failure. A test served from local action state also has no daily
+// execution or input key and cannot supply a daily comparison.
 func TestDailyNoDailyResult(t *testing.T) {
 	t.Run("no status", func(t *testing.T) {
 		h := newHarness(t)
@@ -297,7 +297,7 @@ func TestDailyNoDailyResult(t *testing.T) {
 		r := h.daily(events)
 		r.require(t, 1)
 		r.requireComparisons(t,
-			"difference //:pass_test shard 1: daily failure, cached pass for "+digestOf(t, artifacts, "executed", "//:pass_test"),
+			"missing comparison //:pass_test: no daily result",
 			"same //:reports_test shard 1: daily pass, cached pass for "+digestOf(t, artifacts, "executed", "//:reports_test"),
 			"same @@ext+//:ext_test shard 1: daily pass, cached pass for "+digestOf(t, artifacts, "executed", "@@ext+//:ext_test"),
 		)
@@ -422,4 +422,193 @@ func TestDailyReadsEveryInvocationOfTheJob(t *testing.T) {
 			t.Errorf("bazel-cache %s exited %d, want 2:\n%s", strings.Join(args, " "), status, out.String())
 		}
 	}
+}
+
+// editNativeEvents makes explicitly mutated refusal controls from captured native events.
+func editNativeEvents(t *testing.T, dir string, edit func(map[string]json.RawMessage) bool) {
+	t.Helper()
+	name := filepath.Join(dir, "bep.json")
+	data, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	for _, line := range bytes.Split(data, []byte{'\n'}) {
+		if len(line) == 0 {
+			continue
+		}
+		var event map[string]json.RawMessage
+		if err := json.Unmarshal(line, &event); err != nil {
+			t.Fatal(err)
+		}
+		if edit(event) {
+			raw, err := json.Marshal(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out.Write(raw)
+			out.WriteByte('\n')
+		}
+	}
+	if err := os.WriteFile(name, out.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDailyRejectsMissingConfiguredResult(t *testing.T) {
+	for _, mode := range []string{"fastbuild", "opt"} {
+		t.Run("real "+mode+" reversed events", func(t *testing.T) {
+			a := repairConfiguration(t, mode)
+			dir := t.TempDir()
+			nativePair(t, dir, filepath.Join(a.Dir, "bep.json"), filepath.Join(a.Dir, "execution-log.binpb.zst"))
+			name := filepath.Join(dir, "bep.json")
+			data, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			events := bytes.Split(bytes.TrimSpace(data), []byte{'\n'})
+			slices.Reverse(events)
+			if err := os.WriteFile(name, bytes.Join(events, []byte{'\n'}), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			inv := readDailyInvocation(dir)
+			if inv.problem != "" || len(inv.untested) != 0 || len(inv.tests) != 4 {
+				t.Fatalf("real configured two-run/two-shard population was lost: %+v", inv)
+			}
+			for _, g := range inv.tests {
+				if g.result() == "" || g.failed != (mode == "opt") {
+					t.Fatalf("reversed event order lost its own verdict: %+v", g)
+				}
+			}
+		})
+	}
+	for _, kind := range []string{"shard", "configuration", "clean EOF"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			nativePair(t, dir, testdata("bazel", "sharded", "bep.json"), testdata("bazel", "sharded", "execution-log.binpb.zst"))
+			editNativeEvents(t, dir, func(e map[string]json.RawMessage) bool {
+				if kind == "clean EOF" {
+					return e["finished"] == nil && e["lastMessage"] == nil
+				}
+				if e["testResult"] != nil && bytes.Contains(e["id"], []byte(`"shard":2`)) {
+					return false
+				}
+				if kind == "configuration" && e["configured"] != nil {
+					var children []map[string]any
+					if err := json.Unmarshal(e["children"], &children); err != nil {
+						t.Fatal(err)
+					}
+					child := map[string]any{"targetCompleted": map[string]any{
+						"label": "//:sharded_test", "configuration": map[string]string{"id": "missing-configuration"},
+					}}
+					children = append(children, child)
+					e["children"], _ = json.Marshal(children)
+				}
+				return true
+			})
+			if kind != "clean EOF" {
+				editRanSpawns(t, dir, func(fields [][]byte) [][]byte {
+					if bytes.Contains(bytes.Join(fields, nil), []byte("shard_2_of_2")) {
+						return nil
+					}
+					return fields
+				})
+			}
+			inv := readDailyInvocation(dir)
+			missing := len(inv.untested)
+			if inv.problem != "" {
+				missing++
+			}
+			for _, g := range inv.tests {
+				if g.result() == "" {
+					missing++
+				}
+			}
+			if missing == 0 {
+				t.Fatalf("%s omission was accepted as complete daily evidence", kind)
+			}
+		})
+	}
+}
+
+func TestDailyMissingVerdictNeverAgreesWithFailure(t *testing.T) {
+	for _, status := range []string{"NO_STATUS", "FAILED_TO_BUILD", "TOOL_HALTED_BEFORE_TESTING"} {
+		t.Run(status, func(t *testing.T) {
+			h := newHarness(t)
+			uploadRun(t, h, 711, artifacts, "executed").require(t, 0)
+			putFailure(h, bucket.Shared, digestOf(t, artifacts, "executed", "//:pass_test"), 712)
+			dir := onRunner(t, "cold")
+			editNativeEvents(t, dir, func(e map[string]json.RawMessage) bool {
+				if e["testResult"] != nil && bytes.Contains(e["id"], []byte(`"label":"//:pass_test"`)) {
+					var payload map[string]any
+					_ = json.Unmarshal(e["testResult"], &payload)
+					payload["status"] = status
+					e["testResult"], _ = json.Marshal(payload)
+				}
+				return true
+			})
+			r := h.daily(dir)
+			r.require(t, 1, "missing comparison //:pass_test: no daily result")
+			if strings.Contains(r.out, "same //:pass_test") {
+				t.Fatal("an absent verdict agreed with a cached failure")
+			}
+		})
+	}
+}
+
+func TestInvocationKeepsConfigurationIdentity(t *testing.T) {
+	a := repairConfiguration(t, "fastbuild")
+	b := repairConfiguration(t, "opt")
+	if a.Stream.TestResults[0].ID.Configuration == b.Stream.TestResults[0].ID.Configuration {
+		t.Fatal("the real captures do not have distinct native configurations")
+	}
+	// A labelled ambiguity control combines the two real configured populations. Only the
+	// invocation UUID is rebound; every native configuration, output path and verdict is kept.
+	// The two original pairs are independently validated before constructing this control.
+	for _, r := range b.Stream.TestResults {
+		r.Event += a.Stream.Events
+		r.Invocation = a.Stream.Started.UUID
+		a.Stream.TestResults = append(a.Stream.TestResults, r)
+	}
+	a.Log.Spawns = append(a.Log.Spawns, b.Log.Spawns...)
+	for range 2 {
+		facts := analyze(a)
+		if len(facts.tests) != 8 {
+			t.Fatalf("%d configured run/shard groups, want 8", len(facts.tests))
+		}
+		for _, g := range facts.tests {
+			wantFailure := strings.Contains(testDir(g.tries[0]), "/k8-opt/")
+			if g.unjudged || g.failed != wantFailure || len(g.results) != 1 || g.configuration == "" || g.invocation != a.Stream.Started.UUID {
+				t.Errorf("%s: failed=%v unjudged=%v identities=%+v, want failed=%v with its own full identity", testDir(g.tries[0]), g.failed, g.unjudged, g.results, wantFailure)
+			}
+		}
+		slices.Reverse(a.Stream.TestResults)
+	}
+	// Removing the entire second configuration's results cannot let the first one's verdicts
+	// stand in for it, even with the surviving configuration last in stream order.
+	a.Stream.TestResults = slices.DeleteFunc(a.Stream.TestResults, func(r bep.TestResult) bool {
+		return r.ID.Configuration == b.Stream.TestResults[0].ID.Configuration
+	})
+	for _, g := range analyze(a).tests {
+		if strings.Contains(testDir(g.tries[0]), "/k8-opt/") && (!g.unjudged || g.result() != "") {
+			t.Errorf("missing configuration borrowed a surviving verdict: %+v", g)
+		}
+	}
+	ambiguous := a.Stream.TestResults[0]
+	ambiguous.ID.Configuration += "-ambiguous"
+	a.Stream.TestResults = append(a.Stream.TestResults, ambiguous)
+	for _, g := range analyze(a).tests {
+		if testDir(g.tries[0]) == resultDirectory(a.Stream.ExecutionRoot, ambiguous) && (!g.unjudged || g.result() != "") {
+			t.Errorf("ambiguous output identity supplied a verdict: %+v", g)
+		}
+	}
+}
+
+func repairConfiguration(t *testing.T, mode string) *bep.Artifact {
+	t.Helper()
+	a, err := bep.ReadArtifact(testdata("bazel", "repair-one", "configuration-"+mode, "results"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
 }

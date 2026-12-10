@@ -15,9 +15,8 @@ _DATA = glob(
 ]
 
 # Job test (unit test/test): the Dispatch census script's test (`bun test scripts/dispatch` from
-# the root). Its test imports envoy-client's route-answers.ts, which reads
-# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so the copy assembles it first (GEN_API).
+# the root).
+# Its route-answers.ts import reads the OpenAPI document assembled from the committed entries.
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),

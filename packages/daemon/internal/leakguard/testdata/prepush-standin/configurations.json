@@ -1,0 +1,18 @@
+{
+  "configurations": [
+    {
+      "name": "prepush-harness",
+      "architecture": "x86-64",
+      "job": "lint",
+      "command": "test",
+      "flags": [
+        "--spawn_strategy=local",
+        "--incompatible_strict_action_env",
+        "--test_env=PREPUSH_STANDIN_LOG",
+        "--test_env=PREPUSH_PUSH_MARK",
+        "--keep_going"
+      ],
+      "pattern_sets": [{ "from": "lint/lint", "patterns": ["//checks/..."], "quality": true }]
+    }
+  ]
+}

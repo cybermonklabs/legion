@@ -3,13 +3,16 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "fixturegit",
     srcs = [
+        "daemon.go",
         "fixturegit.go",
+        "githost.go",
+        "github.go",
         "layout.go",
         "pinned.go",
         "subcommands.go",
     ],
-    # readJJPin reads the jj pin from the checkout's .github/ci-tools.yaml for every test that
-    # runs the pinned jj.
+    # readRow reads a tool's pin from the checkout's .github/ci-tools.yaml for every test that
+    # runs the pinned jj, or the pinned bazelisk and Bazel.
     data = ["//:.github/ci-tools.yaml"],  # keep
     importpath = "github.com/sjawhar/legion/daemon/internal/fixturegit",
     visibility = ["//packages/daemon:__subpackages__"],

@@ -1098,8 +1098,8 @@ checkout holds a built copy to compare against.
 `bun packages/claude-envoy/scripts/build.ts --codex-out <dir>` builds the Codex plugin ("Codex
 CLI" above).
 The real-binary tests skip unless `LEGION_TEST_CLAUDE` names a Claude Code binary.
-`tests/answers-claude.test.ts` runs the real Claude Code, the release `.claude-code-pin` at the
-repository root pins, against a stand-in Messages endpoint and Dispatch: the list reaches the model
+`tests/answers-claude.test.ts` runs the real Claude Code, the release the `claude-code` row of
+`.github/ci-tools.yaml` pins, against a stand-in Messages endpoint and Dispatch: the list reaches the model
 at startup, on `--resume`, after `/compact` and in a subagent. It skips without `LEGION_TEST_CLAUDE`,
 except on GitHub Actions, where `.github/actions/install-claude-code` installs the pin.
 `tests/envoy-channel-stall.test.ts` runs a real NATS server and Envoy listener, so it runs only
@@ -1115,6 +1115,6 @@ Bun's 5 s.
 To run `tests/answers-claude.test.ts` locally:
 
 ```bash
-mkdir -p "$TMPDIR/claude-code" && bun add --cwd "$TMPDIR/claude-code" --exact --no-save "@anthropic-ai/claude-code@$(<.claude-code-pin)"
+mkdir -p "$TMPDIR/claude-code" && bun add --cwd "$TMPDIR/claude-code" --exact --no-save "@anthropic-ai/claude-code@$(. .github/scripts/ci-tools.sh && ci_tools_field claude-code version)"
 cd packages/claude-envoy && LEGION_TEST_CLAUDE="$TMPDIR/claude-code/node_modules/.bin/claude" bun test tests/answers-claude.test.ts
 ```

@@ -56,23 +56,21 @@ import (
 
 // Image is one of the NATS server images Envoy's test containers run, beside HubImage,
 // VMHubImage and LegacyImage: ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1
-// (.github/ci-images.yaml), the release the VM hub runs. The envoy-go CI job reads this
-// declaration and pulls the image before its first test step, so no test reaches the registry
-// mid-run; keep it a single-line string constant.
+// (.github/ci-images.yaml), the release the VM hub runs. A test's container start pulls it where
+// the machine does not hold it yet (startImage).
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a"
 
 // HubImage is the NATS server image the clustered hub runs: ghcr.io/cybermonklabs/legion/ci, the
-// copy of nats:2.15.3-alpine (.github/ci-images.yaml). The envoy-go and envoy-infra-go CI jobs read
-// this declaration and pull the image before their tests run; keep it a single-line string
-// constant.
+// copy of nats:2.15.3-alpine (.github/ci-images.yaml). A test's container start pulls it where the
+// machine does not hold it yet (startImage). scripts/e2e/lib/nats-image.sh reads it with sed, so
+// keep it a single-line string constant.
 const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a"
 
 // VMHubImage is the NATS server image the VM hub runs: ghcr.io/cybermonklabs/legion/ci, the copy of
 // nats:2.15.1-alpine (.github/ci-images.yaml). That server answers a JetStream reply aimed at
 // $JS.API., which nats-server 2.15.3 refuses, so the natsgrant rows that pin those reaches run on
-// it as well as on HubImage; it and those rows' 2.15.1 half go when the VM hub is removed. The
-// envoy-go CI job reads this declaration and pulls the image before its tests run; keep it a
-// single-line string constant.
+// it as well as on HubImage; it and those rows' 2.15.1 half go when the VM hub is removed. A test's
+// container start pulls it where the machine does not hold it yet (startImage).
 const VMHubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:2ae57dfba3063d5e25fecb75256118c0882a1a2d2cf7d0fba17a7c701df956f6"
 
 // LegacyImage is the copy of nats:2.10 (.github/ci-images.yaml), whose server, v2.10.29, Envoy
@@ -81,8 +79,8 @@ const VMHubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:2ae57dfba3063d5e25fec
 // of that server itself: the listener's refusal of it and that refusal's control
 // (session_consumer_scan_live_test.go), and internal/bus's natslive rows that read the
 // consumer-cap behaviour of a server that caps no stream which sets none, and that refuses a
-// change of MaxConsumers on a stream it already holds. The envoy-go CI job reads this declaration
-// and pulls the image before its first test step; keep it a single-line string constant.
+// change of MaxConsumers on a stream it already holds. A test's container start pulls it where the
+// machine does not hold it yet (startImage).
 const LegacyImage = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
 
 // Images are the two NATS server images the real-server tests run Envoy on, Image and HubImage,
@@ -1069,6 +1067,29 @@ const (
 	rigLameDuck      = 4 * time.Second
 	rigLameDuckGrace = time.Second
 )
+
+// ListenOn makes host the address of every listener opts has: the client and monitoring ports, and
+// whichever cluster, gateway, leafnode, websocket and MQTT ports its configuration opens, whatever
+// host the configuration names for any of them, so nothing of the server answers on an address
+// another server had. natsd imposes it on the server a script starts.
+func ListenOn(opts *natsserver.Options, host string) {
+	opts.Host = host
+	opts.HTTPHost = host
+	for _, listener := range []struct {
+		port int
+		host *string
+	}{
+		{opts.Cluster.Port, &opts.Cluster.Host},
+		{opts.Gateway.Port, &opts.Gateway.Host},
+		{opts.LeafNode.Port, &opts.LeafNode.Host},
+		{opts.Websocket.Port, &opts.Websocket.Host},
+		{opts.MQTT.Port, &opts.MQTT.Host},
+	} {
+		if listener.port != 0 {
+			*listener.host = host
+		}
+	}
+}
 
 // serverOptions parses the configuration at path and serverArgs as nats-server parses its own
 // command line, then imposes what this rig owns: host, the server's loopback address, for its

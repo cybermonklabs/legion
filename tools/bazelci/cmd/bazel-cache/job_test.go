@@ -279,6 +279,28 @@ func TestUploadHoldsEachInvocationToItsDirectoryAndJob(t *testing.T) {
 	}
 }
 
+// An invocation whose manifest holds a local run's origin, one bazel-shards run --local collects,
+// is refused as a local origin, though it validates: nothing of it is written, its pass and its
+// row among them, and its neighbor's failure record and passes are written.
+func TestUploadRefusesALocalOrigin(t *testing.T) {
+	failed := digestOf(t, uploads, "browser-retry", "//:browser_retry_test")
+	xml := xmlDigestOf(t, uploads, "browser-retry", "//:browser_retry_test")
+	pass := digestOf(t, artifacts, "executed", "//:pass_test")
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 913, event: "merge_group", branch: "gh-readonly-queue/main/pr-62-" + strings.Repeat("7", 40), attempts: oneAttempt("success")})
+	j, executed, browser := twoInvocationJob(t, 913)
+	setOrigin(t, executed.results, map[string]any{"repository": "", "event": "", "run_id": 0, "attempt": 0,
+		"local": map[string]any{"comparison": map[string]any{"kind": "commit", "commit": strings.Repeat("b", 40)}}})
+	h.gh.addJob(913, j, t0.Add(10*time.Minute))
+	h.upload(913, 1, "workflow_run").requireRefused(t, source{j.resultsName(), "invocation " + executed.invocation + " has a local origin"})
+	h.requireFailuresFirst(bucket.Shared.AC(failed))
+	h.requirePass(bucket.Shared.AC(xml), cacheEntry(t, browser.cache, "ac", xml))
+	h.absent(bucket.Shared.AC(pass))
+	if len(rowsOf(t, h, bucket.Shared, pass)) != 0 {
+		t.Errorf("the local invocation's index row was written")
+	}
+}
+
 // Malformed native results refuse only their invocation, not a validated neighbor's failure
 // record or its independently validated passes.
 func TestUploadKeepsANeighborsFailureBesideMalformedResults(t *testing.T) {

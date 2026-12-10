@@ -80,6 +80,21 @@ const tlsTimeoutStamps = "/nonexistent/legion-test-names-no-tls-timeout-stamps"
 // run reaches the pod's real /var/run/legion/state (TestMain, legionBuild).
 const noRoleState = "/nonexistent/legion-test-names-no-role-state"
 
+// noPrepushList and noPrepushCheck are the push step's trusted list (prepushRepositoriesFile) and
+// script (prepushCheckPath) of every run of this binary as `legion` (TestMain) and of every
+// `legion` these tests build (legionLinkFlags): paths with no directory, so no such run reads the
+// pod's real /var/run/legion/gh/prepush-repositories.txt or execs the image's
+// /opt/legion/githooks/prepush-check, which a pod that ships them holds.
+const (
+	noPrepushList  = "/nonexistent/legion-test-names-no-prepush-repositories.txt"
+	noPrepushCheck = "/nonexistent/legion-test-names-no-prepush-check"
+)
+
+// builtPrepushRepositoriesFile and builtPrepushCheckPath are prepushRepositoriesFile and
+// prepushCheckPath as this binary was built, read before TestMain moves them, so a test can hold
+// the paths the `legion` binary reads.
+var builtPrepushRepositoriesFile, builtPrepushCheckPath = prepushRepositoriesFile, prepushCheckPath
+
 // testRoleStateEnv names, to this package's test binary run as `legion` (TestMain), the role
 // state volume base directory (ghRoleStateBase) the leak guard keeps private and internal
 // visibility answers under and `legion gh` its copies of gh's help. Only this test binary reads
@@ -166,6 +181,9 @@ func TestMain(m *testing.M) {
 		} else {
 			ghRoleStateBase = noRoleState
 		}
+		// No run as `legion` reads the pod's trusted list or execs the image's push step
+		// (noPrepushList, noPrepushCheck). The legion binary moves neither but at link time.
+		prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
 		// A test's bounds of the jj step, of its words of ids and of the push's command, low
 		// enough that a push of a few commits reaches them. Only this test binary reads the
 		// variables; the legion binary has no such hook, and its bounds stay 100,000 and
@@ -351,8 +369,9 @@ func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.
 type sharedTransport struct{ http.RoundTripper }
 
 // runWithoutTheOperatorsJJConfig runs the package's tests with a jj configuration directory of
-// their own, and a directory for the one `legion` the command-line tests build (legionBuild), and
-// removes both afterwards. The removal is deferred, so it also runs when the setup below panics.
+// their own, a directory for the one `legion` the command-line tests build (legionBuild), a role
+// state directory and a directory that holds the push step's paths and no file, and removes each
+// afterwards. The removal is deferred, so it also runs when the setup below panics.
 // A run killed by a signal still keeps the directories, which nothing here can help.
 func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	// Every test below starts isolated from the operator's own jj configuration — in particular
@@ -387,6 +406,20 @@ func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	}
 	defer os.RemoveAll(roleStateDir)
 	ghRoleStateBase = roleStateDir
+	// The push step's trusted list and script of every in-process test: paths in a directory of
+	// TestMain's own that hold no file, so no test reads the pod's real
+	// /var/run/legion/gh/prepush-repositories.txt or execs the image's
+	// /opt/legion/githooks/prepush-check, whose exec would replace this process. A test that needs
+	// either sets it itself (TestTheListReaderReadsOnlyTheFixedPath), or builds a `legion` that
+	// links its own (prepushLegion).
+	prepushDir, err := os.MkdirTemp("", "legion-test-prepush")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "TestMain:", err)
+		return 1
+	}
+	defer os.RemoveAll(prepushDir)
+	prepushRepositoriesFile = filepath.Join(prepushDir, "no-prepush-repositories.txt")
+	prepushCheckPath = filepath.Join(prepushDir, "no-prepush-check")
 	return m.Run()
 }
 

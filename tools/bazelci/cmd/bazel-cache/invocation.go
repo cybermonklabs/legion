@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"path"
 	"regexp"
 	"strconv"
@@ -27,10 +28,14 @@ type facts struct {
 // testGroup is one executed test spawn and its tries (--flaky_test_attempts runs the same spawn,
 // with the same digest, again).
 type testGroup struct {
-	label    string
-	bazelRun int32
-	shard    int32
-	tries    []*execlog.Spawn
+	configuration string
+	invocation    string
+	results       []bep.ResultID
+	noVerdict     bool
+	label         string
+	bazelRun      int32
+	shard         int32
+	tries         []*execlog.Spawn
 	// digest is the action digest, nil in the daily audit mode, which records none.
 	digest *execlog.Digest
 	key    string
@@ -55,11 +60,11 @@ func (g *testGroup) status() string {
 // result is the group's status for a comparison: a failure where a try failed, no result ("")
 // where a try has no single TestResult, and a pass otherwise.
 func (g *testGroup) result() string {
-	switch {
-	case g.failed:
-		return statusFailure
-	case g.unjudged:
+	if g.unjudged || g.noVerdict {
 		return ""
+	}
+	if g.failed {
+		return statusFailure
 	}
 	return statusPass
 }
@@ -101,10 +106,67 @@ func coordinates(dir string) (run, shard int32) {
 	return run, shard
 }
 
-// resultKey is a TestResult's identity less its opaque configuration.
 type resultKey struct {
-	label               string
-	run, shard, attempt int32
+	label, directory string
+	attempt          int32
+}
+
+// resultDirectory uses the native test.log reference, including Bazel's retry relocation.
+// The output path, not a configuration mnemonic, connects the spawn to the opaque result ID.
+func resultDirectory(root string, r bep.TestResult) string {
+	for _, ref := range r.Outputs {
+		if ref.Name != "test.log" || ref.Kind != bep.FileURI {
+			continue
+		}
+		p := nativeOutput(root, ref)
+		if strings.HasSuffix(p, "/test.log") {
+			return path.Dir(p)
+		}
+		retry := fmt.Sprintf("/test_attempts/attempt_%d.log", r.ID.Attempt)
+		if strings.HasSuffix(p, retry) {
+			return strings.TrimSuffix(p, retry)
+		}
+	}
+	return ""
+}
+
+func nativeOutput(root string, ref bep.File) string {
+	if ref.Kind != bep.FileURI {
+		return ""
+	}
+	u, err := url.Parse(ref.URI)
+	if err != nil || u.Scheme != "file" || (u.Host != "" && u.Host != "localhost") {
+		return ""
+	}
+	relative, ok := strings.CutPrefix(u.Path, strings.TrimSuffix(root, "/")+"/")
+	if root == "" || !ok || !strings.HasPrefix(relative, "bazel-out/") || path.Clean(relative) != relative {
+		return ""
+	}
+	return relative
+}
+
+func nativeResults(a *bep.Artifact) map[resultKey]*bep.TestResult {
+	results := make(map[resultKey]*bep.TestResult, len(a.Stream.TestResults))
+	for i := range a.Stream.TestResults {
+		r := &a.Stream.TestResults[i]
+		if dir := resultDirectory(a.Stream.ExecutionRoot, *r); dir != "" && r.Invocation == a.Log.Invocation.ID {
+			k := resultKey{r.ID.Label, dir, r.ID.Attempt}
+			if _, exists := results[k]; exists {
+				results[k] = nil // An ambiguous association is never resolved by event order.
+			} else {
+				results[k] = r
+			}
+		}
+	}
+	return results
+}
+
+func verdictRecorded(status string) bool {
+	switch status {
+	case "", "NO_STATUS", "FAILED_TO_BUILD", "TOOL_HALTED_BEFORE_TESTING":
+		return false
+	}
+	return true
 }
 
 // analyze reads the executed spawns of an invocation's compact log, and judges each executed test
@@ -116,12 +178,7 @@ type resultKey struct {
 // group with no result where no try failed.
 func analyze(a *bep.Artifact) *facts {
 	f := &facts{artifact: a}
-	results := map[resultKey][]*bep.TestResult{}
-	for i := range a.Stream.TestResults {
-		r := &a.Stream.TestResults[i]
-		k := resultKey{r.ID.Label, r.ID.Run, r.ID.Shard, r.ID.Attempt}
-		results[k] = append(results[k], r)
-	}
+	results := nativeResults(a)
 	attempts := map[string]int32{}
 	groups := map[string]*testGroup{}
 	for i := range a.Log.Spawns {
@@ -139,13 +196,14 @@ func analyze(a *bep.Artifact) *facts {
 		where := s.TargetLabel + "\x00" + dir
 		attempts[where]++
 		attempt := attempts[where]
+		matched := results[resultKey{s.TargetLabel, dir, attempt}]
 		digest := ""
 		if s.Digest != nil {
 			digest = s.Digest.Hash
 		}
 		g := groups[where+"\x00"+digest]
 		if g == nil {
-			g = &testGroup{label: s.TargetLabel, digest: s.Digest}
+			g = &testGroup{label: s.TargetLabel, digest: s.Digest, invocation: a.Log.Invocation.ID}
 			g.bazelRun, g.shard = coordinates(dir)
 			g.key, g.keyErr = a.Log.InputKey(s)
 			groups[where+"\x00"+digest] = g
@@ -159,24 +217,33 @@ func analyze(a *bep.Artifact) *facts {
 				g.exitCode = s.ExitCode
 			}
 		}
-		matched := results[resultKey{s.TargetLabel, g.bazelRun, g.shard, attempt}]
-		if len(matched) != 1 {
+		if matched == nil {
 			g.unjudged = true
-			g.failed = g.failed || failed
+			g.failed = true
+			g.why = append(g.why, fmt.Sprintf("try %d has no unambiguous configured TestResult/output association", attempt))
 			continue
 		}
-		r := matched[0]
+		r := matched
+		if g.configuration != "" && (g.configuration != r.ID.Configuration || g.bazelRun != r.ID.Run || g.shard != r.ID.Shard) {
+			g.unjudged = true
+			g.why = append(g.why, fmt.Sprintf("try %d changes configured result identity", attempt))
+			g.failed = true
+			continue
+		}
+		g.configuration, g.bazelRun, g.shard = r.ID.Configuration, r.ID.Run, r.ID.Shard
+		g.results = append(g.results, r.ID)
+		g.noVerdict = g.noVerdict || !verdictRecorded(r.Status)
+		// Missing verdicts remain conservative uploader failures, but cannot be daily verdicts.
 		if r.Status != "PASSED" && !failed {
 			failed = true
 			g.why = append(g.why, fmt.Sprintf("try %d's TestResult is %s", attempt, r.Status))
 		}
 		for j, ref := range r.Outputs {
-			if ref.Name != playwrightReport {
-				continue
-			}
-			if why := readPlaywright(a, *r, j); why != "" {
-				failed = true
-				g.why = append(g.why, fmt.Sprintf("try %d: %s", attempt, why))
+			if ref.Name == playwrightReport {
+				if why := readPlaywright(a, *r, j); why != "" {
+					failed = true
+					g.why = append(g.why, fmt.Sprintf("try %d: %s", attempt, why))
+				}
 			}
 		}
 		g.failed = g.failed || failed

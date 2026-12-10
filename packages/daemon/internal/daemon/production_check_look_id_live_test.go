@@ -140,6 +140,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -208,7 +209,7 @@ func TestProductionCheckLookIDLive(t *testing.T) {
 	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names, which writes the
 	// file LEGION_E2E_DAEMON_LOG names, and whose steps watch spans for what must not happen.
 	if os.Getenv(liveNATSURLEnv) == "" {
-		t.Skipf("%s is unset, so there is no broker to drive the daemon's intake through; %s starts a nats-server and sets it", liveNATSURLEnv, lookIDScript)
+		testdb.SkipOutsideCI(t, "%s is unset, so there is no NATS broker to drive the daemon's intake through; %s starts a nats-server and sets it", liveNATSURLEnv, lookIDScript)
 	}
 	r := &lookIDLive{t: t, base: os.Getenv(lookIDBaseEnv) == "1", seen: &lookIDSeen{}, daemonLog: os.Getenv(liveDaemonLogEnv)}
 	if r.base {

@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""The Bazel transport of the push harness's mechanism fixtures.
+
+Each committed fixture installs this file through its setup-bazel bootstrap. It supplies the
+lint-inputs collect and bazel-shards plan/run interfaces used by the real bazel/prepush.sh.
+The plan queries the committed standin/graph.json using the catalog's quality-marked patterns;
+run constructs the planned Bazel command and exports the real runner's commit/base facts.
+The native fixtures use the real bazel-shards binary instead.
+
+run --script_path builds each tool and writes a script that runs it without holding Bazel's
+output-base lock. For bazel-cache it links the real PREPUSH_STANDIN_BAZEL_CACHE under bazel-bin.
+A run without --script_path holds that lock until its tool exits; any command that meets a held
+lock fails immediately. test runs each graph label's work in its own process group, writes
+native-format BEP events from its exit status, and forwards signals to those process groups.
+Its profile and compact execution log are fixture evidence, not records of real Bazel actions.
+"""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import time
+import uuid
+
+PRODUCER = "//tools/bazelci/cmd/lint-inputs"
+READER = "//tools/bazelci/cmd/bazel-cache"
+SHARDS = "//tools/bazelci/cmd/bazel-shards"
+COMMANDS = {"query", "cquery", "aquery", "build", "run", "info", "test"}
+
+args = sys.argv[1:]
+if args[:1] == ["--standin-tool"]:
+    startup, command, flags = [], "tool", ["--config=ci", args[1], "--", *args[2:]]
+else:
+    index = next((i for i, word in enumerate(args) if word in COMMANDS), None)
+    if index is None:
+        sys.exit(f"stand-in bazel: no command it answers in {args}")
+    startup, command, flags = args[:index], args[index], args[index + 1:]
+    base = next((word.split("=", 1)[1] for word in startup if word.startswith("--output_base=")), None)
+    if base is None:
+        sys.exit("stand-in bazel: no --output_base, which bazel/prepush.sh names on every call")
+    Path(base).mkdir(parents=True, exist_ok=True)
+    lock = (Path(base) / "lock").open("a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.seek(0)
+        sys.exit(f"Another command (pid={lock.read().strip()}) is running. Exiting immediately.")
+    lock.seek(0)
+    lock.truncate()
+    lock.write(str(os.getpid()))
+    lock.flush()
+graph = json.loads(Path("standin/graph.json").read_text())
+
+
+def flag(name):
+    return next((word.split("=", 1)[1] for word in flags if word.startswith(name + "=")), None)
+
+
+def bazel_bin():
+    base = next((word.split("=", 1)[1] for word in startup if word.startswith("--output_base=")), None)
+    if base is None:
+        sys.exit("stand-in bazel: no --output_base, which bazel/prepush.sh names on every call")
+    return Path(base) / "bazel-bin"
+
+
+def query(text):
+    tokens = re.findall(r'"[^"]*"|\(|\)|\+|-|[^\s()+]+', text)
+    position = 0
+
+    def atom():
+        nonlocal position
+        token = tokens[position]
+        position += 1
+        if token == "tests" and tokens[position:position + 1] == ["("]:
+            return atom()
+        if token == "(":
+            held = expression()
+            if tokens[position:position + 1] != [")"]:
+                sys.exit(f"stand-in bazel: no ) in the query {text!r}")
+            position += 1
+            return held
+        pattern = token.strip('"')
+        if pattern == "//...":
+            return set(graph)
+        if pattern.endswith("/..."):
+            prefix = pattern[:-len("/...")]
+            return {label for label in graph if label.startswith(prefix + ":") or label.startswith(prefix + "/")}
+        if pattern.startswith("//") and ":" not in pattern:
+            pattern += ":" + pattern.rsplit("/", 1)[-1]
+        return {pattern} & set(graph)
+
+    def expression():
+        nonlocal position
+        held = atom()
+        while position < len(tokens) and tokens[position] in ("+", "-"):
+            operator = tokens[position]
+            position += 1
+            other = atom()
+            held = held | other if operator == "+" else held - other
+        return held
+
+    labels = expression()
+    if position != len(tokens):
+        sys.exit(f"stand-in bazel: the query {text!r} holds more than one expression")
+    return labels
+
+
+if command == "run":
+    before, rest = (flags[:flags.index("--")], flags[flags.index("--") + 1:]) if "--" in flags else (flags, [])
+    label = next(word for word in before if word.startswith("//"))
+    script = next((word.split("=", 1)[1] for word in before if word.startswith("--script_path=")), None)
+    if label == READER:
+        built = os.environ.get("PREPUSH_STANDIN_BAZEL_CACHE", "")
+        if not os.path.isfile(built):
+            print(f"ERROR: PREPUSH_STANDIN_BAZEL_CACHE names no built {READER}: {built!r}", file=sys.stderr)
+            sys.exit(1)
+        destination = bazel_bin() / "tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        staged = destination.with_name(f".bazel-cache.{os.getpid()}")
+        os.symlink(built, staged)
+        os.replace(staged, destination)
+        argv = [str(destination), *rest]
+    else:
+        assert label in (PRODUCER, SHARDS)
+        argv = [str(Path(__file__).absolute()), "--standin-tool", label, *rest]
+    if script is not None:
+        destination = Path(script)
+        destination.write_text("#!/bin/sh\ncd " + shlex.quote(os.getcwd()) + "\nexec " + shlex.join(argv) + ' "$@"\n')
+        destination.chmod(0o700)
+        sys.exit(0)
+    # Keep this command's output-base lock until the tool exits, as `bazel run` does.
+    sys.exit(subprocess.run(argv, check=False).returncode)
+
+if command == "tool":
+    rest = flags[3:]
+
+    def value(name):
+        return rest[rest.index(name) + 1]
+
+    if PRODUCER in flags:
+        assert flags[:3] == ["--config=ci", PRODUCER, "--"]
+        assert rest[:1] == ["collect"]
+        comparison = {"kind": "none"} if "--no-base" in rest else {"kind": "base", "base": value("--base")}
+        out = Path(value("--out"))
+        out.mkdir(parents=True)
+        (out / "schema1-fixture").write_text(json.dumps(
+            {"schema": 1, "head": value("--head"), "event": value("--event"), "comparison": comparison}) + "\n")
+        sys.exit(0)
+
+    assert flags[:3] == ["--config=ci", SHARDS, "--"]
+    carrier = Path(os.environ["LEGION_LINT_INPUTS_DIR"]) / "schema1-fixture"
+    assert carrier.is_file()
+    if rest[:1] == ["plan"]:
+        assert "--quality" in rest and value("--event-name") == ""
+        assert value("--registry-mode") == "head"
+        catalog = json.loads(Path(value("--configurations")).read_text())
+        plan = {
+            "head": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+            "ci_base_sha": "" if "--no-base" in rest else value("--base"),
+            "registry_mode": "head", "query_seconds": 0, "shard": [], "browser": [], "lint": [],
+        }
+        path = Path(value("--out"))
+        marked = False
+        for config in sorted(catalog["configurations"], key=lambda row: row["name"]):
+            sets = [row for row in config["pattern_sets"] if row.get("quality") is True]
+            marked |= bool(sets)
+            if not sets:
+                continue
+            labels = set()
+            for row in sets:
+                selected = set()
+                for pattern in row["patterns"]:
+                    if pattern.startswith("-"):
+                        selected -= query(json.dumps(pattern[1:]))
+                    else:
+                        selected |= query(json.dumps(pattern))
+                labels |= selected
+            if not labels:
+                sys.exit(f"stand-in bazel-shards: {config['name']} has no requested target")
+            job, arch = config["job"], config["architecture"]
+            if job == "lint":
+                name = "lint"
+            elif job == "browser":
+                name = config["browser_job"]
+            else:
+                name = arch + "-1"
+            entry = next((entry for entry in plan[job] if entry["entry"] == name), None)
+            if entry is None:
+                entry = {"entry": name, "architecture": arch,
+                         "runs_on": "ubuntu-24.04-arm" if arch == "arm64" else "ubuntu-24.04", "groups": []}
+                plan[job].append(entry)
+            labels_file = f"{path.stem}-labels/{name}/{config['name']}.txt"
+            destination = path.parent / labels_file
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text("".join(label + "\n" for label in sorted(labels)))
+            entry["groups"].append({
+                "configuration": config["name"], "command": config["command"],
+                "startup_flags": config.get("startup_flags", []), "flags": config["flags"],
+                "labels_file": labels_file, "count": len(labels),
+            })
+        if not marked:
+            sys.exit("stand-in bazel-shards: no quality-marked pattern set")
+        path.write_text(json.dumps(plan) + "\n")
+        sys.exit(0)
+
+    assert rest[:1] == ["run"]
+    plan_path = Path(value("--plan"))
+    plan = json.loads(plan_path.read_text())
+    entry = next(entry for entry in plan[value("--job")] if entry["entry"] == value("--entry"))
+    env = dict(os.environ, CI_BASE_SHA=plan["ci_base_sha"],
+               REGISTRY_MODE=plan["registry_mode"], REGISTRY_HEAD_SHA=plan["head"])
+    failed = False
+    for group in entry["groups"]:
+        kept = Path(value("--keep")) / (group["configuration"] + "-0000")
+        kept.mkdir(parents=True, exist_ok=True)
+        group_args = [*group["startup_flags"], group["command"], "--config=ci", *group["flags"],
+                      "--nozip_undeclared_test_outputs", "--build_event_json_file=" + str(kept / "bep.json"),
+                      "--nobuild_event_json_file_path_conversion",
+                      "--execution_log_compact_file=" + str(kept / "execution-log.binpb.zst"),
+                      "--target_pattern_file=" + str(plan_path.parent / group["labels_file"])]
+        result = subprocess.run([value("--bazel"), *group_args], cwd=value("--root"), env=env, check=False)
+        failed |= result.returncode != 0
+        for parent in ("--results", "--cache"):
+            (Path(value(parent)) / kept.name).mkdir(parents=True, exist_ok=True)
+    sys.exit(1 if failed else 0)
+
+assert command == "test"
+requested = Path(flag("--target_pattern_file")).read_text().split()
+unknown = [label for label in requested if label not in graph]
+if not requested or unknown:
+    sys.exit(f"stand-in bazel: the graph standin/graph.json holds no check {unknown or requested}")
+for name in ("--profile", "--execution_log_compact_file"):
+    Path(flag(name)).write_text("the stand-in Bazel's evidence of one bazel test\n")
+bep = open(flag("--build_event_json_file"), "a")
+
+
+def event(payload):
+    bep.write(json.dumps(payload) + "\n")
+    bep.flush()
+
+
+running = {}
+
+
+def interrupted(signum, _frame):
+    for process, _ in list(running.values()):
+        try:
+            os.killpg(process.pid, signum)
+        except ProcessLookupError:
+            pass
+    os._exit(128 + signum)
+
+
+for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(signum, interrupted)
+
+configuration = {"id": "prepush-standin"}
+event({"id": {"started": {}}, "started": {"uuid": str(uuid.uuid4()), "command": "test",
+                                          "buildToolVersion": "prepush-standin"}})
+for label in requested:
+    target = {"label": label, "configuration": configuration}
+    event({"id": {"targetConfigured": {"label": label}}, "children": [{"targetCompleted": target}],
+           "configured": {"targetKind": "prepush_check_test rule", "testSize": "MEDIUM"}})
+    process = subprocess.Popen(graph[label], stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr,
+                               process_group=0)
+    running[label] = (process, time.monotonic())
+failed = False
+while running:
+    for label, (process, started) in list(running.items()):
+        status = process.poll()
+        if status is None:
+            continue
+        del running[label]
+        passed = status == 0
+        failed = failed or not passed
+        target = {"label": label, "configuration": configuration}
+        result = dict(target, run=1, shard=1, attempt=1)
+        verdict = "PASSED" if passed else "FAILED"
+        event({"id": {"targetCompleted": target}, "children": [{"testResult": result}, {"testSummary": target}],
+               "completed": {"success": True}})
+        event({"id": {"testResult": result},
+               "testResult": {"status": verdict,
+                              "testAttemptDurationMillis": str(int((time.monotonic() - started) * 1000)),
+                              "executionInfo": {"strategy": "prepush-standin",
+                                                "exitCode": 128 - status if status < 0 else status}}})
+        event({"id": {"testSummary": target},
+               "testSummary": {"overallStatus": verdict, "totalRunCount": 1, "runCount": 1, "attemptCount": 1,
+                               "shardCount": 1}})
+    time.sleep(0.05)
+code, name = (3, "TESTS_FAILED") if failed else (0, "SUCCESS")
+event({"id": {"buildFinished": {}}, "finished": {"overallSuccess": not failed, "exitCode": {"name": name, "code": code}},
+       "lastMessage": True})
+bep.close()
+sys.exit(code)

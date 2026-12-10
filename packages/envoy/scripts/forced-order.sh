@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-resolve-only|-list] <package>...
 #
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
 # TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
@@ -36,14 +36,28 @@
 #                    holding there fails without it. A name no hook call of that version's hooks
 #                    passes is refused before the build, so a mistyped point cannot "fail" a test
 #                    on a compile error instead. Repeatable.
+#   -resolve-only    stops after the build's modules are resolved, fetched and held to the
+#                    checksums (below), building and running nothing: the go-modules fill of
+#                    .github/workflows/ci-caches.yaml runs it to put what each forced-order run
+#                    reads into the Go module cache it saves.
+#   -list            the same preparation and checksum check as -resolve-only, then JSON naming
+#                    the actual flags, prepared workspace/server identity and compilation files.
+#                    A failed preparation prints no inventory and earns no compilation credit.
 #
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
 # renamed, moved or skipped goes red rather than green with nothing held; such a package's `ok`
 # line is printed as a FAIL line. GO_TEST_TIMEOUT replaces go test's 10-minute -timeout, which the
-# CI jobs that run this script count in their time budgets. The copies of go.mod and go.sum, or of
-# go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
-# never written. scripts/forced-order.test.sh holds it to these refusals.
+# CI jobs that run this script count in their time budgets.
+#
+# The checksums: packages/envoy/scripts/forced-order.sum holds, in go.sum's format, nats-server's
+# at each hooked version and those of the modules the hooked versions raise. The script adds them
+# to its copy of go.sum or go.work.sum, and no go command of it asks the checksum database
+# (GOSUMDB=off): nats-server's tree must have the checksum forced-order.sum gives it, and a build
+# that needs a checksum that neither the copied files nor forced-order.sum hold fails before it
+# runs, naming each line. So a run reads only the module proxy, or the module cache alone, and a
+# run with sum.golang.org unreachable (c-fetch-outage) gives the same result. The repository's own
+# files are never written. scripts/forced-order.test.sh holds it to these refusals.
 # The log shows Go's verbose output. The script keeps stdout from go test -json in
 # $RUNNER_TEMP/go-test-events/forced-order-*.jsonl for the job's artifact, or in its temporary
 # directory, removed on exit.
@@ -53,6 +67,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
 hooked="$envoy/internal/testnats/testdata/hooked"
 nats_server='github.com/nats-io/nats-server/v2'
+sums="$here/forced-order.sum"
 
 die() {
   echo "forced-order.sh: $*" >&2
@@ -60,13 +75,15 @@ die() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-resolve-only|-list] <package>..." >&2
   exit 2
 }
 
 module="$envoy"
 server=""
 drops=()
+resolve_only=""
+list_files=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
@@ -86,6 +103,15 @@ while [ $# -gt 0 ]; do
       drops+=("$2")
       shift 2
       ;;
+    -resolve-only)
+      resolve_only=1
+      shift
+      ;;
+    -list)
+      list_files=1
+      resolve_only=1
+      shift
+      ;;
     -h | --help) usage ;;
     -*)
       echo "forced-order.sh: unknown flag $1" >&2
@@ -97,6 +123,8 @@ done
 [ $# -ge 1 ] || usage
 command -v patch >/dev/null || die "patch(1) is not installed, and the hooks are a patch"
 command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
+[ -f "$sums" ] || die "$sums is missing, and it holds the checksums of the modules the hooked builds add"
+export GOSUMDB=off
 
 cd "$module"
 [ -f go.mod ] || die "$module holds no go.mod"
@@ -129,11 +157,13 @@ fi
 
 # The copy every go command of this script reads and may write in place of the repository's own
 # files: a copy of the workspace file with absolute use paths, or of the module's go.mod and
-# go.sum. Even reading the linked version can record checksums (a go.mod moved to a version whose
-# checksums go.work.sum lacks), so that read goes to the copy too.
+# go.sum, with forced-order.sum's lines added to its checksums. Even reading the linked version can
+# record checksums (a go.mod moved to a version whose checksums go.work.sum lacks), so that read
+# goes to the copy too, and its checksums are held to what they were before it (resolve, below).
 if [ -n "$in_workspace" ]; then
   cp "$workspace" "$work/go.work"
   [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$work/go.work.sum"
+  checksums="$work/go.work.sum"
   for use in "${uses[@]}"; do
     go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$work/go.work"
   done
@@ -143,10 +173,13 @@ if [ -n "$in_workspace" ]; then
 else
   cp go.mod "$work/go.mod"
   [ ! -f go.sum ] || cp go.sum "$work/go.sum"
+  checksums="$work/go.sum"
   go_cmd=(env GOWORK=off "GOFLAGS=${GOFLAGS:+$GOFLAGS }-mod=mod" go)
   modflags=(-modfile="$work/go.mod")
   build="a copy of $module/go.mod, with no workspace"
 fi
+cat "$sums" >>"$checksums"
+cp "$checksums" "$work/checksums.held"
 flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace -race)
 # The version the build requires, and the module that replaces it, if any: for a replaced module
 # go list's .Version is the requirement, not what the build links, and the hooked copy's replace
@@ -176,20 +209,29 @@ for point in ${drops[@]+"${drops[@]}"}; do
 done
 
 # nats-server's tree, read where the module cache extracted it: `go list -m -json` names that
-# directory and fetches nothing. `go mod download` fetches the module's zip whenever the cache holds
-# none (cmd/go/internal/modcmd/download.go calls DownloadZip), and the CI caches are saved without
-# their zips (.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips), so it would fetch
-# the zip on every run. It is the fallback, for a version no cache holds (-server 2.15.3 or
-# -server 2.10.29, which no build links). Both run from the work directory, where no go.mod is,
-# so the module's own go.sum is not touched.
+# directory and fetches nothing, and the .ziphash file the cache keeps beside the tree, which a
+# cache saved without its zips keeps too (.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips),
+# is the checksum go itself holds a cached tree to. `go mod download -json` is the fallback, for a
+# version no cache holds: it fetches the zip (cmd/go/internal/modcmd/download.go calls
+# DownloadZip) and prints its checksum. Either checksum must be the one forced-order.sum holds.
+# Both run from the work directory, where no go.mod is, so the module's own go.sum is not touched.
+want="$(awk -v path="$nats_server" -v version="v$server" '$1 == path && $2 == version { print $3 }' "$sums")"
+[ -n "$want" ] ||
+  die "$sums holds no checksum of $nats_server@v$server: add the two lines, in go.sum's format, of the Sum and GoModSum that go mod download -json $nats_server@v$server prints"
+ziphash="$(go env GOMODCACHE)/cache/download/$(sed 's/[A-Z]/!\L&/g' <<<"$nats_server")/@v/v$server.ziphash"
 source_dir="$(cd "$work" && GOWORK=off go list -m -json "$nats_server@v$server" 2>/dev/null | jq -r '.Dir // empty')" ||
   source_dir=""
-if [ -z "$source_dir" ] || [ ! -d "$source_dir" ]; then
+if [ -n "$source_dir" ] && [ -d "$source_dir" ] && [ -f "$ziphash" ]; then
+  got="$(cat "$ziphash")"
+else
   (cd "$work" && GOWORK=off go mod download -json "$nats_server@v$server") >"$work/download.json" ||
     die "go mod download could not fetch $nats_server@v$server"
   source_dir="$(jq -r '.Dir // empty' "$work/download.json")" || die "jq could not read go mod download's answer"
+  got="$(jq -r '.Sum // empty' "$work/download.json")"
 fi
 [ -n "$source_dir" ] && [ -d "$source_dir" ] || die "neither go list -m nor go mod download found a source for $nats_server@v$server"
+[ "$got" = "$want" ] ||
+  die "$nats_server@v$server in $source_dir has the checksum ${got:-(none)}, and $sums holds $want"
 copy="$work/nats-server"
 cp -R "$source_dir" "$copy"
 chmod -R u+w "$copy"
@@ -227,6 +269,32 @@ else
   go mod edit -replace="$nats_server=$copy" "$work/go.mod"
 fi
 echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, built in $build" >&2
+
+# Every module the build reads, resolved and fetched before it: a checksum that the copy's
+# checksums lacked and go recorded unasked (GOSUMDB=off asks no database) is one no committed file
+# holds, so the run stops, naming it.
+list_flags=()
+list_output=/dev/null
+if [ -n "$list_files" ]; then
+  list_flags=("-json=Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,DepOnly,Error")
+  list_output="$work/packages.json"
+fi
+"${go_cmd[@]}" list "${flags[@]}" -deps -test ${list_flags[@]+"${list_flags[@]}"} "$@" >"$list_output" ||
+  die "go list could not resolve the modules of $* in $build"
+added="$(LC_ALL=C comm -13 <(LC_ALL=C sort -u "$work/checksums.held") <(LC_ALL=C sort -u "$checksums"))"
+[ -z "$added" ] ||
+  die "the build needs checksums that neither the files it copied nor $sums hold, and no go command here asks the checksum database; check each against sum.golang.org and add it to $sums:"$'\n'"$added"
+if [ -n "$list_files" ]; then
+  json_flags=$(printf '%s\0' "${flags[@]}" | jq -Rs 'split("\u0000")[:-1]') ||
+    die "could not encode the build flags"
+  jq -s --argjson flags "$json_flags" --arg directory "$module" --arg server "$server" --arg workspace "$build" \
+    '{flags: $flags, directory: $directory, identity: ($workspace + "; nats-server v" + $server), packages: .}' "$list_output" ||
+    die "could not encode the prepared compilation"
+fi
+if [ -n "$resolve_only" ]; then
+  echo "forced-order.sh: resolved the modules of $* on nats-server v$server in $build" >&2
+  exit 0
+fi
 
 # Every package named must declare a forced-order test: go test -list prints each matching name,
 # then the package's own `ok` line, or a `?` line for a package with no test files.

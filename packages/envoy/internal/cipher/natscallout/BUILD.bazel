@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "natscallout",
@@ -73,14 +74,18 @@ go_test(
         "tokens_test.go",
     ],
     data = [
+        ":libraries_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
     ],
     embed = [":natscallout"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/internal/testnats",
     ] + select({
@@ -571,9 +576,22 @@ go_test_part(
         "-test.run",
         anchored(["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]),
     ],
+    # The storm runs no source census and starts no Go command.
+    data = [],
+    env = {},
     tags = [
         "exclusive",
         "no-sandbox",
         "requires-network",
+    ],
+)
+
+# declaredValues lists the packages that declare these two sealed string types.
+# keep
+go_srcs(
+    name = "libraries_go_srcs",
+    deps = [
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/natsgrant",
     ],
 )

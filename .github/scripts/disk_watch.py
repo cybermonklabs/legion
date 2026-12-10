@@ -85,10 +85,10 @@ import time
 SAMPLE_SECONDS = 1
 
 # The sampler gives up after this long on its own, so a job that is cancelled between the two
-# steps - which leaves no `report` to stop it - leaves nothing running behind it either. The
-# longest job that drives it is tool-fallback, whose own timeout is 22 minutes, so this is far
-# more room than any job it watches needs; it is a backstop for a report that never runs, not
-# a measure of how long a job takes.
+# steps - which leaves no `report` to stop it - leaves nothing running behind it either. Of the
+# jobs that drive it, tool-fallback-arm has the longest timeout, 65 minutes (tool-fallback's is
+# 29), so this is more room than any job it watches needs; it is a backstop for a report that
+# never runs, not a measure of how long a job takes.
 SAMPLER_MAX_SECONDS = 5400.0
 
 # How long `report` waits for the sampler to go after SIGTERM before printing anyway. The sampler

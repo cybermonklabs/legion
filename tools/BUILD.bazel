@@ -1,3 +1,70 @@
+load("//bazel/fetch:defs.bzl", "fetch_marker")
+load("//bazel/go:defs.bzl", "go_module_check_test")
+
+# Build the checker once in Bazel's graph for the release notices actions. An ordinary rules_go
+# binary takes MODULE.bazel's workspace-wide module selection; the release/image helper builds
+# from tools/go.mod and go.sum alone. Reuse that build with GOWORK=off, -mod=readonly and cgo off,
+# and the declared Go SDK in the execution configuration, so release GOOS/GOARCH cannot select
+# the checker's host. The private HOME/build cache affects no output key; the SDK, module files,
+# helper and fetch marker are all inputs. Cold compilation is part of the release notices build.
+# Reuse an inherited module cache without owning it; otherwise keep writable module extractions
+# under scratch, including in an exec action where target action_env settings do not apply.
+genrule(
+    name = "go_licenses",
+    srcs = [
+        "go.mod",
+        "go.sum",
+        "//scripts:go-third-party-notices.sh",
+    ] + fetch_marker("go_licenses"),
+    outs = ["go-licenses"],
+    cmd = """
+        scratch=$$(mktemp -d)
+        trap 'rm -rf "$$scratch"' EXIT
+        export PATH="$$PWD/$$(dirname "$(location //bazel/tools:go)")":$$PATH
+        export HOME="$$scratch" GOCACHE="$$scratch/go-build" TMPDIR="$$scratch"
+        export GOMODCACHE="$${GOMODCACHE:-$$scratch/go-mod}"
+        export GOPROXY="$${GOPROXY:-https://proxy.golang.org}"
+        export GOENV=off GOTOOLCHAIN=local GOFLAGS="-trimpath -modcacherw"
+        export GO_LICENSES_MODULE="$$PWD/$$(dirname "$(location go.mod)")"
+        export GO_LICENSES_BIN="$$PWD/$@"
+        sh "$(location //scripts:go-third-party-notices.sh)" --install
+    """,
+    executable = True,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = ["//bazel/tools:go"],
+    visibility = ["//visibility:public"],
+)
+
+# The tools module's three independent consistency obligations. Build and vet use
+# the workspace graph; tidy deliberately uses tools/go.mod without go.work.
+go_module_check_test(
+    name = "module_build_check",
+    timeout = "long",
+    srcs = [":tree"],
+    command = "build",
+    visibility = ["//visibility:public"],
+)
+
+go_module_check_test(
+    name = "module_vet_check",
+    timeout = "long",
+    srcs = [":tree"],
+    build_cache = ":module_build_check",
+    command = "vet",
+    visibility = ["//visibility:public"],
+)
+
+go_module_check_test(
+    name = "module_tidy_check",
+    timeout = "long",
+    srcs = [":tree"],
+    command = "tidy",
+    visibility = ["//visibility:public"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
@@ -5,21 +72,10 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "quality/npm/bun.lock",
-        "quality/npm/package.json",
-    ],
-    visibility = [
-        "//tools/quality/internal/tools:__pkg__",
-    ],
-)
-
 # The module files go.work names, for the test that runs go list (textcheck_go_list_test) and
-# for //:go_work, the go.mod the model manifest's test validates, and the two a cache key of the
-# envoy-infra jobs' steps hashes, for their step targets (//.github/ci/jobs).
+# for //:go_work, the go.mod the model manifest's test validates, the two a cache key of the
+# envoy-infra jobs' steps hashes, for their step targets (//.github/ci/jobs), and the two the
+# image builds copy to build go-licenses from (scripts/go-third-party-notices.sh).
 # keep
 exports_files(
     [
@@ -29,28 +85,12 @@ exports_files(
     visibility = [
         "//:__pkg__",
         "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+        "//packages/daemon:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
+        "//packages/envoy:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
-)
-
-# The captured runs, shapes and GitHub answers under bazelci/testdata that the tests of
-# //tools/bazelci's packages read beside their own directory (`../testdata` or
-# `../../testdata`), each named in the data of that test. The glob leaves out capture-ws and
-# capture-ext, the two workspaces tools/bazelci/cmd/bazel-capture copies and runs Bazel in to
-# write those fixtures: .bazelrc's --deleted_packages makes their files plain files of this
-# package, and no test reads them.
-# keep
-filegroup(
-    name = "bazelci_testdata",
-    srcs = glob(
-        ["bazelci/testdata/**"],
-        exclude = [
-            "bazelci/testdata/capture-ext/**",
-            "bazelci/testdata/capture-ws/**",
-        ],
-    ),
-    visibility = ["//tools/bazelci:__subpackages__"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
@@ -61,19 +101,33 @@ filegroup(
     name = "tree",
     srcs = [
         ":all_files",
+        "//tools/bazelci:all_files",
         "//tools/bazelci/bep:all_files",
         "//tools/bazelci/bucket:all_files",
         "//tools/bazelci/bucket/bucketfake:all_files",
         "//tools/bazelci/bytehours:all_files",
         "//tools/bazelci/cmd/bazel-cache:all_files",
         "//tools/bazelci/cmd/bazel-capture:all_files",
+        "//tools/bazelci/cmd/bazel-goversions:all_files",
+        "//tools/bazelci/cmd/bazel-pins:all_files",
         "//tools/bazelci/cmd/bazel-replay:all_files",
         "//tools/bazelci/cmd/bazel-s3proxy:all_files",
+        "//tools/bazelci/cmd/bazel-shards:all_files",
         "//tools/bazelci/cmd/bazel-sweep:all_files",
+        "//tools/bazelci/cmd/bazel-tags:all_files",
+        "//tools/bazelci/cmd/browser-inputs:all_files",
+        "//tools/bazelci/cmd/bun-manifest-fields:all_files",
+        "//tools/bazelci/cmd/lint-inputs:all_files",
+        "//tools/bazelci/cmd/release-go:all_files",
+        "//tools/bazelci/configurations:all_files",
         "//tools/bazelci/execlog:all_files",
+        "//tools/bazelci/fetch:all_files",
         "//tools/bazelci/github:all_files",
         "//tools/bazelci/internal/shell:all_files",
+        "//tools/bazelci/pins:all_files",
         "//tools/bazelci/s3record:all_files",
+        "//tools/cmd/ci-composite:all_files",
+        "//tools/cmd/rename-only:all_files",
         "//tools/internal/testcheckout:all_files",
         "//tools/models/cmd/models:all_files",
         "//tools/models/internal/buildjob:all_files",
@@ -96,19 +150,6 @@ filegroup(
         "//tools/moves/internal/tsbridge:all_files",
         "//tools/moves/internal/vcs:all_files",
         "//tools/moves/registry:all_files",
-        "//tools/quality/cmd/quality:all_files",
-        "//tools/quality/internal/busy:all_files",
-        "//tools/quality/internal/census:all_files",
-        "//tools/quality/internal/diag:all_files",
-        "//tools/quality/internal/gitx:all_files",
-        "//tools/quality/internal/plant:all_files",
-        "//tools/quality/internal/replay:all_files",
-        "//tools/quality/internal/report:all_files",
-        "//tools/quality/internal/run:all_files",
-        "//tools/quality/internal/runs:all_files",
-        "//tools/quality/internal/testgit:all_files",
-        "//tools/quality/internal/textout:all_files",
-        "//tools/quality/internal/tools:all_files",
     ],
     visibility = ["//visibility:public"],
 )

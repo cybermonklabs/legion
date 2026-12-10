@@ -8,19 +8,17 @@
 # from, and it holds `tag:` and `digest:` besides:
 #
 #   upstream  where the image comes from: the image's own reference at its own registry. Every
-#             row that carries one but the playwright row and the sqruff row below names Docker
-#             Hub, which is why the rest of this file says Docker Hub where it means the upstream
-#             registry.
+#             row that carries one but the playwright row below names Docker Hub, which is why
+#             the rest of this file says Docker Hub where it means the upstream registry.
 #             .github/scripts/mirror-ci-images.sh copies the repository of this reference at the
 #             row's digest, and never the tag it names, so the bytes it lands are this row's
 #             bytes whatever upstream did since. That script copies only a row the package does
 #             not hold, so this repository reads an upstream registry a few times a year.
 #   built     the Dockerfile this repository builds the image from, where a copied row names an
-#             upstream: .github/docker/browser.Dockerfile is one. .github/scripts/ci_images.py
-#             registers the Dockerfiles and their recipe labels. .github/workflows/ci-image-build.yaml
-#             builds them and pushes the images into the package, so mirror-ci-images.sh copies
-#             nothing for such a row. Whether the package holds it is read by the gate's package
-#             mode, as it is for every row.
+#             upstream: .github/docker/browser.Dockerfile is one. ci_images.py registers each
+#             Dockerfile's build workflow, recipe label and platforms. Its main-only publisher
+#             pushes the image, so mirror-ci-images.sh copies nothing for such a row.
+#             Whether the package holds it is read by the gate's package mode for every row.
 #   tag       the image's tag in the package. A tag keeps the manifest from being a package
 #             version nothing names, which a retention policy may remove. For a copied row the
 #             rule is the upstream repository's last path element, then the upstream tag when
@@ -34,31 +32,38 @@
 #             a new tag with it, and the digest it leaves keeps the tag it had.
 #             .github/scripts/check-ci-images.sh refuses a tag that is not that whole string.
 #   digest    the manifest digest. `crane copy` keeps it, so a copied row's digest and its
-#             upstream's are one string, and a built row's digest is the one its build pushed.
+#             upstream's are one string. Main's publisher pushes a built row's digest.
 #             Every consumer names this digest.
 #
-# To add an image: add its row and push. ci.yaml's ci-images job copies the rows the package
-# does not hold yet, and then reads the package, which is the half of the gate that answers for
-# it. That job is the one copy path, and it runs on every event ci.yaml runs on. The gate refuses
-# a consumer that names anything but a digest this file holds.
+# To add an image: add its row and push. ci.yaml's changes job copies the rows the package
+# does not hold yet, and then //.github/scripts:check_ci_images_package, the half of the gate
+# that answers for it, reads the package in a shard job. The changes job is the one copy path.
+# The gate refuses a consumer that names anything but a digest this file holds.
 #
-# To add an image this repository builds rather than copies, or to change one, push its build
-# recipe first: the push that changes any part of the recipe (rule 10 of check-ci-images.sh says
-# what the recipe holds) builds the image and lands it in the package, and a later push adds the
-# row, or moves its `digest:`, onto what that build pushed, for the reason the two commits below are two.
+# To change the browser image, merge its recipe change first. The existing //:browser_image
+# target builds and probes it without publishing. After the merge, browser-image-publish.yaml
+# builds the recipe on main, pushes its OCI archive and attests the digest.
+# From a trusted checkout, run `.github/scripts/mirror-ci-images.sh pin-built <Dockerfile>` in
+# a later pull request. It verifies main-publisher provenance, then updates the row and every
+# matching .github consumer. Verify the proposed digest independently before approving it
+# (.github/ci-notes/browser-image-publish.md).
+# The pgvector-textsearch image has its own main-only publisher,
+# pgvector-textsearch-publish.yaml, which calls ci-image-build.yaml.
+# Rule 10 permits a changed recipe to retain only the valid digest of the commit of main under
+# its declared base, so a stack's recipe edit counts for each pull request of the stack.
+# Until the pin update merges, a change with no recipe delta fails package admission,
+# including the daily audit. Retaining the base pin does not prove publication.
 #
 # To move an image to a new version, push two commits. The first adds the new version's row and
-# leaves every consumer on the row it has, so the ci-images job of that run copies the new
-# digest while nothing pulls it yet. The second moves the pin (.bun-version, or
-# worker.Dockerfile's ARG GO_VERSION) and every FROM onto that row, and deletes the row they
-# left; a consumer job of that run pulls a digest the package already holds. One commit holding
-# both would race its own copy: a consumer job waits on the `changes` job alone, so it can pull
-# the new digest while the ci-images job of the same run is still copying it.
-# .github/scripts/check-ci-images.sh admits the extra row for that reason. It asks for one row
-# at each pin, and refuses no row beside it.
+# leaves every consumer on the row it has, so the changes job of that run copies the new
+# digest while nothing pulls it yet. The second moves the pin (.bun-version, or go.work's go
+# line, which the worker image's builds pass as its GO_VERSION) and every FROM onto that row,
+# and deletes the row they left; a consumer job of that run pulls a digest the package already
+# holds. .github/scripts/check-ci-images.sh admits the extra row: it asks for one row at each
+# pin, and refuses no row beside it.
 #
 # Bun moves the same way: the new `oven/bun` rows go first and alone, and the second commit
-# moves .bun-version, worker.Dockerfile's ARG BUN_VERSION, every FROM and the three bun rows of
+# moves .bun-version, every FROM and all bun-* rows of
 # .github/ci-tools.yaml together. Any other tool of .github/ci-tools.yaml moves in one commit,
 # its rows and its pin together, as that file's header says.
 #
@@ -107,10 +112,9 @@ images:
     tag: postgres-3950ad7c
     digest: sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
 
-  # NATS 2.10: the envoy-client and claude-envoy jobs' pre-pulls, packages/envoy-client/test/nats-server.ts,
-  # packages/daemon's testnats.SkippingImage and packages/envoy's testnats.LegacyImage, the older
-  # server the daemon's and the listener's refusal tests and internal/bus's natslive rows of the
-  # consumer cap's two pre-2.15 cases run on.
+  # NATS 2.10: packages/envoy-client/test/nats-server.ts, packages/daemon's testnats.SkippingImage
+  # and packages/envoy's testnats.LegacyImage, the older server the daemon's and the listener's
+  # refusal tests and internal/bus's natslive rows of the consumer cap's two pre-2.15 cases run on.
   - upstream: docker.io/library/nats:2.10
     tag: nats-2.10-5498ba57
     digest: sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
@@ -179,15 +183,15 @@ images:
 
   # The Go build stage of the Envoy listener image, the held-port wrapper, the worker image and the
   # merge window worker's image (packages/envoy/docker/merge-window.Dockerfile).
-  # Its upstream tag carries worker.Dockerfile's ARG GO_VERSION, and check-ci-images.sh refuses
-  # a file where no row carries that version.
+  # Its upstream tag carries go.work's go version, the worker image's GO_VERSION, and
+  # check-ci-images.sh refuses a file where no row carries that version.
   - upstream: docker.io/library/golang:1.27.3-alpine
     tag: golang-1.27.3-alpine-d200d2dd
     digest: sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb
 
   # The worker image's tar stage (packages/daemon/docker/worker.Dockerfile) builds static GNU tar
   # on musl. scripts/e2e/tar-pin.sh compiles packages/daemon/docker/tar/openat2-enosys.c in this
-  # image. Rule 7 of check-ci-images.sh ties the golang row to ARG GO_VERSION, so sharing it
+  # image. Rule 7 of check-ci-images.sh ties the golang row to go.work's go line, so sharing it
   # would move tar's toolchain and change the binary's bytes with every Go bump. This row pins
   # the multi-platform index digest. The build uses linux/amd64.
   - upstream: docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
@@ -212,30 +216,6 @@ images:
     tag: buildkit-buildx-stable-1-cec9f139
     digest: sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
-  # actionlint, the workflow-file checker two steps run in a `run:` that names this copy by
-  # digest: the `ci-filters` job of .github/workflows/ci.yaml, and
-  # .github/workflows/workflow-files.yaml. A third step names it the same way and runs the
-  # shellcheck it carries: the lint job's step "Check the daemon API contract: no numbered entry
-  # is added or renumbered, an entry and its fixture stay, and no file commits a number; then
-  # every shell file the change adds or edits with ShellCheck at error severity", in
-  # .github/workflows/ci-job-lint.yaml, and the quality report's ShellCheck runs it too, through
-  # `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`.
-  # rhysd publishes it, and with sqruff it is one of the two images of this file a step runs as a
-  # command rather than a service, a base or a builder. It carries the shellcheck actionlint hands
-  # each inline `run:` body, 0.11.0 in this image, so the shellcheck version CI runs moves only
-  # when this row does.
-  - upstream: docker.io/rhysd/actionlint:1.7.12
-    tag: actionlint-1.7.12-b1934ee5
-    digest: sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
-
-  # sqruff 0.44.0, the SQL linter of the quality report (tools/quality), which the lint job runs:
-  # `tools/quality/internal/tools/sqruff.go#SqruffImage` names this copy by digest. quarylabs
-  # publishes it on ghcr.io for linux/amd64 and linux/arm64, and its entrypoint is sqruff. With
-  # actionlint, one of the two images of this file a step runs as a command.
-  - upstream: ghcr.io/quarylabs/sqruff:v0.44.0
-    tag: sqruff-v0.44.0-15cd95b8
-    digest: sha256:15cd95b80257f7561f3382c8d08333de5992ec99ddfb0d079f51e630bfef3639
-
   # The Postgres the Stage 1 live proof starts when no DSN is given: PostgreSQL 18, the major
   # version CI's `services:` Postgres and Cloud SQL run. The `test` job gives the script a DSN
   # (LEGION_E2E_PG_DSN), so CI does not reach this pull today; the devbox does, and it was the
@@ -257,23 +237,20 @@ images:
 
   # Playwright's own published browser image, with two readers. It is the base of
   # .github/docker/browser.Dockerfile, which the row below builds, and it is the container the
-  # Dispatch browser suite's visual job compares its snapshots in
-  # (.github/workflows/dispatch-browser.yaml's visual job, packages/dispatch/e2e/visual-run.sh).
+  # Dispatch browser suite's visual target compares its snapshots in
+  # (.github/scripts/dispatch-browser-visual-suite.sh, packages/dispatch/e2e/visual-run.sh).
   # A baseline is a rendering, so the fonts, the freetype and the browser build that made it
   # decide every pixel of it: the container is what makes one taken by a person and one taken by
   # CI the same image. Its upstream tag carries the Playwright release bun.lock resolves, and
-  # .github/scripts/check-playwright-version.sh refuses a head where the two disagree. With the
-  # sqruff row, it is one of the two rows whose upstream is not Docker Hub: Microsoft publishes
-  # this image on its own registry alone, and the copy below is what every build and every CI job
-  # reads.
+  # .github/scripts/check-playwright-version.sh refuses a head where the two disagree. Microsoft
+  # publishes this image on its own registry alone, and the copy below is what every build and
+  # every CI job reads.
   - upstream: mcr.microsoft.com/playwright:v1.64.1-noble
     tag: playwright-v1.64.1-noble-2f05f8a7
     digest: sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
 
-  # The browser image this repository builds from the row above: ci.yaml's browser-image job
-  # calls .github/workflows/ci-image-build.yaml, which builds and pushes it, and nothing copies
-  # it. Every CI job that can launch WebKit or Firefox runs in
-  # it, pinned at this digest by each `.github/workflows/dispatch-browser.yaml#container:`.
+  # The browser image built by browser-image.yaml and published from main by
+  # browser-image-publish.yaml. Browser targets pin this digest in dispatch-browser-target.sh.
   - built: .github/docker/browser.Dockerfile
     tag: browser-874abdf9
     digest: sha256:874abdf916b49e8cb057dbc8ab1e0bfcc950e2123193362628ade1ef2cbccafc

@@ -44,9 +44,10 @@ import (
 //  3. attempt 1 only: each pass entry of a spawn the invocation's compact log records as executed
 //     with that digest, as a conditional create (a 412 where any entry is: the expected answer);
 //     a run of a branch's own code (a pull request's, a dispatch of another branch than main or a
-//     scratch/ one, a run named for main whose head commit is no commit of refs/heads/main) takes
-//     the entries of test actions alone, and the log names each entry its scope leaves out apart
-//     from each entry refused;
+//     scratch/ one, a run named for main whose head commit is no commit of refs/heads/main) and a
+//     staging run of the merge bot's automation/merge-bot/* branches, whatever its event, take
+//     the entries of test actions alone, and the log names each entry their scope leaves out
+//     apart from each entry refused;
 //  4. one index row for each executed test spawn with a digest (none of the audit mode);
 //  5. the marker uploads/<run>-<attempt>, last, once every write before it succeeded.
 //
@@ -54,10 +55,11 @@ import (
 // on with the rest: an artifact of another run, of another attempt or outside its attempt's window,
 // an expired one, a cache artifact with no results partner, a results artifact that does not
 // extract or passes its bound, a file at a results artifact's root other than the job's request
-// record, an invocation directory of a results artifact that does not validate or whose origin is
-// not the run, the attempt, the repository, the job its artifact names and the invocation its
-// directory names, an invocation directory of a cache artifact with no results partner or whose
-// invocation-id.txt is not its partner's Bazel UUID, and a run's cache artifacts over their bounds.
+// record, an invocation directory of a results artifact that does not validate, whose origin is a
+// local run's (bep.LocalOrigin), or whose origin is not the run, the attempt, the repository, the
+// job its artifact names and the invocation its directory names, an invocation directory of a
+// cache artifact with no results partner or whose invocation-id.txt is not its partner's Bazel
+// UUID, and a run's cache artifacts over their bounds.
 // A refused results artifact gives nothing, and a refused invocation nothing of it, while its
 // neighbors are read; a refused cache artifact or invocation directory gives no blob and no pass,
 // and its results' failure records and rows are still written, since a failure is always safe to
@@ -152,18 +154,25 @@ type scope struct {
 	what  string
 }
 
-// ownCode is the scope of a run of a branch's own code, which what names: the entries of test
-// actions alone, in the shared namespace.
-func ownCode(what string) scope {
+// testEntries is the scope of a run that takes the entries of test actions alone, in the shared
+// namespace, which what names: a run of a branch's own code or a staging run.
+func testEntries(what string) scope {
 	return scope{namespace: bucket.Shared, what: what}
 }
 
+// stagingPrefix starts the name of each staging branch of the merge bot.
+const stagingPrefix = "automation/merge-bot/"
+
 // classify reads a run's scope from GitHub's record of it: a merge group's run and a run on main
-// take every entry, a drill's dispatched run of a scratch/ branch every entry under scratch/, and
-// any other run, a run of a branch's own code, the entries of test actions alone. GitHub names a
-// run of a tag by the tag's name, so a run whose branch reads main is main's only where onMain
-// shows its head commit to be one of refs/heads/main; any other such run is a run of a branch's
-// own code, which classify names in a warning. It answers onMain's error.
+// take every entry, a drill's dispatched run of a scratch/ branch every entry under scratch/, a
+// staging run of the merge bot (its head branch under automation/merge-bot/, whatever its event)
+// the entries of test actions alone, and any other run, a run of a branch's own code, the entries
+// of test actions alone too. A staging run is told by its branch's name alone: classify reads no
+// ruleset, bypass list or activity of the branch. GitHub names a merge group's run
+// gh-readonly-queue/..., never automation/merge-bot/..., and a run of a tag by the tag's name, so
+// a run whose branch reads main is main's only where onMain shows its head commit to be one of
+// refs/heads/main; any other such run is a run of a branch's own code, which classify names in a
+// warning. It answers onMain's error.
 func (u *uploader) classify(ctx context.Context, run *github.Run) (scope, error) {
 	switch {
 	case run.Event == "merge_group":
@@ -177,11 +186,13 @@ func (u *uploader) classify(ctx context.Context, run *github.Run) (scope, error)
 			return scope{namespace: bucket.Shared, every: true, what: "a run on main"}, nil
 		}
 		u.warn(fmt.Sprintf("run %d is a %s run named for main, and its head commit %s is no commit of refs/heads/main (%s): it takes what a run of a branch's own code takes", run.ID, run.Event, run.HeadSHA, why))
-		return ownCode("a run named for main whose head commit is no commit of refs/heads/main"), nil
+		return testEntries("a run named for main whose head commit is no commit of refs/heads/main"), nil
 	case namespaceOf(run.Event, run.HeadBranch) == bucket.Scratch:
 		return scope{namespace: bucket.Scratch, every: true, what: "a drill's dispatched run of a scratch/ branch"}, nil
+	case strings.HasPrefix(run.HeadBranch, stagingPrefix):
+		return testEntries("a staging run of " + stagingPrefix + "*"), nil
 	}
-	return ownCode("a run of a branch's own code"), nil
+	return testEntries("a run of a branch's own code"), nil
 }
 
 // onMain says why the run's head commit is not shown to be one of refs/heads/main, and is "" where
@@ -288,13 +299,15 @@ func (b *bucketFlags) missing() bool {
 	return b.name == "" || b.region == "" || b.record == ""
 }
 
-// openBucket is the S3 client of the bucket b names, signed with the credentials
-// aws-actions/configure-aws-credentials leaves in the environment for the job's role (the
-// writer's for the upload, the reader's for the daily comparison), and the close of its request
-// record. The client sends each request through s3record's Transport, which records it where it
-// leaves the job, with its method and the bytes of its answer, for the reading of the cache's
-// cost (bazel-replay costs). It is the one place that builds the bucket's client: the upload and
-// the daily comparison reach the bucket through the bucket.Bucket it answers alone.
+// openBucket is the S3 client of the bucket b names, signed with the role session's credentials in
+// the environment, and the close of its request record. The upload's are the writer role's, which
+// aws-actions/configure-aws-credentials exports to its job's environment; the daily comparison's
+// are the reader role's, which the daily step's own env takes from setup-bazel's outputs, since
+// setup-bazel's sign-in exports no credential to the job's environment. The client sends each
+// request through s3record's Transport, which records it where it leaves the job, with its method
+// and the bytes of its answer, for the reading of the cache's cost (bazel-replay costs). It is the
+// one place that builds the bucket's client: the upload and the daily comparison reach the bucket
+// through the bucket.Bucket it answers alone.
 func openBucket(b bucketFlags) (bucket.Bucket, func() error, error) {
 	creds, err := bucket.EnvironmentCredentials()
 	if err != nil {
@@ -560,9 +573,9 @@ func (u *uploader) readResults(ctx context.Context, j *job) error {
 }
 
 // readInvocation validates and judges the invocation directory name of a job's extracted results
-// artifact root. Its origin must be the selected run and attempt as GitHub's API names them, the
-// job the artifact's name gives and the invocation the directory's name gives. It answers nil,
-// with a problem, for one it cannot trust.
+// artifact root. Its origin must be no local run's, and must be the selected run and attempt as
+// GitHub's API names them, the job the artifact's name gives and the invocation the directory's
+// name gives. It answers nil, with a problem, for one it cannot trust.
 func (u *uploader) readInvocation(p pair, root, name string) (*invocationFacts, error) {
 	a, err := readArtifact(filepath.Join(root, name))
 	if err != nil {
@@ -570,6 +583,11 @@ func (u *uploader) readInvocation(p pair, root, name string) (*invocationFacts, 
 			return nil, err
 		}
 		u.problem("the results artifact %s (%d): its invocation %s does not validate: %v: nothing of that invocation is uploaded", p.results.Name, p.results.ID, name, err)
+		return nil, nil
+	}
+	if a.Manifest.Origin.Local != nil {
+		u.problem("the results artifact %s (%d): its invocation %s has a local origin, and a local run's results never enter CI's provenance or the cache: nothing of that invocation is uploaded",
+			p.results.Name, p.results.ID, name)
 		return nil, nil
 	}
 	if o := a.Manifest.Origin; o.RunID != u.run.ID || o.Attempt != u.o.attempt || o.Repository != u.run.Repository.FullName || o.Job != p.results.Job || o.Invocation != name {
@@ -840,33 +858,6 @@ func (e *entry) drop(u *uploader, count *atomic.Int64, verb, why string) {
 	u.logf("%s %s of %s (%s): %s", verb, u.scope.namespace.AC(e.digest), e.label, e.mnemonic, why)
 }
 
-// testEntry says why an entry is no test action's, the only entries a run of a branch's own code
-// takes: its spawn must be a TestRunner spawn and each output it names one of that spawn's outputs
-// under a testlogs directory (test.xml, the undeclared outputs and their manifest; test.log is the
-// entry's standard output).
-//
-// Why both, where the outputs alone would name a test action's entry: the outputs' shape is what
-// Bazel itself checks (it refuses an entry that lacks the action's declared outputs, so a
-// test-shaped entry cannot stand in for a link), and the spawn's mnemonic, from the same
-// invocation's compact log, also keeps out a test-shaped entry planted under a build action's
-// digest, which Bazel would refuse but which the upload need not carry at all.
-func testEntry(s *execlog.Spawn, a *bucket.ActionResult) string {
-	if s.Mnemonic != execlog.TestRunnerMnemonic {
-		return fmt.Sprintf("a run of a branch's own code uploads the entries of test actions alone, and this is a %s action's", s.Mnemonic)
-	}
-	outputs := map[string]bool{}
-	for _, o := range s.Outputs {
-		outputs[o] = true
-	}
-	for _, p := range a.Paths() {
-		parts := strings.Split(p, "/")
-		if len(parts) < 4 || parts[0] != "bazel-out" || parts[2] != "testlogs" || !outputs[p] {
-			return fmt.Sprintf("a run of a branch's own code uploads the entries of test actions alone, and the entry's output %s is no test output of its spawn", p)
-		}
-	}
-	return ""
-}
-
 // prepare reads each candidate pass entry of the payloads and the blobs it names, checks each
 // blob the payload holds against its name, and answers the entries, refused ones marked.
 func (u *uploader) prepare(ctx context.Context, invocations []*invocationFacts, failed map[string]*failure) ([]*entry, error) {
@@ -909,9 +900,12 @@ func (u *uploader) prepare(ctx context.Context, invocations []*invocationFacts, 
 				continue
 			}
 			entries = append(entries, e)
+			// A job of a run whose scope takes test entries alone already leaves the other entries
+			// out of its cache artifact (bep.CacheScopeOf); the upload trusts nothing of that and
+			// applies the run's scope, which classify read from GitHub, to whatever it holds.
 			if !u.scope.every {
-				if why := testEntry(s, a); why != "" {
-					e.leaveOut(u, why)
+				if why := bucket.NotTestEntry(s, a); why != "" {
+					e.leaveOut(u, "the run's scope takes the entries of test actions alone, and "+why)
 					continue
 				}
 			}
@@ -926,22 +920,8 @@ func (u *uploader) prepare(ctx context.Context, invocations []*invocationFacts, 
 // blobsOf lists the blobs an entry names, each output directory's files among them, and refuses
 // the entry for a blob it cannot trust.
 func (u *uploader) blobsOf(ctx context.Context, e *entry, a *bucket.ActionResult, p payload, checked map[string]string) error {
-	var digests []bucket.Digest
-	for _, f := range a.Files {
-		if !f.Inline {
-			digests = append(digests, f.Digest)
-		}
-	}
-	for _, d := range []*bucket.Digest{a.StdoutDigest, a.StderrDigest} {
-		if d != nil {
-			digests = append(digests, *d)
-		}
-	}
+	digests := a.Blobs()
 	for _, dir := range a.Directories {
-		digests = append(digests, dir.TreeDigest)
-		if dir.RootDigest != nil {
-			digests = append(digests, *dir.RootDigest)
-		}
 		var tree []byte
 		if file, err := p.path("cas", dir.TreeDigest.Hash); err == nil {
 			if why := verify(file, dir.TreeDigest, checked); why != "" {
@@ -969,9 +949,7 @@ func (u *uploader) blobsOf(ctx context.Context, e *entry, a *bucket.ActionResult
 		digests = append(digests, files...)
 	}
 	for _, d := range digests {
-		// The Remote Execution API takes the empty blob to exist in every CAS: an entry may name
-		// it, and no store need hold it.
-		if d.Hash == execlog.EmptySHA256 && d.SizeBytes == 0 {
+		if bucket.IsEmptyBlob(d) {
 			continue
 		}
 		if d.SizeBytes > maxBlobBytes {

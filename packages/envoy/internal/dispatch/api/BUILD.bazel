@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:srcs.bzl", "go_srcs", "go_test_srcs")  # keep
 load(":test_groups.bzl", "GROUPS")  # keep
 
 go_library(
@@ -828,6 +828,25 @@ MODULE_SOURCE_GUARDS = [
     "TestNoTableOutsideARouteFileIsKeyedByAV2Route",
 ]
 
+# The tests that read Go sources outside this package's directory, or run a command over them, and
+# open no database: they run in api_source_guards_test, whose data holds //packages/envoy:tree, so a
+# change to those sources reaches that part and no database part. TestEveryWriteIntoAThreadIsListed
+# parses every non-test Go file under .. and ../../../cmd/dispatch-seed for the writes into a thread
+# (own_dismiss_test.go), whose rows TestTheWritersOwnAnswerOrReplyDismissesTheThreadForThem drives
+# on a database in api_test; TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters parses ../routes,
+# TestTouchedByHasAnArmForEveryChangeKind ../delivery, and TestNoCodeOnTheBoardsReadPathComputesAFact
+# ../legion (with legiontest and metrics) and ../legionfacts; and
+# TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers runs cipher-refgen over the checkout with the
+# part's Go SDK (readBrokerReference), whose parseDir reads every non-test Go file of each directory
+# it reads, whatever its build constraint.
+SOURCE_CENSUSES = [
+    "TestEveryWriteIntoAThreadIsListed",
+    "TestNoCodeOnTheBoardsReadPathComputesAFact",
+    "TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters",
+    "TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers",
+    "TestTouchedByHasAnArmForEveryChangeKind",
+]
+
 go_test(
     name = "api_test",
     timeout = "eternal",  # keep
@@ -899,11 +918,13 @@ go_test(
         "artifact_version_bounds_test.go",
         "artifacts_test.go",
         "as_of_answer_test.go",
+        "as_of_cost_corpus_test.go",
         "as_of_cost_test.go",
         "as_of_documents_test.go",
         "as_of_equality_test.go",
         "as_of_guide_test.go",
         "as_of_logs_test.go",
+        "as_of_meaning_cost_corpus_test.go",
         "as_of_meaning_cost_test.go",
         "as_of_relations_test.go",
         "as_of_respelled_digest_test.go",
@@ -1721,49 +1742,47 @@ go_test(
         "xid_window_test.go",
     ],
     # The race legs' third group, and every test no group names (test_groups.bzl) but the
-    # repository walks and module-wide source guards (both run by text-checks).
+    # repository walks, module-wide source guards and source censuses (all run by text-checks).
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS),
+        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + SOURCE_CENSUSES),
     ],  # keep
+    # What this target's own tests read beside the package's files. Each part below names the data
+    # of its own tests, so none of these reaches a part.
     data = glob(["testdata/**"]) + [
-        ":commands_go_srcs",  # keep
-        "//:bun_install_inputs",  # keep
-        "//packages/cipher-client:srcs",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_live_any",  # keep
         "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
         "//packages/contracts:files_src_dispatch_apiany_ts",  # keep
-        "//packages/contracts:fixtures/agent-interrupt-no-answer.json",  # keep
-        "//packages/contracts:fixtures/agent-stream-stop.json",  # keep
         "//packages/contracts:fixtures/ask-reply-recipients.json",  # keep
-        "//packages/contracts:fixtures/daemon-api/state.json",  # keep
-        "//packages/contracts:fixtures/live/event.json",  # keep
-        "//packages/contracts:fixtures/priority-ids.json",  # keep
-        "//packages/contracts:srcs",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
         "//packages/envoy-client:dispatch_cli",  # keep
         "//packages/envoy-client:srcs",  # keep
-        # The Go source the tests read: readBrokerReference runs cipher-refgen, whose parseDir
-        # follows imports and reads every non-test Go file; module_source_test.go parses every one
-        # of the module; api_codes_test.go reads ../routes, ask_event_scope_test.go
-        # ../textversions/rules.go, delivery_live_issue_facts_test.go ../delivery,
-        # legion_board_read_path_test.go ../legion (with legiontest and metrics) and ../legionfacts,
-        # and own_dismiss_test.go every non-test Go file under .. and ../../../cmd/dispatch-seed.
-        # Hold the module's go_tree so none of those directories needs a hand-kept list.
-        "//packages/envoy:go_tree",  # keep
         "//packages/envoy/cmd/dispatch:README.md",  # keep
-        "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
-        "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-not-available.json",  # keep
-        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
+        # The as-of corpus and cut readers read every *.up.sql, the corpus derive lists the
+        # directory, and the removal check loads it whole (pgmigrate.Load);
+        # TestPriorityNewestEventReadsOneEventOfEachMember reads the last-event backfill.
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        # ask_event_scope_test.go parses ../textversions/rules.go (ruledAskTypes).
+        "//packages/envoy/internal/dispatch/textversions:go_files",  # keep
         # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
         "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
-    ],
+    ] + select({
+        # A plain run's two tests of the work of the walks of the list of terms build the counted
+        # test binary, `go test -c` of this package in the checkout
+        # (spec_form_terms_counted_test.go), which reads this package's files, :test_go_srcs and
+        # //:go_work, the workspace and module files. A race build skips that build (raceEnabled),
+        # so it holds neither.
+        "//bazel/go:race": [],
+        "//conditions:default": [
+            ":test_go_srcs",
+            "//:go_work",
+        ],
+    }),  # keep
     embed = [":api"],
     embedsrcs = [
         "testdata/listing-main-8d354c25-paged.sql",
@@ -1773,10 +1792,24 @@ go_test(
         "testdata/priorities-read-corpus.sql",
         "testdata/expert_press_baseline.json",
     ],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the dispatch command in the checkout (testcheckout), and in a plain run the go
+    # of the Go SDK the target holds there, with the runner's module cache, and read files of the
+    # repository's root (repositoryRoot); api_norace_test and api_source_guards_test, which take
+    # these tags, run that go there too.
     tags = [
         "no-sandbox",
         "requires-network",
+    ],  # keep
+    # TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command (`bun
+    # packages/envoy-client/bin/dispatch.ts`, runDispatchCLI) with the pinned Bun and @bun_deps'
+    # install in the checkout, and a plain run's walks of the list of terms build their counted
+    # test binary with the Go SDK's go (bazel/tools/defs.bzl). A race build holds that SDK too,
+    # which adds it no input: the SDK builds its test binary, so a change to it changes that
+    # binary. A part whose tests run another tool names it.
+    tools = [
+        "bun",
+        "bun_checkout",
+        "go",
     ],  # keep
     # The database skip counter's harness compiles this package's tests (go_srcs of
     # //packages/envoy/scripts:database_skips_go_srcs).
@@ -1929,6 +1962,9 @@ go_test(
 )
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
+# Each group holds the files its own tests read, and none of api_test's tools but the PostgreSQL
+# that group 2's TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce dumps and restores
+# its database with (requireR3RestoreTools), so each takes the env of its own tools alone.
 # keep
 go_test_part(
     name = "api_group1_test",
@@ -1937,6 +1973,20 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
+    # The stop route's cause fixtures (agent_interrupts_test.go, agentstreamtest.StopCases), the
+    # Legion read's golden state (legion_issue_test.go), the priority ids (readPriorityIDCases),
+    # the v1 OpenAPI document (committedOpenAPI), the measures fixture (seedMeasuresFixture), and
+    # the migrations: TestAskAskedOf globs the whole directory and the backfill test applies two.
+    data = [
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",
+        "//packages/contracts:fixtures/agent-interrupt-no-answer.json",
+        "//packages/contracts:fixtures/agent-stream-stop.json",
+        "//packages/contracts:fixtures/daemon-api/state.json",
+        "//packages/contracts:fixtures/priority-ids.json",
+        "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    ],
+    env = {},
 )
 
 # keep
@@ -1947,11 +1997,25 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[1]),
     ],
+    # The priority ids, the v1 OpenAPI document, the delivery and measures fixtures, the pmdoc
+    # corpus (markdownCorpus), and the two document-search migrations the backfill tests apply
+    # (applyStoreMigration).
+    data = [
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",
+        "//packages/contracts:fixtures/priority-ids.json",
+        "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",
+        "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    ],
+    env = {},
+    tools = ["postgresql"],
 )
 
 # The repository walks (REPOSITORY_WALKS), with the whole tree in their data; text-checks' unit,
 # which starts no database, runs them on every change, keeping unrelated changes out of
-# envoy-go-race-api.
+# envoy-go-race-api. Its own data holds none of api_test's tools, so it takes none of the env
+# that names them: no walk runs Bun.
 # keep
 go_test_part(
     name = "api_repository_walk_test",
@@ -1961,10 +2025,12 @@ go_test_part(
         anchored(REPOSITORY_WALKS),
     ],
     data = ["//:tree"],
+    env = {},
 )
 
 # The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
-# bound and every xid window row, by its prefix, so a row added later lands here.
+# bound and every xid window row, by its prefix, so a row added later lands here. They read no
+# file beside the package's.
 # keep
 go_test_part(
     name = "api_alone_test",
@@ -1973,6 +2039,8 @@ go_test_part(
         "-test.run",
         "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestXidWindow.*)$$",
     ],
+    data = [],
+    # These database-only rows start none of api_test's tools, so they need no tool env.
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
     tags = [
         "exclusive",
@@ -2000,18 +2068,22 @@ go_test_part(
             "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus",
         ]),
     ],
+    # The corpus fills its last-event pairs with the backfill migration (fillNewestEventPairs).
+    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
+    # These SQL-plan rows start none of api_test's tools, so they need no tool env.
     env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
 )
 
 # The six tests envoy-go's race-impossible unit runs in the plain build, at full size and on the
 # service's Postgres. Only two of them read raceEnabled, the two tests of the work of the walks of
 # the list of terms: the plain build counts each walk's statements in a counted test binary it
-# builds with the host go in the checkout (spec_form_terms_counted_test.go). The other four are in
-# //go:build !race files: the read route's 1 MB bound, a ratio of the judging thread's CPU time and
-# of the process's heap allocation (spec_form_bound_plain_test.go); the two tests of the priorities
-# read across the fill of the fields priority_members stores (priority_read_fields_fill_test.go);
-# and the test of what that fill costs an append (priority_members_append_cost_test.go, which skips
-# unless DISPATCH_APPEND_COST is 1).
+# builds with `go test -c` of this package in the checkout, with the go of the Go SDK the target
+# holds (spec_form_terms_counted_test.go). The other four are in //go:build !race files: the read
+# route's 1 MB bound, a ratio of the judging thread's CPU time and of the process's heap
+# allocation (spec_form_bound_plain_test.go); the two tests of the priorities read across the fill
+# of the fields priority_members stores (priority_read_fields_fill_test.go); and the test of what
+# that fill costs an append (priority_members_append_cost_test.go, which skips unless
+# DISPATCH_APPEND_COST is 1).
 # keep
 go_test_part(
     name = "api_norace_test",
@@ -2027,10 +2099,19 @@ go_test_part(
             "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
         ]),
     ],
+    # What the counted build reads (:test_go_srcs and //:go_work, the workspace and module files),
+    # and the backfill migration the fill tests apply (fillNewestEventPairs).
+    data = [
+        ":test_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    ],
+    env = {},
+    tools = ["go"],
 )
 
 # The mention sender's claim model and its SQL rules (envoy-go-claim-model), in //go:build !race
-# files, alone on a runner.
+# files, alone on a runner. They read no file beside the package's and start no tool.
 # keep
 go_test_part(
     name = "api_claim_model_test",
@@ -2043,6 +2124,8 @@ go_test_part(
         ]),
         "-test.v",
     ],
+    data = [],
+    env = {},
     tags = [
         "exclusive",
         "no-sandbox",
@@ -2050,10 +2133,14 @@ go_test_part(
     ],
 )
 
-# The source guards text-checks runs (ci-job-text-checks.yaml): the //go:build !race guards and
-# the untagged module-wide source scans (MODULE_SOURCE_GUARDS). Carrying //packages/envoy:tree
-# here alone keeps unrelated edits under packages/envoy/ off envoy-go-race-api and the other
-# api_test parts.
+# The source guards of the text-checks pattern set: the //go:build !race guards,
+# the untagged module-wide source scans (MODULE_SOURCE_GUARDS) and the source censuses
+# (SOURCE_CENSUSES). Carrying //packages/envoy:tree here alone keeps unrelated edits under
+# packages/envoy/ off envoy-go-race-api and the other api_test parts. The guards' graph lists and
+# type-checks cmd/dispatch with the go of the Go SDK it holds (copy_lock_order_test.go), which
+# reads :commands_go_srcs and //:go_work, and readBrokerReference runs cmd/cipher-refgen with it.
+# Of api_test's tools it holds that Go SDK alone, so it takes none of the env that names the
+# others: no guard runs Bun.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -2086,12 +2173,33 @@ go_test_part(
             "TestTheRouteWriterGuardSeesAPlantedWriter",
             "TestTheSpecWriterExemptionsStillHold",
             "TestTheSpecWriterGuardSeesAPlantedWriter",
-        ] + MODULE_SOURCE_GUARDS),
+        ] + MODULE_SOURCE_GUARDS + SOURCE_CENSUSES),
     ],
     data = [
         ":commands_go_srcs",
+        "//:go_work",
         "//packages/envoy:tree",
     ],
+    env = {},
+    tools = ["go"],
+)
+
+# Job envoy-go-build (unit envoy-go-build/compile-only): api's tests built with the benchdb tag and
+# not run, so the measurements on a corpus database (as_of_cost_corpus_test.go,
+# as_of_meaning_cost_corpus_test.go, search_bench_test.go, statement_timing_test.go,
+# thread_pages_bound_seed_test.go, thread_pages_bound_test.go) compile in a required target: no
+# unit's configuration sets benchdb (docs/testing.md, "A test that needs a corpus database"). A
+# build target, tagged manual: envoy-go's legs leave it out of the tests they run. It runs nothing,
+# so it holds no data and no tool.
+# keep
+go_test_part(
+    name = "api_benchdb_build",
+    of = "api_test",
+    args = [],
+    data = [],
+    env = {},
+    gotags = ["benchdb"],
+    tags = ["manual"],
 )
 
 # The tables the Bun tests of //packages/dispatch read by relative path: the routes a visual
@@ -2118,9 +2226,9 @@ filegroup(
     visibility = ["//packages/envoy-client:__pkg__"],
 )
 
-# The commands the tests run or inspect with the host go (cmd/cipher-refgen via `go run`,
-# cmd/dispatch via `go list` + type-checking), as their sources (bazel/go:srcs.bzl): no test runs
-# a binary Bazel built, so a run of api_test or of a part of it compiles none of them.
+# The commands the source guards run or inspect with the target's go (cmd/cipher-refgen via `go
+# run`, cmd/dispatch via `go list` + type-checking), as their sources (bazel/go:srcs.bzl): no test
+# runs a binary Bazel built, so a run of api_source_guards_test compiles none of them.
 # keep
 go_srcs(
     name = "commands_go_srcs",
@@ -2128,4 +2236,16 @@ go_srcs(
         "//packages/envoy/cmd/cipher-refgen",
         "//packages/envoy/cmd/dispatch",
     ],
+)
+
+# What the counted build of the walks of the list of terms, `go test -c` of this package in the
+# checkout, reads beside this package's own files: the sources of every package its tests import,
+# and each Go file of those packages' directories (bazel/go:srcs.bzl). api_norace_test makes that
+# build, and so does api_test outside the race build, so each holds it there. A go_srcs over
+# api_test would be a dependency of api_test's own data, so this one reads api_test's embed and
+# deps (go_test_srcs).
+# keep
+go_test_srcs(
+    name = "test_go_srcs",
+    of = "api_test",
 )

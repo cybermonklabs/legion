@@ -7,7 +7,7 @@ line a later edit moves there, and nothing reads a citation of a file the citing
 touch (.github/ci-notes/ci.md#a-citation-names-a-symbol-never-a-line). So a citation is one
 exact token on one line: a backtick, the path of a tracked file from the repository root as git
 ls-files prints it (no ./ and no leading /), a hash, a name, a backtick. This docstring's own two
-are `.github/workflows/ci.yaml#browser-image` and `.github/scripts/ci_citations.py#held`. Several
+are `.github/workflows/ci.yaml#changes` and `.github/scripts/ci_citations.py#held`. Several
 names are several tokens, each with its path. A token is a whole code span, paired as the rule on
 code spans below pairs one, whose text is that path, hash and name: a span of two backticks or
 more around them is one too, and the closing backtick of one span and the opening backtick of a

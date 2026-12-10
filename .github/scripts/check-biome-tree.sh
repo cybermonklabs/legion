@@ -22,7 +22,7 @@
 # file. A run that read nothing is never reported clean.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.sh
-# CI runs it in ci.yaml's lint job, and its tests (check-biome-tree.test.sh) in ci.yaml's test job.
+# CI runs it in ci.yaml's lint job. Its tests are in check-biome-tree.test.sh.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

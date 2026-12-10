@@ -103,6 +103,10 @@ Moved to [`docs/testing/the-server-legion_test_pg_dsn-names.md`](testing/the-ser
 
 Moved to [`docs/testing/a-database-a-go-test-creates.md`](testing/a-database-a-go-test-creates.md#a-database-a-go-test-creates).
 
+## A test that needs a corpus database
+
+Moved to [`docs/testing/a-test-that-needs-a-corpus-database.md`](testing/a-test-that-needs-a-corpus-database.md#a-test-that-needs-a-corpus-database).
+
 ## A test reads a lock wait from pg_locks
 
 Moved to [`docs/testing/a-test-reads-a-lock-wait-from-pg_locks.md`](testing/a-test-reads-a-lock-wait-from-pg_locks.md#a-test-reads-a-lock-wait-from-pg_locks).

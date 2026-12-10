@@ -73,14 +73,14 @@ test("the Envoy guide and the Dispatch server README keep the layout", () => {
   expect(stdout).toBe("");
   expect(stderr).toBe("");
   expect(exitCode).toBe(0);
-});
+}, 120_000);
 
 test("the repository guides keep the layout", () => {
   const { exitCode, stdout, stderr } = run(guideFiles());
   expect(stdout).toBe("");
   expect(stderr).toBe("");
   expect(exitCode).toBe(0);
-});
+}, 120_000);
 
 test("the rollback files keep the layout", () => {
   // The files are read from the directory, so a new one is checked with no edit here; a directory
@@ -91,7 +91,7 @@ test("the rollback files keep the layout", () => {
   expect(stdout).toBe("");
   expect(stderr).toBe("");
   expect(exitCode).toBe(0);
-});
+}, 120_000);
 
 /** The guide whose rollback sections and migration entries are files of their own under ROLLBACKS. */
 const KUBERNETES_DOC = "docs/kubernetes.md";
@@ -408,8 +408,8 @@ test("the repository guides hold no raw HTML block, which the checker skips", ()
     visit(tree, false);
   }
   expect(found).toEqual([]);
-  // Parsing the guides can outlast Bun's default deadline, which is for a parse that hangs, not a measure of its speed.
-}, 60_000);
+  // The root package.json's "// guide-test-guards" note gives the 120_000 guard and its reason.
+}, 120_000);
 
 test("--write changes none of the repository guides, which the checker accepts", () => {
   // A guide the checker accepts is one `--write` leaves as it is. Each runs on a copy, so a failure
@@ -438,4 +438,4 @@ test("--write changes none of the repository guides, which the checker accepts",
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-}, 60_000);
+}, 120_000);

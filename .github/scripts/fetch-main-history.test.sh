@@ -8,7 +8,6 @@
 # kill every git process of the machine the harness runs on.
 #
 # Run from anywhere: .github/scripts/fetch-main-history.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 

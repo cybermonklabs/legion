@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -68,16 +69,30 @@ type ShardPlan struct {
 // matrices. The remaining fields record planning provenance and timing, not replayed work.
 // All fields are declared so the strict decoder can refuse unknown fields.
 // The replay accepts and ignores the opaque dispatch_admission metadata.
+// A local plan with no base holds comparison {"kind": "none", "commit": null} in place of
+// ci_base_sha, names its base-reading configurations in no_base_configurations and marks their
+// groups with the same comparison; a plan with a base holds none of the three. A local plan, one
+// planned with no event name, holds local true, and a plan of CI no local.
 type planFile struct {
-	Head              string          `json:"head"`
-	CIBaseSHA         string          `json:"ci_base_sha"`
-	RegistryMode      string          `json:"registry_mode"`
-	TwoBuildsPrevious *planPrevious   `json:"two_builds_previous,omitempty"`
-	DispatchAdmission json.RawMessage `json:"dispatch_admission,omitempty"`
-	QuerySeconds      float64         `json:"query_seconds"`
-	Shard             []planEntry     `json:"shard"`
-	Browser           []planEntry     `json:"browser"`
-	Lint              []planEntry     `json:"lint"`
+	Head                 string          `json:"head"`
+	Local                bool            `json:"local,omitempty"`
+	CIBaseSHA            string          `json:"ci_base_sha,omitempty"`
+	Comparison           *planComparison `json:"comparison,omitempty"`
+	NoBaseConfigurations []string        `json:"no_base_configurations,omitempty"`
+	RegistryMode         string          `json:"registry_mode"`
+	TwoBuildsPrevious    *planPrevious   `json:"two_builds_previous,omitempty"`
+	DispatchAdmission    json.RawMessage `json:"dispatch_admission,omitempty"`
+	QuerySeconds         float64         `json:"query_seconds"`
+	Shard                []planEntry     `json:"shard"`
+	Browser              []planEntry     `json:"browser"`
+	Lint                 []planEntry     `json:"lint"`
+}
+
+// planComparison is what a plan's base-reading checks compare with: kind none with a null
+// commit, or kind commit with the commit ci_base_sha names.
+type planComparison struct {
+	Kind   string  `json:"kind"`
+	Commit *string `json:"commit"`
 }
 
 type planPrevious struct {
@@ -90,17 +105,20 @@ type planEntry struct {
 	Entry        string      `json:"entry"`
 	Architecture string      `json:"architecture"`
 	RunsOn       string      `json:"runs_on"`
+	Restores     []string    `json:"restores,omitempty"`
 	Groups       []planGroup `json:"groups"`
 }
 
 type planGroup struct {
-	Configuration string   `json:"configuration"`
-	Command       string   `json:"command"`
-	StartupFlags  []string `json:"startup_flags"`
-	Flags         []string `json:"flags"`
-	RunUnder      string   `json:"run_under,omitempty"`
-	LabelsFile    string   `json:"labels_file"`
-	Count         int      `json:"count"`
+	Configuration string          `json:"configuration"`
+	Command       string          `json:"command"`
+	StartupFlags  []string        `json:"startup_flags"`
+	Flags         []string        `json:"flags"`
+	RunUnder      string          `json:"run_under,omitempty"`
+	GitReads      []string        `json:"git_reads,omitempty"`
+	Comparison    *planComparison `json:"comparison,omitempty"`
+	LabelsFile    string          `json:"labels_file"`
+	Count         int             `json:"count"`
 }
 
 func readJSON(path string, v any) error {
@@ -124,6 +142,9 @@ func ReadShardPlan(path string) (*ShardPlan, error) {
 	var f planFile
 	if err := readJSON(path, &f); err != nil {
 		return nil, err
+	}
+	if err := f.checkComparison(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	p := &ShardPlan{Head: f.Head}
 	jobOf := map[string]bool{}
@@ -164,6 +185,44 @@ func ReadShardPlan(path string) (*ShardPlan, error) {
 		}
 	}
 	return p, nil
+}
+
+// checkComparison refuses a plan whose comparison disagrees with itself: one of a kind other than
+// none or commit, one of kind none beside a commit or a ci_base_sha, one of kind commit whose
+// commit is not ci_base_sha, a group's comparison other than the no-base fact of a plan of kind
+// none, and no_base_configurations other than the configurations of the groups so marked. The
+// base itself stays provenance: a plan with no comparison, as every plan before the no-base mode
+// is, is read as it always was.
+func (f *planFile) checkComparison() error {
+	noBase := false
+	if c := f.Comparison; c != nil {
+		switch {
+		case c.Kind == "none" && c.Commit == nil && f.CIBaseSHA == "":
+			noBase = true
+		case c.Kind == "commit" && c.Commit != nil && *c.Commit != "" && *c.Commit == f.CIBaseSHA:
+		default:
+			return fmt.Errorf("its comparison (kind %q) disagrees with its ci_base_sha %q: kind none holds no commit and no ci_base_sha, and kind commit names ci_base_sha", c.Kind, f.CIBaseSHA)
+		}
+	}
+	var marked []string
+	for _, entries := range [][]planEntry{f.Shard, f.Browser, f.Lint} {
+		for _, e := range entries {
+			for _, g := range e.Groups {
+				if g.Comparison == nil {
+					continue
+				}
+				if !noBase || g.Comparison.Kind != "none" || g.Comparison.Commit != nil {
+					return fmt.Errorf("group %s of entry %s carries a comparison other than the no-base fact of a plan with no base", g.Configuration, e.Entry)
+				}
+				marked = append(marked, g.Configuration)
+			}
+		}
+	}
+	slices.Sort(marked)
+	if marked = slices.Compact(marked); !slices.Equal(marked, f.NoBaseConfigurations) {
+		return fmt.Errorf("no_base_configurations is %q, and the groups that carry the no-base fact are of %q", f.NoBaseConfigurations, marked)
+	}
+	return nil
 }
 
 // jobName is the job of an entry of a matrix. The plan gives no job name: this is the replay's.

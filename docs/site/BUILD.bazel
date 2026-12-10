@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "step_test")
 
@@ -22,18 +22,37 @@ bun_script_test(
     ],
 )
 
+# Job docs (unit docs/docs): the skills generator's test (`bun test` of
+# generators/test/legion-skills.test.ts), which runs generators/legion-skills.ts over skills trees
+# of its own: the generator reads the files //skills:skill_files globs and no other. It imports
+# node: and bun: alone.
+bun_test(
+    name = "bun_test",
+    srcs = ["generators/test/legion-skills.test.ts"],
+    data = [
+        "generators/legion-skills.ts",
+        "repo-paths.ts",
+        "//.github/scripts:repo-paths.sh",
+    ],
+    install = False,
+    script = None,
+)
+
 # Job docs: the site's build and its screenshots, out of the sandbox (docs-site.yaml's job
 # build, unit docs/site): the build of the Dispatch dashboard the screenshots show (`bun run
 # build:web` in packages/dispatch), the screenshots (`bun run docs:media`, which boots Dispatch on
-# the e2e harness against the job's Postgres, DATABASE_URL) and the site's build (`bun run
-# docs:build`, whose generator builds six Go commands with the host go, then the listing of the
-# notices it writes), in that order, from the checkout, outside the sandbox. The job's uploads
-# read what it writes there. Its data are what those commands read, each as a label: this
-# directory (its own outputs left out: dist, .astro, media/.work), the install, the web app's build
-# inputs (not its target, whose data would fetch Bazel's Bun and install: this target builds it
-# with the job's own), the six commands' go_srcs (each command's whole Go closure, with no binary
-# compiled, since Bazel runs none), and the files of other packages the generator and the
-# screenshot harness read.
+# the e2e harness against fresh databases on DATABASE_URL's server) and the site's build (`bun run
+# docs:build`, whose generator builds six Go commands with the go of the Go SDK it holds, then the
+# listing of the notices it writes), in that order, from the checkout, outside the sandbox, then
+# the public-only private-name check of the built site, as docs-site.yaml's build job runs it
+# before its uploads: the site's generated reference pages and copied media captions exist only
+# after the build. No scan of the sources reads them. The job's uploads read what it writes there.
+# Its data are
+# what those commands read, each as a label: this directory (its own outputs left out: dist,
+# .astro, media/.work), the install, the web app's build inputs (not its target: this one builds
+# it, with the pinned Bun and install it holds), the six commands' go_srcs (each command's whole Go
+# closure, with no binary compiled, since Bazel runs none), the check's script, and the files of
+# other packages the generator and the screenshot harness read.
 step_test(
     name = "build",
     timeout = "eternal",
@@ -41,7 +60,8 @@ step_test(
         "bash",
         "-c",
         "(cd packages/dispatch && bun run build:web) && bun run docs:media && bun run docs:build && " +
-        "ls -l docs/site/dist/THIRD_PARTY_NOTICES.txt",
+        "ls -l docs/site/dist/THIRD_PARTY_NOTICES.txt && " +
+        "PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_TERMS= bash .github/scripts/check-private-names.sh docs/site/dist",
     ],
     data = glob(
         ["**"],
@@ -52,8 +72,11 @@ step_test(
         ],
     ) + [
         ":commands_go_srcs",
-        "//:bun_install_inputs",
+        # docs:media and docs:build are root scripts; the site and Dispatch scripts are in the
+        # local glob and :build_inputs respectively.
+        "//:package.json",
         "//:deploy_kubernetes",
+        "//.github/scripts:check-private-names.sh",
         "//.github/scripts:repo-paths.sh",
         "//:go_work",
         "//packages/contracts:api_documents",
@@ -69,16 +92,29 @@ step_test(
         # which no command's sources reach (packages/envoy/cmd/cipher-refgen/codes.go).
         "//packages/envoy/internal/cipher/secretstore:tree",
         "//scripts/e2e/lib:held-port.py",
-        "//skills:tree",
+        # generators/legion-skills.ts reads each skill's SKILL.md, and no other file of skills/.
+        "//skills:skill_files",
     ],
     tags = [
         "no-sandbox",
         "requires-network",
     ],
+    # Node.js for Astro, the pinned Bun and @bun_deps' install in the checkout, the Go SDK for the
+    # generator's builds, the Chromium the screenshots run in, and PostgreSQL's psql for the
+    # screenshot harness's database setup (media/harness.ts, media/broker/rig.sh), each from
+    # bazel/tools/defs.bzl rather than the host's PATH.
+    tools = [
+        "bun",
+        "bun_checkout",
+        "chromium",
+        "go",
+        "node",
+        "postgresql",
+    ],
 )
 
-# The six commands docs/site/scripts/build-binaries.sh builds with the host go, as their sources
-# (bazel/go:srcs.bzl): :build never runs a binary Bazel built, so Bazel compiles none of them.
+# The six commands docs/site/scripts/build-binaries.sh builds with :build's Go SDK, as their
+# sources (bazel/go:srcs.bzl): :build never runs a binary Bazel built, so Bazel compiles none of them.
 go_srcs(
     name = "commands_go_srcs",
     deps = [
@@ -91,7 +127,14 @@ go_srcs(
     ],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# The manifest's read fields (bazel/bun/defs.bzl),
+# with those of the workspace it links.
+bun_manifest_fields(
+    name = "package_fields",
+    deps = ["//packages/dispatch:e2e/package_fields"],
+)
+
+# //:bun_frozen_install_inputs holds the manifest of every workspace package whole.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
@@ -112,9 +155,12 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the dispatch-ui
-# job's step targets: the census of the Dispatch web package's guides holds this page's citations
-# of packages/dispatch/README.md (//.github/ci/jobs:dispatch-ui_steps).
+# Files the tests of other packages read, each named in the data of that test, and that
+# //.github/ci/jobs:dispatch-ui_steps holds in its data. The census of the Dispatch web package's
+# guides reads this page's citation of packages/dispatch/README.md (its guidance group,
+# packages/dispatch/web/scripts/census/groups/guidance.ts):
+# //packages/dispatch:census_guidance_scripts runs it in the lint configuration, over the whole
+# tree (//:tree).
 exports_files(
     [
         "src/content/docs/dispatch/running-dispatch.md",

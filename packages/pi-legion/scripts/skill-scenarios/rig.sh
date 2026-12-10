@@ -229,7 +229,8 @@
 # loopback port its own bind chooses, and Postgres answers on its unix socket. The listener serves
 # on a port the kernel chose and scripts/e2e/lib/rig.sh holds for it until it serves (start_held),
 # each run's Dispatch on its own run-server.sh holds the same way and reports, and the kernel
-# assigns each run's daemon stand-in its port.
+# assigns each run's daemon stand-in its port. The NATS container binds a loopback address of the
+# batch's own, which packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off Linux).
 #
 # A build pod has no docker: the runner's pod gives a Postgres and a NATS of its own, which
 # scored-job.sh gives the batch as SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL. The
@@ -287,11 +288,11 @@
 #                             for a machine whose rules name each container's owner; each
 #                             container's id is in <work>/services/containers either way
 #   SKILL_SCENARIOS_OMP           the Oh My Pi binary every command runs, <dir>/bin/omp, in place of
-#                                 the one mise installed for the label's .omp-pin, and with no
-#                                 mise: the label's installers (omp_mise), the superpowers probe,
-#                                 launch and launch_rpc, each through rig_omp; its sha256 must be
-#                                 that of bin/omp in the release archive the label's .omp-pin
-#                                 names, the archive held to its checkout's ARG OMP_SHA256 (rig_omp,
+#                                 the one mise installed for the omp row of the label's checkout,
+#                                 and with no mise: the label's installers (omp_mise), the
+#                                 superpowers probe, launch and launch_rpc, each through rig_omp;
+#                                 its sha256 must be that of bin/omp in the release archive that
+#                                 row names, the archive held to the row's digest (rig_omp,
 #                                 pinned_omp_sha256), as install-omp's LEGION_TEST_OMP is
 #   SKILL_SCENARIOS_OMP_RELEASES  the base address of Oh My Pi's release archives (default
 #                                 https://github.com): pinned_omp_sha256 fetches the pin's from
@@ -386,8 +387,9 @@
 #                               built without it runs neither scenario
 #
 # Each run:
-#   - Its agent is `omp -p` on the Oh My Pi the daemon pins (.omp-pin), in the label's profile
-#     (make_omp_home, install-plugin-profile.sh, install-model-gateway.sh), under a HOME of its own
+#   - Its agent is `omp -p` on the Oh My Pi the daemon pins (the omp row of .github/ci-tools.yaml),
+#     in the label's profile (make_omp_home, install-plugin-profile.sh, install-model-gateway.sh),
+#     under a HOME of its own
 #     copied from the label's, with `env -i` and only the variables its pane file names (base_env).
 #     An agent that writes to its HOME (`mise use -g`, say) changes nothing for another run.
 #   - Its profile's settings set extensionHandlers.toolCallTimeoutMs to 120000 or more, as the model
@@ -481,6 +483,21 @@ done
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$here/../../../.." && pwd -P)
+
+# omp_row MANIFEST prints `<pin> <sha256>` of the omp row of MANIFEST, a checkout's
+# .github/ci-tools.yaml: the pin github:<owner>/<repo>@<version> and the digest of that release's
+# archive, read as the worker image's build reads the row (bazel-pins build-args' OMP_TOOL and
+# OMP_SHA256), through this checkout's own reader of the manifest.
+omp_row() {
+  local pin digest
+  # shellcheck source=.github/scripts/ci-tools.sh
+  . "$root/.github/scripts/ci-tools.sh"
+  pin=$(CI_TOOLS_MANIFEST=$1 ci_tools_github_pin omp) &&
+    digest=$(CI_TOOLS_MANIFEST=$1 ci_tools_digest omp) ||
+    fail "cannot read the omp row of $1, the Oh My Pi build that checkout pins"
+  printf '%s %s\n' "$pin" "$digest"
+}
+
 work=${SKILL_SCENARIOS_WORK:-${TMPDIR:-/tmp}/skill-scenarios}
 work=$(realpath -m -- "$work")
 
@@ -542,7 +559,7 @@ judge_model=anthropic/$route_model_id
 judge_thinking=high
 # The container every judge runs in (cmd_judge_omp), by digest: Ubuntu 24.04, whose glibc runs the
 # pinned omp binary. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
-# digest, which ci.yaml's ci-images job publishes from .github/ci-images.yaml.
+# digest, which ci.yaml's changes job publishes from .github/ci-images.yaml.
 judge_image=ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
 # The superpowers skills a spec run's profile holds as its own user skills (cmd_profile).
 superpowers_skills=(writing-plans brainstorming)
@@ -602,6 +619,8 @@ timeout_hook=
 # rig.test.ts sources too.
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/rpc.sh disable=SC1091 # followed under shellcheck -x
 . "$here/rpc.sh"
+# shellcheck source-path=SCRIPTDIR/../../../.. source=packages/envoy/scripts/lib/nats-host.sh disable=SC1091 # followed under shellcheck -x
+. "$root/packages/envoy/scripts/lib/nats-host.sh"
 
 tag=skill-scenarios-$(printf '%s' "$work" | sha256sum | cut -c1-8)
 tmux_socket=$work/tmux.sock
@@ -624,9 +643,9 @@ label_dir() {
 
 # The label's checkout, pin, pin's archive digest and profile name, recorded by `profile`, as the
 # globals P (the label's directory), co, pin, pin_sha256 and profile that every command and helper
-# below reads. pin_sha256 is ARG OMP_SHA256 of the checkout's
-# packages/daemon/docker/worker.Dockerfile, the sha256 of the release archive pin names, which
-# rig_omp holds SKILL_SCENARIOS_OMP to; a label built before `profile` recorded it is refused.
+# below reads. pin and pin_sha256 are the omp row of the checkout's .github/ci-tools.yaml (omp_row):
+# the Oh My Pi build it names and the sha256 of that release's archive, which rig_omp holds
+# SKILL_SCENARIOS_OMP to; a label built before `profile` recorded the digest is refused.
 # RIG_TEXTS_BIN, the directory label-texts.sh builds the label's test binaries in, is one under
 # the work directory's label-texts/ for each checkout, which every process of the label inherits:
 # label_texts's calls and the daemon stand-in's register_plan. label-texts.sh keys each build by
@@ -638,7 +657,7 @@ load_label() {
   co=$(<"$P/checkout")
   pin=$(<"$P/pin")
   [ -f "$P/pin-sha256" ] ||
-    fail "label $1 has no pin-sha256, the digest of the archive its .omp-pin names, which rig_omp holds SKILL_SCENARIOS_OMP to: remove $P and run \`rig.sh profile $1 <checkout>\` again"
+    fail "label $1 has no pin-sha256, the digest of the archive its omp row names, which rig_omp holds SKILL_SCENARIOS_OMP to: remove $P and run \`rig.sh profile $1 <checkout>\` again"
   pin_sha256=$(<"$P/pin-sha256")
   profile=$(<"$P/profile")
   RIG_TEXTS_BIN=$work/label-texts/$(printf '%s' "$co" | sha256sum | cut -c1-16)
@@ -916,7 +935,7 @@ cmd_profile() {
   # What the label runs: the checkout's working-copy commit and a digest of its skills tree, the
   # files the packed plugins stage into their dist/skills, listed in byte order (LC_ALL=C) so the
   # digest is the same in every locale.
-  local commit installer_path=$PATH digest dockerfile=$co/packages/daemon/docker/worker.Dockerfile
+  local commit installer_path=$PATH digest pinned omp_pin
   commit=$(checkout_commit "$co") || fail "cannot read the commit of $co with jj or git"
   {
     printf 'checkout %s\n' "$co"
@@ -932,14 +951,15 @@ cmd_profile() {
     source "$co/scripts/e2e/lib/omp-home.sh"
     make_omp_home "$P/home"
   )
-  # The sha256 of the release archive the checkout's .omp-pin names: its worker image's
-  # ARG OMP_SHA256, read as .github/actions/install-omp reads it. rig_omp holds SKILL_SCENARIOS_OMP
-  # to it (pinned_omp_sha256, which refuses one that is not 64 lowercase hex).
-  digest=$(sed -n 's/^ARG OMP_SHA256=//p' "$dockerfile") ||
-    fail "cannot read $dockerfile, whose ARG OMP_SHA256 is the digest of the archive $co/.omp-pin names"
+  # The Oh My Pi build the checkout pins and the sha256 of its release archive: the omp row of the
+  # checkout's .github/ci-tools.yaml, read as the worker image's build reads it (omp_row). rig_omp
+  # holds SKILL_SCENARIOS_OMP to that digest (pinned_omp_sha256, which refuses one that is not 64
+  # lowercase hex).
+  pinned=$(omp_row "$co/.github/ci-tools.yaml") || exit 1
+  omp_pin=${pinned% *} digest=${pinned#* }
   # The label's installers run the Oh My Pi mise installed for its pin, or the one
   # SKILL_SCENARIOS_OMP names, served to them as that install (omp_mise).
-  [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$(<"$co/.omp-pin")" "$digest"):$PATH
+  [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$omp_pin" "$digest"):$PATH
   # Both plugins: a tester-proof worker's pane loads the Legion extension, which exits a Legion
   # session that finds no Envoy plugin, and every plain session gets its Dispatch skills and tools
   # from the Envoy plugin.
@@ -960,7 +980,7 @@ cmd_profile() {
   install_model_route "$co" "$profile" "$P" "${LEGION_E2E_MODEL_PROVIDER_MODEL:-}" >>"$P/install.log" 2>&1 ||
     fail "the model route (${SKILL_SCENARIOS_MODEL:-${LEGION_E2E_MODEL_ROUTE:-gateway}}) could not be installed; see $P/install.log"
   route_model_line >>"$P/built-from"
-  cp "$co/.omp-pin" "$P/pin"
+  printf '%s\n' "$omp_pin" >"$P/pin"
   printf '%s\n' "$digest" >"$P/pin-sha256"
   [ -z "${SKILL_SCENARIOS_SUPERPOWERS:-}" ] || install_superpowers "$P" "$profile" "$(<"$P/pin")" "$(<"$P/pin-sha256")"
   touch "$P/ready"
@@ -981,7 +1001,7 @@ pinned_omp() {
 
 # pinned_omp_sha256 PIN DIGEST prints the sha256 of bin/omp in the linux-x64 release archive PIN
 # names, once that archive's own sha256 is DIGEST. The repository holds one digest of the pinned
-# build, the archive's: ARG OMP_SHA256 of packages/daemon/docker/worker.Dockerfile, which
+# build, the archive's: the digest of the omp row of .github/ci-tools.yaml, which
 # .github/actions/install-omp and the worker image's tools stage hold the same archive to. No file
 # holds the binary's own sha256, so it is read from the archive. PIN must be
 # github:<owner>/<repo>@<version> of [A-Za-z0-9._-] parts without `..` (install-omp's rule), so no
@@ -994,11 +1014,11 @@ pinned_omp() {
 pinned_omp_sha256() {
   local pin=$1 digest=$2 part='[A-Za-z0-9._-]+' dir=$work/pinned-omp owner repo version url fetch archive got sums binary
   if ! [[ $pin =~ ^github:($part)/($part)@($part)$ ]] || [[ $pin == *..* ]]; then
-    fail "the label's .omp-pin holds '$pin', which is no github:<owner>/<repo>@<version> pin of [A-Za-z0-9._-] parts without '..', so no release archive can be named"
+    fail "the omp row of the label's checkout names '$pin', which is no github:<owner>/<repo>@<version> pin of [A-Za-z0-9._-] parts without '..', so no release archive can be named"
   fi
   owner=${BASH_REMATCH[1]} repo=${BASH_REMATCH[2]} version=${BASH_REMATCH[3]}
   [[ $digest =~ ^[0-9a-f]{64}$ ]] ||
-    fail "the label's checkout holds '$digest' as ARG OMP_SHA256 of packages/daemon/docker/worker.Dockerfile, the sha256 of the archive $pin names, which is not 64 lowercase hex"
+    fail "the label's checkout holds '$digest' as the digest of its omp row, the sha256 of the archive $pin names, which is not 64 lowercase hex"
   if [ -f "$dir/$digest" ]; then
     cat -- "$dir/$digest"
     return
@@ -1015,7 +1035,7 @@ pinned_omp_sha256() {
   got=${got%% *}
   if [ "$got" != "$digest" ]; then
     rm -rf -- "$fetch"
-    fail "the archive of $pin from $url has sha256 $got, and the label's ARG OMP_SHA256 pins $digest, so it is refused"
+    fail "the archive of $pin from $url has sha256 $got, and the omp row of the label's checkout pins $digest, so it is refused"
   fi
   # One `<sha256>  -` line for each regular member the pattern matches, none of them written out.
   sums=$(tar -xzf "$archive" -C "$fetch" --wildcards '*/bin/omp' --to-command=sha256sum) || sums=
@@ -1035,8 +1055,8 @@ pinned_omp_sha256() {
 # rig_omp PIN DIGEST prints the Oh My Pi a run starts. Where SKILL_SCENARIOS_OMP is set, that is the
 # binary it names, held to the build PIN names: it must be <dir>/bin/omp, an install's own layout,
 # which omp_mise serves to the label's installers as the pin's install, and its sha256 must be that
-# of bin/omp in the archive PIN names whose own sha256 is DIGEST, the label's ARG OMP_SHA256
-# (pinned_omp_sha256). `omp --version` cannot hold it: .omp-pin names
+# of bin/omp in the archive PIN names whose own sha256 is DIGEST, the digest of the omp row of the
+# label's checkout (pinned_omp_sha256). `omp --version` cannot hold it: the row names
 # github:<owner>/oh-my-pi@<release>-<build>, and every build of a release prints omp/<release>.
 # Where SKILL_SCENARIOS_OMP is unset, it is the one mise installed for PIN (pinned_omp), which mise
 # fetched by PIN's own release tag, and DIGEST goes unused.
@@ -1053,7 +1073,7 @@ rig_omp() {
   got=$(sha256sum <"$omp") || fail "cannot read SKILL_SCENARIOS_OMP $omp"
   got=${got%% *}
   [ "$got" = "$want" ] ||
-    fail "SKILL_SCENARIOS_OMP $omp has sha256 $got, and the build the label's .omp-pin names, $pin, is bin/omp of the archive with sha256 $digest, whose sha256 is $want"
+    fail "SKILL_SCENARIOS_OMP $omp has sha256 $got, and the build the omp row of the label's checkout names, $pin, is bin/omp of the archive with sha256 $digest, whose sha256 is $want"
   printf '%s\n' "$omp"
 }
 
@@ -1728,6 +1748,8 @@ connections_needed() {
 # a socket (loopbackDatabase, packages/envoy/cmd/dispatch/boot_config_features.go), and pg_url,
 # the login label_texts gives a label's entry, names that socket too. The container runs as this
 # user, so the socket and its lock are this user's to remove.
+# NATS binds the loopback address claim_nats_host claims for the batch (`-a`; 127.0.0.1 off
+# Linux), so no client of another stack on this machine reaches it; services_down releases it.
 #
 # A given Postgres must be a postgres:// or postgresql:// URL, the one form safe_url and pg_sql take
 # a password out of. It must hold no sslpassword parameter, a client key's passphrase: pg_sql takes
@@ -1797,13 +1819,18 @@ services_up() {
     # refuse a nats-server below the floor packages/envoy/natsversion holds, every 2.10 among them.
     # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/nats-image.sh disable=SC1091 # followed under shellcheck -x
     . "$root/scripts/e2e/lib/nats-image.sh"
+    # $S outlasts the batch and the checkout, and claim_nats_host uses a loopbackhost it finds there
+    # as it is, so each batch builds its own from this checkout: one built from an older checkout
+    # would claim by that checkout's rule.
+    rm -f "$S/loopbackhost"
+    claim_nats_host "$S" || fail "no loopback address could be claimed for NATS (above)"
     # shellcheck disable=SC2154 # nats-image.sh assigns it
-    docker run -d --name "$tag-nats" "${owner[@]}" --network host --cpus 1 --memory 512m "$nats_image" -js -a 127.0.0.1 -p -1 >>"$S/containers"
+    docker run -d --name "$tag-nats" "${owner[@]}" --network host --cpus 1 --memory 512m "$nats_image" -js -a "$nats_host" -p -1 >>"$S/containers"
     until_true "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Postgres to accept TCP connections" docker exec "$tag-pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres
     until_true "${SKILL_SCENARIOS_TIMEOUT:-1500}" "NATS to be ready" sh -c "docker logs '$tag-nats' 2>&1 | grep -q 'Server is ready'"
-    nats_port=$(docker logs "$tag-nats" 2>&1 | sed -n 's/.*Listening for client connections on 127\.0\.0\.1:\([0-9][0-9]*\)$/\1/p' | head -1)
-    [ -n "$nats_port" ] || fail "NATS logged no client port on 127.0.0.1; see docker logs $tag-nats"
-    nats_url=nats://127.0.0.1:$nats_port
+    nats_port=$(docker logs "$tag-nats" 2>&1 | sed -n "s/.*Listening for client connections on ${nats_host//./\\.}:\([0-9][0-9]*\)\$/\1/p" | head -1)
+    [ -n "$nats_port" ] || fail "NATS logged no client port on $nats_host; see docker logs $tag-nats"
+    nats_url=nats://$nats_host:$nats_port
     postgres=$pg_socket
     pg_url="postgres:///postgres?host=$pg_socket&user=postgres&sslmode=disable"
   fi
@@ -1825,6 +1852,7 @@ services_up() {
 services_down() {
   stop_tree "${listener_pid:-}"
   given_services || docker rm -fv "$tag-nats" "$tag-pg" >/dev/null 2>&1 || true
+  release_nats_host
   [ -z "$pg_socket" ] || rm -rf -- "$pg_socket"
   rm -f "$services_env" "$services_postgres" "$S/up"
 }
@@ -2201,7 +2229,8 @@ judge_profiles() {
     done
     mkdir -p "$dir/ste/home/.omp/profiles/judge-ste/agent/skills"
     cp -RL "$root/skills/asd-ste100" "$dir/ste/home/.omp/profiles/judge-ste/agent/skills/asd-ste100"
-    cp "$root/.omp-pin" "$dir/pin"
+    pinned=$(omp_row "$root/.github/ci-tools.yaml") || exit 1
+    printf '%s\n' "${pinned% *}" >"$dir/pin"
     {
       printf 'model %s\nthinking %s\npin %s\n' "$judge_model" "$judge_thinking" "$(<"$dir/pin")"
       printf 'commit %s\n' "$commit"

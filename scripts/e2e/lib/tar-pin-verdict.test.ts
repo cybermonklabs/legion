@@ -9,12 +9,12 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 // evidence directory and runs tar_pin_verdict on them, sourced as the script sources it. No row
 // runs docker or dpkg: the newest version of a pocket is the answer dpkg --compare-versions
 // printed in the Ubuntu container (newest-*.txt). The tests of the shared shapes read the real
-// worker.Dockerfile's pin, and read the lines a newer version prints back as a pin.
+// tar row of .github/ci-tools.yaml, and read the lines a newer version prints back as a pin.
 
 const root = join(import.meta.dir, "..", "..", "..");
 const lib = join(import.meta.dir, "tar-pin-verdict.sh");
 const testdata = join(import.meta.dir, "testdata", "tar-pin");
-const workerDockerfile = join(root, "packages", "daemon", "docker", "worker.Dockerfile");
+const manifest = join(root, ".github", "ci-tools.yaml");
 const scratch = temporaryDirectories("tar-pin-verdict");
 
 type Run = { code: number; stdout: string; stderr: string };
@@ -55,9 +55,25 @@ const newer: Pin = {
   debian: "f248dac2f4414d9dbaa8477e060e6ff5a36fdf63cf75b63b073c5d28edf8a481",
 };
 
-/** PIN's three ARG lines, as worker.Dockerfile holds them. */
-const argLines = (pin: Pin) =>
-  `ARG TAR_VERSION=${pin.version}\nARG TAR_ORIG_SHA256=${pin.orig}\nARG TAR_DEBIAN_SHA256=${pin.debian}\n`;
+/** PIN's field lines, as the tar row of .github/ci-tools.yaml holds them under its name. */
+const rowLines = (pin: Pin) => {
+  const base = `https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${pin.version}`;
+  const origFile = `tar_${pin.version.replace(/-[^-]*$/, "")}.orig.tar.xz`;
+  const debianFile = `tar_${pin.version}.debian.tar.xz`;
+  return [
+    `    version: ${pin.version}`,
+    `    url: ${base}/${origFile}`,
+    `    digest: ${pin.orig}`,
+    `    digest_of: Ubuntu's ${origFile}, whole`,
+    `    debian_url: ${base}/${debianFile}`,
+    `    debian_digest: ${pin.debian}`,
+    `    debian_digest_of: Ubuntu's ${debianFile}, whole`,
+    "",
+  ].join("\n");
+};
+
+/** A manifest whose tar row is PIN's. */
+const rowText = (pin: Pin) => `pins:\n  - name: tar\n${rowLines(pin)}`;
 
 /** tar_pin_parse's answer for PIN. */
 const parsed = (pin: Pin): Run => ({
@@ -72,6 +88,14 @@ function parse(text: string): Run {
   writeFileSync(file, text);
   return call("tar_pin_parse", file);
 }
+
+/** The row a run printed to paste, read back as a manifest's tar row: its indented lines. */
+const printedRow = (stdout: string) =>
+  `pins:\n  - name: tar\n${stdout
+    .split("\n")
+    .filter((line) => line.startsWith("    "))
+    .map((line) => `${line}\n`)
+    .join("")}`;
 
 type RunName =
   | "ubuntu-imports"
@@ -134,8 +158,8 @@ const behind: Inputs = {
 
 /** tar_pin_verdict on the evidence directory INPUTS make. */
 function verdict(inputs: Inputs): Run {
-  const pinFile = join(scratch(), "worker.Dockerfile");
-  writeFileSync(pinFile, argLines(inputs.pin));
+  const pinFile = join(scratch(), "ci-tools.yaml");
+  writeFileSync(pinFile, rowText(inputs.pin));
   const dir = scratch();
   const copy = (fixture: string | undefined, name: string) => {
     if (fixture !== undefined) copyFileSync(join(testdata, fixture), join(dir, name));
@@ -184,36 +208,45 @@ const debianHolds =
 const ubuntuHolds =
   "tar pin: Ubuntu's control holds: --imports refuses Ubuntu's tar, ubuntu-kernel passes every case, and ubuntu-enosys passes create and create-gzip and fails every other case, so Ubuntu 26.04's stock tar still needs the custom tar";
 const newerPin = (pin: Pin, from: Pin) =>
-  `resolute-security main holds tar ${pin.version}, newer than the pin ${from.version}. Move the pin to it: paste these three lines over the ARG TAR_ lines of packages/daemon/docker/worker.Dockerfile, and set its ARG UBUNTU_SNAPSHOT to the UTC time of that commit in the form YYYYMMDDTHHMMSSZ, in one commit:\n${argLines(pin).trimEnd()}`;
+  `resolute-security main holds tar ${pin.version}, newer than the pin ${from.version}. Move the pin to it: paste these lines over the fields of the tar row of .github/ci-tools.yaml, and set ARG UBUNTU_SNAPSHOT of packages/daemon/docker/worker.Dockerfile to the UTC time of that commit in the form YYYYMMDDTHHMMSSZ, in one commit:\n${rowLines(pin).trimEnd()}`;
 const debianCanGo =
   "Debian 13's stock tar passes every case with openat2 answering (debian-kernel) and under openat2-enosys (debian-enosys), both jail cases refused: the custom tar can go for the Debian images";
 
-describe("the pin, worker.Dockerfile's three ARG TAR_ lines", () => {
-  test("is read from the real worker.Dockerfile", () => {
-    const got = call("tar_pin_parse", workerDockerfile);
+describe("the pin, the tar row of .github/ci-tools.yaml", () => {
+  test("is read from the real .github/ci-tools.yaml", () => {
+    const got = call("tar_pin_parse", manifest);
     expect({ code: got.code, stderr: got.stderr }).toEqual({ code: 0, stderr: "" });
     expect(got.stdout).toMatch(
       /^[0-9][A-Za-z0-9.+~-]*-[A-Za-z0-9.+~]+ [0-9a-f]{64} [0-9a-f]{64}\n$/
     );
   });
 
-  test("is refused when a line is missing or twice, or a value has another form", () => {
+  test("is refused when a field is missing or twice, or a value has another form", () => {
     const file = join(scratch(), "pin");
     writeFileSync(
       file,
-      `ARG TAR_VERSION=1:1.35-1\nARG TAR_ORIG_SHA256=${orig}\nARG TAR_ORIG_SHA256=${orig}\nARG TAR_DEBIAN_SHA256=25D8\n`
+      `pins:\n  - name: tar\n    version: 1:1.35-1\n    digest: ${orig}\n    digest: ${orig}\n    debian_digest: 25D8\n`
     );
     expect(call("tar_pin_parse", file)).toEqual({
       code: 1,
-      stdout: `${file}: ARG TAR_VERSION is '1:1.35-1', which is no <upstream>-<revision> version of [A-Za-z0-9.+~-] without an epoch; it holds 2 ARG TAR_ORIG_SHA256= lines, where a pin holds one; ARG TAR_DEBIAN_SHA256 is '25D8', which is no SHA-256 of 64 lowercase hex characters\n`,
+      stdout: `${file}: the tar row's version is '1:1.35-1', which is no <upstream>-<revision> version of [A-Za-z0-9.+~-] without an epoch; its tar row holds 2 digest fields, where a pin holds one; the tar row's debian_digest is '25D8', which is no SHA-256 of 64 lowercase hex characters\n`,
       stderr: "",
     });
-    writeFileSync(file, argLines(pinned).replace(/^ARG TAR_VERSION=.*\n/, ""));
+    writeFileSync(file, rowText(pinned).replace(/^ {4}version: .*\n/m, ""));
     expect(call("tar_pin_parse", file)).toEqual({
       code: 1,
-      stdout: `${file}: it holds 0 ARG TAR_VERSION= lines, where a pin holds one\n`,
+      stdout: `${file}: its tar row holds 0 version fields, where a pin holds one\n`,
       stderr: "",
     });
+  });
+
+  test("reads the tar row alone, up to the next row or top-level line", () => {
+    const file = join(scratch(), "pin");
+    writeFileSync(
+      file,
+      `tools:\n  - name: jj\n    version: 0.1.0\n    digest: ${"1".repeat(64)}\n${rowText(pinned)}  - name: node\n    version: 24.0.0\n    digest: ${"2".repeat(64)}\nnext:\n    version: 9.9.9\n`
+    );
+    expect(call("tar_pin_parse", file)).toEqual(parsed(pinned));
   });
 });
 
@@ -263,7 +296,7 @@ describe("the report's verdict, one test for each row of its state table", () =>
     ]);
   });
 
-  test("row 2: a newer version prints its three ARG lines, which read back as a pin", () => {
+  test("row 2: a newer version prints its tar row's lines, which read back as a pin", () => {
     const got = verdict(behind);
     expect(got.code).toBe(1);
     expect(failures(got)).toEqual([newerPin(pinned, older)]);
@@ -273,7 +306,7 @@ describe("the report's verdict, one test for each row of its state table", () =>
       debianHolds,
       ubuntuHolds,
     ]);
-    expect(parse(got.stdout)).toEqual(parsed(pinned));
+    expect(parse(printedRow(got.stdout))).toEqual(parsed(pinned));
   });
 
   test("row 3: the pocket does not hold the pinned version", () => {
@@ -345,7 +378,7 @@ describe("the report's verdict, one test for each row of its state table", () =>
     const got = verdict({ ...behind, runs: { ...expectedRuns, ...passingDebian } });
     expect(got.code).toBe(1);
     expect(failures(got)).toEqual([newerPin(pinned, older), debianCanGo]);
-    expect(parse(got.stdout)).toEqual(parsed(pinned));
+    expect(parse(printedRow(got.stdout))).toEqual(parsed(pinned));
   });
 
   test("row 9: a control run that exited 3 proves nothing, and the probe's answer is printed", () => {
@@ -363,7 +396,7 @@ describe("the report's verdict, one test for each row of its state table", () =>
     const got = verdict({ ...current, sources: "sources-tar-two.txt", newest: "newest-two.txt" });
     expect(got.code).toBe(1);
     expect(failures(got)).toEqual([newerPin(newer, pinned)]);
-    expect(parse(got.stdout)).toEqual(parsed(newer));
+    expect(parse(printedRow(got.stdout))).toEqual(parsed(newer));
   });
 
   test("row 11: another shape of Debian's control fails as a changed control", () => {

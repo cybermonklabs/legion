@@ -28,7 +28,7 @@ func TestPinnedJJAnswersARelativeEntryAsAnAbsolutePath(t *testing.T) {
 	if err := os.Symlink(pinned, filepath.Join(root, "relative-bin", "jj")); err != nil {
 		t.Fatal(err)
 	}
-	// readJJPin walks up from the working directory to .github/ci-tools.yaml, so the lookup's
+	// readRow walks up from the working directory to .github/ci-tools.yaml, so the lookup's
 	// working directory is a copy of the path to this package's: a directory under root whose
 	// .github holds a link to the repository's ci-tools.yaml.
 	if err := os.Mkdir(filepath.Join(root, ".github"), 0o755); err != nil {

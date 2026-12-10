@@ -1,0 +1,832 @@
+# The cold Bazel seconds of each (configuration, label): the seconds the label adds to its entry's
+# Bazel commands in a run that reads no cache. bazel-shards plan reads this file (--cold-seconds)
+# and places each architecture's shard labels over its shard entries by these seconds, longest
+# first; a label with no row costs its configuration's median row, or its architecture's where the
+# configuration has none. The package doc of tools/bazelci/cmd/bazel-shards gives the file's
+# shape, and .github/ci-notes/ci.md#the-plan-places-each-shard-label-by-its-cold-seconds the
+# derivation in full.
+#
+# Read from recorded runs alone, with no run started for it: run 47736009707 (#7520's head
+# 4e46160e, cold: every cache read in it was refused), and #6877's runs 47738906071 and
+# 47651077500 for what that run did not time. Each configuration group of a job is one Bazel
+# command, and its "Elapsed time" is the group's cold seconds.
+# - A group's Elapsed time is shared over its labels in proportion to their test seconds (the
+#   "in <s>s" of each test summary row). A build group's labels, which have no row, and a row of
+#   0.0 s each take an equal share, the Elapsed time over the number of labels sharing it, and the
+#   rest goes by test seconds.
+# - A label with no time in run 47736009707 (its job's log is gone, or its group failed analysis)
+#   takes its #6877 test seconds times its configuration's ratio.
+# - A FAILED or TIMEOUT row of run 47736009707 with a passing #6877 time takes that passing time
+#   times its configuration's ratio, and leaves its group's Elapsed time to the group's other
+#   rows; one with no passing time keeps its own row. A group with no row left (all failed and
+#   passed in #6877, or it failed analysis) gives its Elapsed time to no label.
+# - A configuration's ratio is the Elapsed times of its groups in run 47736009707 that kept every
+#   label's own row, over those groups' test seconds, where those test seconds reach 60; else its
+#   architecture's ratio, pooled the same way over every such group of its configurations
+#   (x86-64 0.798, arm64 0.720). Below 60 test seconds a command's own few seconds outweigh its
+#   tests: arm64-timeout-600's two groups ran 0.3 test seconds in 10.8 s of Elapsed time.
+# - A label with no time in either run has no row.
+#
+# The seconds have one decimal. A source names the run, its job and the log lines read.
+configuration	label	seconds	source
+arm64	//.github/actions/architecture-check:check_test	0.2	#6877 run 47738906071, job 146369378585: its row (line 1350) PASSED in 0.3 s, times arm64's ratio 0.720
+arm64	//.github/ci/jobs:broker-client_steps	0.2	#6877 run 47738906071, job 146369379538: its row (line 727) PASSED in 0.3 s, times arm64's ratio 0.720
+arm64	//.github/ci/jobs:ci-images_steps	0.2	#6877 run 47738906071, job 146369378574: its row (line 776) PASSED in 0.3 s, times arm64's ratio 0.720
+arm64	//.github/ci/jobs:claude-envoy_steps	0.4	#6877 run 47738906071, job 146369381084: its row (line 1122) PASSED in 0.5 s, times arm64's ratio 0.720
+arm64	//.github/ci/jobs:conflicts-script_steps	0.1	#6877 run 47738906071, job 146369380031: its row (line 713) PASSED in 0.1 s, times arm64's ratio 0.720
+arm64	//.github/ci/jobs:contracts_steps	0.2	#6877 run 47738906071, job 146369379328: its row (line 818) PASSED in 0.3 s, times arm64's ratio 0.720
+arm64	//.github/ci/jobs:dispatch-ui_steps	0.2	#6877 run 47738906071, job 146369379690: its row (line 1065) PASSED in 0.3 s, times arm64's ratio 0.720
+arm64	//.github/ci/jobs:envoy-client_steps	0.2	#6877 run 47738906071, job 146369379157: its row (line 795) PASSED in 0.3 s, times arm64's ratio 0.720
+arm64	//.github/ci/jobs:envoy-e2e-local_steps	0.4	#6877 run 47738906071, job 146369380823: its row (line 1079) PASSED in 0.5 s, times arm64's ratio 0.720
+arm64	//.github/ci/jobs:envoy-refill_steps	0.4	#6877 run 47738906071, job 146369380349: its row (line 842) PASSED in 0.5 s, times arm64's ratio 0.720
+arm64	//.github/ci/jobs:pi-legion-build_steps	0.2	#6877 run 47738906071, job 146369380887: its row (line 736) PASSED in 0.3 s, times arm64's ratio 0.720
+arm64	//.github/ci/jobs:pi-shared_steps	0.1	#6877 run 47738906071, job 146369379269: its row (line 817) PASSED in 0.2 s, times arm64's ratio 0.720
+arm64	//.github/ci/jobs:private-names-port_steps	0.1	#6877 run 47738906071, job 146369379140: its row (line 817) PASSED in 0.2 s, times arm64's ratio 0.720
+arm64	//.github/ci/jobs:sessions-script_steps	0.1	#6877 run 47738906071, job 146369379935: its row (line 825) PASSED in 0.2 s, times arm64's ratio 0.720
+arm64	//.github/ci/jobs:test-fixtures_steps	0.1	#6877 run 47738906071, job 146369379131: its row (line 715) PASSED in 0.2 s, times arm64's ratio 0.720
+arm64	//.github/ci/jobs:test_steps	0.1	#6877 run 47738906071, job 146369378585: its row (line 1351) PASSED in 0.2 s, times arm64's ratio 0.720
+arm64	//.github/ci/jobs:tooling-checks_steps	0.2	#6877 run 47738906071, job 146369379934: its row (line 789) PASSED in 0.3 s, times arm64's ratio 0.720
+arm64	//.github/scripts:bun_test_reports_test	19.2	#6877 run 47738906071, job 146369378585: its row (line 1352) PASSED in 26.6 s, times arm64's ratio 0.720
+arm64	//.github/scripts:bun_test_steps_test	1.2	#6877 run 47738906071, job 146369378585: its row (line 1353) PASSED in 1.6 s, times arm64's ratio 0.720
+arm64	//.github/scripts:cache_superseded_test	0.5	#6877 run 47738906071, job 146369378585: its row (line 1354) PASSED in 0.7 s, times arm64's ratio 0.720
+arm64	//.github/scripts:cancel_started_act_test	7.8	#6877 run 47738906071, job 146369378585: its row (line 1355) PASSED in 10.8 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_action_pins_test	2.0	#6877 run 47738906071, job 146369378585: its row (line 1356) PASSED in 2.8 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_biome_tree_test	2.2	#6877 run 47738906071, job 146369378585: its row (line 1358) PASSED in 3.1 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_bun_version_test	4.3	#6877 run 47738906071, job 146369378585: its row (line 1359) PASSED in 6 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_bun_workspace_manifests_test	0.5	#6877 run 47738906071, job 146369378585: its row (line 1360) PASSED in 0.7 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_changelog_fragments_test	0.4	#6877 run 47738906071, job 146369378585: its row (line 1361) PASSED in 0.5 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_ci_images_test	9.4	#6877 run 47738906071, job 146369378585: its row (line 1362) PASSED in 13 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_ci_tools_test	6.8	#6877 run 47738906071, job 146369378585: its row (line 1363) PASSED in 9.4 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_daemon_api_contract_test	5.2	#6877 run 47738906071, job 146369378585: its row (line 1364) PASSED in 7.2 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_fireevent_reasons_test	0.7	#6877 run 47738906071, job 146369378585: its row (line 1365) PASSED in 1 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_gh_version_test	0.5	#6877 run 47738906071, job 146369378585: its row (line 1366) PASSED in 0.7 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_gitleaks_version_test	0.4	#6877 run 47738906071, job 146369378585: its row (line 1367) PASSED in 0.5 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_go_work_sum	17.6	#6877 run 47738906071, job 146369378585: its row (line 1368) PASSED in 24.4 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_go_work_sum_test	1.8	#6877 run 47738906071, job 146369378585: its row (line 1369) PASSED in 2.5 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_image_build_inputs_test	1.7	#6877 run 47738906071, job 146369378585: its row (line 1370) PASSED in 2.4 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_image_trigger_paths_test	45.5	#6877 run 47738906071, job 146369378585: its row (line 1371) PASSED in 63.2 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_kept_for_one_release_test	0.4	#6877 run 47738906071, job 146369378585: its row (line 1372) PASSED in 0.5 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_legion_release_paths_test	7.3	#6877 run 47738906071, job 146369378585: its row (line 1373) PASSED in 10.2 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_playwright_version_test	1.6	#6877 run 47738906071, job 146369378585: its row (line 1374) PASSED in 2.2 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_plugin_names_test	3.0	#6877 run 47738906071, job 146369378585: its row (line 1375) PASSED in 4.1 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_private_names_keys_test	46.1	#6877 run 47738906071, job 146369378585: its row (line 1376) PASSED in 64 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_private_names_port_test	53.2	#6877 run 47738906071, job 146369379140: its row (line 819) PASSED in 73.9 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_private_names_terms_test	6.1	#6877 run 47738906071, job 146369378585: its row (line 1377) PASSED in 8.5 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_private_names_test	37.2	#6877 run 47738906071, job 146369378585: its row (line 1378) PASSED in 51.6 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_readers_place_test	1.5	#6877 run 47738906071, job 146369378585: its row (line 1379) PASSED in 2.1 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_release_credentials_test	15.1	#6877 run 47738906071, job 146369378585: its row (line 1380) PASSED in 20.9 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_workflow_files_test	5.9	#6877 run 47738906071, job 146369378585: its row (line 1381) PASSED in 8.2 s, times arm64's ratio 0.720
+arm64	//.github/scripts:check_zod_version_test	0.5	#6877 run 47738906071, job 146369378585: its row (line 1382) PASSED in 0.7 s, times arm64's ratio 0.720
+arm64	//.github/scripts:ci_ok_reconcile_test	2.6	#6877 run 47738906071, job 146369378585: its row (line 1383) PASSED in 3.6 s, times arm64's ratio 0.720
+arm64	//.github/scripts:ci_ok_report_test	5.2	#6877 run 47738906071, job 146369378585: its row (line 1384) PASSED in 7.2 s, times arm64's ratio 0.720
+arm64	//.github/scripts:ci_ok_test	6.7	#6877 run 47738906071, job 146369378585: its row (line 1385) PASSED in 9.3 s, times arm64's ratio 0.720
+arm64	//.github/scripts:ci_tools_proof_test	0.1	#6877 run 47738906071, job 146369378585: its row (line 1388) PASSED in 0.2 s, times arm64's ratio 0.720
+arm64	//.github/scripts:ci_tools_test	24.8	#6877 run 47738906071, job 146369378585: its row (line 1389) PASSED in 34.5 s, times arm64's ratio 0.720
+arm64	//.github/scripts:ci_workflow_rules_test	24.0	#6877 run 47738906071, job 146369378585: its row (line 1390) PASSED in 33.3 s, times arm64's ratio 0.720
+arm64	//.github/scripts:disk_watch_test	8.5	#6877 run 47738906071, job 146369378585: its row (line 1391) PASSED in 11.8 s, times arm64's ratio 0.720
+arm64	//.github/scripts:dispatch_browser_samples_test	7.4	#6877 run 47738906071, job 146369378585: its row (line 1396) PASSED in 10.3 s, times arm64's ratio 0.720
+arm64	//.github/scripts:dispatch_browser_shard_record_test	0.1	#6877 run 47738906071, job 146369378585: its row (line 1397) PASSED in 0.2 s, times arm64's ratio 0.720
+arm64	//.github/scripts:edited_migrations_base_test	2.7	#6877 run 47738906071, job 146369378585: its row (line 1399) PASSED in 3.8 s, times arm64's ratio 0.720
+arm64	//.github/scripts:fetch_depth_if_shallow_test	0.3	#6877 run 47738906071, job 146369378585: its row (line 1400) PASSED in 0.4 s, times arm64's ratio 0.720
+arm64	//.github/scripts:fetch_main_history_test	0.2	#6877 run 47738906071, job 146369378585: its row (line 1401) PASSED in 0.3 s, times arm64's ratio 0.720
+arm64	//.github/scripts:find_pr_payload_test	1.2	#6877 run 47738906071, job 146369378585: its row (line 1402) PASSED in 1.7 s, times arm64's ratio 0.720
+arm64	//.github/scripts:gh_read_test	38.2	#6877 run 47738906071, job 146369378585: its row (line 1403) PASSED in 53.1 s, times arm64's ratio 0.720
+arm64	//.github/scripts:go_cache_working_set_test	0.9	#6877 run 47738906071, job 146369378585: its row (line 1404) PASSED in 1.2 s, times arm64's ratio 0.720
+arm64	//.github/scripts:go_cpu_record_test	44.1	#6877 run 47738906071, job 146369378585: its row (line 1405) PASSED in 61.3 s, times arm64's ratio 0.720
+arm64	//.github/scripts:go_cpu_test	15.6	#6877 run 47738906071, job 146369378585: its row (line 1406) PASSED in 21.7 s, times arm64's ratio 0.720
+arm64	//.github/scripts:large_pr_lanes_test	3.8	#6877 run 47738906071, job 146369378585: its row (line 1410) PASSED in 5.3 s, times arm64's ratio 0.720
+arm64	//.github/scripts:main_bypass_check_test	0.6	#6877 run 47738906071, job 146369378585: its row (line 1411) PASSED in 0.8 s, times arm64's ratio 0.720
+arm64	//.github/scripts:merge_group_cancels_test	0.3	#6877 run 47738906071, job 146369378585: its row (line 1412) PASSED in 0.4 s, times arm64's ratio 0.720
+arm64	//.github/scripts:mirror_ci_images_test	3.2	#6877 run 47738906071, job 146369378585: its row (line 1413) PASSED in 4.5 s, times arm64's ratio 0.720
+arm64	//.github/scripts:mirror_ci_tools_test	8.4	#6877 run 47738906071, job 146369378585: its row (line 1414) PASSED in 11.7 s, times arm64's ratio 0.720
+arm64	//.github/scripts:postgres_service_settings_test	2.7	#6877 run 47738906071, job 146369378585: its row (line 1415) PASSED in 3.7 s, times arm64's ratio 0.720
+arm64	//.github/scripts:priority_conflicts_test	20.9	#6877 run 47738906071, job 146369378585: its row (line 1416) PASSED in 29 s, times arm64's ratio 0.720
+arm64	//.github/scripts:private_names_sweep_test	0.8	#6877 run 47738906071, job 146369378585: its row (line 1417) PASSED in 1.1 s, times arm64's ratio 0.720
+arm64	//.github/scripts:release_build_legion_test	8.5	#6877 run 47738906071, job 146369378585: its row (line 1419) PASSED in 11.8 s, times arm64's ratio 0.720
+arm64	//.github/scripts:release_bump_test	0.3	#6877 run 47738906071, job 146369378585: its row (line 1420) PASSED in 0.4 s, times arm64's ratio 0.720
+arm64	//.github/scripts:release_push_fold_check	6.7	#6877 run 47738906071, job 146369379934: its row (line 791) PASSED in 9.3 s, times arm64's ratio 0.720
+arm64	//.github/scripts:release_push_test	19.9	#6877 run 47738906071, job 146369378585: its row (line 1421) PASSED in 27.6 s, times arm64's ratio 0.720
+arm64	//.github/scripts:repo_paths_test	0.2	#6877 run 47738906071, job 146369378585: its row (line 1422) PASSED in 0.3 s, times arm64's ratio 0.720
+arm64	//.github/scripts:select_e2e_proofs_test	8.6	#6877 run 47738906071, job 146369378585: its row (line 1423) PASSED in 11.9 s, times arm64's ratio 0.720
+arm64	//.github/scripts:testcontainers_links_test	1.4	#6877 run 47738906071, job 146369378585: its row (line 1424) PASSED in 1.9 s, times arm64's ratio 0.720
+arm64	//.github/scripts:worker_image_contract_order_test	0.2	#6877 run 47738906071, job 146369378585: its row (line 1425) PASSED in 0.3 s, times arm64's ratio 0.720
+arm64	//.github/scripts:workflow_paths_test	1.4	#6877 run 47738906071, job 146369378585: its row (line 1426) PASSED in 2 s, times arm64's ratio 0.720
+arm64	//bazel:cache_fill_test	0.5	#6877 run 47738906071, job 146369378585: its row (line 1428) PASSED in 0.7 s, times arm64's ratio 0.720
+arm64	//bazel:coverage_list_test	1.0	#6877 run 47738906071, job 146369378585: its row (line 1429) PASSED in 1.4 s, times arm64's ratio 0.720
+arm64	//packages/cipher-client:bun_test	18.7	#6877 run 47738906071, job 146369379538: its row (line 728) PASSED in 25.9 s, times arm64's ratio 0.720
+arm64	//packages/cipher-client:typecheck	7.1	#6877 run 47738906071, job 146369379538: its row (line 729) PASSED in 9.8 s, times arm64's ratio 0.720
+arm64	//packages/claude-envoy:bun_test	272.5	#6877 run 47738906071, job 146369381084: its row (line 1124) PASSED in 378.3 s, times arm64's ratio 0.720
+arm64	//packages/claude-envoy:bun_test_build_inputs	1.9	#6877 run 47738906071, job 146369379934: its row (line 793) PASSED in 2.7 s, times arm64's ratio 0.720
+arm64	//packages/claude-envoy:lint	1.1	#6877 run 47738906071, job 146369381084: its row (line 1126) PASSED in 1.5 s, times arm64's ratio 0.720
+arm64	//packages/claude-envoy:pack	2.4	#6877 run 47738906071, job 146369381084: its row (line 1128) PASSED in 3.4 s, times arm64's ratio 0.720
+arm64	//packages/claude-envoy:typecheck	10.4	#6877 run 47738906071, job 146369381084: its row (line 1129) PASSED in 14.4 s, times arm64's ratio 0.720
+arm64	//packages/claude-envoy:verify_build	1.5	#6877 run 47738906071, job 146369381084: its row (line 1130) PASSED in 2.1 s, times arm64's ratio 0.720
+arm64	//packages/contracts:build	0.4	#6877 run 47738906071, job 146369379328: its row (line 819) PASSED in 0.5 s, times arm64's ratio 0.720
+arm64	//packages/contracts:bun_test	7.8	#6877 run 47738906071, job 146369379328: its row (line 821) PASSED in 10.8 s, times arm64's ratio 0.720
+arm64	//packages/contracts:typecheck	4.9	#6877 run 47738906071, job 146369379328: its row (line 822) PASSED in 6.8 s, times arm64's ratio 0.720
+arm64	//packages/dispatch:build	40.5	#6877 run 47738906071, job 146369379690: its row (line 1067) PASSED in 56.3 s, times arm64's ratio 0.720
+arm64	//packages/dispatch:bun_test	212.2	#6877 run 47738906071, job 146369379690: its row (line 1069) PASSED in 294.7 s, times arm64's ratio 0.720
+arm64	//packages/dispatch:bun_test_harness	127.0	#6877 run 47738906071, job 146369379653: its row (line 809) PASSED in 176.4 s, times arm64's ratio 0.720
+arm64	//packages/dispatch:bun_test_web_sign_out	5.2	#6877 run 47738906071, job 146369379690: its row (line 1071) PASSED in 7.2 s, times arm64's ratio 0.720
+arm64	//packages/dispatch:check_programs	2.4	#6877 run 47738906071, job 146369379653: its row (line 811) PASSED in 3.3 s, times arm64's ratio 0.720
+arm64	//packages/dispatch:typecheck	79.9	#6877 run 47738906071, job 146369379653: its row (line 812) PASSED in 111 s, times arm64's ratio 0.720
+arm64	//packages/envoy-client:build	0.3	#6877 run 47738906071, job 146369379157: its row (line 801) PASSED in 0.4 s, times arm64's ratio 0.720
+arm64	//packages/envoy-client:bun_test	195.5	#6877 run 47738906071, job 146369379157: its row (line 802) PASSED in 271.4 s, times arm64's ratio 0.720
+arm64	//packages/envoy-client:bun_test_long	17.7	#6877 run 47738906071, job 146369379157: its row (line 803) PASSED in 24.6 s, times arm64's ratio 0.720
+arm64	//packages/envoy-client:typecheck	7.1	#6877 run 47738906071, job 146369379157: its row (line 804) PASSED in 9.8 s, times arm64's ratio 0.720
+arm64	//packages/envoy/scripts/approve:typecheck	3.2	run 47736009707, job 146359454251: its row (line 1434) PASSED in 5 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//packages/envoy/scripts:e2e_local	15.6	run 47736009707, job 146359454251: its row (line 1431) PASSED in 24.6 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//packages/envoy/scripts:e2e_local_test	39.2	run 47736009707, job 146359454251: its row (line 1432) PASSED in 61.7 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//packages/envoy/scripts:e2e_refill	391.5	run 47736009707, job 146359454251: its row (line 1433) PASSED in 616.7 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//packages/pi-legion:bun_test_skills_guard	0.1	run 47736009707, job 146359454251: its row (line 1435) PASSED in 0.2 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//packages/pi-legion:pack	0.3	run 47736009707, job 146359454251: its row (line 1436) PASSED in 0.5 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//packages/pi-legion:typecheck	9.8	run 47736009707, job 146359454251: its row (line 1437) PASSED in 15.4 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//packages/pi-shared:bun_test	9.1	run 47736009707, job 146359454251: its row (line 1438) PASSED in 14.3 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//packages/pi-shared:bun_test_jj_attribution	1.0	run 47736009707, job 146359454251: its row (line 1439) PASSED in 1.6 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//packages/pi-shared:typecheck	7.6	run 47736009707, job 146359454251: its row (line 1440) PASSED in 11.9 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//packages/proof-editor:bun_test	26.6	run 47736009707, job 146359454251: its row (line 1441) PASSED in 41.9 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//packages/proof-editor:check_copies	0.6	run 47736009707, job 146359454251: its row (line 1442) PASSED in 0.9 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//packages/proof-editor:typecheck	7.9	run 47736009707, job 146359454251: its row (line 1443) PASSED in 12.4 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//packages/test-fixtures:bun_test	65.7	run 47736009707, job 146359454251: its row (line 1444) PASSED in 103.5 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//packages/test-fixtures:typecheck	1.8	run 47736009707, job 146359454251: its row (line 1445) PASSED in 2.8 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts/approval-eval:bun_test	7.0	run 47736009707, job 146359454251: its row (line 1451) PASSED in 11.1 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts/approval-eval:lint	0.4	run 47736009707, job 146359454251: its row (line 1452) PASSED in 0.6 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts/approval-eval:typecheck	4.5	run 47736009707, job 146359454251: its row (line 1453) PASSED in 7.1 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts/conflicts:bun_test	1.4	run 47736009707, job 146359454251: its row (line 1454) PASSED in 2.2 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts/conflicts:lint	0.1	run 47736009707, job 146359454251: its row (line 1455) PASSED in 0.2 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts/conflicts:typecheck	1.7	run 47736009707, job 146359454251: its row (line 1456) PASSED in 2.7 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts/dispatch:bun_test	6.5	run 47736009707, job 146359454251: its row (line 1457) PASSED in 10.2 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts/dispatch:lint	0.4	run 47736009707, job 146359454251: its row (line 1458) PASSED in 0.7 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts/dispatch:typecheck	6.6	run 47736009707, job 146359454251: its row (line 1459) PASSED in 10.4 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts/e2e/lib:bun_test	20.8	run 47736009707, job 146359454251: its row (line 1460) PASSED in 32.8 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts/e2e/lib:typecheck	5.8	run 47736009707, job 146359454251: its row (line 1461) PASSED in 9.2 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts/github-apps:lint	0.4	run 47736009707, job 146359454251: its row (line 1462) PASSED in 0.6 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts/github-apps:typecheck	1.0	run 47736009707, job 146359454251: its row (line 1463) PASSED in 1.6 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts/search-measure:unittest_test	38.3	run 47736009707, job 146359454251: its row (line 1464) PASSED in 60.3 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts/sessions:bun_test	3.5	run 47736009707, job 146359454251: its row (line 1465) PASSED in 5.5 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts/sessions:lint	0.2	run 47736009707, job 146359454251: its row (line 1466) PASSED in 0.3 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts/sessions:typecheck	1.4	run 47736009707, job 146359454251: its row (line 1467) PASSED in 2.2 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts:bun_test_semantic_line_breaks	5.3	run 47736009707, job 146359454251: its row (line 1446) PASSED in 8.3 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts:bun_test_third_party_notices	0.3	run 47736009707, job 146359454251: its row (line 1448) PASSED in 0.4 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts:daemon_contract_order_test	1.4	run 47736009707, job 146359454251: its row (line 1450) PASSED in 2.2 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
+arm64	//scripts:red_at_base_test	20.0	#6877 run 47738906071, job 146369378585: its row (line 1433) PASSED in 27.8 s (FAILED in run 47736009707), times arm64's ratio 0.720
+arm64	//.github/ci/jobs:ci-filters_steps	0.2	run 47736009707, job 146359454257: its row (line 1391) PASSED in 0.3 s of the group's 38.9 test s, Elapsed 23.695 s (line 1388)
+arm64	//.github/scripts:check_workflow_files	2.7	run 47736009707, job 146359454257: its row (line 1394) PASSED in 4.4 s of the group's 38.9 test s, Elapsed 23.695 s (line 1388)
+arm64	//.github/scripts:testcontainers_links	12.2	run 47736009707, job 146359454257: its row (line 1395) PASSED in 20 s of the group's 38.9 test s, Elapsed 23.695 s (line 1388)
+arm64-base	//.github/scripts:check_ci_images_package	2.5	#6877 run 47738906071, job 146369378574: its row (line 777) PASSED in 3.5 s (FAILED in run 47736009707), times arm64's ratio 0.720
+arm64-envoy	//.github/ci/jobs:envoy-go_steps	4.2	run 47736009707, job 146359454257: its row (line 1535) PASSED in 0.2 s of the group's 0.2 test s, Elapsed 4.169 s (line 1531)
+arm64-envoy	//packages/envoy/agentloop:agentloop_test	0.8	#6877 run 47738906071, job 146369380562: its row (line 1628) PASSED in 0.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/awsbody:awsbody_test	0.1	#6877 run 47738906071, job 146369380562: its row (line 1629) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/cipheraddr:cipheraddr_test	0.1	#6877 run 47738906071, job 146369380562: its row (line 1630) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/clitest:clitest_test	3.4	#6877 run 47738906071, job 146369380562: its row (line 1631) PASSED in 3.5 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/cmd/cipher-devrelay:cipher-devrelay_test	0.4	#6877 run 47738906071, job 146369380562: its row (line 1633) PASSED in 0.4 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/cmd/cipher-helper:cipher-helper_test	7.6	#6877 run 47738906071, job 146369380562: its row (line 1634) PASSED in 7.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/cmd/cipher-refgen:cipher-refgen_test	1.2	#6877 run 47738906071, job 146369380562: its row (line 1635) PASSED in 1.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/cmd/cipher:cipher_test	126.9	#6877 run 47738906071, job 146369380562: its row (line 1632) PASSED in 130.5 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/cmd/cipherd:cipherd_test	68.6	#6877 run 47738906071, job 146369380562: its row (line 1636) PASSED in 70.5 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test	1.4	#6877 run 47738906071, job 146369380562: its row (line 1637) PASSED in 1.4 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/cmd/dev-proxy-stands:dev-proxy-stands_test	7.4	#6877 run 47738906071, job 146369380562: its row (line 1638) PASSED in 7.6 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/cmd/dispatch-seed:dispatch-seed_test	143.1	#6877 run 47738906071, job 146369380562: its row (line 1640) PASSED in 147.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/cmd/dispatch:dispatch_test	148.4	#6877 run 47738906071, job 146369380562: its row (line 1639) PASSED in 152.6 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/cmd/merge-window-replay:merge-window-replay_test	8.2	#6877 run 47738906071, job 146369380562: its row (line 1641) PASSED in 8.4 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/cmd/natsprobe:natsprobe_test	0.4	#6877 run 47738906071, job 146369380562: its row (line 1642) PASSED in 0.4 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/cmd/natstail:natstail_test	0.1	#6877 run 47738906071, job 146369380562: its row (line 1643) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/dispatchblocks:dispatchblocks_test	0.2	#6877 run 47738906071, job 146369380562: its row (line 1644) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/dispatchbody:dispatchbody_test	0.3	#6877 run 47738906071, job 146369380562: its row (line 1645) PASSED in 0.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/fileerr:fileerr_test	0.1	#6877 run 47738906071, job 146369380562: its row (line 1647) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/githubrate:githubrate_test	0.3	#6877 run 47738906071, job 146369380562: its row (line 1648) PASSED in 0.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/going:going_test	0.7	#6877 run 47738906071, job 146369380562: its row (line 1649) PASSED in 0.7 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/httpoutage:httpoutage_test	0.1	#6877 run 47738906071, job 146369380562: its row (line 1650) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/bus/kvrecords:kvrecords_test	1.1	#6877 run 47738906071, job 146369380562: its row (line 1651) PASSED in 1.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/bus/signedrecord:signedrecord_test	0.2	#6877 run 47738906071, job 146369380562: its row (line 1652) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/answer:answer_test	0.1	#6877 run 47738906071, job 146369380562: its row (line 1653) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/api:api_test	80.3	#6877 run 47738906071, job 146369380562: its row (line 1654) PASSED in 82.6 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/approval:approval_test	50.8	#6877 run 47738906071, job 146369380562: its row (line 1655) PASSED in 52.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/awssdk:awssdk_test	0.2	#6877 run 47738906071, job 146369380562: its row (line 1656) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/ciphertest:ciphertest_test	1.8	#6877 run 47738906071, job 146369380562: its row (line 1657) PASSED in 1.9 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/config:config_test	0.3	#6877 run 47738906071, job 146369380562: its row (line 1658) PASSED in 0.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/e2e:e2e_test	2.7	#6877 run 47738906071, job 146369380562: its row (line 1659) PASSED in 2.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/enroll:enroll_test	58.4	#6877 run 47738906071, job 146369380562: its row (line 1660) PASSED in 60 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/exchange:exchange_test	0.2	#6877 run 47738906071, job 146369380562: its row (line 1661) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/githubname:githubname_test	0.3	#6877 run 47738906071, job 146369380562: its row (line 1662) PASSED in 0.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/groups:groups_test	0.3	#6877 run 47738906071, job 146369380562: its row (line 1663) PASSED in 0.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/helper:helper_test	5.6	#6877 run 47738906071, job 146369380562: its row (line 1664) PASSED in 5.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/hold:hold_test	4.0	#6877 run 47738906071, job 146369380562: its row (line 1665) PASSED in 4.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/identity/boot:boot_test	15.2	#6877 run 47738906071, job 146369380562: its row (line 1667) PASSED in 15.6 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/identity/github:github_test	0.5	#6877 run 47738906071, job 146369380562: its row (line 1668) PASSED in 0.5 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/identity/google:google_test	1.0	#6877 run 47738906071, job 146369380562: its row (line 1669) PASSED in 1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/identity/kubernetes:kubernetes_test	0.8	#6877 run 47738906071, job 146369380562: its row (line 1670) PASSED in 0.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/identity:identity_test	0.3	#6877 run 47738906071, job 146369380562: its row (line 1666) PASSED in 0.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/judge:judge_test	1.3	#6877 run 47738906071, job 146369380562: its row (line 1671) PASSED in 1.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/leasetime:leasetime_test	0.3	#6877 run 47738906071, job 146369380562: its row (line 1672) PASSED in 0.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/logmask:logmask_test	0.3	#6877 run 47738906071, job 146369380777: its row (line 1604) PASSED in 0.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/machine:machine_test	4.1	#6877 run 47738906071, job 146369380777: its row (line 1605) PASSED in 4.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/natscallout:natscallout_test	102.6	#6877 run 47738906071, job 146369380777: its row (line 1606) PASSED in 105.5 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/natshold:natshold_test	0.9	#6877 run 47738906071, job 146369380777: its row (line 1607) PASSED in 0.9 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/netaddr:netaddr_test	0.1	#6877 run 47738906071, job 146369380777: its row (line 1608) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/oauth:oauth_test	83.5	#6877 run 47738906071, job 146369380777: its row (line 1609) PASSED in 85.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/oauthstore:oauthstore_test	6.3	#6877 run 47738906071, job 146369380777: its row (line 1610) PASSED in 6.5 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/oauthwire:oauthwire_test	0.2	#6877 run 47738906071, job 146369380777: its row (line 1611) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/policy:policy_test	1.2	#6877 run 47738906071, job 146369380777: its row (line 1612) PASSED in 1.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/projectaccess:projectaccess_test	2.3	#6877 run 47738906071, job 146369380777: its row (line 1613) PASSED in 2.4 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/projectrepos:projectrepos_test	0.2	#6877 run 47738906071, job 146369380777: its row (line 1614) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/proof:proof_test	0.2	#6877 run 47738906071, job 146369380777: its row (line 1615) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/proxy:proxy_test	30.9	#6877 run 47738906071, job 146369380777: its row (line 1616) PASSED in 31.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/proxyrules:proxyrules_test	0.2	#6877 run 47738906071, job 146369380777: its row (line 1617) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/record:record_test	0.2	#6877 run 47738906071, job 146369380777: its row (line 1619) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/requests:requests_test	36.4	#6877 run 47738906071, job 146369380777: its row (line 1620) PASSED in 37.4 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/reread:reread_test	0.3	#6877 run 47738906071, job 146369380777: its row (line 1621) PASSED in 0.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/rulehost:rulehost_test	0.2	#6877 run 47738906071, job 146369380777: its row (line 1622) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/secrets:secrets_test	2.3	#6877 run 47738906071, job 146369380777: its row (line 1623) PASSED in 2.4 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/secretstore/aws/awstest:awstest_test	0.1	#6877 run 47738906071, job 146369380777: its row (line 1626) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/secretstore/aws:aws_test	0.5	#6877 run 47738906071, job 146369380777: its row (line 1625) PASSED in 0.5 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/secretstore/backends:backends_test	0.3	#6877 run 47738906071, job 146369380777: its row (line 1628) PASSED in 0.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/secretstore/gcp:gcp_test	5.7	#6877 run 47738906071, job 146369380777: its row (line 1629) PASSED in 5.9 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/secretstore/memory:memory_test	1.1	#6877 run 47738906071, job 146369380777: its row (line 1630) PASSED in 1.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/secretstore:secretstore_test	0.2	#6877 run 47738906071, job 146369380777: its row (line 1624) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/settingsfields:settingsfields_test	0.1	#6877 run 47738906071, job 146369380777: its row (line 1632) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/store/storetest:storetest_test	2.7	#6877 run 47738906071, job 146369380777: its row (line 1634) PASSED in 2.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/store:store_test	15.2	#6877 run 47738906071, job 146369380777: its row (line 1633) PASSED in 15.6 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipher/wake:wake_test	0.1	#6877 run 47738906071, job 146369380777: its row (line 1635) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cipherclient:cipherclient_test	6.8	#6877 run 47738906071, job 146369380777: its row (line 1636) PASSED in 7 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/ciphertoken:ciphertoken_test	5.8	#6877 run 47738906071, job 146369380777: its row (line 1637) PASSED in 6 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cistore:cistore_test	12.9	#6877 run 47738906071, job 146369380777: its row (line 1638) PASSED in 13.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/clock/clocktest:clocktest_test	5.2	#6877 run 47738906071, job 146369380777: its row (line 1640) PASSED in 5.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/clock:clock_test	0.1	#6877 run 47738906071, job 146369380777: its row (line 1639) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cmdtest:cmdtest_test	1.5	#6877 run 47738906071, job 146369380777: its row (line 1641) PASSED in 1.5 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/config:config_test	0.1	#6877 run 47738906071, job 146369380777: its row (line 1642) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/contracts:contracts_test	0.5	#6877 run 47738906071, job 146369380777: its row (line 1643) PASSED in 0.5 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/cputest:cputest_test	2.5	#6877 run 47738906071, job 146369380777: its row (line 1644) PASSED in 2.6 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/ctxlock:ctxlock_test	0.1	#6877 run 47738906071, job 146369380777: its row (line 1645) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dedupe:dedupe_test	0.2	#6877 run 47738906071, job 146369380777: its row (line 1646) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/access:access_test	14.6	#6877 run 47738906071, job 146369380777: its row (line 1647) PASSED in 15 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/accesslog:accesslog_test	0.2	#6877 run 47738906071, job 146369380777: its row (line 1648) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/agentstream:agentstream_test	3.0	#6877 run 47738906071, job 146369380777: its row (line 1649) PASSED in 3.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/api/apicode:apicode_test	0.1	#6877 run 47738906071, job 146369380636: its row (line 1598) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/architecture:architecture_test	8.2	#6877 run 47738906071, job 146369380636: its row (line 1599) PASSED in 8.4 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/asks:asks_test	0.8	#6877 run 47738906071, job 146369380636: its row (line 1600) PASSED in 0.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/asof:asof_test	13.5	#6877 run 47738906071, job 146369380636: its row (line 1601) PASSED in 13.9 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/auth:auth_test	0.4	#6877 run 47738906071, job 146369380636: its row (line 1602) PASSED in 0.4 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/benchtime:benchtime_test	0.2	#6877 run 47738906071, job 146369380636: its row (line 1603) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/bytelru:bytelru_test	1.4	#6877 run 47738906071, job 146369380636: its row (line 1604) PASSED in 1.4 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/cipher:cipher_test	0.3	#6877 run 47738906071, job 146369380636: its row (line 1605) PASSED in 0.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	29.8	#6877 run 47738906071, job 146369380636: its row (line 1606) PASSED in 30.6 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/config:config_test	0.1	#6877 run 47738906071, job 146369380636: its row (line 1608) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/dashboard:dashboard_test	5.6	#6877 run 47738906071, job 146369380636: its row (line 1609) PASSED in 5.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/deliveryaudit:deliveryaudit_test	2.7	#6877 run 47738906071, job 146369380636: its row (line 1610) PASSED in 2.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/docs/docspeer:docspeer_test	0.1	#6877 run 47738906071, job 146369380636: its row (line 1612) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/docs/docstest:docstest_test	0.1	#6877 run 47738906071, job 146369380636: its row (line 1613) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/duty:duty_test	9.9	#6877 run 47738906071, job 146369380636: its row (line 1614) PASSED in 10.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/embed:embed_test	0.9	#6877 run 47738906071, job 146369380636: its row (line 1615) PASSED in 0.9 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	48.9	#6877 run 47738906071, job 146369380636: its row (line 1616) PASSED in 50.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/envoy:envoy_test	0.4	#6877 run 47738906071, job 146369380636: its row (line 1617) PASSED in 0.4 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/evals/independent:independent_test	0.8	#6877 run 47738906071, job 146369380636: its row (line 1618) PASSED in 0.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/events:events_test	4.7	#6877 run 47738906071, job 146369380636: its row (line 1619) PASSED in 4.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/files:files_test	8.8	#6877 run 47738906071, job 146369380636: its row (line 1620) PASSED in 9 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/githubapi:githubapi_test	4.6	#6877 run 47738906071, job 146369380636: its row (line 1621) PASSED in 4.7 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/githubapp/ratelimit:ratelimit_test	0.6	#6877 run 47738906071, job 146369380636: its row (line 1624) PASSED in 0.6 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/githubapp:githubapp_test	4.4	#6877 run 47738906071, job 146369380636: its row (line 1622) PASSED in 4.5 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/githubreads:githubreads_test	0.1	#6877 run 47738906071, job 146369380636: its row (line 1625) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/graphcensus:graphcensus_test	140.6	#6877 run 47738906071, job 146369380636: its row (line 1626) PASSED in 144.5 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/graphstore:graphstore_test	9.0	#6877 run 47738906071, job 146369380636: its row (line 1627) PASSED in 9.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/horizontest:horizontest_test	0.1	#6877 run 47738906071, job 146369380636: its row (line 1628) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/identity:identity_test	2.7	#6877 run 47738906071, job 146369380636: its row (line 1629) PASSED in 2.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/itemblocks:itemblocks_test	0.9	#6877 run 47738906071, job 146369380636: its row (line 1630) PASSED in 0.9 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/legion/legionbench:legionbench_test	10.1	#6877 run 47738906071, job 146369380636: its row (line 1632) PASSED in 10.4 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/legion/legiontest:legiontest_test	2.9	#6877 run 47738906071, job 146369380636: its row (line 1633) PASSED in 3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/legion/metrics:metrics_test	35.3	#6877 run 47738906071, job 146369380636: its row (line 1634) PASSED in 36.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/legion:legion_test	24.3	#6877 run 47738906071, job 146369380636: its row (line 1631) PASSED in 25 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/legionfacts/independent/cmd:cmd_test	1.1	#6877 run 47738906071, job 146369380636: its row (line 1637) PASSED in 1.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/legionfacts:legionfacts_test	47.4	#6877 run 47738906071, job 146369380636: its row (line 1635) PASSED in 48.7 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/mergewindow/conflicts:conflicts_test	52.3	#6877 run 47738906071, job 146369380636: its row (line 1639) PASSED in 53.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/mergewindow:mergewindow_test	122.6	#6877 run 47738906071, job 146369380636: its row (line 1638) PASSED in 126 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/model:model_test	0.1	#6877 run 47738906071, job 146369380636: its row (line 1640) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/outbox/copyrule:copyrule_test	1.5	#6877 run 47738906071, job 146369380636: its row (line 1642) PASSED in 1.5 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/outbox:outbox_test	56.3	#6877 run 47738906071, job 146369380636: its row (line 1641) PASSED in 57.9 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/pmdoc/heavybodies:heavybodies_test	0.1	#6877 run 47738906071, job 146369380636: its row (line 1643) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/pmdoc/schemanodes:schemanodes_test	7.0	#6877 run 47738906071, job 146369380734: its row (line 1626) PASSED in 7.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	189.1	#6877 run 47738906071, job 146369380734: its row (line 1625) PASSED in 194.4 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/prclose:prclose_test	10.4	#6877 run 47738906071, job 146369380734: its row (line 1627) PASSED in 10.7 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/prioritystore:prioritystore_test	1.1	#6877 run 47738906071, job 146369380734: its row (line 1628) PASSED in 1.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/processes:processes_test	8.6	#6877 run 47738906071, job 146369380734: its row (line 1629) PASSED in 8.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/rank:rank_test	0.5	#6877 run 47738906071, job 146369380734: its row (line 1630) PASSED in 0.5 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/redeliver:redeliver_test	14.6	#6877 run 47738906071, job 146369380734: its row (line 1631) PASSED in 15 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/refs:refs_test	76.2	#6877 run 47738906071, job 146369380734: its row (line 1632) PASSED in 78.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/retry:retry_test	0.1	#6877 run 47738906071, job 146369380734: its row (line 1633) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/routefile:routefile_test	0.1	#6877 run 47738906071, job 146369380734: its row (line 1634) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/routes:routes_test	15.3	#6877 run 47738906071, job 146369380734: its row (line 1635) PASSED in 15.7 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/searchorigin:searchorigin_test	0.2	#6877 run 47738906071, job 146369380734: its row (line 1636) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	7.1	#6877 run 47738906071, job 146369380734: its row (line 1637) PASSED in 7.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/specform/ste:ste_test	1.0	#6877 run 47738906071, job 146369380734: its row (line 1639) PASSED in 1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/specform:specform_test	59.4	#6877 run 47738906071, job 146369380734: its row (line 1638) PASSED in 61.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/specreport:specreport_test	0.3	#6877 run 47738906071, job 146369380734: its row (line 1641) PASSED in 0.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/specresults:specresults_test	0.7	#6877 run 47738906071, job 146369380734: its row (line 1642) PASSED in 0.7 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/startup:startup_test	0.7	#6877 run 47738906071, job 146369380734: its row (line 1643) PASSED in 0.7 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/testlimits:testlimits_test	0.2	#6877 run 47738906071, job 146369380734: its row (line 1644) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/text:text_test	0.4	#6877 run 47738906071, job 146369380734: its row (line 1645) PASSED in 0.4 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/texttreefill:texttreefill_test	14.9	#6877 run 47738906071, job 146369380734: its row (line 1646) PASSED in 15.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/texttrees:texttrees_test	2.4	#6877 run 47738906071, job 146369380734: its row (line 1647) PASSED in 2.5 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/textversions:textversions_test	72.8	#6877 run 47738906071, job 146369380734: its row (line 1648) PASSED in 74.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/dispatch/workflowstore:workflowstore_test	11.9	#6877 run 47738906071, job 146369380734: its row (line 1649) PASSED in 12.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/envconf:envconf_test	0.1	#6877 run 47738906071, job 146369380734: its row (line 1650) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/explaintest:explaintest_test	0.1	#6877 run 47738906071, job 146369380734: its row (line 1651) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/fileowner:fileowner_test	0.1	#6877 run 47738906071, job 146369380734: its row (line 1652) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/fold:fold_test	0.1	#6877 run 47738906071, job 146369380734: its row (line 1653) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/ghrename:ghrename_test	0.1	#6877 run 47738906071, job 146369380734: its row (line 1654) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/googleidentity:googleidentity_test	0.2	#6877 run 47738906071, job 146369380734: its row (line 1655) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/goroutinetest:goroutinetest_test	0.1	#6877 run 47738906071, job 146369380734: its row (line 1656) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/holdrecord:holdrecord_test	62.1	#6877 run 47738906071, job 146369380734: its row (line 1657) PASSED in 63.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/kvchunk:kvchunk_test	0.6	#6877 run 47738906071, job 146369380734: its row (line 1658) PASSED in 0.6 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/legionagents:legionagents_test	0.8	#6877 run 47738906071, job 146369380734: its row (line 1659) PASSED in 0.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/legionclaim:legionclaim_test	0.1	#6877 run 47738906071, job 146369380734: its row (line 1660) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/logging:logging_test	0.1	#6877 run 47738906071, job 146369380734: its row (line 1661) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/logtest:logtest_test	0.1	#6877 run 47738906071, job 146369380734: its row (line 1662) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/mcpbridge:mcpbridge_test	2.2	#6877 run 47738906071, job 146369380734: its row (line 1663) PASSED in 2.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/metrics:metrics_test	0.1	#6877 run 47738906071, job 146369380734: its row (line 1664) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/nettimeout:nettimeout_test	0.1	#6877 run 47738906071, job 146369380734: its row (line 1665) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/oauthrefusal:oauthrefusal_test	0.1	#6877 run 47738906071, job 146369380734: its row (line 1666) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/oidc/oidctest:oidctest_test	0.5	#6877 run 47738906071, job 146369380734: its row (line 1667) PASSED in 0.5 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/pglisten:pglisten_test	11.0	#6877 run 47738906071, job 146369380734: its row (line 1668) PASSED in 11.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/pgmigrate/pgmigratetest:pgmigratetest_test	0.2	#6877 run 47738906071, job 146369380734: its row (line 1670) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/pgmigrate:pgmigrate_test	68.9	#6877 run 47738906071, job 146369380734: its row (line 1669) PASSED in 70.8 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/principal:principal_test	0.1	#6877 run 47738906071, job 146369380822: its row (line 1527) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/procgroup:procgroup_test	0.1	#6877 run 47738906071, job 146369380822: its row (line 1528) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/ratelimit:ratelimit_test	0.1	#6877 run 47738906071, job 146369380822: its row (line 1529) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/redact:redact_test	0.4	#6877 run 47738906071, job 146369380822: its row (line 1530) PASSED in 0.4 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/roles:roles_test	1.6	#6877 run 47738906071, job 146369380822: its row (line 1531) PASSED in 1.6 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/routing:routing_test	0.1	#6877 run 47738906071, job 146369380822: its row (line 1532) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/serverwait:serverwait_test	0.2	#6877 run 47738906071, job 146369380822: its row (line 1533) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/shellword:shellword_test	0.2	#6877 run 47738906071, job 146369380822: its row (line 1534) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/stacktest:stacktest_test	0.2	#6877 run 47738906071, job 146369380822: its row (line 1535) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/testcleanup:testcleanup_test	0.3	#6877 run 47738906071, job 146369380822: its row (line 1536) PASSED in 0.3 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/testnats/cmd/natsd:natsd_test	0.1	#6877 run 47738906071, job 146369380822: its row (line 1538) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/testnats/hooktest/skiponly:skiponly_test	0.1	#6877 run 47738906071, job 146369380822: its row (line 1540) PASSED in 0.1 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/testnats/hooktest:hooktest_test	0.2	#6877 run 47738906071, job 146369380822: its row (line 1539) PASSED in 0.2 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/testnats:testnats_test	17.9	#6877 run 47738906071, job 146369380822: its row (line 1537) PASSED in 18.4 s, times arm64-envoy's ratio 0.973
+arm64-envoy	//packages/envoy/internal/testpg/roundtrips:roundtrips_test	0.4	run 47736009707, job 146359454251: its row (line 1858) PASSED in 0.5 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/internal/testpg/testdb:testdb_test	0.2	run 47736009707, job 146359454251: its row (line 1859) PASSED in 0.3 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/internal/testport:testport_test	0.1	run 47736009707, job 146359454251: its row (line 1860) PASSED in 0.1 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/internal/tests3:tests3_test	12.3	run 47736009707, job 146359454251: its row (line 1861) PASSED in 17.3 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/internal/testtmp:testtmp_test	0.1	run 47736009707, job 146359454251: its row (line 1862) PASSED in 0.1 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/internal/testwait:testwait_test	0.3	run 47736009707, job 146359454251: its row (line 1863) PASSED in 0.4 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/internal/tlsalert:tlsalert_test	0.1	run 47736009707, job 146359454251: its row (line 1864) PASSED in 0.1 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/internal/verify:verify_test	0.1	run 47736009707, job 146359454251: its row (line 1865) PASSED in 0.1 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/internal/webhook:webhook_test	1.9	run 47736009707, job 146359454251: its row (line 1867) PASSED in 2.7 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/internal/weborigin:weborigin_test	5.3	run 47736009707, job 146359454251: its row (line 1868) PASSED in 0.0 s, an equal share of 32 of the group's Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/legiontasks:legiontasks_test	0.1	run 47736009707, job 146359454251: its row (line 1869) PASSED in 0.1 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/listenfd:listenfd_test	5.3	run 47736009707, job 146359454251: its row (line 1870) PASSED in 0.0 s, an equal share of 32 of the group's Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/loadtest/browsertype:browsertype_test	0.1	run 47736009707, job 146359454251: its row (line 1872) PASSED in 0.1 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/loadtest/listenerclient:listenerclient_test	0.1	run 47736009707, job 146359454251: its row (line 1873) PASSED in 0.1 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/loadtest:loadtest_test	75.5	run 47736009707, job 146359454251: its row (line 1871) PASSED in 105.9 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/migrationid:migrationid_test	5.3	run 47736009707, job 146359454251: its row (line 1874) PASSED in 0.0 s, an equal share of 32 of the group's Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/modelreplay/fixturelock:fixturelock_test	5.3	run 47736009707, job 146359454251: its row (line 1890) FAILED in 0.0 s, an equal share of 32 of the group's Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/modelreplay:modelreplay_test	20.2	run 47736009707, job 146359454251: its row (line 1875) PASSED in 28.3 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/natsconn:natsconn_test	0.1	run 47736009707, job 146359454251: its row (line 1876) PASSED in 0.1 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/natsgrant:natsgrant_test	0.1	run 47736009707, job 146359454251: its row (line 1877) PASSED in 0.1 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/natsurl:natsurl_test	0.1	run 47736009707, job 146359454251: its row (line 1878) PASSED in 0.1 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/natsversion/cmd/natsfloor:natsfloor_test	0.1	run 47736009707, job 146359454251: its row (line 1880) PASSED in 0.1 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/natsversion:natsversion_test	0.4	run 47736009707, job 146359454251: its row (line 1879) PASSED in 0.5 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/pgdsn:pgdsn_test	0.1	run 47736009707, job 146359454251: its row (line 1881) PASSED in 0.1 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/programfile:programfile_test	5.3	run 47736009707, job 146359454251: its row (line 1882) PASSED in 7.4 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/roleholder:roleholder_test	0.1	run 47736009707, job 146359454251: its row (line 1883) PASSED in 0.1 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/steprecord:steprecord_test	5.3	run 47736009707, job 146359454251: its row (line 1884) PASSED in 0.0 s, an equal share of 32 of the group's Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/testcheckout:testcheckout_test	5.3	run 47736009707, job 146359454251: its row (line 1885) PASSED in 0.0 s, an equal share of 32 of the group's Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/testexec:testexec_test	2.5	run 47736009707, job 146359454251: its row (line 1886) PASSED in 3.5 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/testparallel:testparallel_test	5.3	run 47736009707, job 146359454251: its row (line 1887) PASSED in 0.0 s, an equal share of 32 of the group's Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/testpool:testpool_test	5.3	run 47736009707, job 146359454251: its row (line 1888) PASSED in 0.0 s, an equal share of 32 of the group's Elapsed 168.68 s (line 1854)
+arm64-envoy	//packages/envoy/tlstimeout:tlstimeout_test	6.7	run 47736009707, job 146359454251: its row (line 1889) PASSED in 9.4 s of the group's 177.5 test s, Elapsed 168.68 s (line 1854)
+arm64-envoy-stacks	//.github/ci/jobs:envoy-session-stall_steps	0.4	run 47736009707, job 146359454257: its row (line 1674) PASSED in 0.3 s of the group's 157.2 test s, Elapsed 185.68 s (line 1670)
+arm64-envoy-stacks	//packages/claude-envoy:bun_test_stall	51.6	#6877 run 47738906071, job 146369380610: its row (line 1476) PASSED in 71.6 s (FAILED in run 47736009707), times arm64's ratio 0.720
+arm64-envoy-stacks	//packages/contracts:build	0.6	run 47736009707, job 146359454257: its row (line 1675) PASSED in 0.5 s of the group's 157.2 test s, Elapsed 185.68 s (line 1670)
+arm64-envoy-stacks	//packages/envoy-client:bun_test_ci_report	184.7	run 47736009707, job 146359454257: its row (line 1676) PASSED in 156.4 s of the group's 157.2 test s, Elapsed 185.68 s (line 1670)
+arm64-envoy-stacks	//packages/envoy-client:bun_test_ci_result_refusal_log	92.8	#6877 run 47738906071, job 146369380610: its row (line 1479) PASSED in 128.9 s, times arm64's ratio 0.720
+arm64-envoy-stacks	//packages/envoy-client:bun_test_ci_results	131.9	#6877 run 47738906071, job 146369380610: its row (line 1480) PASSED in 183.2 s, times arm64's ratio 0.720
+arm64-envoy-stacks	//packages/envoy-client:bun_test_comment_mention	54.4	#6877 run 47738906071, job 146369380610: its row (line 1481) PASSED in 75.6 s, times arm64's ratio 0.720
+arm64-envoy-stacks	//packages/envoy-client:bun_test_design_gate_advice	54.2	#6877 run 47738906071, job 146369380610: its row (line 1482) PASSED in 75.3 s, times arm64's ratio 0.720
+arm64-envoy-stacks	//packages/envoy-client:bun_test_dispatch_keyed_resend	63.2	#6877 run 47738906071, job 146369380610: its row (line 1483) PASSED in 87.7 s, times arm64's ratio 0.720
+arm64-envoy-stacks	//packages/envoy-client:bun_test_moved_approval_advice	44.7	#6877 run 47738906071, job 146369380610: its row (line 1484) PASSED in 62 s, times arm64's ratio 0.720
+arm64-envoy-stacks	//packages/envoy-client:bun_test_nats_credential	31.2	#6877 run 47738906071, job 146369380610: its row (line 1485) PASSED in 43.3 s, times arm64's ratio 0.720
+arm64-envoy-stacks	//packages/envoy-client:bun_test_nats_stall	73.6	#6877 run 47738906071, job 146369380610: its row (line 1486) PASSED in 102.2 s, times arm64's ratio 0.720
+arm64-envoy-stacks	//packages/envoy-client:bun_test_newer_subject_delivery	1.3	#6877 run 47738906071, job 146369380610: its row (line 1487) PASSED in 1.8 s, times arm64's ratio 0.720
+arm64-envoy-stacks	//packages/envoy-client:bun_test_result_role	45.2	#6877 run 47738906071, job 146369380610: its row (line 1488) PASSED in 62.7 s, times arm64's ratio 0.720
+arm64-envoy-stacks	//packages/envoy-client:bun_test_session_stall	60.5	#6877 run 47738906071, job 146369380610: its row (line 1489) PASSED in 84 s, times arm64's ratio 0.720
+arm64-envoy-stacks	//packages/pi-envoy:bun_test_role_topics	13.0	#6877 run 47738906071, job 146369380610: its row (line 1491) PASSED in 18.1 s (FAILED in run 47736009707), times arm64's ratio 0.720
+arm64-envoy-stacks	//packages/pi-envoy:bun_test_stall	22.7	#6877 run 47738906071, job 146369380610: its row (line 1492) PASSED in 31.5 s (FAILED in run 47736009707), times arm64's ratio 0.720
+arm64-envoy-stacks	//packages/pi-envoy:smoke_role_takeover	84.2	#6877 run 47738906071, job 146369380610: its row (line 1493) PASSED in 116.9 s (FAILED in run 47736009707), times arm64's ratio 0.720
+arm64-forced-order	//packages/envoy/scripts:forced_order_linked_test	42.1	#6877 run 47738906071, job 146369381177: its row (line 858) PASSED in 58.5 s, times arm64's ratio 0.720
+arm64-forced-order	//packages/envoy/scripts:forced_order_test	6.0	#6877 run 47738906071, job 146369381177: its row (line 860) PASSED in 8.4 s, times arm64's ratio 0.720
+arm64-forced-order	//packages/envoy/scripts:forced_order_v2_10_29_test	23.3	#6877 run 47738906071, job 146369381177: its row (line 862) PASSED in 32.3 s, times arm64's ratio 0.720
+arm64-forced-order	//packages/envoy/scripts:forced_order_v2_15_3_test	47.2	#6877 run 47738906071, job 146369381177: its row (line 864) PASSED in 65.5 s, times arm64's ratio 0.720
+arm64-formal-models	//.github/ci/jobs:formal-models_steps	0.4	the median of the other 48 steps targets' rows (//.github/ci/jobs:*_steps), which run no command of their own
+arm64-formal-models	//tests/models:fixture_ci_test	17.0	main's run 47727114855, job 146329068236 (#7284's formal-models (fixture) leg at ci depth): its step "Run the formal models", 01:13:08Z to 01:13:25Z
+arm64-formal-models	//tests/models:fixture_sim_test	3.0	main's run 47727114855, job 146328692864: its step "Run the fixture simulation as in a pod", 01:12:38Z to 01:12:41Z
+arm64-formal-models	//tests/models:validate_test	1.0	main's run 47727114855, job 146328692864: its step "Validate the model manifest" started and ended at 01:12:38Z; one second, the step times' resolution
+arm64-formal-models-airlock	//tests/models:airlock_ci_test	157.0	main's run 47727114855, job 146329068291 (#7284's formal-models (airlock) leg at ci depth): its step "Run the formal models", 01:15:02Z to 01:17:39Z
+arm64-memory	//.github/ci/jobs:dispatch-memory_steps	2.0	run 47736009707, job 146359454257: its row (line 1740) PASSED in 0.5 s of the group's 0.5 test s, Elapsed 2.039 s (line 1736)
+arm64-memory	//packages/envoy/cmd/dispatch:dispatch_test	257.0	#6877 run 47738906071, job 146369381171: its row (line 1064) PASSED in 356.8 s, times arm64's ratio 0.720
+arm64-memory	//packages/envoy/internal/cistore:cistore_test	51.5	#6877 run 47738906071, job 146369381171: its row (line 1065) PASSED in 71.5 s, times arm64's ratio 0.720
+arm64-multiprocess-cipherd	//.github/ci/jobs:broker-multiprocess_steps	0.8	run 47736009707, job 146359454257: its row (line 1801) PASSED in 0.2 s of the group's 0.2 test s, Elapsed 0.834 s (line 1797)
+arm64-multiprocess-cipherd	//packages/envoy/cmd/cipherd:cipherd_test	95.0	#6877 run 47738906071, job 146369380697: its row (line 1053) PASSED in 131.9 s, times arm64's ratio 0.720
+arm64-multiprocess-dispatch	//.github/ci/jobs:dispatch-multiprocess_steps	1.2	run 47736009707, job 146359454257: its row (line 1861) PASSED in 0.2 s of the group's 0.2 test s, Elapsed 1.231 s (line 1857)
+arm64-multiprocess-dispatch	//packages/envoy/cmd/dispatch:dispatch_test	160.5	#6877 run 47738906071, job 146369380976: its row (line 1077) PASSED in 222.9 s, times arm64's ratio 0.720
+arm64-natslive-envoy	//packages/envoy/cmd/listener:listener_test	73.8	#6877 run 47738906071, job 146369380448: its row (line 1534) PASSED in 102.5 s, times arm64's ratio 0.720
+arm64-natslive-envoy	//packages/envoy/internal/bus:bus_test	5.1	#6877 run 47738906071, job 146369380448: its row (line 1535) PASSED in 7.1 s, times arm64's ratio 0.720
+arm64-natslive-envoy	//packages/envoy/internal/cipher/natscallout:natscallout_test	1.4	#6877 run 47738906071, job 146369380448: its row (line 1536) PASSED in 2 s, times arm64's ratio 0.720
+arm64-natslive-envoy	//packages/envoy/internal/testnats:testnats_test	23.4	run 47736009707, job 146359454251: its row (line 2248) PASSED in 6.6 s of the group's 19.1 test s, Elapsed 67.619 s (line 2244)
+arm64-natslive-envoy	//packages/envoy/natsgrant:natsgrant_test	44.3	run 47736009707, job 146359454251: its row (line 2249) PASSED in 12.5 s of the group's 19.1 test s, Elapsed 67.619 s (line 2244)
+arm64-natslive-infra	//.github/ci/jobs:envoy-infra-go_steps	0.8	run 47736009707, job 146359454257: its row (line 1922) PASSED in 0.2 s of the group's 0.2 test s, Elapsed 0.848 s (line 1918)
+arm64-natslive-infra	//packages/envoy/infra/core:core_test	193.1	#6877 run 47738906071, job 146369380904: its row (line 1161) PASSED in 268.1 s, times arm64's ratio 0.720
+arm64-natslive-infra	//packages/envoy/infra/gcp:gcp_test	165.6	#6877 run 47738906071, job 146369380904: its row (line 1162) PASSED in 229.9 s, times arm64's ratio 0.720
+arm64-natslive-infra	//packages/envoy/infra/seed:seed_test	3.7	#6877 run 47738906071, job 146369380904: its row (line 1163) PASSED in 5.2 s, times arm64's ratio 0.720
+arm64-pg-stat	//packages/envoy/internal/bus:bus_norace_test	0.1	#6877 run 47738906071, job 146369380725: its row (line 1317) PASSED in 0.2 s, times arm64's ratio 0.720
+arm64-pg-stat	//packages/envoy/internal/dispatch/api:api_norace_test	171.9	#6877 run 47738906071, job 146369380725: its row (line 1318) PASSED in 238.7 s, times arm64's ratio 0.720
+arm64-pg-stat	//packages/envoy/internal/dispatch/api:api_pg_stat_test	206.6	#6877 run 47738906071, job 146369380725: its row (line 1319) PASSED in 286.9 s, times arm64's ratio 0.720
+arm64-pg-stat	//packages/envoy/internal/dispatch/docs:docs_norace_test	210.4	#6877 run 47738906071, job 146369380725: its row (line 1320) PASSED in 292.1 s, times arm64's ratio 0.720
+arm64-race-1800	//.github/ci/jobs:envoy-go-race_steps	4.4	run 47736009707, job 146359454257: its row (line 1996) PASSED in 0.2 s of the group's 0.5 test s, Elapsed 10.98 s (line 1992)
+arm64-race-1800	//.github/ci/jobs:envoy-infra-build_steps	6.6	run 47736009707, job 146359454257: its row (line 1997) PASSED in 0.3 s of the group's 0.5 test s, Elapsed 10.98 s (line 1992)
+arm64-race-1800	//packages/envoy/cmd/listener:listener_group1_test	106.6	#6877 run 47738906071, job 146369380984: its row (line 1101) PASSED in 148 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/cmd/listener:listener_test	112.2	#6877 run 47738906071, job 146369380980: its row (line 1114) PASSED in 155.8 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/infra/aws/rendering:rendering_test	1.5	#6877 run 47738906071, job 146369380252: its row (line 1080) PASSED in 2.1 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/infra/aws:aws_test	10.8	#6877 run 47738906071, job 146369380252: its row (line 1079) PASSED in 15 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/infra/cmd/envoy-infra:envoy-infra_test	6.9	#6877 run 47738906071, job 146369380252: its row (line 1081) PASSED in 9.6 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/infra/core:core_test	6.5	#6877 run 47738906071, job 146369380252: its row (line 1082) PASSED in 9 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/infra/gcp:gcp_test	36.3	#6877 run 47738906071, job 146369380252: its row (line 1083) PASSED in 50.4 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/infra/host/heldportwrapper:heldportwrapper_test	8.1	#6877 run 47738906071, job 146369380252: its row (line 1085) PASSED in 11.3 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/infra/host:host_test	3.3	#6877 run 47738906071, job 146369380252: its row (line 1084) PASSED in 4.6 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/infra/internal/providers:providers_test	1.7	#6877 run 47738906071, job 146369380252: its row (line 1086) PASSED in 2.4 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/infra/internal/pulumitest:pulumitest_test	1.8	#6877 run 47738906071, job 146369380252: its row (line 1087) PASSED in 2.5 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/infra/provider:provider_test	4.0	#6877 run 47738906071, job 146369380252: its row (line 1088) PASSED in 5.6 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/infra/render:render_test	2.0	#6877 run 47738906071, job 146369380252: its row (line 1089) PASSED in 2.8 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/infra/routes:routes_test	5.8	#6877 run 47738906071, job 146369380252: its row (line 1090) PASSED in 8.1 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/infra/seed:seed_test	4.6	#6877 run 47738906071, job 146369380252: its row (line 1091) PASSED in 6.4 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/infra:go_vet_darwin	8.4	#6877 run 47738906071, job 146369380252: its row (line 1077) PASSED in 11.6 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/infra:go_vet_live	8.2	#6877 run 47738906071, job 146369380252: its row (line 1078) PASSED in 11.4 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/internal/bus:bus_test	84.7	#6877 run 47738906071, job 146369381061: its row (line 1088) PASSED in 117.6 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/internal/cipher/natscallout:natscallout_test	91.5	#6877 run 47738906071, job 146369381061: its row (line 1090) PASSED in 127 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/internal/dispatch/delivery/citebody:citebody_test	1.5	#6877 run 47738906071, job 146369381061: its row (line 1094) PASSED in 2.1 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/internal/dispatch/delivery/measures:measures_test	4.7	#6877 run 47738906071, job 146369381061: its row (line 1095) PASSED in 6.5 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/internal/dispatch/delivery:delivery_test	363.1	#6877 run 47738906071, job 146369381061: its row (line 1092) PASSED in 504.1 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/internal/dispatch/store/storetest:storetest_test	82.0	#6877 run 47738906071, job 146369381061: its row (line 1096) PASSED in 113.9 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/internal/dispatch/store:store_group1_test	113.8	#6877 run 47738906071, job 146369381134: its row (line 1056) PASSED in 158 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/internal/dispatch/store:store_test	236.7	#6877 run 47738906071, job 146369381096: its row (line 1059) PASSED in 328.6 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/internal/kvwatch:kvwatch_test	72.7	#6877 run 47738906071, job 146369381042: its row (line 1114) PASSED in 101 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/internal/oidc:oidc_test	35.9	#6877 run 47738906071, job 146369381042: its row (line 1116) PASSED in 49.8 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/internal/session:session_test	145.6	#6877 run 47738906071, job 146369381042: its row (line 1118) PASSED in 202.2 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/internal/store:store_test	158.0	#6877 run 47738906071, job 146369381042: its row (line 1120) PASSED in 219.4 s, times arm64's ratio 0.720
+arm64-race-1800	//packages/envoy/internal/testnats:testnats_test	53.5	run 47736009707, job 146359454251: its row (line 2940) PASSED in 22.6 s of the group's 58.3 test s, Elapsed 137.909 s (line 2936)
+arm64-race-1800	//packages/envoy/natscred:natscred_test	84.4	run 47736009707, job 146359454251: its row (line 2941) PASSED in 35.7 s of the group's 58.3 test s, Elapsed 137.909 s (line 2936)
+arm64-race-3000	//.github/ci/jobs:envoy-go-race-api_steps	1.2	run 47736009707, job 146359454257: its row (line 2057) PASSED in 0.2 s of the group's 0.2 test s, Elapsed 1.203 s (line 2053)
+arm64-race-3000	//packages/envoy/internal/dispatch/api:api_group1_test	126.1	#6877 run 47738906071, job 146369380290: its row (line 1330) PASSED in 175.1 s, times arm64's ratio 0.720
+arm64-race-3000	//packages/envoy/internal/dispatch/api:api_group2_test	213.2	#6877 run 47738906071, job 146369380308: its row (line 1485) PASSED in 296 s, times arm64's ratio 0.720
+arm64-race-3000	//packages/envoy/internal/dispatch/api:api_test	1093.0	#6877 run 47738906071, job 146369380373: its row (line 1377) PASSED in 1517.6 s, times arm64's ratio 0.720
+arm64-race-docs	//.github/ci/jobs:envoy-go-race-docs_steps	2.1	run 47736009707, job 146359454257: its row (line 2119) PASSED in 0.3 s of the group's 0.3 test s, Elapsed 2.139 s (line 2115)
+arm64-race-docs	//packages/envoy/internal/dispatch/docs:docs_group1_test	267.6	#6877 run 47738906071, job 146369380832: its row (line 1000) PASSED in 371.5 s, times arm64's ratio 0.720
+arm64-race-docs	//packages/envoy/internal/dispatch/docs:docs_group2_test	279.3	#6877 run 47738906071, job 146369380827: its row (line 1014) PASSED in 387.8 s, times arm64's ratio 0.720
+arm64-race-docs	//packages/envoy/internal/dispatch/docs:docs_test	400.4	#6877 run 47738906071, job 146369380835: its row (line 1018) PASSED in 555.9 s, times arm64's ratio 0.720
+arm64-registry	//tools/moves/registry:registry_test	67.9	run 47736009707, job 146359454251: its row (line 3021) PASSED in 52.7 s of the group's 52.7 test s, Elapsed 67.858 s (line 3017)
+arm64-serverchange	//.github/ci/jobs:listener-server-change_steps	5.7	run 47736009707, job 146359454257: its row (line 2186) PASSED in 0.2 s of the group's 0.2 test s, Elapsed 5.676 s (line 2182)
+arm64-serverchange	//packages/envoy/cmd/listener:listener_test	104.4	#6877 run 47738906071, job 146369381214: its row (line 940) PASSED in 144.9 s, times arm64's ratio 0.720
+arm64-timeout-1800	//.github/ci/jobs:typecheck_steps	0.2	run 47736009707, job 146359454257: its row (line 2260) PASSED in 0.4 s of the group's 514 test s, Elapsed 275.432 s (line 2256)
+arm64-timeout-1800	//packages/daemon:go_vet_darwin	144.6	run 47736009707, job 146359454257: its row (line 2261) PASSED in 269.8 s of the group's 514 test s, Elapsed 275.432 s (line 2256)
+arm64-timeout-1800	//packages/daemon:go_vet_e2e	130.6	run 47736009707, job 146359454257: its row (line 2262) PASSED in 243.8 s of the group's 514 test s, Elapsed 275.432 s (line 2256)
+arm64-timeout-360	//packages/envoy/internal/integration:integration_test	1.3	#6877 run 47738906071, job 146369380448: its row (line 2004) PASSED in 1.2 s, times arm64-timeout-360's ratio 1.068
+arm64-timeout-360	//packages/envoy/scripts:callout_check_stack_test	112.1	run 47736009707, job 146359454251: its row (line 3096) PASSED in 105 s of the group's 105 test s, Elapsed 112.097 s (line 3092)
+arm64-timeout-600	//packages/envoy/cmd/cipher:cipher_alone_test	5.3	#6877 run 47738906071, job 146369380424: its row (line 1327) PASSED in 7.3 s, times arm64's ratio 0.720
+arm64-timeout-600	//packages/envoy/cmd/dispatch:dispatch_alone_test	15.7	#6877 run 47738906071, job 146369380424: its row (line 1329) PASSED in 21.8 s, times arm64's ratio 0.720
+arm64-timeout-600	//packages/envoy/internal/cipher/natscallout:natscallout_alone_test	5.5	#6877 run 47738906071, job 146369380424: its row (line 1331) PASSED in 7.7 s, times arm64's ratio 0.720
+arm64-timeout-600	//packages/envoy/internal/cipher/secretstore/gcp:gcp_alone_test	0.6	#6877 run 47738906071, job 146369380424: its row (line 1332) PASSED in 0.8 s, times arm64's ratio 0.720
+arm64-timeout-600	//packages/envoy/internal/cistore:cistore_alone_test	0.1	#6877 run 47738906071, job 146369380424: its row (line 1333) PASSED in 0.1 s, times arm64's ratio 0.720
+arm64-timeout-600	//packages/envoy/internal/dispatch/api:api_alone_test	129.7	#6877 run 47738906071, job 146369380424: its row (line 1334) PASSED in 180.1 s, times arm64's ratio 0.720
+arm64-timeout-600	//packages/envoy/internal/dispatch/architecture:architecture_alone_test	0.2	#6877 run 47738906071, job 146369380424: its row (line 1335) PASSED in 0.3 s, times arm64's ratio 0.720
+arm64-timeout-600	//packages/envoy/internal/dispatch/delivery:delivery_alone_test	0.3	#6877 run 47738906071, job 146369380424: its row (line 1336) PASSED in 0.4 s, times arm64's ratio 0.720
+arm64-timeout-600	//packages/envoy/internal/dispatch/docs:docs_alone_test	5.4	#6877 run 47738906071, job 146369380424: its row (line 1337) PASSED in 7.5 s, times arm64's ratio 0.720
+arm64-timeout-600	//packages/envoy/internal/dispatch/duty:duty_alone_test	0.2	#6877 run 47738906071, job 146369380424: its row (line 1338) PASSED in 0.3 s, times arm64's ratio 0.720
+arm64-timeout-600	//packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test	4.4	#6877 run 47738906071, job 146369380424: its row (line 1339) PASSED in 6.1 s, times arm64's ratio 0.720
+arm64-timeout-600	//packages/envoy/internal/dispatch/outbox:outbox_alone_test	10.4	#6877 run 47738906071, job 146369380424: its row (line 1340) PASSED in 14.4 s, times arm64's ratio 0.720
+arm64-timeout-600	//packages/envoy/internal/dispatch/store/storetest:storetest_alone_test	67.1	#6877 run 47738906071, job 146369380424: its row (line 1341) PASSED in 93.2 s, times arm64's ratio 0.720
+arm64-timeout-600	//packages/envoy/internal/dispatch/textversions:textversions_alone_test	0.4	#6877 run 47738906071, job 146369380424: its row (line 1342) PASSED in 0.6 s, times arm64's ratio 0.720
+arm64-timeout-600	//packages/envoy/internal/legionagents:legionagents_alone_test	0.1	#6877 run 47738906071, job 146369380424: its row (line 1343) PASSED in 0.1 s, times arm64's ratio 0.720
+arm64-timeout-600	//packages/envoy/internal/pglisten:pglisten_alone_test	0.1	#6877 run 47738906071, job 146369380424: its row (line 1344) PASSED in 0.2 s, times arm64's ratio 0.720
+arm64-timeout-600	//packages/envoy/loadtest:loadtest_alone_test	9.9	run 47736009707, job 146359454251: its row (line 3161) PASSED in 0.1 s of the group's 0.1 test s, Elapsed 9.892 s (line 3157)
+arm64-timeout-900	//.github/ci/jobs:text-checks_steps	0.4	#6877 run 47738906071, job 146369380834: its row (line 1290) PASSED in 0.5 s, times arm64's ratio 0.720
+arm64-timeout-900	//packages/daemon/internal/api:api_census_test	2.8	#6877 run 47738906071, job 146369380834: its row (line 1291) PASSED in 3.9 s, times arm64's ratio 0.720
+arm64-timeout-900	//packages/daemon/internal/supervise:supervise_table_pins_test	17.6	#6877 run 47738906071, job 146369380834: its row (line 1292) PASSED in 24.5 s, times arm64's ratio 0.720
+arm64-timeout-900	//packages/daemon/internal/textcheck:textcheck_go_list_test	118.4	#6877 run 47738906071, job 146369380834: its row (line 1293) PASSED in 164.4 s, times arm64's ratio 0.720
+arm64-timeout-900	//packages/daemon/internal/textcheck:textcheck_repository_walk_test	137.5	#6877 run 47738906071, job 146369380834: its row (line 1294) PASSED in 190.9 s, times arm64's ratio 0.720
+arm64-timeout-900	//packages/daemon/internal/textcheck:textcheck_test	9.0	#6877 run 47738906071, job 146369380834: its row (line 1295) PASSED in 12.5 s, times arm64's ratio 0.720
+arm64-timeout-900	//packages/envoy/cmd/cipher:cipher_backend_count_test	4.3	#6877 run 47738906071, job 146369380388: its row (line 1441) PASSED in 6 s, times arm64's ratio 0.720
+arm64-timeout-900	//packages/envoy/cmd/dispatch-route-adopt:dispatch-route-adopt_test	19.9	#6877 run 47738906071, job 146369380388: its row (line 1442) PASSED in 27.7 s, times arm64's ratio 0.720
+arm64-timeout-900	//packages/envoy/infra/internal/textcheck:textcheck_test	11.4	#6877 run 47738906071, job 146369380834: its row (line 1296) PASSED in 15.8 s, times arm64's ratio 0.720
+arm64-timeout-900	//packages/envoy/internal/cipher/api:api_backend_count_test	0.9	#6877 run 47738906071, job 146369380388: its row (line 1443) PASSED in 1.3 s, times arm64's ratio 0.720
+arm64-timeout-900	//packages/envoy/internal/dispatch/api:api_repository_walk_test	8.0	#6877 run 47738906071, job 146369380834: its row (line 1297) PASSED in 11.1 s, times arm64's ratio 0.720
+arm64-timeout-900	//packages/envoy/internal/dispatch/api:api_source_guards_test	70.1	#6877 run 47738906071, job 146369380834: its row (line 1298) PASSED in 97.3 s, times arm64's ratio 0.720
+arm64-timeout-900	//packages/envoy/internal/textcheck:textcheck_go_list_test	4.1	run 47736009707, job 146359454251: its row (line 8788) PASSED in 9.5 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//packages/envoy/internal/textcheck:textcheck_packages_walk_test	1.6	run 47736009707, job 146359454251: its row (line 8789) PASSED in 3.8 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//packages/envoy/internal/textcheck:textcheck_test	16.6	run 47736009707, job 146359454251: its row (line 8790) PASSED in 38.4 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//packages/envoy/scripts:database_skips_test	135.6	run 47736009707, job 146359454251: its row (line 8791) PASSED in 313.3 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//packages/envoy:go_vet_cipher_no_github	15.1	run 47736009707, job 146359454251: its row (line 8781) PASSED in 34.8 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//packages/envoy:go_vet_cipher_no_google	17.2	run 47736009707, job 146359454251: its row (line 8782) PASSED in 39.8 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//packages/envoy:go_vet_cipher_no_kubernetes	32.9	run 47736009707, job 146359454251: its row (line 8783) PASSED in 76.1 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//packages/envoy:go_vet_freebsd_cipher	48.1	run 47736009707, job 146359454251: its row (line 8784) PASSED in 111.2 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//packages/envoy:go_vet_modellive_agentloop	10.7	run 47736009707, job 146359454251: its row (line 8785) PASSED in 24.6 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//packages/envoy:go_vet_moto_cipher	13.8	run 47736009707, job 146359454251: its row (line 8786) PASSED in 31.9 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//packages/envoy:go_vet_windows	21.5	run 47736009707, job 146359454251: its row (line 8787) PASSED in 49.6 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/bazelci/bep:bep_test	0.2	#6877 run 47738906071, job 146369380834: its row (line 1302) PASSED in 0.3 s (FAILED in run 47736009707), times arm64's ratio 0.720
+arm64-timeout-900	//tools/bazelci/bucket/bucketfake:bucketfake_test	0.0	run 47736009707, job 146359454251: its row (line 8793) PASSED in 0.1 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/bazelci/bucket:bucket_test	0.7	run 47736009707, job 146359454251: its row (line 8792) PASSED in 1.6 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/bazelci/bytehours:bytehours_test	0.0	run 47736009707, job 146359454251: its row (line 8794) PASSED in 0.1 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/bazelci/cmd/bazel-cache:bazel-cache_test	12.9	#6877 run 47738906071, job 146369380834: its row (line 1306) PASSED in 17.9 s (FAILED in run 47736009707), times arm64's ratio 0.720
+arm64-timeout-900	//tools/bazelci/cmd/bazel-goversions:bazel-goversions_test	0.1	run 47736009707, job 146359454251: its row (line 8795) PASSED in 0.2 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/bazelci/cmd/bazel-pins:bazel-pins_test	0.0	run 47736009707, job 146359454251: its row (line 8796) PASSED in 0.1 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/bazelci/cmd/bazel-replay:bazel-replay_test	0.6	run 47736009707, job 146359454251: its row (line 8797) PASSED in 1.4 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/bazelci/cmd/bazel-s3proxy:bazel-s3proxy_test	0.0	run 47736009707, job 146359454251: its row (line 8798) PASSED in 0.1 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/bazelci/cmd/bazel-shards:bazel-shards_test	15.9	run 47736009707, job 146359454251: its row (line 8836) FAILED in 36.8 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/bazelci/cmd/bazel-sweep:bazel-sweep_test	2.1	run 47736009707, job 146359454251: its row (line 8799) PASSED in 4.8 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/bazelci/cmd/bazel-tags:bazel-tags_test	0.5	run 47736009707, job 146359454251: its row (line 8838) FAILED in 1.1 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/bazelci/cmd/bun-manifest-fields:bun-manifest-fields_test	0.1	run 47736009707, job 146359454251: its row (line 8800) PASSED in 0.3 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/bazelci/execlog:execlog_test	0.2	run 47736009707, job 146359454251: its row (line 8801) PASSED in 0.5 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/bazelci/fetch:fetch_test	0.1	run 47736009707, job 146359454251: its row (line 8802) PASSED in 0.2 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/bazelci/pins:pins_test	0.0	run 47736009707, job 146359454251: its row (line 8803) PASSED in 0.1 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/bazelci/s3record:s3record_test	0.1	run 47736009707, job 146359454251: its row (line 8804) PASSED in 0.3 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/cmd/ci-composite:ci-composite_test	0.1	run 47736009707, job 146359454251: its row (line 8805) PASSED in 0.3 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/models/cmd/models:models_test	0.3	run 47736009707, job 146359454251: its row (line 8806) PASSED in 0.6 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/models/internal/checker:checker_test	2.3	run 47736009707, job 146359454251: its row (line 8807) PASSED in 5.3 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/models/internal/manifest:manifest_test	24.6	#6877 run 47738906071, job 146369380834: its row (line 1314) PASSED in 34.2 s (FAILED in run 47736009707), times arm64's ratio 0.720
+arm64-timeout-900	//tools/models/internal/modeltools:modeltools_test	0.0	run 47736009707, job 146359454251: its row (line 8808) PASSED in 0.1 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/models/internal/report:report_test	0.0	run 47736009707, job 146359454251: its row (line 8809) PASSED in 0.1 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/models/internal/runner:runner_nested_command_test	8.1	#6877 run 47738906071, job 146369380834: its row (line 1317) PASSED in 11.3 s (FAILED in run 47736009707), times arm64's ratio 0.720
+arm64-timeout-900	//tools/models/internal/runner:runner_test	26.1	#6877 run 47738906071, job 146369380834: its row (line 1318) PASSED in 36.3 s (FAILED in run 47736009707), times arm64's ratio 0.720
+arm64-timeout-900	//tools/models/internal/selection:selection_test	2.7	#6877 run 47738906071, job 146369380834: its row (line 1319) PASSED in 3.8 s (FAILED in run 47736009707), times arm64's ratio 0.720
+arm64-timeout-900	//tools/models/internal/verdict:verdict_test	0.1	run 47736009707, job 146359454251: its row (line 8810) PASSED in 0.2 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/moves/cmd/legion-carry:legion-carry_test	3.4	run 47736009707, job 146359454251: its row (line 8811) PASSED in 7.8 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/moves/cmd/specifier-corpus:specifier-corpus_test	0.3	run 47736009707, job 146359454251: its row (line 8812) PASSED in 0.8 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/moves/internal/carry:carry_test	147.9	run 47736009707, job 146359454251: its row (line 8813) PASSED in 341.5 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/moves/internal/check:check_test	1.5	run 47736009707, job 146359454251: its row (line 8814) PASSED in 3.4 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/moves/internal/gitx:gitx_test	0.7	run 47736009707, job 146359454251: its row (line 8815) PASSED in 1.6 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/moves/internal/manifest:manifest_test	0.4	run 47736009707, job 146359454251: its row (line 8816) PASSED in 0.9 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/moves/internal/refuse:refuse_test	0.0	run 47736009707, job 146359454251: its row (line 8817) PASSED in 0.1 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/moves/internal/transform:transform_test	21.9	run 47736009707, job 146359454251: its row (line 8818) PASSED in 50.6 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+arm64-timeout-900	//tools/moves/internal/vcs:vcs_test	16.8	run 47736009707, job 146359454251: its row (line 8819) PASSED in 38.7 s of the group's 1250.4 test s, Elapsed 541.366 s (line 8777)
+browser-alone	//packages/dispatch:e2e_chromium_alone	39.6	#6877 run 47738906071, job 146371364102: its row (line 1245) PASSED in 49.6 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+browser-alone	//packages/dispatch:e2e_chromium_bus	15.7	#6877 run 47738906071, job 146371364110: its row (line 1228) PASSED in 19.7 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+browser-alone	//packages/dispatch:e2e_firefox_alone	25.1	#6877 run 47738906071, job 146371364080: its row (line 1241) PASSED in 31.5 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+browser-alone	//packages/dispatch:e2e_webkit_alone	44.8	#6877 run 47738906071, job 146371364067: its row (line 1250) PASSED in 56.2 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+browser-embedder	//.github/ci/jobs:dispatch-browser-pr_steps	178.0	run 47736009707, job 146359454135: its row (line 3244) PASSED in 0.5 s of the group's 1 test s, Elapsed 356.01 s (line 3240)
+browser-embedder	//.github/ci/jobs:dispatch-browser_steps	178.0	run 47736009707, job 146359454135: its row (line 3245) PASSED in 0.5 s of the group's 1 test s, Elapsed 356.01 s (line 3240)
+browser-embedder	//packages/dispatch:e2e_embedder	71.7	#6877 run 47738906071, job 146371364214: its row (line 1460) PASSED in 89.9 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+browser-multiprocess	//packages/dispatch:e2e_multiprocess	109.8	#6877 run 47738906071, job 146371364016: its row (line 2707) PASSED in 137.6 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+browser-visual	//packages/dispatch:e2e_visual	98.4	#6877 run 47738906071, job 146371364132: its row (line 1349) PASSED in 123.3 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+lint	//.github/scripts:biome_tree_check	34.5	run 47736009707, job 146359454269: its row (line 8450) FAILED in 59.6 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:bun_lock_check	0.1	run 47736009707, job 146359454269: its row (line 8419) PASSED in 0.1 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:check_action_pins	0.9	run 47736009707, job 146359454269: its row (line 8420) PASSED in 1.5 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:check_bun_version	0.8	run 47736009707, job 146359454269: its row (line 8421) PASSED in 1.4 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:check_bun_workspace_manifests	0.3	run 47736009707, job 146359454269: its row (line 8422) PASSED in 0.5 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:check_ci_images_tree	1.7	run 47736009707, job 146359454269: its row (line 8423) PASSED in 3 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:check_ci_tools	1.2	run 47736009707, job 146359454269: its row (line 8424) PASSED in 2 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:check_fireevent_reasons	0.7	run 47736009707, job 146359454269: its row (line 8425) PASSED in 1.2 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:check_gh_version	0.1	run 47736009707, job 146359454269: its row (line 8426) PASSED in 0.2 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:check_gitleaks_version	0.1	run 47736009707, job 146359454269: its row (line 8427) PASSED in 0.2 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:check_image_trigger_paths	175.0	run 47736009707, job 146359454269: its row (line 8428) PASSED in 302.5 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:check_kept_for_one_release	0.6	run 47736009707, job 146359454269: its row (line 8429) PASSED in 1 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:check_legion_release_paths	13.7	run 47736009707, job 146359454269: its row (line 8430) PASSED in 23.6 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:check_playwright_version	0.1	run 47736009707, job 146359454269: its row (line 8431) PASSED in 0.2 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:check_plugin_names	0.8	run 47736009707, job 146359454269: its row (line 8432) PASSED in 1.3 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:check_private_names_public	2.9	run 47736009707, job 146359454269: its row (line 8433) PASSED in 5 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:check_readers_place	0.6	run 47736009707, job 146359454269: its row (line 8434) PASSED in 1.1 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:check_release_credentials	0.5	run 47736009707, job 146359454269: its row (line 8435) PASSED in 0.9 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:check_zod_version	0.2	run 47736009707, job 146359454269: its row (line 8436) PASSED in 0.3 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:ci_bazel_jobs_test	101.1	run 47736009707, job 146359454269: its row (line 8452) FAILED in 174.8 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:ci_citations_check	7.1	run 47736009707, job 146359454269: its row (line 8437) PASSED in 12.3 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:ci_citations_test	11.4	run 47736009707, job 146359454269: its row (line 8454) FAILED in 19.7 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:gofmt_check	2.3	run 47736009707, job 146359454269: its row (line 8439) PASSED in 3.9 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:image_build_inputs_check	8.4	run 47736009707, job 146359454269: its row (line 8440) PASSED in 14.6 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:quality_class_check	0.3	run 47736009707, job 146359454269: its row (line 8441) PASSED in 0.6 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//.github/scripts:release_push_fold_orphans	0.8	run 47736009707, job 146359454269: its row (line 8442) PASSED in 1.3 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//:gazelle_diff	2.4	run 47736009707, job 146359454269: its row (line 8418) PASSED in 4.1 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//bazel:test_inventory	20.7	run 47736009707, job 146359454269: its row (line 8456) FAILED in 35.8 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//packages/claude-envoy:check_private_names_public	1.7	run 47736009707, job 146359454269: its row (line 8443) PASSED in 2.9 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//packages/dispatch:census_names	4.0	run 47736009707, job 146359454269: its row (line 8444) PASSED in 6.9 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//packages/dispatch:check_editor_imports	5.6	run 47736009707, job 146359454269: its row (line 8445) PASSED in 9.7 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//scripts/e2e/lib:bun_test_nats_image	7.1	run 47736009707, job 146359454269: its row (line 8446) PASSED in 12.3 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint	//scripts/e2e/lib:bun_test_worker_tar	3.3	run 47736009707, job 146359454269: its row (line 8447) PASSED in 5.7 s of the group's 1808.7 test s, Elapsed 1046.16 s (line 8414)
+lint-base	//.github/scripts:check_daemon_api_contract	0.3	run 47736009707, job 146359454269: its row (line 8527) PASSED in 0.3 s of the group's 203.7 test s, Elapsed 207.37 s (line 8523)
+lint-base	//.github/scripts:dispatch_envoy_boundary	114.4	run 47736009707, job 146359454269: its row (line 8438) PASSED in 197.8 s of the lint group's 1808.7 test s, Elapsed 1046.16 s (line 8414), in the lint configuration and before the target ran dispatch-modules' check and prove
+lint-base	//.github/scripts:shellcheck_check	203.0	run 47736009707, job 146359454269: its row (line 8528) PASSED in 199.4 s of the group's 203.7 test s, Elapsed 207.37 s (line 8523)
+lint-base	//packages/dispatch:check_clones	4.1	run 47736009707, job 146359454269: its row (line 8529) PASSED in 4 s of the group's 203.7 test s, Elapsed 207.37 s (line 8523)
+x86-64	//.github/ci/jobs:dispatch-two-builds_steps	0.2	run 47736009707, job 146359454291: its row (line 2033) PASSED in 0.2 s of the group's 188.1 test s, Elapsed 185.722 s (line 2028)
+x86-64	//.github/ci/jobs:docs_steps	0.4	run 47736009707, job 146359454291: its row (line 2034) PASSED in 0.4 s of the group's 188.1 test s, Elapsed 185.722 s (line 2028)
+x86-64	//.github/ci/jobs:pi-envoy_steps	0.4	run 47736009707, job 146359454291: its row (line 2035) PASSED in 0.4 s of the group's 188.1 test s, Elapsed 185.722 s (line 2028)
+x86-64	//.github/ci/jobs:tool_fallback_test	175.7	run 47736009707, job 146359454291: its row (line 2039) FAILED in 177.9 s of the group's 188.1 test s, Elapsed 185.722 s (line 2028)
+x86-64	//docs/site:bun_test	0.5	run 47736009707, job 146359454291: its row (line 2036) PASSED in 0.5 s of the group's 188.1 test s, Elapsed 185.722 s (line 2028)
+x86-64	//docs/site:typecheck	8.3	run 47736009707, job 146359454291: its row (line 2037) PASSED in 8.4 s of the group's 188.1 test s, Elapsed 185.722 s (line 2028)
+x86-64	//packages/contracts:build	0.3	run 47736009707, job 146359454291: its row (line 2038) PASSED in 0.3 s of the group's 188.1 test s, Elapsed 185.722 s (line 2028)
+x86-64	//packages/pi-envoy:bun_test	408.2	run 47736009707, job 146359454284: its row (line 1382) PASSED in 387.8 s of the group's 401.3 test s, Elapsed 422.396 s (line 1378)
+x86-64	//packages/pi-envoy:pack	1.5	run 47736009707, job 146359454284: its row (line 1383) PASSED in 1.4 s of the group's 401.3 test s, Elapsed 422.396 s (line 1378)
+x86-64	//packages/pi-envoy:typecheck	12.7	run 47736009707, job 146359454284: its row (line 1384) PASSED in 12.1 s of the group's 401.3 test s, Elapsed 422.396 s (line 1378)
+x86-64-base	//packages/envoy/internal/dispatch/pmdoc/gen:differential	191.3	run 47736009707, job 146359454329: its row (line 1609) PASSED in 150.2 s of the group's 160.7 test s, Elapsed 204.71 s (line 1605)
+x86-64-base	//packages/envoy/internal/pgmigrate/cmd/edited-migrations:check	13.4	run 47736009707, job 146359454329: its row (line 1610) PASSED in 10.5 s of the group's 160.7 test s, Elapsed 204.71 s (line 1605)
+x86-64-browser-full	//packages/dispatch:e2e_full_shard_1	596.3	#6877 run 47738906071, job 146371364138: its row (line 1365) PASSED in 747.5 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+x86-64-browser-full	//packages/dispatch:e2e_full_shard_2	655.5	#6877 run 47738906071, job 146371364177: its row (line 1381) PASSED in 821.7 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+x86-64-browser-full	//packages/dispatch:e2e_full_shard_3	612.3	#6877 run 47738906071, job 146371364140: its row (line 1376) PASSED in 767.6 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+x86-64-browser-full	//packages/dispatch:e2e_full_shard_4	645.8	#6877 run 47738906071, job 146371364216: its row (line 1380) PASSED in 809.6 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+x86-64-browser-full	//packages/dispatch:e2e_full_shard_5	811.3	#6877 run 47738906071, job 146371364117: its row (line 1403) PASSED in 1017 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+x86-64-browser-full	//packages/dispatch:e2e_full_shard_6	684.6	#6877 run 47738906071, job 146371364129: its row (line 1383) PASSED in 858.2 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+x86-64-build	//packages/envoy/cmd/dispatch:dispatch	31.8	run 47736009707, job 146359454247: an equal share of 3 build labels of the group's Elapsed 95.534 s (line 7247)
+x86-64-build	//packages/envoy/cmd/dispatch:dispatch_benchdb_build	31.8	run 47736009707, job 146359454247: an equal share of 3 build labels of the group's Elapsed 95.534 s (line 7247)
+x86-64-build	//packages/envoy/cmd/listener:listener	31.8	run 47736009707, job 146359454247: an equal share of 3 build labels of the group's Elapsed 95.534 s (line 7247)
+x86-64-build	//packages/envoy/internal/cipher/wake:wake	16.6	run 47736009707, job 146359454329: an equal share of 13 build labels of the group's Elapsed 215.384 s (line 5429)
+x86-64-build	//packages/envoy/internal/dispatch/api:api_benchdb_build	16.6	run 47736009707, job 146359454329: an equal share of 13 build labels of the group's Elapsed 215.384 s (line 5429)
+x86-64-build	//packages/envoy/internal/dispatch/docs:docs_benchdb_build	16.6	run 47736009707, job 146359454329: an equal share of 13 build labels of the group's Elapsed 215.384 s (line 5429)
+x86-64-build	//packages/envoy/internal/dispatch/embedqueue:embedqueue_benchdb_build	16.6	run 47736009707, job 146359454329: an equal share of 13 build labels of the group's Elapsed 215.384 s (line 5429)
+x86-64-build	//packages/envoy/internal/dispatch/envoy:envoy	16.6	run 47736009707, job 146359454329: an equal share of 13 build labels of the group's Elapsed 215.384 s (line 5429)
+x86-64-build	//packages/envoy/internal/dispatch/legion/metrics:metrics_benchdb_build	16.6	run 47736009707, job 146359454329: an equal share of 13 build labels of the group's Elapsed 215.384 s (line 5429)
+x86-64-build	//packages/envoy/internal/dispatch/pmdoc:pmdoc_race_build	16.6	run 47736009707, job 146359454329: an equal share of 13 build labels of the group's Elapsed 215.384 s (line 5429)
+x86-64-build	//packages/envoy/internal/dispatch/refs:refs_benchdb_build	16.6	run 47736009707, job 146359454329: an equal share of 13 build labels of the group's Elapsed 215.384 s (line 5429)
+x86-64-build	//packages/envoy/internal/dispatch/sessionanswers:sessionanswers_benchdb_build	16.6	run 47736009707, job 146359454329: an equal share of 13 build labels of the group's Elapsed 215.384 s (line 5429)
+x86-64-build	//packages/envoy/internal/dispatch/specform:specform_race_build	16.6	run 47736009707, job 146359454329: an equal share of 13 build labels of the group's Elapsed 215.384 s (line 5429)
+x86-64-build	//packages/envoy/internal/dispatch/store:store_benchdb_build	16.6	run 47736009707, job 146359454329: an equal share of 13 build labels of the group's Elapsed 215.384 s (line 5429)
+x86-64-build	//packages/envoy/internal/testnats/cmd/refillrig:refillrig	16.6	run 47736009707, job 146359454329: an equal share of 13 build labels of the group's Elapsed 215.384 s (line 5429)
+x86-64-build	//packages/envoy/loadtest/listenerclient:listenerclient	16.6	run 47736009707, job 146359454329: an equal share of 13 build labels of the group's Elapsed 215.384 s (line 5429)
+x86-64-build	//tools/bazelci/cmd/bazel-capture:bazel-capture	2.2	run 47736009707, job 146359454284: an equal share of 1 build labels of the group's Elapsed 2.226 s (line 1442)
+x86-64-daemon	//.github/ci/jobs:daemon-go_steps	0.3	run 47736009707, job 146359454291: its row (line 4745) PASSED in 0.6 s of the group's 1296.2 test s, Elapsed 753.799 s (line 4741)
+x86-64-daemon	//packages/daemon/cmd/legion:legion_test	333.1	run 47736009707, job 146359454291: its row (line 4746) PASSED in 572.8 s of the group's 1296.2 test s, Elapsed 753.799 s (line 4741)
+x86-64-daemon	//packages/daemon/internal/admit:admit_test	259.8	run 47736009707, job 146359454291: its row (line 4747) PASSED in 446.7 s of the group's 1296.2 test s, Elapsed 753.799 s (line 4741)
+x86-64-daemon	//packages/daemon/internal/api:api_test	136.2	run 47736009707, job 146359454291: its row (line 4748) PASSED in 234.2 s of the group's 1296.2 test s, Elapsed 753.799 s (line 4741)
+x86-64-daemon	//packages/daemon/internal/appauth:appauth_test	7.9	run 47736009707, job 146359454291: its row (line 4749) PASSED in 13.6 s of the group's 1296.2 test s, Elapsed 753.799 s (line 4741)
+x86-64-daemon	//packages/daemon/internal/backoff:backoff_test	0.1	run 47736009707, job 146359454291: its row (line 4750) PASSED in 0.2 s of the group's 1296.2 test s, Elapsed 753.799 s (line 4741)
+x86-64-daemon	//packages/daemon/internal/blockers:blockers_test	1.7	run 47736009707, job 146359454291: its row (line 4751) PASSED in 3 s of the group's 1296.2 test s, Elapsed 753.799 s (line 4741)
+x86-64-daemon	//packages/daemon/internal/bootprobe:bootprobe_test	0.3	run 47736009707, job 146359454291: its row (line 4752) PASSED in 0.6 s of the group's 1296.2 test s, Elapsed 753.799 s (line 4741)
+x86-64-daemon	//packages/daemon/internal/capabilities:capabilities_test	8.0	run 47736009707, job 146359454291: its row (line 4753) PASSED in 13.8 s of the group's 1296.2 test s, Elapsed 753.799 s (line 4741)
+x86-64-daemon	//packages/daemon/internal/cipher:cipher_test	6.0	run 47736009707, job 146359454291: its row (line 4754) PASSED in 10.4 s of the group's 1296.2 test s, Elapsed 753.799 s (line 4741)
+x86-64-daemon	//packages/daemon/internal/claim:claim_test	0.2	run 47736009707, job 146359454291: its row (line 4755) PASSED in 0.3 s of the group's 1296.2 test s, Elapsed 753.799 s (line 4741)
+x86-64-daemon	//packages/daemon/internal/classify:classify_test	13.3	run 47736009707, job 146359454217: its row (line 2654) PASSED in 20.3 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/claudebridge:claudebridge_test	32.5	run 47736009707, job 146359454217: its row (line 2655) PASSED in 49.7 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/claudelaunch:claudelaunch_test	8.0	run 47736009707, job 146359454217: its row (line 2657) PASSED in 0.0 s, an equal share of 30 of the group's Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/clock/clocktest:clocktest_test	0.1	run 47736009707, job 146359454217: its row (line 2658) PASSED in 0.1 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/config:config_test	1.5	run 47736009707, job 146359454217: its row (line 2659) PASSED in 2.3 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/controller:controller_test	0.1	run 47736009707, job 146359454217: its row (line 2660) PASSED in 0.2 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/credential:credential_test	8.0	run 47736009707, job 146359454217: its row (line 2661) PASSED in 0.0 s, an equal share of 30 of the group's Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/dispatch:dispatch_test	0.6	run 47736009707, job 146359454217: its row (line 2662) PASSED in 0.9 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/envlisting:envlisting_test	0.1	run 47736009707, job 146359454217: its row (line 2663) PASSED in 0.1 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/execfile:execfile_test	0.4	run 47736009707, job 146359454217: its row (line 2664) PASSED in 0.6 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/experiment:experiment_test	0.1	run 47736009707, job 146359454217: its row (line 2665) PASSED in 0.1 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/fixtureenv:fixtureenv_test	2.5	run 47736009707, job 146359454217: its row (line 2666) PASSED in 3.8 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/fixturegit:fixturegit_test	0.1	run 47736009707, job 146359454217: its row (line 2667) PASSED in 0.2 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/fleetalert:fleetalert_test	0.2	run 47736009707, job 146359454217: its row (line 2668) PASSED in 0.3 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/ghbranch:ghbranch_test	0.3	run 47736009707, job 146359454217: its row (line 2669) PASSED in 0.4 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/ghconfig:ghconfig_test	0.3	run 47736009707, job 146359454217: its row (line 2670) PASSED in 0.5 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/ghrepo:ghrepo_test	0.1	run 47736009707, job 146359454217: its row (line 2671) PASSED in 0.1 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/ghroute:ghroute_test	0.5	run 47736009707, job 146359454217: its row (line 2672) PASSED in 0.8 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/githubrest:githubrest_test	0.1	run 47736009707, job 146359454217: its row (line 2673) PASSED in 0.1 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/githubtest:githubtest_test	0.7	run 47736009707, job 146359454217: its row (line 2674) PASSED in 1.1 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/issuelock:issuelock_test	0.1	run 47736009707, job 146359454217: its row (line 2675) PASSED in 0.1 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/launcher:launcher_norace_test	20.1	run 47736009707, job 146359454217: its row (line 2676) PASSED in 30.8 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/leakguard:leakguard_test	102.0	run 47736009707, job 146359454217: its row (line 2677) PASSED in 155.9 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/lookpath:lookpath_test	8.0	run 47736009707, job 146359454217: its row (line 2678) PASSED in 0.0 s, an equal share of 30 of the group's Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/memoryguard:memoryguard_test	8.3	run 47736009707, job 146359454217: its row (line 2679) PASSED in 12.7 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/modeltoken:modeltoken_test	9.0	run 47736009707, job 146359454217: its row (line 2680) PASSED in 13.7 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/natsauth:natsauth_test	22.4	run 47736009707, job 146359454217: its row (line 2681) PASSED in 34.2 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/notify/publishfixture:publishfixture_test	0.1	run 47736009707, job 146359454217: its row (line 2683) PASSED in 0.1 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/notify:notify_test	0.5	run 47736009707, job 146359454217: its row (line 2682) PASSED in 0.7 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/ompdirs:ompdirs_test	0.1	run 47736009707, job 146359454217: its row (line 2684) PASSED in 0.1 s of the group's 329.9 test s, Elapsed 239.719 s (line 2650)
+x86-64-daemon	//packages/daemon/internal/omplaunch:omplaunch_test	0.0	run 47736009707, job 146359454302: its row (line 3952) PASSED in 0.1 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/ompsessions:ompsessions_left_settings_test	83.1	run 47736009707, job 146359454302: its row (line 3953) PASSED in 224.3 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/ompsessions:ompsessions_test	21.0	run 47736009707, job 146359454302: its row (line 3954) PASSED in 56.6 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/pause:pause_test	5.6	run 47736009707, job 146359454302: its row (line 3955) PASSED in 15 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/phase:phase_test	0.0	run 47736009707, job 146359454302: its row (line 3956) PASSED in 0.1 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/plan:plan_test	0.3	run 47736009707, job 146359454302: its row (line 3957) PASSED in 0.8 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/podsafety:podsafety_test	4.0	run 47736009707, job 146359454302: its row (line 3958) PASSED in 10.9 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/procgroup:procgroup_test	3.6	run 47736009707, job 146359454302: its row (line 3959) PASSED in 9.6 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/programbound:programbound_test	0.0	run 47736009707, job 146359454302: its row (line 3960) PASSED in 0.1 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/projection:projection_test	1.6	run 47736009707, job 146359454302: its row (line 3961) PASSED in 4.2 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/promptrefs:promptrefs_test	0.0	run 47736009707, job 146359454302: its row (line 3962) PASSED in 0.1 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/prompts:prompts_test	0.1	run 47736009707, job 146359454302: its row (line 3963) PASSED in 0.4 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/record:record_test	26.1	run 47736009707, job 146359454302: its row (line 3964) PASSED in 70.5 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/redact:redact_test	0.2	run 47736009707, job 146359454302: its row (line 3965) PASSED in 0.5 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/registry:registry_test	0.1	run 47736009707, job 146359454302: its row (line 3966) PASSED in 0.2 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/repocache/fakegcs:fakegcs_test	0.9	run 47736009707, job 146359454302: its row (line 3968) PASSED in 2.4 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/repocache:repocache_test	32.6	run 47736009707, job 146359454302: its row (line 3967) PASSED in 88.1 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/reviewround:reviewround_test	14.6	run 47736009707, job 146359454302: its row (line 3969) PASSED in 0.0 s, an equal share of 34 of the group's Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/rolefile:rolefile_test	1.9	run 47736009707, job 146359454302: its row (line 3970) PASSED in 5.2 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/runtime/fake:fake_test	0.0	run 47736009707, job 146359454302: its row (line 3972) PASSED in 0.1 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/runtime/sandbox:sandbox_test	27.7	run 47736009707, job 146359454302: its row (line 3973) PASSED in 74.9 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/runtime/shellprefix:shellprefix_test	0.1	run 47736009707, job 146359454302: its row (line 3974) PASSED in 0.2 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/runtime/tmux:tmux_test	22.2	run 47736009707, job 146359454302: its row (line 3975) PASSED in 60 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/runtime/workerbin:workerbin_test	1.7	run 47736009707, job 146359454302: its row (line 3976) PASSED in 4.6 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/runtime:runtime_test	0.3	run 47736009707, job 146359454302: its row (line 3971) PASSED in 0.7 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/shim:shim_test	44.8	run 47736009707, job 146359454302: its row (line 3977) PASSED in 120.9 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/signals:signals_test	14.6	run 47736009707, job 146359454302: its row (line 3978) PASSED in 0.0 s, an equal share of 34 of the group's Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/store/migrations:migrations_test	0.0	run 47736009707, job 146359454302: its row (line 3980) PASSED in 0.1 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/store/storetext:storetext_test	0.1	run 47736009707, job 146359454302: its row (line 3981) PASSED in 0.2 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/store:store_test	99.1	run 47736009707, job 146359454302: its row (line 3979) PASSED in 267.6 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/stream:stream_test	72.5	run 47736009707, job 146359454302: its row (line 3982) PASSED in 195.9 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/subreaper:subreaper_test	4.8	run 47736009707, job 146359454302: its row (line 3983) PASSED in 12.9 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/supervise:supervise_test	13.6	run 47736009707, job 146359454302: its row (line 3984) PASSED in 36.8 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/termsafe:termsafe_test	0.3	run 47736009707, job 146359454302: its row (line 3985) PASSED in 0.9 s of the group's 1264.9 test s, Elapsed 497.695 s (line 3948)
+x86-64-daemon	//packages/daemon/internal/testbin:testbin_test	0.1	run 47736009707, job 146359454247: its row (line 7783) PASSED in 0.2 s of the group's 386.7 test s, Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/daemon/internal/testdoc:testdoc_test	0.1	run 47736009707, job 146359454247: its row (line 7784) PASSED in 0.1 s of the group's 386.7 test s, Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/daemon/internal/testenvoy:testenvoy_test	47.9	run 47736009707, job 146359454247: its row (line 7785) PASSED in 64.9 s of the group's 386.7 test s, Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/daemon/internal/testfifo:testfifo_test	0.1	run 47736009707, job 146359454247: its row (line 7786) PASSED in 0.1 s of the group's 386.7 test s, Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/daemon/internal/testgolden:testgolden_test	0.1	run 47736009707, job 146359454247: its row (line 7787) PASSED in 0.1 s of the group's 386.7 test s, Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/daemon/internal/testkernel:testkernel_test	0.1	run 47736009707, job 146359454247: its row (line 7788) PASSED in 0.1 s of the group's 386.7 test s, Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/daemon/internal/testnats:testnats_test	11.9	run 47736009707, job 146359454247: its row (line 7789) PASSED in 16.1 s of the group's 386.7 test s, Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/daemon/internal/testpg/testdb:testdb_test	1.8	run 47736009707, job 146359454247: its row (line 7791) PASSED in 2.4 s of the group's 386.7 test s, Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/daemon/internal/testpg:testpg_test	4.8	run 47736009707, job 146359454247: its row (line 7790) PASSED in 6.5 s of the group's 386.7 test s, Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/daemon/internal/testport:testport_test	0.1	run 47736009707, job 146359454247: its row (line 7792) PASSED in 0.1 s of the group's 386.7 test s, Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/daemon/internal/testtmp:testtmp_test	0.1	run 47736009707, job 146359454247: its row (line 7793) PASSED in 0.1 s of the group's 386.7 test s, Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/daemon/internal/testtypes:testtypes_test	0.1	run 47736009707, job 146359454247: its row (line 7794) PASSED in 0.1 s of the group's 386.7 test s, Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/daemon/internal/testwait:testwait_test	0.1	run 47736009707, job 146359454247: its row (line 7795) PASSED in 0.2 s of the group's 386.7 test s, Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/daemon/internal/timewords:timewords_test	0.1	run 47736009707, job 146359454247: its row (line 7796) PASSED in 0.1 s of the group's 386.7 test s, Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/daemon/internal/volumestat:volumestat_test	15.0	run 47736009707, job 146359454247: its row (line 7797) PASSED in 0.0 s, an equal share of 20 of the group's Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/daemon/internal/wait:wait_test	0.1	run 47736009707, job 146359454247: its row (line 7798) PASSED in 0.1 s of the group's 386.7 test s, Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/daemon/internal/wakepace:wakepace_test	0.1	run 47736009707, job 146359454247: its row (line 7799) PASSED in 0.1 s of the group's 386.7 test s, Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/daemon/internal/workflow:workflow_test	136.2	run 47736009707, job 146359454247: its row (line 7800) PASSED in 184.7 s of the group's 386.7 test s, Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/daemon/internal/workspace:workspace_test	81.6	run 47736009707, job 146359454247: its row (line 7801) PASSED in 110.6 s of the group's 386.7 test s, Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/daemon/internal/yamlerr:yamlerr_test	0.1	run 47736009707, job 146359454247: its row (line 7802) PASSED in 0.1 s of the group's 386.7 test s, Elapsed 300.247 s (line 7779)
+x86-64-daemon	//packages/envoy/scripts:forced_order_daemon_test	70.4	run 47736009707, job 146359454284: its row (line 1559) PASSED in 154.7 s of the group's 528.2 test s, Elapsed 240.404 s (line 1555)
+x86-64-daemon	//packages/envoy/scripts:forced_order_daemon_v2_15_3_test	71.6	run 47736009707, job 146359454284: its row (line 1560) PASSED in 157.4 s of the group's 528.2 test s, Elapsed 240.404 s (line 1555)
+x86-64-daemon	//scripts:stage1_skeleton_test	98.4	run 47736009707, job 146359454284: its row (line 1561) PASSED in 216.1 s of the group's 528.2 test s, Elapsed 240.404 s (line 1555)
+x86-64-docs-site	//docs/site:build	230.4	run 47736009707, job 146359454291: its row (line 4840) PASSED in 217.4 s of the group's 217.4 test s, Elapsed 230.378 s (line 4836)
+x86-64-e2e	//.github/ci/jobs:step-models-chain_steps	1.8	run 47736009707, job 146359454291: its row (line 4901) PASSED in 0.3 s of the group's 0.3 test s, Elapsed 1.802 s (line 4898)
+x86-64-e2e	//packages/daemon/internal/daemon:daemon_step_models_chain_test	457.5	run 47736009707, job 146359454217: its row (line 4228) PASSED in 256.1 s of the group's 256.1 test s, Elapsed 457.525 s (line 4224)
+x86-64-heldport-image	//packages/envoy/infra/host/heldportwrapper:heldport_image	6.8	#6877 run 47738906071, job 146369381293: its row (line 1975) PASSED in 8.5 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+x86-64-home	//.github/ci/jobs:browser-image_steps	0.4	run 47736009707, job 146359454291: its row (line 4967) PASSED in 0.4 s of the group's 134.9 test s, Elapsed 135.731 s (line 4962)
+x86-64-home	//:browser_image	135.3	run 47736009707, job 146359454291: its row (line 4966) PASSED in 134.5 s of the group's 134.9 test s, Elapsed 135.731 s (line 4962)
+x86-64-merge-window-image	//.github/ci/jobs:merge-window-image_steps	1.6	run 47736009707, job 146359454291: its row (line 5028) PASSED in 0.2 s of the group's 0.2 test s, Elapsed 1.574 s (line 5024)
+x86-64-merge-window-image	//packages/envoy:merge_window_image	49.1	run 47736009707, job 146359454284: its row (line 1625) PASSED in 47.7 s of the group's 47.7 test s, Elapsed 49.089 s (line 1621)
+x86-64-pi-legion	//.github/ci/jobs:pi-legion_steps	1.4	run 47736009707, job 146359454291: its row (line 5091) PASSED in 0.2 s of the group's 0.5 test s, Elapsed 3.426 s (line 5086)
+x86-64-pi-legion	//packages/contracts:build	2.1	run 47736009707, job 146359454291: its row (line 5090) PASSED in 0.3 s of the group's 0.5 test s, Elapsed 3.426 s (line 5086)
+x86-64-pi-legion	//packages/pi-legion:bun_test	693.9	run 47736009707, job 146359454284: its row (line 1707) PASSED in 688 s of the group's 698.8 test s, Elapsed 704.775 s (line 1703)
+x86-64-pi-legion	//packages/pi-legion:bun_test_score	10.9	run 47736009707, job 146359454284: its row (line 1708) PASSED in 10.8 s of the group's 698.8 test s, Elapsed 704.775 s (line 1703)
+x86-64-pulumilive	//packages/envoy/infra/host:host_test	83.4	#6877 run 47738906071, job 146369381293: its row (line 2612) PASSED in 104.5 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+x86-64-pulumilive	//packages/envoy/infra:provider_schema_test	533.2	run 47736009707, job 146359454329: its row (line 8407) PASSED in 380.5 s of the group's 380.5 test s, Elapsed 533.152 s (line 8403)
+x86-64-race-1800	//packages/daemon/internal/daemon:daemon_group1_test	328.2	run 47736009707, job 146359454217: its row (line 6529) PASSED in 607.7 s of the group's 2071 test s, Elapsed 1118.33 s (line 6525)
+x86-64-race-1800	//packages/daemon/internal/daemon:daemon_group2_test	337.9	run 47736009707, job 146359454217: its row (line 6530) PASSED in 625.8 s of the group's 2071 test s, Elapsed 1118.33 s (line 6525)
+x86-64-race-1800	//packages/daemon/internal/daemon:daemon_test	452.2	run 47736009707, job 146359454217: its row (line 6531) PASSED in 837.5 s of the group's 2071 test s, Elapsed 1118.33 s (line 6525)
+x86-64-race-900	//packages/daemon/internal/intake:intake_test	227.7	run 47736009707, job 146359454217: its row (line 20336) PASSED in 84.4 s of the group's 84.4 test s, Elapsed 227.713 s (line 8395)
+x86-64-race-900	//packages/daemon/internal/launcher:launcher_test	339.0	#6877 run 47738906071, job 146369379210: its row (line 1784) PASSED in 425 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+x86-64-race-900	//packages/daemon/internal/sessionproxy:sessionproxy_test	83.0	run 47736009707, job 146359454302: its row (line 4428) PASSED in 25 s of the group's 33.6 test s, Elapsed 111.516 s (line 4424)
+x86-64-race-900	//packages/daemon/internal/shimwire:shimwire_test	28.5	run 47736009707, job 146359454302: its row (line 4429) PASSED in 8.6 s of the group's 33.6 test s, Elapsed 111.516 s (line 4424)
+x86-64-smoke	//packages/envoy/internal/smoke:smoke_test	62.6	#6877 run 47738906071, job 146369381293: its row (line 1581) PASSED in 78.5 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+x86-64-smoke-image	//.github/ci/jobs:envoy-smoke_steps	2.0	run 47736009707, job 146359454291: its row (line 5152) PASSED in 0.2 s of the group's 0.2 test s, Elapsed 1.953 s (line 5148)
+x86-64-smoke-image	//packages/envoy:smoke_image	124.4	#6877 run 47738906071, job 146369381293: its row (line 1126) PASSED in 155.9 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+x86-64-stamped	//packages/daemon/internal/api:api_merge_order_test	13.2	run 47736009707, job 146359454291: its row (line 5220) PASSED in 1.2 s of the group's 1.2 test s, Elapsed 13.192 s (line 5216)
+x86-64-timeout-1800	//packages/envoy:go_vet_darwin	624.9	run 47736009707, job 146359454284: its row (line 2292) PASSED in 623.2 s of the group's 623.2 test s, Elapsed 624.922 s (line 2288)
+x86-64-timeout-2400	//.github/ci/jobs:envoy-go-claim-model_steps	1.8	run 47736009707, job 146359454291: its row (line 5283) PASSED in 0.2 s of the group's 0.2 test s, Elapsed 1.763 s (line 5278)
+x86-64-timeout-2400	//packages/envoy/internal/dispatch/api:api_claim_model_test	416.1	run 47736009707, job 146359454329: its row (line 8890) PASSED in 305.5 s of the group's 305.5 test s, Elapsed 416.058 s (line 8886)
+x86-64-timeout-600	//.github/actions/architecture-check:action_run	19.9	run 47736009707, job 146359454291: its row (line 5361) PASSED in 24 s of the group's 50.4 test s, Elapsed 41.755 s (line 5357)
+x86-64-timeout-600	//.github/actions/spec-check:action_run	20.5	run 47736009707, job 146359454291: its row (line 5362) PASSED in 24.8 s of the group's 50.4 test s, Elapsed 41.755 s (line 5357)
+x86-64-timeout-600	//.github/ci/jobs:envoy-go-build_steps	6.5	#6877 run 47738906071, job 146369380606: its row (line 1830) PASSED in 13.9 s (FAILED in run 47736009707), times x86-64-timeout-600's ratio 0.469
+x86-64-timeout-600	//packages/contracts:check_go	1.3	run 47736009707, job 146359454291: its row (line 5363) PASSED in 1.6 s of the group's 50.4 test s, Elapsed 41.755 s (line 5357)
+x86-64-timeout-600	//packages/envoy/cmd/architecture-check:architecture-check_test	3.5	run 47736009707, job 146359454247: its row (line 7867) PASSED in 3.8 s of the group's 13.5 test s, Elapsed 12.523 s (line 7863)
+x86-64-timeout-600	//packages/envoy/cmd/ci-report:ci-report_test	9.0	run 47736009707, job 146359454247: its row (line 7868) PASSED in 9.7 s of the group's 13.5 test s, Elapsed 12.523 s (line 7863)
+x86-64-timeout-600	//packages/envoy/cmd/spec-check:spec-check_test	35.1	run 47736009707, job 146359454329: its row (line 9183) PASSED in 79.5 s of the group's 224.5 test s, Elapsed 99.098 s (line 9179)
+x86-64-timeout-600	//packages/envoy/internal/dispatch/architecture/notes:notes_test	0.1	run 47736009707, job 146359454329: its row (line 9184) PASSED in 0.3 s of the group's 224.5 test s, Elapsed 99.098 s (line 9179)
+x86-64-timeout-600	//packages/envoy/internal/dispatch/pmdoc/gen:check	6.8	run 47736009707, job 146359454329: its row (line 9187) PASSED in 15.5 s of the group's 224.5 test s, Elapsed 99.098 s (line 9179)
+x86-64-timeout-600	//packages/envoy/internal/dispatch/pmdoc/gen:typecheck	13.1	run 47736009707, job 146359454329: its row (line 9188) PASSED in 29.6 s of the group's 224.5 test s, Elapsed 99.098 s (line 9179)
+x86-64-timeout-600	//packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test	3.1	run 47736009707, job 146359454329: its row (line 9185) PASSED in 7 s of the group's 224.5 test s, Elapsed 99.098 s (line 9179)
+x86-64-timeout-600	//packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test	0.2	run 47736009707, job 146359454329: its row (line 9186) PASSED in 0.4 s of the group's 224.5 test s, Elapsed 99.098 s (line 9179)
+x86-64-timeout-600	//packages/envoy/internal/dispatch/specgraph:specgraph_test	28.5	run 47736009707, job 146359454329: its row (line 9189) PASSED in 64.5 s of the group's 224.5 test s, Elapsed 99.098 s (line 9179)
+x86-64-timeout-600	//packages/envoy/internal/runnerlog:runnerlog_test	0.0	run 47736009707, job 146359454329: its row (line 9190) PASSED in 0.1 s of the group's 224.5 test s, Elapsed 99.098 s (line 9179)
+x86-64-timeout-600	//packages/envoy/internal/wirecheck:wirecheck_test	4.5	run 47736009707, job 146359454329: its row (line 9191) PASSED in 10.2 s of the group's 224.5 test s, Elapsed 99.098 s (line 9179)
+x86-64-timeout-600	//packages/envoy/listenerwire:listenerwire_test	7.7	run 47736009707, job 146359454329: its row (line 9192) PASSED in 17.4 s of the group's 224.5 test s, Elapsed 99.098 s (line 9179)
+x86-64-timeout-900	//.github/ci/jobs:envoy-go-checks_steps	2.1	run 47736009707, job 146359454291: its row (line 5425) PASSED in 0.2 s of the group's 0.2 test s, Elapsed 2.086 s (line 5421)
+x86-64-timeout-900	//packages/envoy/deploy/scripts:autodeploy_test	22.3	run 47736009707, job 146359454329: its row (line 9285) PASSED in 24 s of the group's 230.2 test s, Elapsed 213.479 s (line 9278)
+x86-64-timeout-900	//packages/envoy/deploy/scripts:up_dispatch_test	12.7	run 47736009707, job 146359454329: its row (line 9282) PASSED in 13.7 s of the group's 230.2 test s, Elapsed 213.479 s (line 9278)
+x86-64-timeout-900	//packages/envoy/infra/scripts:operator_token_minters_test	78.2	run 47736009707, job 146359454329: its row (line 9289) PASSED in 84.3 s of the group's 230.2 test s, Elapsed 213.479 s (line 9278)
+x86-64-timeout-900	//packages/envoy/loadtest:cluster_test	57.5	run 47736009707, job 146359454329: its row (line 9287) PASSED in 62 s of the group's 230.2 test s, Elapsed 213.479 s (line 9278)
+x86-64-timeout-900	//packages/envoy/loadtest:run_step_test	26.1	run 47736009707, job 146359454329: its row (line 9284) PASSED in 28.1 s of the group's 230.2 test s, Elapsed 213.479 s (line 9278)
+x86-64-timeout-900	//packages/envoy/loadtest:sample_test	0.1	run 47736009707, job 146359454284: its row (line 2389) PASSED in 0.1 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/loadtest:vm_test	26.0	run 47736009707, job 146359454284: its row (line 2414) PASSED in 50.1 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts/approve:bun_test	1.6	run 47736009707, job 146359454284: its row (line 2409) PASSED in 3.1 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:airlock_check_test	1.5	run 47736009707, job 146359454284: its row (line 2390) PASSED in 2.9 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:airlock_mutants_apply_test	0.2	run 47736009707, job 146359454284: its row (line 2391) PASSED in 0.3 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:airlock_mutants_test	0.7	run 47736009707, job 146359454284: its row (line 2392) PASSED in 1.4 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:approve_check_test	0.2	run 47736009707, job 146359454284: its row (line 2393) PASSED in 0.3 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:backend_count_test	0.2	run 47736009707, job 146359454284: its row (line 2394) PASSED in 0.4 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:callout_check_test	4.7	run 47736009707, job 146359454284: its row (line 2395) PASSED in 9 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:daemon_release_gate_test	25.2	run 47736009707, job 146359454284: its row (line 2410) PASSED in 48.5 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:dev_airlock_test	4.7	run 47736009707, job 146359454284: its row (line 2396) PASSED in 9.1 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:dev_broker_test	8.6	run 47736009707, job 146359454284: its row (line 2397) PASSED in 16.5 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:dev_postgres_test	6.0	run 47736009707, job 146359454284: its row (line 2398) PASSED in 11.5 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:dev_stack_test	16.8	run 47736009707, job 146359454284: its row (line 2399) PASSED in 32.4 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:e2e_local	16.1	run 47736009707, job 146359454284: its row (line 2400) PASSED in 31.1 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:judge_check_test	1.0	run 47736009707, job 146359454284: its row (line 2401) PASSED in 2 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:legacy_subjects_gate_test	19.1	run 47736009707, job 146359454284: its row (line 2412) PASSED in 36.9 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:legacy_subjects_purge_test	1.2	run 47736009707, job 146359454284: its row (line 2402) PASSED in 2.3 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:listener_deploy_probe_test	5.2	run 47736009707, job 146359454284: its row (line 2403) PASSED in 10.1 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:project_secrets_check_test	7.9	run 47736009707, job 146359454284: its row (line 2404) PASSED in 15.3 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:proxy_chain_check_test	0.9	run 47736009707, job 146359454284: its row (line 2405) PASSED in 1.7 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:restore_dispatch_dump_test	0.1	run 47736009707, job 146359454284: its row (line 2406) PASSED in 0.1 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:store_forms_check_test	1.5	run 47736009707, job 146359454284: its row (line 2407) PASSED in 2.9 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900	//packages/envoy/scripts:store_live_check_test	0.2	run 47736009707, job 146359454284: its row (line 2408) PASSED in 0.4 s of the group's 288.4 test s, Elapsed 149.596 s (line 2385)
+x86-64-timeout-900-home	//.github/ci/jobs:plugin-pack_steps	1.5	run 47736009707, job 146359454291: its row (line 5486) PASSED in 0.1 s of the group's 0.1 test s, Elapsed 1.516 s (line 5482)
+x86-64-timeout-900-home	//packages/daemon/internal/daemon:daemon_plugin_pack_test	130.6	run 47736009707, job 146359454217: its row (line 20674) PASSED in 37.7 s of the group's 37.7 test s, Elapsed 130.593 s (line 20670)
+x86-64-two-builds-browser	//packages/dispatch:e2e_cross_build_first_rollout	24.2	#6877 run 47738906071, job 146369380994: its row (line 3922) PASSED in 30.3 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+x86-64-two-builds-browser	//packages/dispatch:e2e_cross_build_previous	31.2	#6877 run 47738906071, job 146369380994: its row (line 3924) PASSED in 39.1 s (FAILED in run 47736009707), times x86-64's ratio 0.798
+x86-64-twobuild	//.github/ci/jobs:dispatch_two_builds_go_steps	4.0	run 47736009707, job 146359454291: its row (line 5549) PASSED in 1.9 s of the group's 1.9 test s, Elapsed 4.045 s (line 5545)
+x86-64-twobuild	//packages/envoy/cmd/dispatch:dispatch_test	852.2	run 47736009707, job 146359454247: its row (line 9701) PASSED in 706 s of the group's 706 test s, Elapsed 852.247 s (line 9697)
+x86-64-twobuild-same	//.github/ci/jobs:dispatch-two-builds-same_steps	2.1	run 47736009707, job 146359454291: its row (line 5611) PASSED in 0.2 s of the group's 0.2 test s, Elapsed 2.081 s (line 5607)
+x86-64-twobuild-same	//packages/envoy/cmd/dispatch:dispatch_test	588.6	run 47736009707, job 146359454247: its row (line 9774) PASSED in 586.2 s of the group's 586.2 test s, Elapsed 588.643 s (line 9771)
+x86-64-worker-image	//.github/ci/jobs:worker-image_steps	1.4	run 47736009707, job 146359454291: its row (line 5672) PASSED in 0.3 s of the group's 0.3 test s, Elapsed 1.357 s (line 5668)
+x86-64-worker-image	//packages/daemon:worker_image	129.3	run 47736009707, job 146359454247: its row (line 13743) FAILED in 125 s of the group's 125 test s, Elapsed 129.318 s (line 13738)

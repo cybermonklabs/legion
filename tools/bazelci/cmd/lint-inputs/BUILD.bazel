@@ -1,0 +1,24 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+
+exports_files(
+    ["census-markdown.ts"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "lint-inputs",
+    srcs = ["lint-inputs.sh"],
+    data = [
+        "census-markdown.ts",
+        "//.github/scripts:dispatch-modules-mode.sh",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
+        "@conftest",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "all_files",
+    srcs = glob(["*"]),
+    visibility = ["//visibility:public"],
+)

@@ -143,7 +143,7 @@ You need Bun at the version `.bun-version` pins, Go at the minimum version `go.w
 Bazel at the version `.bazelversion` pins (via Bazelisk) when running Bazel targets or Gazelle.
 The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
 `GOTOOLCHAIN=local` refuses instead. `go.work` binds the four Go modules, `packages/daemon`,
-`packages/envoy`, `packages/envoy/infra` and `tools/` (whose quality report publishes no release),
+`packages/envoy`, `packages/envoy/infra` and `tools/`,
 so each resolves the same version of every module it shares with another. Its `replace` holds
 `github.com/gorilla/websocket` for all four at the version the pinned ygo fork needs
 (`.github/ci-notes/ci.md`, "The gorilla/websocket hold"). The TypeScript packages and the
@@ -156,11 +156,12 @@ From this checkout, it reads `.bazelversion` and downloads the pinned Bazel befo
 
 ```sh
 bun install                                                  # every workspace
-.github/scripts/check-biome-tree.sh                          # what CI's required lint job runs: `bunx biome check .`, failing on a file too large for Biome to read
+bazel run --config=ci //tools/bazelci/cmd/lint-inputs -- collect --head HEAD --base origin/main --event local --out <dir>  # the facts the lint job's native checks read
+bazel test --config=ci --repo_env=LEGION_LINT_INPUTS_DIR=<dir> <labels>  # those checks, as the lint job runs them
 bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # one package, every warning and error printed, as CI's Biome steps print them
 (cd packages/<package> && bun run typecheck && bun run test) # the root has no tsconfig.json and no test script
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
-bun test scripts/<file or directory>                         # scripts/ is no workspace
+bun test scripts/<file or directory>                         # the scripts workspace
 bun run --cwd packages/contracts gen:api && bunx tsc --noEmit -p scripts/dispatch  # likewise each scripts/ directory with a tsconfig.json
 go -C packages/daemon test ./...                             # the Legion daemon
 go -C packages/envoy test ./...                              # Envoy, Dispatch's server and the Secrets Broker
@@ -170,11 +171,17 @@ gofmt -l packages/daemon packages/envoy
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
 bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or harness target through Bazel (CI runs `--config=ci` plus any tag/race config)
 bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
-bazel/affected.sh origin/main HEAD                           # test targets bazel-diff reaches between base and head (hashes both commits, stores nothing between runs)
 bazel/test-inventory.sh                                      # check every tracked test file belongs to a Bazel test target
-go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change, as the lint job's quality report prints them (needs Docker and Bun)
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
+
+The lint job's native checks read the files committed at `--head` and the comparison facts that
+`lint-inputs collect` writes into `<dir>`, never the working tree, and a check with no collected
+facts fails. `<dir>` is an absolute path that is absent or that an earlier `collect` wrote:
+`collect` refuses to replace any other directory. `<labels>` are any of the eight targets that
+`CONTRIBUTING.md` lists, such as `//.github/scripts:biome_tree_check`. With `--event local`,
+ShellCheck reads the shell files the change adds or edits since `--base`, and the boundary runs `check`.
+The change-selected pre-push command is not provided by this checkout. It requires a separate reviewed cutover.
 
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
 every role. `skills/legion-worker/references/tools.md` keeps in the pod the tests and files a role
@@ -192,10 +199,9 @@ set, to CI. It names no other whole-package
 suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It leaves the
 place of those heavy runs to the project's deployment instructions. These whole runs leave the
 pod, and CI runs each of them, on the pull request or, for a slow suite the pull request holds
-back, in the merge queue. CI's run of `packages/dispatch`'s `test` script, whose lanes run in two
-jobs, has no Postgres, so its cases that need `LEGION_TEST_PG_DSN` skip there. A role whose change
-touches what they cover runs them by name, as the comment above the step "Test dispatch harness"
-in `.github/workflows/ci-job-dispatch-ui.yaml` says. Where the project's deployment instructions
+back, in the merge queue. CI runs the lanes of `packages/dispatch`'s `test` script as targets of
+`packages/dispatch/BUILD.bazel` in its shard jobs, which start a Postgres and hand its address to
+each test as `LEGION_TEST_PG_DSN` (`.bazelrc`'s ci configuration). Where the project's deployment instructions
 name another place for a heavy run, or send a compile out of the pod, which takes the typecheck
 and the vet out too, those instructions win.
 

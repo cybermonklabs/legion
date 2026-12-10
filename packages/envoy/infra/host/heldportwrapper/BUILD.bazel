@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
-load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/image:defs.bzl", "image_archive_test")  # keep
 
 go_library(
     name = "heldportwrapper_lib",
@@ -33,14 +34,18 @@ go_test(
         "receive_linux_test.go",
     ],
     data = [
+        ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/envoy:listener_go_srcs",  # keep
     ],
     embed = [":heldportwrapper_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/internal/cmdtest",
@@ -49,38 +54,27 @@ go_test(
     ],
 )
 
-# Job envoy-smoke: its step "Build the held-port listener image the envoy-infra live tests run"
-# (.github/workflows/ci-job-envoy-smoke.yaml), its image target, which runs that step's
-# build: the root context through this Dockerfile's own Dockerfile.dockerignore, on the smoke
-# image (BASE), loaded into the runner's Docker under the job's tag
-# (--test_env=ENVOY_SMOKE_HELD_PORT_IMAGE). The unit runs it after the smoke image and before the
-# live tests that read it (//packages/envoy/infra/host:host_test, which holds it in its data). Its
-# data are the Dockerfile, its .dockerignore, its one COPY source (packages/envoy, by its tree)
-# and the smoke image it builds on.
+# cmdtest builds the wrapper itself beside the listener its integration tests start.
 # keep
-step_test(
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [":heldportwrapper"],
+)
+
+# BuildKit reads the smoke archive as a digest-pinned OCI layout, not another runner's tag.
+# The archive and identity are declared build outputs; the required test checks their contract.
+# keep
+image_archive_test(
     name = "heldport_image",
     timeout = "long",
-    command = [
-        "docker",
-        "buildx",
-        "build",
-        "--load",
-        "--provenance=false",
-        "--build-arg",
-        "BASE=$${ENVOY_SMOKE_IMAGE}",
-        "--tag",
-        "$${ENVOY_SMOKE_HELD_PORT_IMAGE}",
-        "--file",
-        "packages/envoy/infra/host/heldportwrapper/Dockerfile",
-        ".",
-    ],
+    base = "//packages/envoy:smoke_image",
+    build_timeout = 900,
     data = [
         "Dockerfile",
         "Dockerfile.dockerignore",
-        "//packages/envoy:smoke_image",
         "//packages/envoy:tree",
     ],
+    dockerfile = "Dockerfile",
     tags = [
         "no-sandbox",
         "requires-network",

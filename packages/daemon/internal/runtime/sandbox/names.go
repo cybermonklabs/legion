@@ -302,9 +302,10 @@ const envoyTokenKey = "ENVOY_TOKEN"
 
 // The keys of a role's Secret that carry its GitHub credential beside the launcher token: each
 // bundle directory's rendered hosts.yml and config.yml (ghconfig.Bundle), the bundle's
-// configured renames and its default owner, written for every launcher role: every workflow role
-// of an issue pod and the controller's. credentialFromSecret hashes the launcher token alone, so
-// the refresher rewrites the gh keys without changing the launcher's binding.
+// configured renames, the deployment's trusted list and its default owner, written for every
+// launcher role: every workflow role of an issue pod and the controller's. credentialFromSecret
+// hashes the launcher token alone, so the refresher rewrites the gh keys without changing the
+// launcher's binding.
 const GitHubDefaultKey = "github-default"
 
 // GitHubPairsKey is the role Secret's key holding the bundle's configured renames, the file the
@@ -314,6 +315,15 @@ const GitHubDefaultKey = "github-default"
 // always projects it and the drift check can read its absence as a pod of an older one
 // (movedGhDirs).
 const GitHubPairsKey = "github-renames"
+
+// PrepushRepositoriesKey is the role Secret's key holding the deployment's trusted list
+// (Options.PrepushRepositories, rendered by ghconfig.RenderPrepushRepositories), the file the
+// pod projects into its gh bundle's root beside the renames (ghconfig.PrepushRepositoriesFile):
+// the repositories a push from the pod runs the push step for. It is written for every launcher
+// role at launch, empty where the deployment trusts none, and rewritten by each refresh that finds
+// it stale (writeSlotCredential). A pod created before it existed projects no item for it and so
+// trusts no repository until its next pod; that is no drift (ghProjectionOf reads no such item).
+const PrepushRepositoriesKey = "prepush-repositories"
 
 // githubHostsPrefix and githubConfigPrefix are the one spelling of the gh keys' prefixes, which
 // GitHubHostsKey and GitHubConfigKey write and GitHubHostsDir reads back.

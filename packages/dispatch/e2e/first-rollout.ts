@@ -1,8 +1,8 @@
 /** The first-rollout run of e2e/cross-build.multiprocess.e2e.ts: Dispatch B is the first-rollout
- *  build, the newest release before the first that registers its schema numbers. CI's
- *  dispatch-two-builds job sets `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` to that build's commit (its
- *  `FIRST_ROLLOUT_COMMIT`, which `firstRolloutRelease` in
- *  packages/envoy/cmd/dispatch/twobuild_harness_test.go holds too) for its second browser run.
+ *  build, the newest release before the first that registers its schema numbers. Its CI target
+ *  (//packages/dispatch:e2e_cross_build_first_rollout) sets `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` to
+ *  that build's commit, the first line of packages/envoy/scripts/dispatch-first-rollout-commit.txt,
+ *  which `firstRolloutRelease` in packages/envoy/cmd/dispatch/twobuild_harness_test.go reads too.
  *  The variable holds the run to two things: B's `COMMIT` file is that commit, and the live
  *  registry reads a lowest schema version of 0 while B is live, since a process of a build before
  *  the fleet columns registers no numbers. A run whose B fails either one tests another build than
@@ -34,15 +34,15 @@ export function firstRolloutRefusal(
     return (
       `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT holds Dispatch B to the first-rollout build, commit ` +
       `${commit}. Dispatch B has no COMMIT file beside its binary, so this run cannot show that B ` +
-      `is that build. Build B with packages/envoy/scripts/build-dispatch-build.sh --commit ` +
-      `${commit} --out <dir>.`
+      `is that build. Build B with bazel build ` +
+      `//packages/envoy/scripts:dispatch_first_rollout_build, the build of ${commit}.`
     );
   }
   if (commitB !== commit) {
     return (
       `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT holds Dispatch B to the first-rollout build, commit ` +
-      `${commit}. Dispatch B is a build of commit ${commitB}. Build B again with ` +
-      `packages/envoy/scripts/build-dispatch-build.sh --commit ${commit} --out <dir>.`
+      `${commit}. Dispatch B is a build of commit ${commitB}. Build B again with bazel build ` +
+      `//packages/envoy/scripts:dispatch_first_rollout_build, the build of ${commit}.`
     );
   }
   if (fleet.minVersion !== 0) {

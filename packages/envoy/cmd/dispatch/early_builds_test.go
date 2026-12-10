@@ -17,7 +17,8 @@ import (
 // waits there for a build still in flight, or builds it itself if it asks first.
 // The returned function waits until every started build has ended.
 func startDispatchEarlyBuilds() func() {
-	// Without a database URL, these tests skip at storetest.Open before they ask for a binary.
+	// Without a database URL, these tests end at storetest.Open before they ask for a binary:
+	// they skip, or fail on GitHub Actions.
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		return func() {}
 	}

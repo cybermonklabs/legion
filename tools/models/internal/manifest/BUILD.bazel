@@ -51,5 +51,9 @@ go_test(
         "//tools:go.mod",  # keep
     ],
     embed = [":manifest"],
+    # A Go test's workspace is read with go work edit and go mod edit, and the workspace tests run
+    # go test, go list and go mod download in fixture modules: the go of the Go SDK the target
+    # holds, first on its PATH (bazel/tools/defs.bzl).
+    tools = ["go"],
     deps = ["//tools/internal/testcheckout"],
 )

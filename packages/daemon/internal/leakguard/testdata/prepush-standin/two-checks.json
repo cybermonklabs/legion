@@ -1,0 +1,1 @@
+{ "//checks:fails": ["sh", "-c", "exit 1"], "//checks:fast": ["sh", "check-fast.sh"] }

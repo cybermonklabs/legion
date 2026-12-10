@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "dev-proxy-stands_lib",
@@ -40,12 +41,18 @@ go_test(
         "load_test.go",
         "main_test.go",
     ],
+    data = [
+        ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
+    ],
     embed = [":dev-proxy-stands_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
         "//packages/envoy/internal/cipher/secrets",
@@ -56,4 +63,11 @@ go_test(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/testwait",
     ],
+)
+
+# cmdtest builds this command in the checkout, not a prebuilt Bazel binary.
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [":dev-proxy-stands"],
 )

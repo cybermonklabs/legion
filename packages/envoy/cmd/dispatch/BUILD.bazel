@@ -14,6 +14,43 @@ ALONE = [
     "TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget",
 ]
 
+# Under the twobuild configuration, the earlier builds the twobuild suite runs beside this tree,
+# each the directory //packages/envoy/scripts's dispatch_build writes, held in the data and named
+# by its runfiles path in the variable the suite reads (twobuild_harness_test.go, openBuild):
+# the previous release and the first-rollout release, or under twobuild-same this tree's own build
+# as the previous build and no first-rollout build, whose row then skips. Both hold the
+# first-rollout pin, which firstRolloutRelease reads, and the contracts' sources, which this tree's
+# CLI imports from the checkout where the twobuild CLI rows run it (`bun
+# packages/envoy-client/bin/dispatch.ts`), so a change to the contracts alone runs those rows. The
+# other configurations hold none of them.
+# keep
+_TWOBUILD_DATA = select({
+    "//packages/envoy/scripts:twobuild_head": [
+        "//packages/contracts:srcs",
+        "//packages/envoy/scripts:dispatch-first-rollout-commit.txt",
+        "//packages/envoy/scripts:dispatch_head_build",
+    ],
+    "//packages/envoy/scripts:twobuild": [
+        "//packages/contracts:srcs",
+        "//packages/envoy/scripts:dispatch-first-rollout-commit.txt",
+        "//packages/envoy/scripts:dispatch_first_rollout_build",
+        "//packages/envoy/scripts:dispatch_previous_build",
+    ],
+    "//conditions:default": [],
+})
+
+# keep
+_TWOBUILD_ENV = select({
+    "//packages/envoy/scripts:twobuild_head": {
+        "DISPATCH_PREVIOUS_BUILD": "$(rlocationpath //packages/envoy/scripts:dispatch_head_build)",
+    },
+    "//packages/envoy/scripts:twobuild": {
+        "DISPATCH_FIRST_ROLLOUT_BUILD": "$(rlocationpath //packages/envoy/scripts:dispatch_first_rollout_build)",
+        "DISPATCH_PREVIOUS_BUILD": "$(rlocationpath //packages/envoy/scripts:dispatch_previous_build)",
+    },
+    "//conditions:default": {},
+})
+
 go_library(
     name = "dispatch_lib",
     srcs = [
@@ -338,15 +375,16 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
-        "//packages/cipher-client:tree",  # keep
+        "//:go_work",  # keep
+        "//packages/cipher-client:srcs",  # keep
         "//packages/envoy-client:bin/dispatch.ts",  # keep
-        "//packages/envoy-client:tree",  # keep
+        "//packages/envoy-client:srcs",  # keep
         "//packages/envoy/githubrate:all_files",  # keep
         "//packages/envoy/infra/gcp:dispatch.go",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",  # keep
         # document_gone_test.go's apiFunctions parses every non-test Go file of
-        # internal/dispatch/api, whatever its build constraint, which :commands_go_srcs leaves out
-        # where Gazelle reads it as false.
+        # internal/dispatch/api, including files no go_library compiles; :commands_go_srcs holds
+        # those as directory metadata too.
         "//packages/envoy/internal/dispatch/api:go_files",  # keep
         "//packages/envoy/internal/dispatch/docs:all_files",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",  # keep
@@ -358,12 +396,22 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
-    ],
+    ] + _TWOBUILD_DATA,  # keep
     embed = [":dispatch_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    env = _TWOBUILD_ENV,  # keep
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
+    ],  # keep
+    # The twobuild CLI rows run the current build's CLI from the tree (`bun
+    # packages/envoy-client/bin/dispatch.ts`) with the pinned Bun and @bun_deps' install in the
+    # checkout, and the tests build their commands with that Go SDK (bazel/tools/defs.bzl).
+    tools = [
+        "bun",
+        "bun_checkout",
+        "go",
     ],  # keep
     deps = [
         "//packages/envoy/githubrate",
@@ -491,6 +539,21 @@ go_test_part(
     ],
 )
 
+# Job envoy-go-build (unit envoy-go-build/compile-only): the package's tests built with the
+# benchdb tag and not run, so coverage_fill_scale_test.go compiles in a required target: no unit's
+# configuration sets benchdb (docs/testing.md, "A test that needs a corpus database"). A build
+# target, tagged manual: envoy-go's legs leave it out of the tests they run.
+# keep
+go_test_part(
+    name = "dispatch_benchdb_build",
+    of = "dispatch_test",
+    args = [],
+    data = [],
+    env = {},
+    gotags = ["benchdb"],
+    tags = ["manual"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
@@ -502,9 +565,12 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the dispatch-ui
-# job's step targets: the census of the Dispatch web package's guides holds this README's
-# citations of packages/dispatch/README.md (//.github/ci/jobs:dispatch-ui_steps).
+# Files the tests of other packages read, each named in the data of that test, and that
+# //.github/ci/jobs:dispatch-ui_steps holds in its data. The census of the Dispatch web package's
+# guides reads this README's citation of packages/dispatch/README.md (its guidance group,
+# packages/dispatch/web/scripts/census/groups/guidance.ts):
+# //packages/dispatch:census_guidance_scripts runs it in the lint configuration, over the whole
+# tree (//:tree).
 # keep
 exports_files(
     [
@@ -543,14 +609,15 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# The commands built through cmdtest.BuildCommand with the host go: cmd/dev-oidc-issuer
-# (served_addresses_e2e_test.go) and cmd/github-native-cost (native_receipts_test.go).
-# These are their sources (bazel/go:srcs.bzl), not Bazel-built binaries, so dispatch_test's
-# Bazel build compiles neither command.
+# The commands cmdtest builds in the checkout: this command, including its stamped and
+# multiprocess builds, cmd/dev-oidc-issuer for served_addresses_e2e_test.go and
+# cmd/github-native-cost for native_receipts_test.go. No test runs a binary Bazel built,
+# so these are source-only inputs (bazel/go:srcs.bzl).
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
+        ":dispatch",
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/github-native-cost",
     ],

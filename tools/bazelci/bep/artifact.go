@@ -28,13 +28,25 @@ import (
 //     files unchanged; and testlogs/d000001/, testlogs/d000002/, ..., the reports the build events
 //     reference and the testlogs directories that hold them;
 //   - cache: invocation-id.txt, the manifest's Bazel UUID and a newline, and bazel-new/ac/ and
-//     bazel-new/cas/, the job's disk cache. It holds no result metadata and no report; the results
-//     hold no cache blob.
+//     bazel-new/cas/, in the disk cache's layout. CacheEverything takes both trees whole on the
+//     first collection, then new/hash-changed AC files, new/size-changed CAS files, and each
+//     executed spawn's own entry and complete available blob closure, including files already
+//     collected. Across the job, the payloads retain every file observed at collection and
+//     every distinct content of an AC path, including served, build and unnamed files.
+//     CacheTestEntries instead takes only entries of test actions the invocation executed and
+//     their complete blobs. The cache holds no result metadata or report; results hold no blob.
 //
 // Bundle writes one invocation and uploads nothing. Its caller places the two directories at
 // <invocation>/ under the job's two transport roots, which the job uploads as
 // bazel-results-<job>-<attempt> and bazel-cache-<job>-<attempt>. Every path a manifest names is
 // relative to the invocation's results directory.
+// The full-scope collection record is <disk cache>.collected.json, beside the disk cache and
+// outside both artifact roots. All same-job helper, CLI and group collections share it.
+// It advances only after a completed cache payload. A missing record gives a whole copy;
+// an unreadable record is a collection error and is left unchanged. A missing closure blob
+// raises no new error: the unchanged uploader checks that invocation's payload or the bucket.
+// Cache collection starts after results complete, so its failure leaves validated invocation
+// metadata and reports independently readable for failure-first upload.
 
 // SchemaVersion is the version of manifest.json this package writes and reads.
 const SchemaVersion = 1
@@ -50,9 +62,9 @@ type Manifest struct {
 	Results []ResultReports `json:"results"`
 }
 
-// Origin says where the invocation ran. The uploader checks the repository, run and attempt
-// against GitHub's API rather than taking them from here; BazelUUID is the invocation's
-// BuildStarted.uuid.
+// Origin says where the invocation ran: a CI run, or a local run where Local is set. The uploader
+// checks a CI origin's repository, run and attempt against GitHub's API rather than taking them
+// from here, and refuses a local origin; BazelUUID is the invocation's BuildStarted.uuid.
 type Origin struct {
 	Repository string `json:"repository"`
 	HeadSHA    string `json:"head_sha"`
@@ -70,6 +82,24 @@ type Origin struct {
 	Architecture string `json:"architecture"`
 	Command      string `json:"command"`
 	BazelUUID    string `json:"bazel_uuid"`
+	// Local is a local run's: such a run has no GitHub run, so its origin's repository and event
+	// are empty and its run_id and attempt 0. A CI origin has none, and keeps the bytes it had.
+	Local *LocalOrigin `json:"local,omitempty"`
+}
+
+// LocalOrigin is what a local run records in place of a GitHub run: the comparison of its plan,
+// the base its base-reading checks compared with or the no-base fact. Beside it, the origin's
+// head_sha is the plan's head and job, invocation, architecture, command and bazel_uuid the
+// invocation's, as in a CI origin.
+type LocalOrigin struct {
+	Comparison Comparison `json:"comparison"`
+}
+
+// Comparison is a plan's comparison, in the shape the lint-inputs facts give it: kind commit with
+// the whole base commit, or kind none with a null commit where the plan has no base.
+type Comparison struct {
+	Kind   string  `json:"kind"`
+	Commit *string `json:"commit"`
 }
 
 // OutputRef names one testActionOutput reference: the ordinal of its event in bep.json and its
@@ -231,14 +261,34 @@ func readPair(root, manifestUUID string) (*Stream, *execlog.Log, error) {
 // manifest associates with it, and otherwise the file its file:// URI names, or its inline
 // contents. A symlink reference names no bytes to read.
 func (a *Artifact) ReadReport(r TestResult, output int) ([]byte, error) {
+	if a.Stream == nil || a.Stream.Started == nil || r.Invocation == "" || r.Invocation != a.Stream.Started.UUID {
+		return nil, fmt.Errorf("%s: the result belongs to another invocation", describe(r))
+	}
+	var member *TestResult
+	for i := range a.Stream.TestResults {
+		candidate := &a.Stream.TestResults[i]
+		if candidate.Event == r.Event && candidate.ID == r.ID && candidate.Invocation == r.Invocation {
+			member = candidate
+			break
+		}
+	}
+	if member == nil {
+		return nil, fmt.Errorf("%s: the result is not a member of this artifact", describe(r))
+	}
 	if output < 0 || output >= len(r.Outputs) {
 		return nil, fmt.Errorf("%s has no reference %d", describe(r), output)
 	}
 	ref := r.Outputs[output]
+	if output >= len(member.Outputs) || !r.Outputs[output].Equal(member.Outputs[output]) {
+		return nil, fmt.Errorf("%s: reference %d is not the artifact's exact reference", describe(r), output)
+	}
 	if a.Manifest != nil {
 		for _, rr := range a.Manifest.Results {
-			if rr.Event != r.Event {
+			if rr.Event != r.Event || rr.Result != r.ID {
 				continue
+			}
+			if output >= len(rr.Reports) || rr.Reports[output].Output != output || !rr.Reports[output].Reference.Equal(ref) {
+				return nil, fmt.Errorf("%s: the manifest associates no exact reference %d", describe(r), output)
 			}
 			rep := rr.Reports[output]
 			if rep.SymlinkTarget != "" || len(rep.Members) > 0 {
@@ -281,12 +331,18 @@ func readWholeLog(path string) (*execlog.Log, error) {
 	return log, nil
 }
 
+// validate refuses an origin that lacks a fact of its run. A CI origin names its repository, event
+// and a run and attempt from 1; a local origin names none of them (LocalOrigin.validate). Both name
+// the job, the invocation, its architecture, command and Bazel UUID, and a whole head commit.
 func (o Origin) validate() error {
+	required := map[string]string{
+		"job": o.Job, "invocation": o.Invocation, "architecture": o.Architecture, "command": o.Command, "bazel_uuid": o.BazelUUID,
+	}
+	if o.Local == nil {
+		required["repository"], required["event"] = o.Repository, o.Event
+	}
 	missing := []string{}
-	for name, value := range map[string]string{
-		"repository": o.Repository, "event": o.Event, "job": o.Job, "invocation": o.Invocation,
-		"architecture": o.Architecture, "command": o.Command, "bazel_uuid": o.BazelUUID,
-	} {
+	for name, value := range required {
 		if value == "" {
 			missing = append(missing, name)
 		}
@@ -295,13 +351,39 @@ func (o Origin) validate() error {
 		slices.Sort(missing)
 		return fmt.Errorf("the origin has no %s", strings.Join(missing, ", "))
 	}
-	if len(o.HeadSHA) != 40 || strings.Trim(o.HeadSHA, "0123456789abcdef") != "" {
+	if !isCommit(o.HeadSHA) {
 		return fmt.Errorf("the origin's head_sha %q is no 40-digit lower-case hex commit", o.HeadSHA)
+	}
+	if o.Local != nil {
+		return o.Local.validate(o)
 	}
 	if o.RunID <= 0 || o.Attempt < 1 {
 		return fmt.Errorf("the origin's run_id %d and attempt %d, and both start at 1", o.RunID, o.Attempt)
 	}
 	return nil
+}
+
+// validate refuses the local origin of o where o names a GitHub value, which a local run has
+// none of, and where its comparison is neither kind commit with a whole commit nor kind none with
+// a null commit.
+func (l LocalOrigin) validate(o Origin) error {
+	if o.Repository != "" || o.Event != "" || o.RunID != 0 || o.Attempt != 0 {
+		return fmt.Errorf("the local origin names the repository %q, the event %q, run_id %d and attempt %d, and a local run has no GitHub run", o.Repository, o.Event, o.RunID, o.Attempt)
+	}
+	c := l.Comparison
+	if (c.Kind == "none" && c.Commit == nil) || (c.Kind == "commit" && c.Commit != nil && isCommit(*c.Commit)) {
+		return nil
+	}
+	commit := "null"
+	if c.Commit != nil {
+		commit = fmt.Sprintf("%q", *c.Commit)
+	}
+	return fmt.Errorf("the local origin's comparison is of kind %q with the commit %s, neither kind none with a null commit nor kind commit with a 40-digit lower-case hex commit", c.Kind, commit)
+}
+
+// isCommit says whether s is a whole commit: 40 lower-case hex digits.
+func isCommit(s string) bool {
+	return len(s) == 40 && strings.Trim(s, "0123456789abcdef") == ""
 }
 
 // sameInvocation fails unless the stream's BuildStarted.uuid, the log's Invocation.id and the

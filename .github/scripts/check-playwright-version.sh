@@ -33,7 +33,7 @@
 # problem.
 #
 # Run from anywhere: .github/scripts/check-playwright-version.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it in ci.yaml's lint job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

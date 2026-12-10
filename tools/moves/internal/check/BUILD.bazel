@@ -32,6 +32,11 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = [
+        "bun",
+        "go",
+        "jj",
+    ],
     deps = [
         ":check",
         "//tools/moves/internal/gitx",

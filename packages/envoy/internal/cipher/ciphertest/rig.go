@@ -419,7 +419,8 @@ func WithSecretStore(name string, store secretstore.Store, fields map[string]str
 // routes Dispatch's server calls, and mounts api.Register on an httptest.Server as
 // cmd/cipherd/main.go and api_test.go's newTestServer mount it, but with no answer recorder in
 // front (answer.Middleware): its answers carry no answer id, and its Registry counts none of
-// them. It skips t when BROKER_TEST_DATABASE_URL is unset (storetest.Open's own contract).
+// them. It skips t when BROKER_TEST_DATABASE_URL is unset, and fails t then on GitHub Actions
+// (storetest.Open's own contract, testdb.SkipOutsideCI).
 func NewRig(t *testing.T, options ...Option) *Rig {
 	t.Helper()
 	config := rigConfig{lease: time.Hour, accessLifetime: 15 * time.Minute}

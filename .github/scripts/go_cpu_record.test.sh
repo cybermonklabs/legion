@@ -182,7 +182,7 @@
 #   verdicts; 46936024858's attempt-2 `test` job 143703254466, only the `go_cpu_record.test.sh`
 #   and `ci-router-outputs.test.sh` pool group boundaries, case headings and verdict lines.
 #   The Bazel heads of the K cases (bazel_head) are made here from these excerpts, not captured:
-#   the line .github/actions/bazel-test prints before a leg's targets, a BEP file with the fields
+#   the line the bazel-test action printed before a leg's targets, a BEP file with the fields
 #   kept reads, and as each target's test.log the verdicts of the captured log, with no timestamp.
 #
 # `bars` reuses the leg 2 and leg 5 events above (228.322 s package pass and `[no test files]`
@@ -903,8 +903,24 @@ check "factors with a --root that holds no go.mod exits 2" "$(is "$status" 2)"
 check "naming that --root" "$(contains "$err" "$noroot")"
 check "and prints no decision" "$(is "$(grep -c '^cause: ' <<< "$out" || true)" 0)"
 
-echo "case R0 Bazel targets: the line kept reads a Bazel leg's targets by"
-check "BAZEL_LEG reads bazel-test's line before a leg's targets" \
+echo "case R0 Bazel targets: the targets and the line kept reads a Bazel run's verdicts by"
+# kept reads each proof's verdicts from its target's test.log, the backend-count go test's exit
+# from the verdicts of the targets the skip counter's count reads, and a changed harness's from its
+# harness_test target, in the artifact of each leg whose targets bazel-test printed.
+targets=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import go_cpu_record as r
+print(*r.PROOF_TARGETS, *r.BACKEND_COUNT_TARGETS, sep="\n")')
+while IFS= read -r label; do
+  package=${label#//}
+  package=${package%%:*}
+  check "$label is a target of $package/BUILD.bazel" \
+    "$(is "$(grep -cF "name = \"${label#*:}\"," "$script_dir/../../$package/BUILD.bazel")" 1)"
+done <<< "$targets"
+check "each proof that is a harness has its harness_test target as its PROOF_TARGETS label" \
+  "$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import go_cpu_record as r
+print(str(all(r.PROOF_TARGETS[r.target_label(h)] == h for h in (r.SKIP_HARNESS, r.FORCED_HARNESS))).lower())')"
+check "BAZEL_LEG reads the line bazel-test printed before a leg's targets" \
   "$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
 import go_cpu_record as r
 match = r.BAZEL_LEG.fullmatch("bazel-test: envoy-go/skips leg 1 of 1 runs 9 target(s):")
@@ -2383,9 +2399,9 @@ kept_expect "a passing skip counter case line missing from the head fails" 1 'co
 echo "case Kept4b: a Bazel skip counter's targets against a skip counter from before the cutover"
 # bazel_head <dir> <run> <job id> <job>/<unit> <label>=<status>[=<test.log>]...: makes that staged
 # job a Bazel run's. Its steps gain "Set up Bazel"; its log becomes the line
-# .github/actions/bazel-test prints before leg 1's targets, then the targets; and that leg's
+# the bazel-test action printed before leg 1's targets, then the targets; and that leg's
 # artifact holds a BEP file with each target's verdict and test.log URI, and each test.log given,
-# where bazel-test keeps it. A target with no status is in the log alone. The log's timestamp is
+# where bazel-test kept it. A target with no status is in the log alone. The log's timestamp is
 # the captured skip counter log's.
 bazel_head() {
   local dir=$1 run=$2 id=$3 leg=$4 target label status source logs stamp

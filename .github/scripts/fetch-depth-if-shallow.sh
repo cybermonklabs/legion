@@ -19,7 +19,7 @@
 # stops the script before any fetch, with git's status or 2.
 #
 # Run inside the repository: .github/scripts/fetch-depth-if-shallow.sh --depth=2 origin <sha>
-# Its tests are in fetch-depth-if-shallow.test.sh, which ci.yaml's test job runs.
+# Its tests are in fetch-depth-if-shallow.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
 

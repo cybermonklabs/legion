@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # `legion gh` reads every command from the real gh's own help, and its tests hold its tables to the
 # help of the gh the worker image ships, saved under `packages/daemon/cmd/legion/testdata/gh-help`
-# with that gh's version in its `VERSION` file. The image's gh is the default of
-# `packages/daemon/docker/worker.Dockerfile#ARG GH_TOOL`, gh@X.Y.Z (nothing passes `--build-arg`, so the default is what every build
-# resolves). If the pin moves and the saved help does not, the tests keep passing on the old help,
+# with that gh's version in its `VERSION` file. The image's gh is the `gh` row of
+# .github/ci-tools.yaml, whose version every build of the image passes as GH_TOOL (bazel-pins
+# build-args). If the pin moves and the saved help does not, the tests keep passing on the old help,
 # and a command the new gh's help spells otherwise is first refused in a pane. So this check fails
-# until the two name one gh: raising gh is the pin's edit and `testdata/regenerate-gh-help.sh`, run
+# until the two name one gh: raising gh is the row's edit and `testdata/regenerate-gh-help.sh`, run
 # with the new gh, together.
 #
 # Run from anywhere: .github/scripts/check-gh-version.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it in ci.yaml's lint job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -19,7 +19,9 @@ import re
 import sys
 from pathlib import Path
 
-DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
+import yaml
+
+CI_TOOLS = Path(".github/ci-tools.yaml")
 VERSION = Path("packages/daemon/cmd/legion/testdata/gh-help/VERSION")
 
 
@@ -37,28 +39,29 @@ def read(path: Path) -> str:
         fatal(path, f"{path} is not readable as text: {error.reason}")
 
 
-pins = [
-    (number, match.group(1))
-    for number, line in enumerate(read(DOCKERFILE).splitlines(), start=1)
-    if (match := re.fullmatch(r"\s*ARG\s+GH_TOOL=(\S*)\s*", line))
-]
-if len(pins) != 1:
-    fatal(DOCKERFILE, f"{DOCKERFILE} must default ARG GH_TOOL exactly once, as gh@X.Y.Z; it does {len(pins)} times")
-line, pin = pins[0]
-pinned = re.fullmatch(r"gh@(\d+\.\d+\.\d+)", pin)
-if not pinned:
-    fatal(DOCKERFILE, f"{DOCKERFILE}:{line}: ARG GH_TOOL={pin} is no exact gh release; write gh@X.Y.Z")
+text = read(CI_TOOLS)
+try:
+    document = yaml.safe_load(text) or {}
+except yaml.YAMLError as error:
+    fatal(CI_TOOLS, f"{CI_TOOLS} is not valid YAML: {' '.join(str(error).split())}")
+rows = [row for row in (document.get("pins") or []) if isinstance(row, dict) and row.get("name") == "gh"]
+if len(rows) != 1:
+    fatal(CI_TOOLS, f"{CI_TOOLS} must hold one gh row under pins:, whose version is the gh the worker image ships; it holds {len(rows)}")
+pin = str(rows[0].get("version") or "")
+lines = [number for number, line in enumerate(text.splitlines(), start=1) if line.rstrip() == "  - name: gh"]
+where = f"{CI_TOOLS}:{lines[0]}" if lines else str(CI_TOOLS)
+if not re.fullmatch(r"\d+\.\d+\.\d+", pin):
+    fatal(CI_TOOLS, f"{where}: the gh row's version is {pin!r}, no exact gh release; write X.Y.Z")
 
-text = read(VERSION).strip()
-saved = re.fullmatch(r"gh version (\d+\.\d+\.\d+)( \(\d{4}-\d{2}-\d{2}\))?", text)
+saved_text = read(VERSION).strip()
+saved = re.fullmatch(r"gh version (\d+\.\d+\.\d+)( \(\d{4}-\d{2}-\d{2}\))?", saved_text)
 if not saved:
-    fatal(VERSION, f"{VERSION} holds {text!r}, not the first line of `gh --version`")
-if saved.group(1) != pinned.group(1):
+    fatal(VERSION, f"{VERSION} holds {saved_text!r}, not the first line of `gh --version`")
+if saved.group(1) != pin:
     fatal(
         VERSION,
-        f"{VERSION} saves gh {saved.group(1)}'s help, and {DOCKERFILE}:{line} pins gh "
-        f"{pinned.group(1)}: run packages/daemon/cmd/legion/testdata/regenerate-gh-help.sh with gh "
-        f"{pinned.group(1)}",
+        f"{VERSION} saves gh {saved.group(1)}'s help, and the gh row at {where} pins gh {pin}: run "
+        f"packages/daemon/cmd/legion/testdata/regenerate-gh-help.sh with gh {pin}",
     )
 print(f"the saved gh help is gh {saved.group(1)}'s, the worker image's pin")
 PY

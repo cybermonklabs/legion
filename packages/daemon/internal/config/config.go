@@ -106,8 +106,8 @@ type Config struct {
 	// OmpInvocation is the invocation as configured, "" when the file sets none. The OMP launch
 	// fragment a pane runs is resolved from it at boot (`LEGION_OMP_PATH`, or `mise x <tool> --
 	// omp` with mise's absolute path), because resolving it reads the machine, not the file. There
-	// is no Go default: the pin has one home, the repository's .omp-pin — a second copy here would
-	// be a second literal to bump.
+	// is no Go default: the pin has one home, the omp row of the repository's .github/ci-tools.yaml
+	// — a second copy here would be a second literal to bump.
 	OmpInvocation string
 	// OmpLaunchPrefix is argv prepended to every OMP invocation inside a pane. It may not run
 	// `secrets`: a pane's XDG home is the daemon's isolated one, where the secrets client finds
@@ -350,6 +350,12 @@ type Config struct {
 	// records keep the name each was written under. The zero value, which answers as
 	// strings.EqualFold does, while the file configures none.
 	RepositoryRenames ghrepo.Renames
+	// PrepushRepositories is `prepush_repositories`: the repository URLs a push from a Legion pod
+	// runs the push step for, which the Kubernetes runtime writes into every role's gh bundle
+	// (ghconfig.PrepushRepositoriesFile), in file order and as written. DefaultPrepushRepositories()
+	// while the file names no key, and empty where it writes `prepush_repositories: []`, which
+	// trusts none.
+	PrepushRepositories []string
 	// LeakCheck is `leak_check`, or leakguard.RepositoryVar and leakguard.ManifestVar in the
 	// daemon's environment, which the file's members override one by one: the repository the
 	// deployment's shared public leak check is read from and the check's manifest digest
@@ -573,6 +579,10 @@ type fileConfig struct {
 	// Hooks is `hooks`, a pointer so the settle tells a file that names no key, which runs
 	// DefaultHooks(), from one that writes the empty list, which runs no hook.
 	Hooks *[]Hook
+	// PrepushRepositories is `prepush_repositories`, a pointer so the settle tells a file that
+	// names no key, which trusts DefaultPrepushRepositories(), from one that writes the empty list,
+	// which trusts none.
+	PrepushRepositories *[]string
 	// Warnings are the lines the file's keys raise, in file order (warnedKeys, readProjects).
 	Warnings []string
 }
@@ -1728,6 +1738,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := checkRepositoryRenames(file, &cfg); err != nil {
 		return Config{}, err
 	}
+	cfg.PrepushRepositories = settlePrepushRepositories(file.PrepushRepositories)
 	if err := resolveLeakCheck(file, env, &cfg); err != nil {
 		return Config{}, err
 	}

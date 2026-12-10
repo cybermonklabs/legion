@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
+load("//bazel/go:host.bzl", "go_vet")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
@@ -8,26 +9,38 @@ all_files()
 # Job worker-image: the build of its step "Build and push" (.github/workflows/worker-image.yaml),
 # its image target. Its data are the Dockerfile, the .dockerignore that shapes the
 # context (the root's), and every source a COPY, ADD or RUN bind mount of the Dockerfile reads, a
-# directory by its tree, so a change to any of them reaches this target;
-# .github/scripts/check-image-trigger-paths.sh holds the list to the Dockerfile. A directory whose
-# Go test files or testdata the .dockerignore drops is held by its context_tree (bazel/go/defs.bzl,
+# directory by its tree, so a change to any of them reaches this target. A directory whose Go test
+# files or testdata the .dockerignore drops is held by its context_tree (bazel/go/defs.bzl,
 # context_files), so a change to those alone reaches no image target, as it reaches no build's
-# context. The job keeps its step for the build, which pushes on every run but a merge group's:
-# the same workflow pushes release.yaml's images, and that step's provenance, metadata and cache
+# context. No job of ci.yaml runs worker-image.yaml: release.yaml's push to main calls it, so
+# .github/scripts/check-image-trigger-paths.sh holds release.yaml's paths, not this list, to every
+# file the build reads. The job keeps its step for the push: the
+# same workflow pushes release.yaml's images, and that step's provenance, metadata and cache
 # settings guard what a release pins. This target runs the same build (the context, the
-# Dockerfile, the platform, the four build arguments) with no output, so it proves the build;
-# after that step, on the job's builder (--test_env=HOME), it reads that build's cache.
-# The unit passes the build arguments with --test_env, as the step computes them: the built
-# commit, the contract entries' merge order (scripts/daemon-contract-order.sh over git history,
-# an input no file holds) and the two plugin versions.
+# Dockerfile, the platform, the build arguments) with no output, so it proves the build; a shard
+# job of ci.yaml runs it under .github/ci/configurations.json's x86-64-worker-image.
+# That configuration passes three build arguments with --test_env, each a fixed value:
+# LEGION_REVISION as forty zeroes and the two plugin versions empty. The target inherits the
+# fourth, the contract entries' merge order (scripts/daemon-contract-order.sh over git history, an
+# input no file holds), from the environment of the Bazel command (env_inherit), so the stamp is in
+# this target's key and in no other's: ci.yaml's shard job reads it for an entry that holds the
+# configuration (.github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from),
+# and the Dockerfile's go stage refuses an empty one. The rest are the pins the image shares with
+# CI, which the Dockerfile declares with no default: bazel-pins
+# prints them all from the checkout's
+# .github/ci-tools.yaml, go.work, MODULE.bazel.lock and .bun-version, as the push step's pins
+# step does, and the command hands its `--build-arg NAME=value` words to docker after the
+# arguments above (each value is one word of no shell meaning, which bazel-pins holds it to).
 # keep
 step_test(
     name = "worker_image",
     timeout = "eternal",
     command = [
-        "docker",
-        "buildx",
-        "build",
+        "bash",
+        "-c",
+        "set -eu; pins=$$(\"$$TEST_SRCDIR/_main/$(rootpath //tools/bazelci/cmd/bazel-pins)\" build-args); " +
+        "exec docker buildx build \"$$@\" $$pins .",
+        "worker_image",
         "--file",
         "packages/daemon/docker/worker.Dockerfile",
         "--platform",
@@ -41,17 +54,20 @@ step_test(
         "PI_LEGION_VERSION",
         "--build-arg",
         "PI_ENVOY_VERSION",
-        ".",
     ],
     data = [
         "docker/worker.Dockerfile",
         # packages/daemon, its docker/ directory among it.
         ":context_tree",
         "//:.dockerignore",
-        "//:.omp-pin",
+        # The pin sources bazel-pins reads, and bazel-pins itself.
+        "//:.github/ci-tools.yaml",
+        "//:MODULE.bazel.lock",
+        "//tools/bazelci/cmd/bazel-pins",
+        "//tools/bazelci/cmd/release-go:source",
         # package.json, bun.lock, patches/, .bun-version, the proof SDK's tarball and every
-        # workspace manifest the install stage copies.
-        "//:bun_install_inputs",
+        # workspace manifest the install stage copies, scripts/package.json among them.
+        "//:bun_frozen_install_inputs",
         "//:go.work",
         "//:go.work.sum",
         "//packages/cipher-client:tree",
@@ -68,40 +84,42 @@ step_test(
         "//scripts:pi-plugin-prepack.sh",
         "//scripts:third-party-notices.ts",
         "//skills:tree",
+        "//tools:go.mod",
+        "//tools:go.sum",
     ],
+    env_inherit = ["LEGION_CONTRACT_ORDER"],
     tags = [
         "no-sandbox",
         "requires-network",
     ],
 )
 
-# Job typecheck (unit typecheck/typecheck, step "Vet the Go daemon for linux (e2e) and darwin"):
-# `go vet -tags e2e ./...` (.github/workflows/ci-job-typecheck.yaml), the host go's vet with its
-# analyzers, in the checkout: no compile-only build stands in for it, and no nogo, which would run
-# in every Go compile of every job. The host go reads this module, the envoy module it imports
-# through go.work, the workspace files and the module cache, so its data are both modules' trees
-# and the workspace files.
+# The typecheck pattern set's vet of the Go daemon for linux (e2e) and darwin:
+# `go vet -tags e2e ./...`, the vet of the Go SDK the target holds, first on its PATH
+# (bazel/tools/defs.bzl), with its analyzers, in the checkout: no compile-only build stands in for
+# it, and no nogo, which would run in every Go compile of every job. That go reads this module, the
+# envoy module it imports through go.work, the workspace files and the module cache, so its data
+# are both modules' trees and the workspace files.
 # keep
-step_test(
+go_vet(
     name = "go_vet_e2e",
     timeout = "long",
-    command = [
-        "go",
-        "vet",
-        "-tags",
-        "e2e",
-        "./...",
-    ],
     data = [
         ":tree",
         "//:go_work",
         "//packages/envoy:tree",
     ],
     directory = "packages/daemon",
+    flags = [
+        "-tags",
+        "e2e",
+    ],
+    packages = ["./..."],
     tags = [
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
 # Job typecheck (unit typecheck/typecheck): the module's darwin vet, its e2e-tagged live proofs
@@ -135,8 +153,10 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the step
-# targets of //.github/ci/jobs whose steps read the Dockerfile.
+# Files the tests of other packages read, each named in the data of that test (tools/bazelci/pins's
+# inventory reads the ARG lines, to fail on a default that holds a pin a row names), and the step
+# targets of //.github/ci/jobs: check-ci-images.sh reads the Dockerfile's FROM lines, and
+# worker-image's steps build it.
 # keep
 exports_files(
     [
@@ -144,12 +164,10 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/podsafety:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/workspace:__pkg__",
-        "//packages/pi-legion:__pkg__",
-        "//scripts/e2e/lib:__pkg__",
+        "//tools/bazelci/pins:__pkg__",
     ],
 )
 
@@ -212,7 +230,8 @@ filegroup(
 )
 
 # The Claude Code install the image pins, which the capability and sandbox tests hold the image
-# to (internal/capabilities/image_test.go, internal/runtime/sandbox/plugins_test.go).
+# to (internal/capabilities/image_test.go, internal/runtime/sandbox/plugins_test.go), and which
+# tools/bazelci/pins's test holds to the claude-code row it is written from.
 # keep
 filegroup(
     name = "files_docker_claude_code_all",
@@ -220,6 +239,7 @@ filegroup(
     visibility = [
         "//packages/daemon/internal/capabilities:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
+        "//tools/bazelci/pins:__pkg__",
     ],
 )
 
@@ -481,9 +501,9 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The module's go.mod, which a host go reads, for //:go_work (bazel/go/srcs.bzl), for the
-# harnesses that run the Go the test job installs from it (.github/scripts, scripts), and for the
-# step targets of //.github/ci/jobs, whose setup-go reads it.
+# The module's go.mod, read by the Go SDK each target holds, for //:go_work (bazel/go/srcs.bzl),
+# for the harnesses that read its Go version (.github/scripts, scripts), and for the step-file
+# targets of //.github/ci/jobs.
 # keep
 exports_files(
     ["go.mod"],
@@ -495,8 +515,8 @@ exports_files(
     ],
 )
 
-# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl), and a cache key
-# of the step targets of //.github/ci/jobs.
+# The module's go.sum, read by the Go SDK each target holds, for //:go_work (bazel/go/srcs.bzl),
+# and a cache key of the step-file targets of //.github/ci/jobs.
 # keep
 exports_files(
     ["go.sum"],
@@ -506,16 +526,17 @@ exports_files(
     ],
 )
 
-# The daemon's legion, which .github/scripts/check-private-names-port.test.sh,
-# //.github/ci/jobs:lint_release_paths_steps, and the tests of internal/runtime/sandbox,
-# internal/runtime/tmux and internal/stream build with the host go (bazel/go:srcs.bzl): none of
-# them runs a binary Bazel built, so their runs compile none of it.
+# The daemon's legion, which cmd/legion's own tests, the release-path checks and the tests of
+# internal/leakguard, internal/runtime/sandbox, internal/runtime/tmux and internal/stream build or
+# list with their Go SDK (bazel/go:srcs.bzl): none runs a binary Bazel built, so their runs compile
+# none of it.
 # keep
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/daemon/cmd/legion:__pkg__",
+        "//packages/daemon/internal/leakguard:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/runtime/tmux:__pkg__",
         "//packages/daemon/internal/stream:__pkg__",

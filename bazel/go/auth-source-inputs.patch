@@ -1,0 +1,24 @@
+diff --git a/internal/credsfile/BUILD.bazel b/internal/credsfile/BUILD.bazel
+--- a/internal/credsfile/BUILD.bazel
++++ b/internal/credsfile/BUILD.bazel
+@@ -29,3 +29,8 @@
+     embed = [":credsfile"],
+     deps = ["@com_github_google_go_cmp//cmp"],
+ )
++
++exports_files(
++    ["filetype.go"],
++    visibility = ["//visibility:public"],
++)
+diff --git a/internal/transport/cert/BUILD.bazel b/internal/transport/cert/BUILD.bazel
+--- a/internal/transport/cert/BUILD.bazel
++++ b/internal/transport/cert/BUILD.bazel
+@@ -38,3 +38,8 @@
+     data = glob(["testdata/**"]),
+     embed = [":cert"],
+ )
++
++exports_files(
++    ["workload_cert.go"],
++    visibility = ["//visibility:public"],
++)

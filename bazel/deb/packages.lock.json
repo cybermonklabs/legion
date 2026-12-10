@@ -1,0 +1,226 @@
+{
+  "comment": "The .deb files of each deb_package entry (bazel/deb/repositories.bzl), per machine: each program's package, and for PostgreSQL the shared libraries its programs link that the ubuntu-24.04 runner image does not hold (tmux, zsh and patch link only the image's own). The Ubuntu packages are the newest of noble, noble-updates and noble-security in snapshot.ubuntu.com's snapshot of the date in their first address. Their second address is the same file in Ubuntu's own archive (archive.ubuntu.com for amd64, ports.ubuntu.com for arm64), held to the same sha256. PostgreSQL 18, its libpq and pgvector come from apt.postgresql.org's noble-pgdg pool, with apt-archive.postgresql.org, which keeps every version the pool drops, after it. Each sha256 is the one the archive's signed Packages index gives. A raise writes an entry again from those indexes.",
+  "snapshot": "20261201T000000Z",
+  "packages": {
+    "patch": {
+      "amd64": [
+        {
+          "name": "patch",
+          "version": "2.7.6-7build3",
+          "urls": [
+            "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/p/patch/patch_2.7.6-7build3_amd64.deb",
+            "http://archive.ubuntu.com/ubuntu/pool/main/p/patch/patch_2.7.6-7build3_amd64.deb"
+          ],
+          "sha256": "fb7d78ed25c2788a607802270f3c28ac5ed6857bfb6cce9f73ad2cafac9159b3"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "patch",
+          "version": "2.7.6-7build3",
+          "urls": [
+            "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/p/patch/patch_2.7.6-7build3_arm64.deb",
+            "http://ports.ubuntu.com/ubuntu-ports/pool/main/p/patch/patch_2.7.6-7build3_arm64.deb"
+          ],
+          "sha256": "29c96f8e8cd1f6470c7a13cfd76d4127a977d849f83d616648369fd87c0a6907"
+        }
+      ]
+    },
+    "postgresql": {
+      "amd64": [
+        {
+          "name": "postgresql-18",
+          "version": "18.7-1.pgdg24.04+5",
+          "urls": [
+            "https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/postgresql-18_18.7-1.pgdg24.04+5_amd64.deb",
+            "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/postgresql-18_18.7-1.pgdg24.04+5_amd64.deb"
+          ],
+          "sha256": "2cb84cff0a725659c598993990a27227cea22ab69219efaad9600bb01ef54ed3"
+        },
+        {
+          "name": "postgresql-client-18",
+          "version": "18.7-1.pgdg24.04+5",
+          "urls": [
+            "https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/postgresql-client-18_18.7-1.pgdg24.04+5_amd64.deb",
+            "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/postgresql-client-18_18.7-1.pgdg24.04+5_amd64.deb"
+          ],
+          "sha256": "15d01aed36b9faf84765e113cc658e24aa5b8ec47ec7d012b49d0564f1993679"
+        },
+        {
+          "name": "libpq5",
+          "version": "18.7-1.pgdg24.04+2",
+          "urls": [
+            "https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/libpq5_18.7-1.pgdg24.04+2_amd64.deb",
+            "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/libpq5_18.7-1.pgdg24.04+2_amd64.deb"
+          ],
+          "sha256": "c982d16d81c3dacba5b85797af37c5e6b34a73e20ddbbf41a61098276db53a3d"
+        },
+        {
+          "name": "postgresql-18-pgvector",
+          "version": "0.8.7-2.pgdg24.04+1",
+          "urls": [
+            "https://apt.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-18-pgvector_0.8.7-2.pgdg24.04+1_amd64.deb",
+            "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-18-pgvector_0.8.7-2.pgdg24.04+1_amd64.deb"
+          ],
+          "sha256": "6ea44b99e9fec7453638ea598f4cc9adc228f3de250700a523a9c716326f5a03"
+        },
+        {
+          "name": "postgresql-18-pg-textsearch",
+          "version": "1.5.1-3.pgdg24.04+2",
+          "urls": [
+            "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pg-textsearch/postgresql-18-pg-textsearch_1.5.1-3.pgdg24.04+2_amd64.deb"
+          ],
+          "sha256": "5889340d153f7454e773725d187f196cd8d2914c51e0cee9fba518e9ab83ba33"
+        },
+        {
+          "name": "liburing2",
+          "version": "2.5-1build1",
+          "urls": [
+            "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/libu/liburing/liburing2_2.5-1build1_amd64.deb",
+            "http://archive.ubuntu.com/ubuntu/pool/main/libu/liburing/liburing2_2.5-1build1_amd64.deb"
+          ],
+          "sha256": "c2aef62accee92a06263c3ad4ef46132c13e409b54296c44792a20491830a7b0"
+        },
+        {
+          "name": "libnuma1",
+          "version": "2.0.18-1ubuntu0.24.04.1",
+          "urls": [
+            "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/n/numactl/libnuma1_2.0.18-1ubuntu0.24.04.1_amd64.deb",
+            "http://archive.ubuntu.com/ubuntu/pool/main/n/numactl/libnuma1_2.0.18-1ubuntu0.24.04.1_amd64.deb"
+          ],
+          "sha256": "f333b8edf6f0b705c19f2a67008194df66f7aab0fa2350dc98510569a033ff29"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "postgresql-18",
+          "version": "18.7-1.pgdg24.04+5",
+          "urls": [
+            "https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/postgresql-18_18.7-1.pgdg24.04+5_arm64.deb",
+            "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/postgresql-18_18.7-1.pgdg24.04+5_arm64.deb"
+          ],
+          "sha256": "ae3a46fa3a70861d1e8229f59c7c847d410d2b1ea2cf7e7545b054ff8f685d42"
+        },
+        {
+          "name": "postgresql-client-18",
+          "version": "18.7-1.pgdg24.04+5",
+          "urls": [
+            "https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/postgresql-client-18_18.7-1.pgdg24.04+5_arm64.deb",
+            "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/postgresql-client-18_18.7-1.pgdg24.04+5_arm64.deb"
+          ],
+          "sha256": "ccf3562f4dcee98b6d162286801446927d93cb230303310499570f6f9f5fc22b"
+        },
+        {
+          "name": "libpq5",
+          "version": "18.7-1.pgdg24.04+2",
+          "urls": [
+            "https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/libpq5_18.7-1.pgdg24.04+2_arm64.deb",
+            "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/libpq5_18.7-1.pgdg24.04+2_arm64.deb"
+          ],
+          "sha256": "e353458aa40b7c3dfa70b907941213555b5956f4af0e2d043a6a7213f218729d"
+        },
+        {
+          "name": "postgresql-18-pgvector",
+          "version": "0.8.7-2.pgdg24.04+1",
+          "urls": [
+            "https://apt.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-18-pgvector_0.8.7-2.pgdg24.04+1_arm64.deb",
+            "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-18-pgvector_0.8.7-2.pgdg24.04+1_arm64.deb"
+          ],
+          "sha256": "4b5e5e332135fa2296e93fbbb4f11eb5f4c1d0acda6fd71c9c2b3918d02744ed"
+        },
+        {
+          "name": "postgresql-18-pg-textsearch",
+          "version": "1.5.1-3.pgdg24.04+2",
+          "urls": [
+            "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pg-textsearch/postgresql-18-pg-textsearch_1.5.1-3.pgdg24.04+2_arm64.deb"
+          ],
+          "sha256": "fa496ced2eba67df681580621035fd42ccc4a97dec7706cf385e98d080e6f014"
+        },
+        {
+          "name": "liburing2",
+          "version": "2.5-1build1",
+          "urls": [
+            "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/libu/liburing/liburing2_2.5-1build1_arm64.deb",
+            "http://ports.ubuntu.com/ubuntu-ports/pool/main/libu/liburing/liburing2_2.5-1build1_arm64.deb"
+          ],
+          "sha256": "eb386221b1c7a1480c0abdbc8ddb989297a362e3768e4fb541df06757b37929d"
+        },
+        {
+          "name": "libnuma1",
+          "version": "2.0.18-1ubuntu0.24.04.1",
+          "urls": [
+            "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/n/numactl/libnuma1_2.0.18-1ubuntu0.24.04.1_arm64.deb",
+            "http://ports.ubuntu.com/ubuntu-ports/pool/main/n/numactl/libnuma1_2.0.18-1ubuntu0.24.04.1_arm64.deb"
+          ],
+          "sha256": "fb1de2dbe2a22cb59753c2ec622575a408d1ade28a9b090acc4c59d247462eb4"
+        }
+      ]
+    },
+    "tmux": {
+      "amd64": [
+        {
+          "name": "tmux",
+          "version": "3.4-1ubuntu0.2",
+          "urls": [
+            "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/t/tmux/tmux_3.4-1ubuntu0.2_amd64.deb",
+            "http://archive.ubuntu.com/ubuntu/pool/main/t/tmux/tmux_3.4-1ubuntu0.2_amd64.deb"
+          ],
+          "sha256": "fd14ca543ca0c00c7314c7bb524be40f3d058d9e587a5f47d9b35e851d9bd67d"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "tmux",
+          "version": "3.4-1ubuntu0.2",
+          "urls": [
+            "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/t/tmux/tmux_3.4-1ubuntu0.2_arm64.deb",
+            "http://ports.ubuntu.com/ubuntu-ports/pool/main/t/tmux/tmux_3.4-1ubuntu0.2_arm64.deb"
+          ],
+          "sha256": "0245fe5e11f7f9243fb841508071be46c35fe4012fef0f65254abfc6e4fe0034"
+        }
+      ]
+    },
+    "zsh": {
+      "amd64": [
+        {
+          "name": "zsh",
+          "version": "5.9-6ubuntu2",
+          "urls": [
+            "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/z/zsh/zsh_5.9-6ubuntu2_amd64.deb",
+            "http://archive.ubuntu.com/ubuntu/pool/main/z/zsh/zsh_5.9-6ubuntu2_amd64.deb"
+          ],
+          "sha256": "bd5cc8dd3a01a6db38c0a815d75202c356a9c7f378674ba7bed9bc86dcba8af0"
+        },
+        {
+          "name": "zsh-common",
+          "version": "5.9-6ubuntu2",
+          "urls": [
+            "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/z/zsh/zsh-common_5.9-6ubuntu2_all.deb",
+            "http://archive.ubuntu.com/ubuntu/pool/main/z/zsh/zsh-common_5.9-6ubuntu2_all.deb"
+          ],
+          "sha256": "56d160585b417af0cc04d7372f74a3b734609d7cc43ef8ea6e92bfdfc27f77c3"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "zsh",
+          "version": "5.9-6ubuntu2",
+          "urls": [
+            "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/z/zsh/zsh_5.9-6ubuntu2_arm64.deb",
+            "http://ports.ubuntu.com/ubuntu-ports/pool/main/z/zsh/zsh_5.9-6ubuntu2_arm64.deb"
+          ],
+          "sha256": "3793dc77fa48800593cbef52339c6b3259faa845b0c2220bd64ea84861e548f6"
+        },
+        {
+          "name": "zsh-common",
+          "version": "5.9-6ubuntu2",
+          "urls": [
+            "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/z/zsh/zsh-common_5.9-6ubuntu2_all.deb",
+            "http://ports.ubuntu.com/ubuntu-ports/pool/main/z/zsh/zsh-common_5.9-6ubuntu2_all.deb"
+          ],
+          "sha256": "56d160585b417af0cc04d7372f74a3b734609d7cc43ef8ea6e92bfdfc27f77c3"
+        }
+      ]
+    }
+  }
+}
