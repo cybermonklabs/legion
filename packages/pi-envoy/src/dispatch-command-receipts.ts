@@ -215,6 +215,13 @@ export class CommandOutcomes {
     return this.outcomes.get(commandAddressKey(address))?.saved ?? true;
   }
 
+  /** The outcomes this process holds and saved for the attempts of `session`. */
+  *savedOf(session: string): IterableIterator<CommandReceipt> {
+    for (const { command, saved } of this.outcomes.values()) {
+      if (saved && command.session_id === session) yield command;
+    }
+  }
+
   /** Saves again each outcome whose save failed. */
   retry(): void {
     for (const outcome of this.unsaved) this.save(outcome);

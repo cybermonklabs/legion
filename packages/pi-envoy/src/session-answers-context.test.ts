@@ -1840,7 +1840,7 @@ function attemptOneWithdrawn(state: string): readonly unknown[] {
 
 /** A saved command receipt of an attempt of the retried message (`COMMAND_RECEIPT_ENTRY`), as the
  *  plugin appends it, holding `receipt`'s state and the fields that state carries. */
-function retryCommand(attempt: number, receipt: Readonly<Record<string, string>>) {
+function retryCommand(attempt: number, receipt: Readonly<Record<string, string | number>>) {
   return {
     type: "custom",
     customType: COMMAND_RECEIPT_ENTRY,
@@ -1848,18 +1848,30 @@ function retryCommand(attempt: number, receipt: Readonly<Record<string, string>>
   };
 }
 
+/** Attempt 2's command receipt that saved its command `body` pending, as the plugin saves a
+ *  command once Dispatch confirmed its accept and before Pi hands it to the host. */
+function pendingCommand(body: string) {
+  return retryCommand(2, { state: "pending", body, mode: "steer", confirmed_at_ms: 1 });
+}
+
 /** The branch where a Stop withdrew attempt 1 of the retried message, and attempt 2 of it was
- *  accepted as a command: the plugin saved the command's `receipts`, then cancelled the attempt's
- *  native receipt, since a command submits no message (`runTypedInput`). */
-function commandRetried(...receipts: readonly unknown[]): readonly unknown[] {
+ *  accepted as a command: the plugin saved the attempt's native receipt `accepted`, then the
+ *  command's `receipts`. */
+function commandAccepted(...receipts: readonly unknown[]): readonly unknown[] {
   return [
     retryReceipt(1, "accepted"),
     retryReceipt(1, "withdrawn"),
     retryStop([1]),
     retryReceipt(2, "accepted"),
     ...receipts,
-    retryReceipt(2, "cancelled"),
   ];
+}
+
+/** The branch of `commandAccepted` where Pi handed attempt 2's command to the host: after the
+ *  command's `receipts` the plugin cancelled the attempt's native receipt, since a command submits
+ *  no message (`runTypedInput`). */
+function commandRetried(...receipts: readonly unknown[]): readonly unknown[] {
+  return [...commandAccepted(...receipts), retryReceipt(2, "cancelled")];
 }
 
 /** The list the next request appends after the session's branch `entries`, then the question. */
@@ -1912,9 +1924,33 @@ for (const [other, entries] of [
     [retryReceipt(1, "accepted"), retryReceipt(1, "withdrawn"), retryStop([1])],
   ],
   ["another attempt that only became a card", attemptOneWithdrawn("card")],
+  // No path that refuses a command Pi never sent cancels the native receipt its accept saved
+  // `accepted`, so each branch below still holds that receipt.
   [
-    "another attempt whose command Pi never sent",
-    commandRetried(retryCommand(2, { state: "answered", command_outcome: "not_sent" })),
+    "another attempt whose command Pi never sent, since its relay closed during the accept",
+    commandAccepted(retryCommand(2, { state: "answered", command_outcome: "not_sent" })),
+  ],
+  [
+    "another attempt whose pending command Pi never sent, as its relay closed or Pi restarted",
+    commandAccepted(
+      pendingCommand("/foo"),
+      retryCommand(2, { state: "answered", command_outcome: "not_sent" })
+    ),
+  ],
+  [
+    "another attempt whose shell command Pi refused to launch at shutdown or after a move",
+    commandAccepted(
+      pendingCommand("!ls"),
+      retryCommand(2, { state: "shell-refused", command_outcome: "not_sent" }),
+      retryCommand(2, { state: "answered" })
+    ),
+  ],
+  [
+    "another attempt whose unsent command's refusal a restore appended before its reply was saved",
+    commandAccepted(
+      pendingCommand("/foo"),
+      retryCommand(2, { state: "refuse", command_outcome: "not_sent" })
+    ),
   ],
 ] as const) {
   test(`a Stop's withdrawal of one attempt of a message leaves the message out of the agent's list where the session has ${other}`, async () => {

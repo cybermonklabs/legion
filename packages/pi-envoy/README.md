@@ -450,7 +450,17 @@ tagged user row, before the stop or after it; another attempt's saved write rece
 session wrote it, Dispatch holds its outcome, or the plugin holds it accepted for the host; or
 another attempt's saved command receipt says Dispatch holds the command's reply and that the
 command ran or Pi refused it.
-A command Pi never sent keeps no message in that context.
+A command Pi never sent keeps no message in that context once a command receipt in the session's
+branch says so.
+While the session's transcript is open, Pi appends that receipt as it refuses the command, before
+it posts the refusal's reply, so a reply that fails to post leaves the message out as well.
+A receipt Pi saved while another session was open is appended when the session is restored: on a
+return to it, the one Pi holds for the attempt, and after a restart, the one in Pi's private state
+where the branch names the command in an earlier receipt.
+One exception remains: after a restart, an attempt whose command the branch names in no receipt,
+as when the relay closed during its accept, gets its private receipt appended only once a frame of
+that attempt reaches the session again.
+Until then, a saved write receipt of that attempt on the branch keeps the message in that context.
 An entry an earlier build wrote names no attempt, and keeps its message out until a tagged user
 row of it follows that entry in the session's branch.
 A subagent's inherited list uses its parent's withdrawal records.

@@ -478,15 +478,16 @@ function isAnswersSent(data: unknown): data is AnswersSent {
  *
  *  An attempt did where its latest saved native write receipt (`NATIVE_WRITE_RECEIPT_ENTRY`) says
  *  the session wrote it, Dispatch holds its outcome, or the plugin holds it accepted for the host.
- *  A command submits no message, so once its reply is posted the plugin cancels that receipt
- *  (`NativeWriteReceipts.cancel`). An attempt that was a command also reached the session where
- *  its latest saved command receipt (`COMMAND_RECEIPT_ENTRY`) says Dispatch holds its reply
- *  (`answered`) and the outcome that reply reported is `ran` or `refused`. That outcome is the
- *  latest one the attempt's command receipts saved (`savedCommandOutcome`): a reply the session
- *  posts at once saves it on the `reply-pending` receipt before the `answered` one, and a
- *  recovered reply on the `answered` one. A command Pi never sent (`not_sent`) did not reach the
- *  session, and a command whose reply Dispatch does not hold yet counts by its native receipt
- *  alone. */
+ *  A command submits no message, so once Pi has handed a command to the host and posted its reply,
+ *  the plugin cancels that receipt (`NativeWriteReceipts.cancel`, in `runTypedInput`). An attempt
+ *  that was a command is then read by its command receipts (`COMMAND_RECEIPT_ENTRY`), whose
+ *  outcome is the latest one they saved (`savedCommandOutcome`): a reply the session posts at once
+ *  saves it on the `reply-pending` receipt before the `answered` one, and a recovered reply on the
+ *  `answered` one. An attempt whose outcome is `not_sent` did not reach the session, whatever its
+ *  native receipt says: Pi never handed that command to the host, so nothing cancelled the
+ *  receipt its accept saved `accepted`. An attempt whose latest command receipt says Dispatch
+ *  holds its reply (`answered`) and whose outcome is `ran` or `refused` reached the session. A
+ *  command with no outcome yet counts by its native receipt alone. */
 function receiptsReached(entries: readonly unknown[]): Map<string, Map<number, boolean>> {
   const held = new Map<string, Map<number, boolean>>();
   const attemptsOf = (messageId: string): Map<number, boolean> => {
@@ -501,25 +502,26 @@ function receiptsReached(entries: readonly unknown[]): Map<string, Map<number, b
     const taken = state === "written" || state === "confirmed" || state === "accepted";
     attemptsOf(record.message_id).set(record.attempt, taken);
   }
-  /** The latest command receipt of each attempt, and whether the latest outcome its receipts saved
-   *  says the command ran or Pi refused it (`ranOrRefused`). */
+  /** The latest command receipt of each attempt (`last`), and the latest of them that saved an
+   *  outcome (`decided`, `savedCommandOutcome`): a receipt that saved none carries the outcome
+   *  before it forward. */
   const commands = new Map<
     string,
-    { readonly last: CommandReceipt; readonly ranOrRefused: boolean }
+    { readonly last: CommandReceipt; readonly decided: CommandReceipt | undefined }
   >();
   for (const data of customEntries(entries, COMMAND_RECEIPT_ENTRY)) {
     const command = parseCommandReceipt(data);
     if (command === undefined) continue;
     const key = commandAddressKey(command);
-    const outcome = savedCommandOutcome(command);
-    const ranOrRefused =
-      outcome === undefined
-        ? commands.get(key)?.ranOrRefused === true
-        : outcome === "ran" || outcome === "refused";
-    commands.set(key, { last: command, ranOrRefused });
+    const decided =
+      savedCommandOutcome(command) === undefined ? commands.get(key)?.decided : command;
+    commands.set(key, { last: command, decided });
   }
-  for (const { last, ranOrRefused } of commands.values()) {
-    if (last.state === "answered" && ranOrRefused) {
+  for (const { last, decided } of commands.values()) {
+    const outcome = decided === undefined ? undefined : savedCommandOutcome(decided);
+    if (outcome === "not_sent") {
+      attemptsOf(last.message_id).set(last.attempt, false);
+    } else if (last.state === "answered" && (outcome === "ran" || outcome === "refused")) {
       attemptsOf(last.message_id).set(last.attempt, true);
     }
   }
