@@ -6,7 +6,9 @@
 // (runChild) and the test runner a store's tests run its children with (gcptest.Run) both call it.
 //
 // A caller calls Prepare before cmd.Start, and KillLeft once cmd has been waited for; Kill ends a
-// child it has not yet waited for. Where the child's parent-death signal is set (Linux), the
-// kernel sends it when the thread that started the child ends, not the process, so a caller keeps
-// that thread (runtime.LockOSThread) from Start until the child has been waited for.
+// child it has not yet waited for. On Linux the child starts under a supervisor, a run of the
+// caller's own binary that this package's init turns into one, which kills the child's group when
+// the caller ends, by a SIGKILL too (supervise). Its parent-death signal follows the thread that
+// started it, not the process, so a caller keeps that thread (runtime.LockOSThread) from Start until
+// the child has been waited for.
 package procgroup
