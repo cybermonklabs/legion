@@ -23,7 +23,7 @@ import {
   issueSummary,
   issuesList,
 } from "../builders/issues";
-import { defineGetEntry, deriveGetEntry, READS_ASKS } from "../get-entry";
+import { defineGetEntry, deriveCommentThreadPage, deriveGetEntry, READS_ASKS } from "../get-entry";
 import { polishState } from "../states/polish";
 import { displayText, textWithTree } from "../trees";
 import { defineHttpEntry, type IdMap, type InventoryEntry } from "../types";
@@ -236,6 +236,13 @@ export const polishIssueComments = defineGetEntry(polishState, {
   path: "/api/v1/issues/CORE-1/comments",
 });
 
+/** The Conversation's read of the same issue's comments, a page with no thread. */
+export const polishIssueCommentsPage = deriveCommentThreadPage(
+  polishState,
+  polishIssueComments,
+  "polish-issue-comments-page"
+);
+
 export const polishIssueCoverage = defineGetEntry(polishState, {
   id: "polish-issue-coverage",
   answer: (ids) => issueCoverage({ issue: ids.issueKey, spec_artifact_id: ids.specId }),
@@ -347,6 +354,7 @@ export const polishInventory: readonly InventoryEntry[] = [
   polishInbox,
   polishIssue,
   polishIssueAsks,
+  polishIssueCommentsPage,
   polishIssueComments,
   polishIssueCoverage,
   polishIssueDecisions,

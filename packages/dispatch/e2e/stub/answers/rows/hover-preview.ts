@@ -40,6 +40,7 @@ const CONVERSATION = [
   "hover-preview-source",
   "hover-preview-source-asks",
   "hover-preview-source-ask-threads",
+  "hover-preview-source-comments-page",
   "hover-preview-source-comments",
   "hover-preview-source-events-first",
   "hover-preview-source-events-head",

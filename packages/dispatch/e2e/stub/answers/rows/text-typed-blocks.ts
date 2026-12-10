@@ -31,6 +31,7 @@ export const textTypedBlocksRows: readonly RowSpec[] = [
       "strikethrough-issue-asks",
       "nav-issue-ask-threads",
       "text-typed-blocks-issue",
+      "text-typed-blocks-issue-comments-page",
       "text-typed-blocks-issue-comments",
       "text-typed-blocks-issue-events-first",
       "text-typed-blocks-issue-events-head",

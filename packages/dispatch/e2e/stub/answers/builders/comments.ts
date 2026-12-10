@@ -12,6 +12,19 @@ export const issueComments = defineTextBuilder(
   []
 );
 
+/** The same route read in activity order (`?order=activity`): a page of threads, each a root
+ *  comment with its replies (`api/thread_pages.go`, `readCommentThreadPage`), by default an issue
+ *  with none. `deriveCommentThreadPage` (`get-entry.ts`) builds it from an `issueComments` list. */
+export const issueCommentThreads = defineBuilder(
+  {
+    name: "issueCommentThreads",
+    route: "/api/v1/issues/{key}/comments",
+    method: "GET",
+    status: 200,
+  },
+  { threads: [], before: null, remaining: 0 }
+);
+
 /** `GET /api/v1/comments/{id}`: one comment with its replies, by default a reader's unanchored
  *  comment with none. */
 export const commentThread = defineTextBuilder(

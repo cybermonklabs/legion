@@ -32,6 +32,7 @@ export const unknownDirectiveRows: readonly RowSpec[] = [
       "unknown-directive-issue-ask-threads",
       "unknown-directive-container-ask",
       "unknown-directive-broken-ask",
+      "unknown-directive-issue-comments-page",
       "unknown-directive-issue-comments",
       "unknown-directive-issue-messages",
       "unknown-directive-issue-events-first",

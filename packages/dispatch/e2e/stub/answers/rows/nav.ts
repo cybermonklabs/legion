@@ -31,6 +31,7 @@ export const navRows: readonly RowSpec[] = [
       "theme-issue-handoffs",
       "theme-issue-messages",
       "theme-issue-subscribers",
+      "polish-issue-comments-page",
       "polish-issue-comments",
       "nav-projects",
       "nav-issue",

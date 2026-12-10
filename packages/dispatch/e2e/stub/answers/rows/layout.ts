@@ -24,6 +24,7 @@ const READS = [
   "nav-issue-ask-threads",
   "layout-projects",
   "layout-issue",
+  "layout-issue-comments-page",
   "layout-issue-comments",
   "layout-comment",
   "layout-issue-events-first",

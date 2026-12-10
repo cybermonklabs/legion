@@ -22,7 +22,7 @@ import {
 } from "../builders/issues";
 import { architectureSources, projects } from "../builders/projects";
 import { references } from "../builders/references";
-import { defineGetEntry, READS_ASKS } from "../get-entry";
+import { defineGetEntry, deriveCommentThreadPage, READS_ASKS } from "../get-entry";
 import { themeState } from "../states/theme";
 import { displayText, displayTree, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
@@ -404,6 +404,13 @@ export const themeIssueComments = defineGetEntry(themeState, {
   path: (ids) => `/api/v1/issues/${ids.issueKey}/comments`,
 });
 
+/** The Conversation's read of the same issue's comments, as a page of their threads. */
+export const themeIssueCommentsPage = deriveCommentThreadPage(
+  themeState,
+  themeIssueComments,
+  "theme-issue-comments-page"
+);
+
 export const themeIssueCoverage = defineGetEntry(themeState, {
   id: "theme-issue-coverage",
   answer: (ids) => issueCoverage({ issue: ids.issueKey, spec_artifact_id: ids.specId }),
@@ -609,6 +616,7 @@ export const themeInventory: readonly InventoryEntry[] = [
   themeIssue,
   themeIssueAsks,
   themeIssueAskThreads,
+  themeIssueCommentsPage,
   themeIssueComments,
   themeIssueCoverage,
   themeIssueDecisions,

@@ -20,7 +20,7 @@ import {
   issuesList,
   putMeIssueState,
 } from "../builders/issues";
-import { defineGetEntry, deriveGetEntry, READS_ASKS } from "../get-entry";
+import { defineGetEntry, deriveCommentThreadPage, deriveGetEntry, READS_ASKS } from "../get-entry";
 import { hoverPreviewState } from "../states/hover-preview";
 import { displayTree, textWithTree } from "../trees";
 import { defineHttpEntry, type IdMap, type InventoryEntry } from "../types";
@@ -293,6 +293,13 @@ export const hoverPreviewSourceComments = defineGetEntry(hoverPreviewState, {
   path: (ids) => `/api/v1/issues/${ids.source}/comments`,
 });
 
+/** The Conversation's read of the same issue's comments, as a page of their threads. */
+export const hoverPreviewSourceCommentsPage = deriveCommentThreadPage(
+  hoverPreviewState,
+  hoverPreviewSourceComments,
+  "hover-preview-source-comments-page"
+);
+
 export const hoverPreviewSourceEventsFirst = defineGetEntry(hoverPreviewState, {
   id: "hover-preview-source-events-first",
   answer: (ids) =>
@@ -418,6 +425,7 @@ export const hoverPreviewInventory: readonly InventoryEntry[] = [
   hoverPreviewSource,
   hoverPreviewSourceAsks,
   hoverPreviewSourceAskThreads,
+  hoverPreviewSourceCommentsPage,
   hoverPreviewSourceComments,
   hoverPreviewSourceEventsFirst,
   hoverPreviewSourceEventsHead,

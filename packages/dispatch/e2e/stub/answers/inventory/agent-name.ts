@@ -25,7 +25,7 @@ import {
 } from "../builders/issues";
 import { architectureSources, projects } from "../builders/projects";
 import { references } from "../builders/references";
-import { defineGetEntry, deriveGetEntry, READS_ASKS } from "../get-entry";
+import { defineGetEntry, deriveCommentThreadPage, deriveGetEntry, READS_ASKS } from "../get-entry";
 import { agentNameLongState, agentNameState, LONG_TITLE } from "../states/agent-name";
 import { displayText, displayTree, type StubTreeName, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
@@ -497,6 +497,13 @@ export const agentNameRunIssueComments = defineGetEntry(agentNameState, {
   path: (ids) => `/api/v1/issues/${ids.runIssue}/comments`,
 });
 
+/** The Conversation's read of the same issue's comments, as a page of their threads. */
+export const agentNameRunIssueCommentsPage = deriveCommentThreadPage(
+  agentNameState,
+  agentNameRunIssueComments,
+  "agent-name-run-issue-comments-page"
+);
+
 export const agentNameRunIssueCoverage = defineGetEntry(agentNameState, {
   id: "agent-name-run-issue-coverage",
   answer: (ids) => issueCoverage({ issue: ids.runIssue, spec_artifact_id: ids.runSpecId }),
@@ -935,6 +942,13 @@ export const agentNameLongIssueComments = defineGetEntry(agentNameLongState, {
   path: "/api/v1/issues/AGT-1/comments",
 });
 
+/** The Conversation's read of the same issue's comments, a page with no thread. */
+export const agentNameLongIssueCommentsPage = deriveCommentThreadPage(
+  agentNameLongState,
+  agentNameLongIssueComments,
+  "agent-name-long-issue-comments-page"
+);
+
 export const agentNameLongIssueEventsFirst = defineGetEntry(agentNameLongState, {
   id: "agent-name-long-issue-events-first",
   answer: (ids) =>
@@ -1055,6 +1069,7 @@ export const agentNameInventory: readonly InventoryEntry[] = [
   agentNameRunIssueAskThreads,
   agentNameRunAsk,
   agentNameStopAsk,
+  agentNameRunIssueCommentsPage,
   agentNameRunIssueComments,
   agentNameRunIssueCoverage,
   agentNameRunIssueDecisions,
@@ -1073,6 +1088,7 @@ export const agentNameInventory: readonly InventoryEntry[] = [
   agentNameLongIssue,
   agentNameLongIssueAsks,
   agentNameLongIssueAskThreads,
+  agentNameLongIssueCommentsPage,
   agentNameLongIssueComments,
   agentNameLongIssueEventsFirst,
   agentNameLongIssueEventsHead,

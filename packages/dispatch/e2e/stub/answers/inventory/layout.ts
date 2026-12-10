@@ -8,7 +8,7 @@ import { artifact } from "../builders/artifacts";
 import { commentThread, issueComments } from "../builders/comments";
 import { issueDetail, issueEvents } from "../builders/issues";
 import { projects } from "../builders/projects";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, deriveCommentThreadPage } from "../get-entry";
 import { layoutState } from "../states/layout";
 import { displayTree, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
@@ -132,6 +132,13 @@ export const layoutIssueComments = defineGetEntry(layoutState, {
   path: (ids) => `/api/v1/issues/${ids.issueKey}/comments`,
 });
 
+/** The Conversation's read of the same issue's comments, as a page of their threads. */
+export const layoutIssueCommentsPage = deriveCommentThreadPage(
+  layoutState,
+  layoutIssueComments,
+  "layout-issue-comments-page"
+);
+
 /** The comment a deep link names, read on its own with its replies. */
 export const layoutComment = defineGetEntry(layoutState, {
   id: "layout-comment",
@@ -213,6 +220,7 @@ export const layoutIssueEventsHead = defineGetEntry(layoutState, {
 export const layoutInventory: readonly InventoryEntry[] = [
   layoutProjects,
   layoutIssue,
+  layoutIssueCommentsPage,
   layoutIssueComments,
   layoutComment,
   layoutIssueEventsFirst,

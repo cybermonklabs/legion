@@ -36,6 +36,7 @@ export const LAYOUT_STRESS_ISSUE_PAGE: readonly string[] = [
   "layout-stress-issue-events-after-head",
   "layout-stress-issue-events-head",
   "layout-stress-issue-decision-comments",
+  "layout-stress-issue-comments-page",
   "layout-stress-issue-comments",
   "layout-stress-issue-handoffs",
   "layout-stress-issue-messages",

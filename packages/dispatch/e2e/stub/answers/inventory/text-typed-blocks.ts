@@ -7,7 +7,7 @@
  *  (`rows/text-typed-blocks.ts`). */
 import { issueComments } from "../builders/comments";
 import { issueDetail, issueEvents } from "../builders/issues";
-import { defineGetEntry, deriveGetEntry } from "../get-entry";
+import { defineGetEntry, deriveCommentThreadPage, deriveGetEntry } from "../get-entry";
 import { TEXT_TYPED_BLOCKS_TITLE, textTypedBlocksState } from "../states/text-typed-blocks";
 import { textWithTree } from "../trees";
 import type { InventoryEntry } from "../types";
@@ -106,6 +106,13 @@ export const textTypedBlocksIssueComments = defineGetEntry(textTypedBlocksState,
   path: (ids) => `/api/v1/issues/${ids.issueKey}/comments`,
 });
 
+/** The Conversation's read of the same issue's comments, as a page of their threads. */
+export const textTypedBlocksIssueCommentsPage = deriveCommentThreadPage(
+  textTypedBlocksState,
+  textTypedBlocksIssueComments,
+  "text-typed-blocks-issue-comments-page"
+);
+
 /** The issue's whole event feed, which is the one `issue.created` (the comment, written straight
  *  into `comments`, appends none), whichever window the page reads it with: the first event or
  *  the newest. */
@@ -182,6 +189,7 @@ export const textTypedBlocksIssueEventsHead = deriveGetEntry(textTypedBlocksIssu
 
 export const textTypedBlocksInventory: readonly InventoryEntry[] = [
   textTypedBlocksIssue,
+  textTypedBlocksIssueCommentsPage,
   textTypedBlocksIssueComments,
   textTypedBlocksIssueEventsFirst,
   textTypedBlocksIssueEventsHead,

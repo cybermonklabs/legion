@@ -11,7 +11,7 @@ import { issueComments } from "../builders/comments";
 import { inbox } from "../builders/inbox";
 import { issueDetail, issueEvents, issueMessages } from "../builders/issues";
 import { projects } from "../builders/projects";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, deriveCommentThreadPage } from "../get-entry";
 import { UNKNOWN_DIRECTIVE_TITLE, unknownDirectiveState } from "../states/unknown-directive";
 import { displayText, type StubTreeName, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
@@ -350,6 +350,13 @@ export const unknownDirectiveIssueComments = defineGetEntry(unknownDirectiveStat
   path: (ids) => `/api/v1/issues/${ids.issueKey}/comments`,
 });
 
+/** The Conversation's read of the same issue's comments, as a page of their threads. */
+export const unknownDirectiveIssueCommentsPage = deriveCommentThreadPage(
+  unknownDirectiveState,
+  unknownDirectiveIssueComments,
+  "unknown-directive-issue-comments-page"
+);
+
 /** The four root messages, oldest first: the unknown container, the broken typed block, and the
  *  two whose fence lines follow a lone carriage return and a byte-order mark. */
 export const unknownDirectiveIssueMessages = defineGetEntry(unknownDirectiveState, {
@@ -524,6 +531,7 @@ export const unknownDirectiveInventory: readonly InventoryEntry[] = [
   unknownDirectiveIssueAskThreads,
   unknownDirectiveContainerAsk,
   unknownDirectiveBrokenAsk,
+  unknownDirectiveIssueCommentsPage,
   unknownDirectiveIssueComments,
   unknownDirectiveIssueMessages,
   unknownDirectiveIssueEventsFirst,

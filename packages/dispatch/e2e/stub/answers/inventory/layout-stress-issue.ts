@@ -30,7 +30,7 @@ import {
 import { architectureSources, priorities } from "../builders/projects";
 import { referenceQuestions } from "../builders/references";
 import type { AnswerBody } from "../contract";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, deriveCommentThreadPage } from "../get-entry";
 import { layoutStressState } from "../states/layout-stress";
 import { displayTree, type StubTreeName, textWithTree } from "../trees";
 import type { AnswerComparison, IdMap, InventoryEntry } from "../types";
@@ -520,6 +520,13 @@ export const layoutStressIssueComments = defineGetEntry(layoutStressState, {
   path: "/api/v1/issues/CORE-1/comments",
 });
 
+/** The Conversation's read of the same issue's comments, a page with no thread. */
+export const layoutStressIssueCommentsPage = deriveCommentThreadPage(
+  layoutStressState,
+  layoutStressIssueComments,
+  "layout-stress-issue-comments-page"
+);
+
 export const layoutStressIssueHandoffs = defineGetEntry(layoutStressState, {
   id: "layout-stress-issue-handoffs",
   answer: () => issueHandoffs(),
@@ -780,6 +787,7 @@ export const layoutStressIssueInventory: readonly InventoryEntry[] = [
   layoutStressIssueEventsAfterHead,
   layoutStressIssueEventsHead,
   layoutStressIssueEvents,
+  layoutStressIssueCommentsPage,
   layoutStressIssueComments,
   layoutStressIssueHandoffs,
   layoutStressIssueMessages,

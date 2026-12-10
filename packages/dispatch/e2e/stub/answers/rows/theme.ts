@@ -31,6 +31,7 @@ export const themeRows: readonly RowSpec[] = [
       "theme-issue",
       "theme-issue-asks",
       "theme-issue-ask-threads",
+      "theme-issue-comments-page",
       "theme-issue-comments",
       "theme-issue-coverage",
       "theme-issue-decisions",

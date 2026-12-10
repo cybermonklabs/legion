@@ -51,6 +51,7 @@ export const searchRows: readonly RowSpec[] = [
       "search-phone-comment-issue",
       "search-phone-comment-issue-asks",
       "search-phone-comment-issue-ask-threads",
+      "search-phone-comment-issue-comments-page",
       "search-phone-comment-issue-comments",
       "search-phone-comment-issue-events-first",
       "search-phone-comment-issue-events-head",

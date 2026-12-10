@@ -18,7 +18,7 @@ import {
   issueSubscribers,
 } from "../builders/issues";
 import { searchOpenedHit, searchResults, searchUnnarrowed } from "../builders/search";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, deriveCommentThreadPage } from "../get-entry";
 import { searchGroupState, searchPhoneState, searchState } from "../states/search";
 import { displayTree, textWithTree } from "../trees";
 import { defineHttpEntry, type IdMap, type InventoryEntry } from "../types";
@@ -411,6 +411,13 @@ export const searchPhoneCommentIssueComments = defineGetEntry(searchPhoneState, 
   path: (ids) => `/api/v1/issues/${ids.commentIssueKey}/comments`,
 });
 
+/** The Conversation's read of the same issue's comments, as a page of their threads. */
+export const searchPhoneCommentIssueCommentsPage = deriveCommentThreadPage(
+  searchPhoneState,
+  searchPhoneCommentIssueComments,
+  "search-phone-comment-issue-comments-page"
+);
+
 export const searchPhoneCommentIssueEventsFirst = defineGetEntry(searchPhoneState, {
   id: "search-phone-comment-issue-events-first",
   answer: (ids) =>
@@ -509,6 +516,7 @@ export const searchInventory: readonly InventoryEntry[] = [
   searchPhoneCommentIssue,
   searchPhoneCommentIssueAsks,
   searchPhoneCommentIssueAskThreads,
+  searchPhoneCommentIssueCommentsPage,
   searchPhoneCommentIssueComments,
   searchPhoneCommentIssueEventsFirst,
   searchPhoneCommentIssueEventsHead,
