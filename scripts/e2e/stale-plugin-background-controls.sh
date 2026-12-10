@@ -1,0 +1,286 @@
+#!/usr/bin/env bash
+# The negative controls of scripts/e2e/stale-plugin-background.sh, the live proof that an automatic
+# plugin-contract refresh waits for the background work a worker's process reported: its main run
+# (`--part main`), made once for each arm below over a fixed side that lacks one part of the fix,
+# must fail at the check that part holds, and at no check before it. Such an arm bites. A run that
+# passes, that fails at another check, whose race is void, or that ends before its first check is
+# no control. scripts/e2e/docs/stale-plugin-background-controls.md says why each arm fails where it
+# does.
+#
+# The arms, in the order they run, and the check each must fail at:
+#   unfixed       boot-hold            the merge base's code at HEAD's contract: no part of the fix
+#   m-sweep       boot-hold            the lane's decision reads no hold (A1)
+#   m-register    host-register        a stale re-registration reads no hold (A2)
+#   m-wake        race-child-alive     a parked wake's recheck reads no activity (A3)
+#   m-final       race-child-alive     nothing overturns a parked replacement at its wake's turn
+#   m-resume      paced-take           no refresh owed after a hold is raised (A5)
+#   m-controller  controller-relaunch  the project controller is held as a worker is
+#   d-activity    host-activity        claims/activity refuses a stale claim again
+#   d-bypass      host-grant-refused   no claim is stale to any route
+#   d-generation  host-old-generation  claims/activity takes a secret of an earlier launch
+# unfixed's fixed side is a tree this script prepares and hands the main script as
+# `--fixed-tree <dir>`: a `git archive` of the merge base of HEAD with origin/main, the main
+# script's old side, with only the daemon API contract entries HEAD adds copied in from HEAD, each
+# packages/daemon/internal/api/contract_<id>_<slug>.go with its fixture
+# packages/contracts/fixtures/daemon-api/contracts/<id>_<slug>.json. So it speaks HEAD's contract
+# with the code from before the fix, built with HEAD's stamp as the main script builds it. Every
+# other arm's fixed side is HEAD with one production file replaced by the arm's overlay,
+# lib/stale-plugin-control-<arm>.go.txt, handed over as `--overlay <file>`. An overlay's first line
+# is `// stale-plugin overlay of <path>`, the repository path of the file it replaces, and its
+# second `// made from git blob <id>`, the blob of that path it was made from: it is that file with
+# one change, which the comment below those two lines names. The inputs check fails the run where
+# HEAD's file at that path is another blob, since such an overlay would undo every change made to
+# the file since, and the arm would then test something else than its one change. The overlay is
+# made again from HEAD's file, its change and its two lines with it.
+#
+# Each arm's run reads the driver's checks.txt (main/checks.txt in the arm's evidence directory),
+# each line `check <name>: pass|fail|void <detail>`, against the order the driver runs its checks
+# in, which this script reads from TestStalePluginBackgroundLive's r.step calls
+# (packages/daemon/internal/daemon/stale_plugin_background_live_test.go) and keeps no copy of. An
+# arm bites when every check before its own printed pass, in that order, and its own printed fail
+# as the last line. Each arm prints `arm <arm>: bites at <check> in <n>s: <detail>`, or `arm <arm>:
+# no control in <n>s: <why>` or `arm <arm>: void in <n>s: <line>`, and every arm runs whatever the
+# others gave.
+#
+# Run it from a checkout on a Linux host with what stale-plugin-background.sh needs (its header
+# names each tool), as
+#   LEGION_OMP_PATH=/opt/omp/bin/omp \
+#     LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+#     bash scripts/e2e/stale-plugin-background-controls.sh
+# It fetches the history of HEAD and of main with no blobs, as the main script does, for the merge
+# base. STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept
+# and printed) keeps this run's transcript (stale-plugin-background-controls.log) and one
+# directory for each arm, which the arm's run is given as STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR and
+# which this script empties first: the main script's own evidence there, and output.log, all the
+# main script printed. The unfixed tree is made in this run's own directory under TMPDIR, and
+# removed once its arm has run and on any exit.
+#
+# Exit 0: every arm bit. Exit 2: an input refused, here or by the main script, which ends the run
+# at that arm; or no arm that did not bite but one or more void. Exit 1: every other failure, an
+# arm that is no control among them. The last line is `stale plugin background controls e2e:
+# PASS|FAIL … (evidence: <dir>)`.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+[ $# -eq 0 ] || {
+  echo "FAIL setup: this script takes no argument; the arms are its own" >&2
+  exit 2
+}
+
+# The arms, in the order they run, each `<arm>:<the check its run must fail at>`.
+arms=(
+  unfixed:boot-hold
+  m-sweep:boot-hold
+  m-register:host-register
+  m-wake:race-child-alive
+  m-final:race-child-alive
+  m-resume:paced-take
+  m-controller:controller-relaunch
+  d-activity:host-activity
+  d-bypass:host-grant-refused
+  d-generation:host-old-generation
+)
+proof=$root/scripts/e2e/stale-plugin-background.sh
+driver_file=packages/daemon/internal/daemon/stale_plugin_background_live_test.go
+# The paths of a daemon API contract entry and of its fixture, as scripts/daemon-contract-order.sh
+# and scripts/daemon-contract.sh read them.
+entry_dir=packages/daemon/internal/api
+fixture_dir=packages/contracts/fixtures/daemon-api/contracts
+entry_name='^contract_([0-9]{14})_([a-z0-9]+(-[a-z0-9]+)*)[.]go$'
+
+# shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
+. "$root/scripts/e2e/lib/live-daemon-proof.sh"
+
+evidence_dir=${STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-stale-plugin-background-controls-evidence.XXXXXXXX")}
+mkdir -p "$evidence_dir"
+evidence_dir=$(realpath -e -- "$evidence_dir")
+setup_dir=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-stale-plugin-background-controls.XXXXXXXX")
+controls_started=$SECONDS
+outcomes=()
+
+# finish is the EXIT trap: it removes the run's own directory and prints the last line through
+# lib/run-verdict.sh's run_verdict, PASS only for a run that reached its end (run_end) with status
+# 0, then waits until the transcript's tee has written that line (transcript_close) and exits with
+# run_verdict's status, 2 kept for a refusal or a void arm.
+finish() {
+  local status=$? verdict_status=0
+  rm -rf "$setup_dir"
+  (run_verdict "$status" \
+    "stale plugin background controls e2e: PASS (${outcomes[*]}) in $((SECONDS - controls_started))s (evidence: $evidence_dir)" \
+    "stale plugin background controls e2e: FAIL at $check (${outcomes[*]:-no arm run}) after $((SECONDS - controls_started))s (evidence: $evidence_dir)") ||
+    verdict_status=$?
+  transcript_close
+  exit "$verdict_status"
+}
+transcript_to "$evidence_dir/stale-plugin-background-controls.log"
+trap finish EXIT
+
+begin inputs
+[ -n "${LEGION_OMP_PATH:-}" ] || refuse "LEGION_OMP_PATH is required: stale-plugin-background.sh runs every pane on it"
+[ -n "${LEGION_TEST_PG_DSN:+set}" ] || refuse "LEGION_TEST_PG_DSN is required: stale-plugin-background.sh runs each daemon on it"
+for tool in git tar awk; do
+  command -v "$tool" >/dev/null || fail "$tool is not on PATH"
+done
+# The order the driver runs its main run's checks in: the r.step calls of
+# TestStalePluginBackgroundLive's body.
+mapfile -t order < <(awk '
+  /^func TestStalePluginBackgroundLive\(/ { body = 1; next }
+  body && /^}/ { exit }
+  body && match($0, /r\.step\("[a-z0-9-]+"/) { print substr($0, RSTART + 8, RLENGTH - 9) }
+' "$root/$driver_file")
+[ "${#order[@]}" -gt 0 ] || fail "$driver_file's TestStalePluginBackgroundLive names no check in an r.step(\"<name>\", …) call"
+note "the driver's checks: ${order[*]}"
+for row in "${arms[@]}"; do
+  arm=${row%%:*} want=${row#*:}
+  [[ " ${order[*]} " == *" $want "* ]] || fail "the arm $arm must fail at $want, a check the driver does not run"
+  [ "$arm" != unfixed ] || continue
+  overlay=$root/scripts/e2e/lib/stale-plugin-control-$arm.go.txt
+  [ -f "$overlay" ] || fail "the arm $arm has no overlay $overlay"
+  target=$(sed -n '1s|^// stale-plugin overlay of \([A-Za-z0-9_./-]*\.go\)$|\1|p' "$overlay")
+  [ -n "$target" ] || fail "$overlay does not open with '// stale-plugin overlay of <repository path of a .go file>'"
+  made=$(sed -n '2s|^// made from git blob \([0-9a-f]\{40,64\}\)$|\1|p' "$overlay")
+  [ -n "$made" ] || fail "$overlay's second line is not '// made from git blob <id>', the blob of $target it was made from"
+  current=$(git -C "$root" rev-parse --verify --quiet "HEAD:$target") || fail "HEAD holds no $target, the file $overlay replaces"
+  [ "$current" = "$made" ] ||
+    fail "$overlay was made from blob $made of $target, and HEAD's is $current: make it again from HEAD's file, with its one change and the blob on its second line"
+  note "$arm: $target, made from HEAD's blob $made"
+done
+pass
+
+begin history
+# The merge base is the main script's old side: its history is fetched as that script fetches it,
+# with no blobs, unshallowing a shallow clone (CI's checkout).
+fetch=(git -C "$root" fetch --quiet --no-tags --filter=blob:none)
+if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
+  fetch+=(--unshallow origin "$(git -C "$root" rev-parse HEAD)" refs/heads/main:refs/remotes/origin/main)
+else
+  fetch+=(origin refs/heads/main:refs/remotes/origin/main)
+fi
+"${fetch[@]}" || fail "${fetch[*]} failed; the unfixed arm's tree is the merge base of HEAD with main"
+head_sha=$(git -C "$root" rev-parse HEAD)
+base_sha=$(git -C "$root" merge-base HEAD refs/remotes/origin/main) || fail "HEAD and origin/main have no merge base"
+[ "$base_sha" != "$head_sha" ] || fail "HEAD $head_sha is its own merge base with origin/main, so no code before the fix stands apart from it"
+# The contract entries HEAD adds over the merge base, each with its fixture.
+entries=()
+while IFS= read -r path; do
+  [[ "${path##*/}" =~ $entry_name ]] || continue
+  fixture=$fixture_dir/${BASH_REMATCH[1]}_${BASH_REMATCH[2]}.json
+  git -C "$root" cat-file -e "HEAD:$fixture" 2>/dev/null || fail "HEAD's contract entry $path has no fixture $fixture"
+  entries+=("$path" "$fixture")
+done < <(git -C "$root" diff --name-only --diff-filter=A "$base_sha" HEAD -- "$entry_dir")
+[ "${#entries[@]}" -gt 0 ] || fail "HEAD adds no contract entry under $entry_dir over $base_sha, so the merge base's tree speaks HEAD's contract as it stands"
+note "merge base $base_sha; HEAD $head_sha adds ${entries[*]}"
+pass
+
+# prepare_unfixed DIR makes the unfixed arm's fixed side in DIR: the merge base's tree with the
+# contract entries HEAD adds, and their fixtures, taken from HEAD.
+prepare_unfixed() {
+  mkdir -p "$1"
+  git -C "$root" archive "$base_sha" | tar -x -C "$1" || fail "could not take the tree of $base_sha into $1"
+  git -C "$root" archive HEAD -- "${entries[@]}" | tar -x -C "$1" || fail "could not take ${entries[*]} of HEAD into $1"
+  note "unfixed: the tree of $base_sha with ${entries[*]} of HEAD $head_sha, in $1"
+}
+
+# judge_arm WANT STATUS CHECKS sets outcome (bites, void, refused or none) and why for one arm's
+# run, which exited with STATUS and whose driver wrote CHECKS: it bites when CHECKS holds a pass
+# line for each check the driver runs before WANT, in the driver's order, and then WANT's fail
+# line, as its last.
+judge_arm() {
+  local want=$1 status=$2 checks=$3 at=0 line name verdict detail
+  outcome=none why=''
+  if [ "$status" -eq 0 ]; then
+    why="the run passed every check"
+    return
+  fi
+  if [ ! -s "$checks" ]; then
+    outcome=$([ "$status" -eq 2 ] && echo refused || echo none)
+    why="the run ended with status $status before its first check"
+    return
+  fi
+  while IFS= read -r line; do
+    [[ "$line" =~ ^check\ ([a-z0-9-]+):\ (pass|fail|void)(\ (.*))?$ ]] || {
+      why="$checks holds a line that is no check's: $line"
+      return
+    }
+    name=${BASH_REMATCH[1]} verdict=${BASH_REMATCH[2]} detail=${BASH_REMATCH[4]}
+    if [ "$name" != "${order[$at]:-}" ]; then
+      why="its line $((at + 1)) names $name, where the driver's check $((at + 1)) is ${order[$at]:-none}"
+      return
+    fi
+    at=$((at + 1))
+    case "$verdict" in
+      void)
+        outcome=void why=$line
+        return
+        ;;
+      fail)
+        if [ "$name" = "$want" ] && [ "$at" -eq "$(wc -l <"$checks")" ]; then
+          outcome=bites why=$detail
+        elif [ "$name" = "$want" ]; then
+          why="$want failed, and the run printed further checks after it"
+        else
+          why="the run failed at $name, not at $want: $detail"
+        fi
+        return
+        ;;
+      pass)
+        if [ "$name" = "$want" ]; then
+          why="$want passed: $detail"
+          return
+        fi
+        ;;
+    esac
+  done <"$checks"
+  why="the run stopped with status $status after ${order[$((at - 1))]}, before $want"
+}
+
+# run_arm ARM WANT makes the main run for one arm, with its fixed side, and records its outcome.
+run_arm() {
+  local arm=$1 want=$2 dir=$evidence_dir/$1 side=() status started=$SECONDS refusal
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  if [ "$arm" = unfixed ]; then
+    prepare_unfixed "$setup_dir/unfixed"
+    side=(--fixed-tree "$setup_dir/unfixed")
+  else
+    side=(--overlay "$root/scripts/e2e/lib/stale-plugin-control-$arm.go.txt")
+  fi
+  note "bash scripts/e2e/stale-plugin-background.sh --part main ${side[*]}; output in $dir/output.log"
+  set +e
+  STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR=$dir bash "$proof" --part main "${side[@]}" >"$dir/output.log" 2>&1
+  status=$?
+  set -e
+  [ "$arm" != unfixed ] || rm -rf "$setup_dir/unfixed"
+  judge_arm "$want" "$status" "$dir/main/checks.txt"
+  case "$outcome" in
+    bites)
+      echo "arm $arm: bites at $want in $((SECONDS - started))s: $why"
+      outcomes+=("$arm bites")
+      ;;
+    void)
+      echo "arm $arm: void in $((SECONDS - started))s: $why"
+      outcomes+=("$arm void")
+      ;;
+    refused)
+      refusal=$(grep -m1 '^FAIL ' "$dir/output.log" || true)
+      refuse "stale-plugin-background.sh refused the arm $arm's run (exit 2): ${refusal:-see $dir/output.log}"
+      ;;
+    *)
+      echo "arm $arm: no control in $((SECONDS - started))s: $why (see $dir/output.log)"
+      outcomes+=("$arm no-control")
+      ;;
+  esac
+}
+
+for row in "${arms[@]}"; do
+  begin "arm-${row%%:*}"
+  note "must fail at ${row#*:}, every check before it passing"
+  run_arm "${row%%:*}" "${row#*:}"
+done
+
+check=verdict
+case " ${outcomes[*]} " in
+  *" no-control "*) exit 1 ;;
+  *" void "*) exit 2 ;;
+esac
+run_end

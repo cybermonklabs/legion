@@ -109,7 +109,7 @@ The sweep's own claim read and every store write keep the tree's code.
 
 ## For the control arms
 
-`scripts/e2e/stale-plugin-background-controls.sh` makes the main run once per arm, each with `--part main` and one of two flags.
+[`stale-plugin-background-controls.sh`](./stale-plugin-background-controls.md#stale-plugin-background-controlssh) makes the main run once per arm, each with `--part main` and one of two flags.
 `--overlay <file.go.txt>` builds the fixed side from a `git archive` of `HEAD` with that file laid at the path its first line names: `// stale-plugin overlay of <repository path of a Go file>`.
 `--fixed-tree <dir>` builds and packs a prepared tree as the fixed side, with `HEAD`'s stamp, so the tree holds `HEAD`'s contract entries; the build writes `out/`, `assets/` and, where the tree has none, `node_modules` into it.
 
