@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  A heartbeat whose topics, roles, consumer, directory, title and capabilities have not changed
+  now writes only the session's entry, by one compare-and-swap at the revision of the listener's
+  own last write of it, after a read of the known-session bucket's leader. It reads no consumer or
+  stream state, writes no interest row and no known-session record, and logs its
+  `listener subscribe` line at DEBUG. Any change, a repair the listener owes the session, a
+  compare-and-swap another write beat or a moved record runs the full registration in the same
+  request, as every heartbeat did before. An interest row's `updated_at` and a known record's
+  `last_seen` can therefore lag a live session's heartbeat by more than the refresh ages. The
+  sweep touches a record whose `last_seen` is a day old with the session's last heartbeat, and the
+  session reaper writes a gone session's last heartbeat into its known record before it deletes
+  the entry. A listener that repairs another listener's session consumer, or whose fence of a
+  consumer filter write ends unconfirmed, writes that session's entry back unchanged, so the
+  listener that answers the session runs its next registration in full. New counters:
+  `envoy_listener_registrations_total{path}`, `envoy_listener_full_registration_writes_total{bucket}`,
+  `envoy_listener_record_writes_total{term}`, `envoy_edge_session_writes_total{kind}`,
+  `envoy_known_session_reap_writes_total` and `envoy_session_consumer_repair_rewrites_total`.
+time: 2026-12-10T09:52:58Z
+custom:
+    Issue: pr8627
