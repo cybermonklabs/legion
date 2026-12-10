@@ -54,7 +54,7 @@ Under `--claude`, the implementer, the tester and the reviewer are real Claude C
 Every other claim of that run is a spare role on Oh My Pi.
 In both modes each pane registers with the boot credentials the daemon gives its launch.
 Under `--claude` the driver holds each of the three to a Claude Code session: an id of Claude Code's form, its own transcript, this checkout's plugin contract and every launch on `claude`.
-Each Claude Code pane's `TMPDIR` is a directory of its own from `internal/testtmp`, short enough for the bridge's inbox socket: under the run's `TMPDIR` where it fits, else under `/tmp`.
+Each Claude Code pane's `TMPDIR` is a directory of its own from `packages/envoy/testtmp`, short enough for the bridge's inbox socket: under the run's `TMPDIR` where it fits, else under `/tmp`.
 Each pane's model is a stand-in of the driver's own that answers the turn a step arms with one `tool_use` block calling the `legion` tool with `{op: "handoff_complete", ...}`, in the events the plugins' own pane harness scripts for one (`packages/pi-shared/test/omp-harness.ts`, `messageStream`), so the request the daemon answers is the one the shipped plugin builds: its record lookup in Dispatch, its grant and its post.
 The call names the tool as the request offers it, which Oh My Pi spells `_legion` to an Anthropic Messages endpoint on the build measured.
 Claude Code offers it as `mcp__legion__legion`.

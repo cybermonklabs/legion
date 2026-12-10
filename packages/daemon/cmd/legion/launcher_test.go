@@ -340,8 +340,6 @@ func TestRoleInitsOwnLinesPrintNoCredentialAURLCarries(t *testing.T) {
 // is no init of a PID namespace of its own in a gVisor pod's form, and with --microvm this test
 // process's user namespace maps no single uid as the launcher's clone does, which it refuses
 // naming the launcher. Its help is read on stdout, where cobra prints it (newRoot), and on stderr.
-// The command line the launcher itself writes, with all four directories of the cover, is the
-// case after this one.
 func TestVolumeTrimDeleteIsHiddenAndTakesEveryDirectoryItCovers(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer

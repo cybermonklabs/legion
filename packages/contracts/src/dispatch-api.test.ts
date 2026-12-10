@@ -278,11 +278,10 @@ test("models Agent activity and open-ask aggregates", () => {
   expect(agent.last_activity).toBe("2026-09-13T13:00:00Z");
 });
 
-// The ten-member place object, written once on this side of the wire. The same literal is the
-// one GET /api/v1/agents must answer key for key in
-// packages/envoy/internal/dispatch/api/agents_test.go (tmuxPlaceWire, asserted there as an exact
-// key set), so the two sides can only agree on these names: a member renamed here alone fails
-// this file's typecheck, and one renamed in Go alone fails that test. Keep the two identical.
+// The ten-member place object, written once on this side of the wire. GET /api/v1/agents must
+// answer it key for key, under the json tags of listenerwire.TmuxPlace
+// (packages/envoy/listenerwire/listenerwire.go). A member renamed here alone fails this file's
+// typecheck. Keep the two sides identical.
 test("carries a session's whole tmux place", () => {
   const agent = {
     capabilities: ["btw"],
