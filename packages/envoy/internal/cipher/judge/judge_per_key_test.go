@@ -3,6 +3,7 @@ package judge
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -250,6 +251,62 @@ func TestReservedPurposesHandOverRegardlessOfVerdict(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestAnUnknownPurposeComesBackAsDeny: Ask reads a purpose outside requests.Purposes as no verdict,
+// Deny with its error as every other answer that is none, and never as the model's own word, even
+// where the schema the call carried let the model answer it.
+func TestAnUnknownPurposeComesBackAsDeny(t *testing.T) {
+	// Not parallel: it swaps finalSchema, a package variable every model call reads.
+	schema := finalSchema
+	t.Cleanup(func() { finalSchema = schema })
+	finalSchema = answerSchema(append(slices.Clone(requests.Purposes), "unlisted-purpose"))
+	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, purposeReply(Grant, "yes", "unlisted-purpose")), newRequests()
+	verdict, _, raw, err := testOptions(t, dispatch, model, machine).Model.Ask(t.Context(), tokenData())
+	if err == nil || verdict.Word != Deny || verdict.Purpose != "" || !strings.Contains(raw, "unlisted-purpose") {
+		t.Fatalf("Ask of an unknown purpose = %+v, raw %q, %v; want Deny with no purpose, the raw answer and an error", verdict, raw, err)
+	}
+}
+
+// TestANewPurposeReachesEveryReaderOfThePurposes: the reply schema's purpose enum is
+// requests.Purposes, and a purpose added to that set reaches the schema, Ask's reading of the
+// answer, which takes it with no error, and the run's handover, which names it reserved, as the
+// machine's reading of the result (requests.JudgeKeyResult.KeyVerdict) leaves it no verdict.
+func TestANewPurposeReachesEveryReaderOfThePurposes(t *testing.T) {
+	// Not parallel: it adds a purpose to requests.Purposes and rebuilds finalSchema, package variables every model call reads.
+	enum := func(schema json.RawMessage) []requests.Purpose {
+		var read struct {
+			Properties struct {
+				Purpose struct {
+					Enum []requests.Purpose `json:"enum"`
+				} `json:"purpose"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(schema, &read); err != nil {
+			t.Fatal(err)
+		}
+		return read.Properties.Purpose.Enum
+	}
+	if got := enum(finalSchema); !slices.Equal(got, requests.Purposes) {
+		t.Fatalf("the reply schema's purpose enum is %v; want requests.Purposes, %v", got, requests.Purposes)
+	}
+	const added requests.Purpose = "added-purpose"
+	purposes, schema := requests.Purposes, finalSchema
+	t.Cleanup(func() { requests.Purposes, finalSchema = purposes, schema })
+	requests.Purposes = append(slices.Clone(purposes), added)
+	finalSchema = answerSchema(requests.Purposes)
+	if got := enum(finalSchema); !slices.Equal(got, requests.Purposes) {
+		t.Fatalf("the reply schema's purpose enum is %v; want the set with the added purpose, %v", got, requests.Purposes)
+	}
+	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, purposeReply(Grant, "permissive guidance", string(added))), newRequests()
+	New(t.Context(), testOptions(t, dispatch, model, machine)).run(t.Context(), pending())
+	got := machine.received[testSecret]
+	if got.Purpose != string(added) || got.Verdict != Grant || got.Error != "" || got.KeyVerdict() != "none" {
+		t.Fatalf("the machine received %+v, read as verdict %q; want the added purpose and grant with no error, read as none", got, got.KeyVerdict())
+	}
+	if k := savedKey(t, machine, testSecret); k.Result != "pending" || k.Controller != "person" || !strings.Contains(k.HandoverReason, "reserved purpose "+string(added)) {
+		t.Fatalf("the key is %+v; want it pending with its person, handed over for the reserved purpose %s", k, added)
 	}
 }
 

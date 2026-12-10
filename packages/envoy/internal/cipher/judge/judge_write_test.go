@@ -282,3 +282,96 @@ func TestARefusalCutByAStopOrItsCommitIsNoError(t *testing.T) {
 		})
 	}
 }
+
+// TestAResultWithNoVerdictIsNoRefusalInTheLog: a model fault and a reserved purpose come to the
+// machine as deny beside an error or a purpose that is not ordinary, which the machine takes for
+// no verdict (requests.JudgeKeyResult.KeyVerdict). Whether their write's outcome cannot be read or
+// the write was refused, the run's lines call them a result with no verdict, at WARN, and never a
+// refusal, and log no ERROR: nothing refused a refusal of the judge's.
+func TestAResultWithNoVerdictIsNoRefusalInTheLog(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		row  verdictRow
+	}{
+		{"a model fault", verdictRow{asked: true, verdict: Verdict{Word: Deny}, err: errors.New("the model run ended in malformed")}},
+		{"a reserved purpose", verdictRow{asked: true, verdict: Verdict{Word: Deny, Purpose: "seed-approval", Reason: "the credential will approve a seed run"}}},
+	} {
+		for _, unread := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/unread-%v", row.name, unread), func(t *testing.T) {
+				dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "unused")), newRequests()
+				if unread {
+					machine.applyErr = fmt.Errorf("%w: unexpected EOF", requests.ErrCommitUncertain)
+					machine.outcomeErr = errors.New("the outcome could not be read")
+				} else {
+					machine.applyErr = errors.New("the state machine refused the write for an unexpected reason")
+				}
+				runner := New(t.Context(), testOptions(t, dispatch, model, machine))
+				lines := capturedLog(t, func() { writeAnswer(t, runner, t.Context(), row.row) })
+				if line := lineWith(lines, "level=ERROR"); line != "" {
+					t.Errorf("the run logged %q; want no ERROR for a result with no verdict", line)
+				}
+				for _, line := range lines {
+					// The verdict line's refusal attribute is the parent's refusal text, empty here.
+					if strings.Contains(line, "refusal") && !strings.Contains(line, "wrote a verdict") {
+						t.Errorf("the run called a result with no verdict a refusal: %s", line)
+					}
+				}
+				if line := lineWith(lines, "record=record-1", "result with no verdict"); !strings.Contains(line, "level=WARN") {
+					t.Errorf("the result's line is %q; want a WARN line naming a result with no verdict (lines: %q)", line, lines)
+				}
+			})
+		}
+	}
+}
+
+// claimRefused is the stand-in machine whose claim of every key fails before it spends an attempt,
+// as a claim does that finds the attempt spent, the parent decided or the hold ended.
+type claimRefused struct {
+	*fakeRequests
+	err error
+}
+
+func (c claimRefused) ClaimJudgeKey(context.Context, string, string, requests.KeyScope) (requests.JudgeKeyClaim, error) {
+	return requests.JudgeKeyClaim{}, c.err
+}
+
+// TestARunLogsEachReadAndClaimThatStopsIt: a run whose first read of the request fails, whose read
+// after its calls settle fails, or whose claim of a key fails before it spends the attempt asks the
+// model nothing more and hands nothing over, and says so in a WARN line naming the record and the
+// error, as a failed handover does.
+func TestARunLogsEachReadAndClaimThatStopsIt(t *testing.T) {
+	failure := errors.New("the database refused the statement")
+	for _, c := range []struct {
+		name, words string
+		run         func(*Runner, *fakeRequests)
+	}{
+		{"the first read", "the request could not be read, so this run decides nothing", func(r *Runner, m *fakeRequests) {
+			m.stateErr = failure
+			r.consider(t.Context(), pending())
+		}},
+		{"the read after the calls", "the request could not be read after the run's calls settled", func(r *Runner, m *fakeRequests) {
+			m.stateErr = failure
+			r.finish(t.Context(), pending(), testSecret)
+		}},
+		{"the claim", "the key's model attempt could not be claimed", func(r *Runner, m *fakeRequests) {
+			r.opts.Requests = claimRefused{m, failure}
+			r.consider(t.Context(), pending())
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+			runner := New(t.Context(), testOptions(t, dispatch, model, machine))
+			lines := capturedLog(t, func() { c.run(runner, machine) })
+			line := lineWith(lines, c.words)
+			if !strings.Contains(line, "level=WARN") || !strings.Contains(line, "record=record-1") || !strings.Contains(line, fmt.Sprintf("err=%q", failure.Error())) {
+				t.Errorf("the line is %q; want a WARN line naming the record and the error (lines: %q)", line, lines)
+			}
+			if c.name == "the claim" && !strings.Contains(line, "key="+testSecret) {
+				t.Errorf("the claim's line is %q; want it to name the key", line)
+			}
+			if model.asked() != 0 || machine.handovers != 0 {
+				t.Errorf("the run asked the model %d times and handed over %d times; want neither", model.asked(), machine.handovers)
+			}
+		})
+	}
+}

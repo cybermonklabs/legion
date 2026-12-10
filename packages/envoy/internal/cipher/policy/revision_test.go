@@ -1428,7 +1428,9 @@ func TestAPartialRereadOnAPodBehindTheHeadCommitsNothing(t *testing.T) {
 				}
 			}
 			if row == "catchup_head_moves" {
-				view.FirstList = func() { r.retag("OTHER", policy.TagGuidance, "another observed revision"); mustRefresh(t, peer) }
+				// A tag no policy field reads moves the head by one revision and writes no
+				// policy.changed row, so the counts below see the peer's revision alone.
+				view.FirstList = func() { r.retag("OTHER", "unrelated", "another observed revision"); mustRefresh(t, peer) }
 			}
 			// The clock moves before the reread, so a validation it stamped would read later than
 			// the head's. The catch-up's listing records its start and then moves the clock again,

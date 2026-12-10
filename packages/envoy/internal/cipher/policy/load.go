@@ -679,7 +679,8 @@ func nameKindFault(s Secret) (reason, detail string) {
 }
 
 // SecretOfTags reads the store metadata the offline profiles check holds, through the loader's
-// own readers and TagRules. It reads no values, account bindings or registered service list;
+// own readers (tierTag, grantAndType, ruledTags, proxyTags), so it refuses a secret for a tag they
+// read as the load does. It reads no values, account bindings or registered service list;
 // requesters are checked by shape and a non-person, non-group owner is read as a service.
 // An omitted owner or tier stays unknown for older metadata-only input, not invented.
 func (p Profiles) SecretOfTags(name, storeSource string, tags map[string]string) (Secret, string, string) {
@@ -693,39 +694,14 @@ func (p Profiles) SecretOfTags(name, storeSource string, tags map[string]string)
 			return Secret{}, reason, detail
 		}
 	}
-	if s.Tier = tags[TagTier]; s.Tier != "" && s.Tier != TierAgent && s.Tier != TierJudge && s.Tier != TierHuman {
-		return Secret{}, ReasonTierTagMalformed, ""
-	}
-	if s.Owner != "" && s.ownership == ownerService && s.Tier != "" && s.Tier != TierAgent {
-		return Secret{}, ReasonServiceOwnerHumanTier, ""
+	if _, reason := tierTag(&s, tags); reason != "" {
+		return Secret{}, reason, ""
 	}
 	if _, reason := grantAndType(&s, tags, func() string { return TypeFromTags(tags) }); reason != "" {
 		return Secret{}, reason, ""
 	}
-	var err error
-	if raw, tagged := tags[TagRequesters]; tagged {
-		if rest, project, kinds := SplitGuards(raw); !(project || kinds) || rest != "" {
-			if s.Requesters, err = ParseRequesterShapes(rest); err != nil {
-				return Secret{}, ReasonRequestersMalformed, ""
-			}
-		}
-	}
-	if raw, tagged := tags[TagAdmin]; tagged {
-		if raw != AdminTrue {
-			return Secret{}, ReasonAdminMalformed, ""
-		}
-		s.Admin = true
-	}
-	if raw, tagged := tags[TagScopes]; tagged {
-		if s.Scopes, err = ParseScopes(raw); err != nil {
-			return Secret{}, ReasonScopesMalformed, ""
-		}
-	}
-	s.Guidance = tags[TagGuidance]
-	if s.Tier != "" {
-		if reason := TagRules(s.tagSet()); reason != "" {
-			return Secret{}, reason, ""
-		}
+	if reason := ruledTags(&s, tags, ParseRequesterShapes, ""); reason != "" {
+		return Secret{}, reason, ""
 	}
 	if reason, detail := proxyTags(p, &s, tags); reason != "" {
 		return Secret{}, reason, detail
@@ -764,6 +740,69 @@ func grantAndType(s *Secret, tags map[string]string, typeOf func() string) (secr
 	}
 	s.Source = TypeSource(secretType, s.Source)
 	return secretType, ""
+}
+
+// tierTag reads the tier tag into s, a secret whose owner tag is read, and answers whether s
+// carries one and the reason it is refused for: ReasonTierTagMalformed for a value that is no
+// tier, and ReasonServiceOwnerHumanTier for a tier above agent on a secret a service owns, which
+// nobody can approve. The load refuses a secret with no tier tag (ReasonTierTagMissing), and
+// SecretOfTags leaves its tier unknown. The load asks it before the store's key check, so a
+// secret refused for its tier costs no store call. It is the one reader of the tier tag, the
+// load's (storedSecret) and SecretOfTags'.
+func tierTag(s *Secret, tags map[string]string) (tagged bool, reason string) {
+	tier, tagged := tags[TagTier]
+	if !tagged {
+		return false, ""
+	}
+	if tier != TierAgent && tier != TierJudge && tier != TierHuman {
+		return true, ReasonTierTagMalformed
+	}
+	s.Tier = tier
+	if s.Owner != "" && s.ownership == ownerService && s.Tier != TierAgent {
+		return true, ReasonServiceOwnerHumanTier
+	}
+	return true, ""
+}
+
+// ruledTags reads the requesters, admin, scopes and guidance tags into s, a secret whose owner,
+// tier, max-grant and type are read, since the rules weigh each against those, and holds them all
+// to TagRules, answering the reason of the first refusal. requesters parses the requesters tag's
+// list: the load's ParseRequesters, against its registered services, or SecretOfTags'
+// ParseRequesterShapes, which knows none. bound is the account the deployment binds s to, "" for
+// a caller that holds no binding. A type whose own rules demand a list is refused for a missing
+// one, so TagRules runs whether the tags are there or not; only a secret of no tier, SecretOfTags'
+// reading of older metadata, is held to no rule. It is the one reader of these tags and the one
+// call of TagRules on a stored secret, the load's (storedSecret) and SecretOfTags'.
+func ruledTags(s *Secret, tags map[string]string, requesters func(string) (string, error), bound string) string {
+	var err error
+	// The project tags' rollback guard and the kinds' are no requesters (RequestersRollbackGuard,
+	// KindsRollbackGuard): SplitGuards takes each out before the list is read, and a tag that held
+	// only guards is no list.
+	if raw, tagged := tags[TagRequesters]; tagged {
+		if rest, project, kinds := SplitGuards(raw); !(project || kinds) || rest != "" {
+			if s.Requesters, err = requesters(rest); err != nil {
+				return ReasonRequestersMalformed
+			}
+		}
+	}
+	if raw, tagged := tags[TagAdmin]; tagged {
+		if raw != AdminTrue {
+			return ReasonAdminMalformed
+		}
+		s.Admin = true
+	}
+	if raw, tagged := tags[TagScopes]; tagged {
+		if s.Scopes, err = ParseScopes(raw); err != nil {
+			return ReasonScopesMalformed
+		}
+	}
+	s.Guidance = tags[TagGuidance]
+	if s.Tier == "" {
+		return ""
+	}
+	rules := s.tagSet()
+	rules.BoundAccount = bound
+	return TagRules(rules)
 }
 
 // wayRefusal is ReasonProxyWay's detail: the way a secret of secretType takes, "" for a type that
@@ -835,14 +874,12 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 	if reason, detail := namespaceFault(name, s.Owner, s.ownership, l.Profiles.namespaces); reason != "" {
 		return Secret{}, reason, detail, nil
 	}
-	if s.Tier, ok = ls.Tags[TagTier]; !ok {
+	tagged, reason := tierTag(&s, ls.Tags)
+	if !tagged {
 		return Secret{}, ReasonTierTagMissing, "", nil
 	}
-	if s.Tier != TierAgent && s.Tier != TierJudge && s.Tier != TierHuman {
-		return Secret{}, ReasonTierTagMalformed, "", nil
-	}
-	if s.ownership == ownerService && s.Tier != TierAgent {
-		return Secret{}, ReasonServiceOwnerHumanTier, "", nil
+	if reason != "" {
+		return Secret{}, reason, "", nil
 	}
 	onKey, err := ls.OnKey(ctx)
 	if err != nil {
@@ -863,44 +900,10 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 		}
 	}
 	// Read after max-grant and type, both of which the tag rules weigh: Secret.Type reads the type
-	// back off the Source grantAndType froze it into. The admin and scopes tags are
-	// read here too, since the rules weigh them against the type, the tier and the requesters
-	// alike, and so is the guidance tag, whose length and judge-tier presence they weigh.
-	// A type whose own rules demand a list is refused for a missing one, so TagRules runs
-	// whether the tags are there or not.
-	// The project tags' rollback guard and the kinds' are no requesters (RequestersRollbackGuard,
-	// KindsRollbackGuard): SplitGuards takes each out before the list is read, and a tag that held
-	// only guards is no list.
-	if raw, tagged := ls.Tags[TagRequesters]; tagged {
-		if rest, project, kinds := SplitGuards(raw); !(project || kinds) || rest != "" {
-			if s.Requesters, err = ParseRequesters(rest, l.Configuration.RegisteredServices); err != nil {
-				return Secret{}, ReasonRequestersMalformed, "", nil
-			}
-		}
-	}
-	if raw, tagged := ls.Tags[TagAdmin]; tagged {
-		if raw != AdminTrue {
-			return Secret{}, ReasonAdminMalformed, "", nil
-		}
-		s.Admin = true
-	}
-	if raw, tagged := ls.Tags[TagScopes]; tagged {
-		if s.Scopes, err = ParseScopes(raw); err != nil {
-			return Secret{}, ReasonScopesMalformed, "", nil
-		}
-	}
-	s.Guidance = ls.Tags[TagGuidance]
-	if reason := TagRules(TagSet{
-		Type:         s.Type(),
-		Owner:        s.Owner,
-		Tier:         s.Tier,
-		Requesters:   s.Requesters,
-		Scopes:       s.Scopes,
-		Admin:        s.Admin,
-		MaxGrant:     s.MaxGrant,
-		Guidance:     s.Guidance,
-		BoundAccount: l.Configuration.ServiceAccounts[s.Name],
-	}); reason != "" {
+	// back off the Source grantAndType froze it into.
+	if reason := ruledTags(&s, ls.Tags, func(rest string) (string, error) {
+		return ParseRequesters(rest, l.Configuration.RegisteredServices)
+	}, l.Configuration.ServiceAccounts[s.Name]); reason != "" {
 		return Secret{}, reason, "", nil
 	}
 	// Read after the rules that weigh the other tags: no rule of TagRules reads the project.

@@ -23,9 +23,9 @@ import (
 // the model judge while it holds the request — where the secrets it would inject come from (src),
 // and on which page of the broker a person decides it when its answer names one (waitingOn).
 // shownID is the request's id as the exec form prints it.
-func reportPending(stderr io.Writer, base cipheraddr.Address, shownID string, approver *string, brokerPage string, judging bool, wait time.Duration, src source) {
+func reportPending(stderr io.Writer, base cipheraddr.Address, shownID, decisionMode string, approver *string, brokerPage string, judging bool, wait time.Duration, src source) {
 	fmt.Fprintf(stderr, "agent-secrets: request %s to %s is waiting for approval; waiting up to %s\n", shownID, src, wait)
-	fmt.Fprintf(stderr, "agent-secrets: %s\n", waitingOn(base, approver, brokerPage, judging))
+	fmt.Fprintf(stderr, "agent-secrets: %s\n", waitingOn(base, decisionMode, approver, brokerPage, judging))
 }
 
 // waitingOn is the sentence that says whom a pending request waits on and where they decide it:
@@ -34,15 +34,16 @@ func reportPending(stderr io.Writer, base cipheraddr.Address, shownID string, ap
 // on the secrets broker, which the broker's answer carries as approve_url. It is the one place a
 // line of this command names the broker's own host, and it names it because a person must open
 // that page: the host is the one AGENT_SECRETS_URL already names, and no other line says where an
-// answer came from (source_test.go's TestNoSessionLineNamesAHostOrAStoreID). The approver alone
-// chooses the wording, so one switch writes every sentence and the page is the suffix that
-// switch appends: a broker from before that page carries none, the suffix is empty, and the same
-// sentence names the approver alone, with no page - the request waits on the same person, who
-// opens the broker themselves. The broker names an approver for every pending request; one from
-// before it did names none, and the sentence says so rather than guessing. A per-key request's
-// approver is record.AggregateApprover, which names no person: each key that is still unresolved
-// waits on its own authorized person, so the sentence says that and names nobody. The page and
-// the approver are the broker's, so each prints as the broker's address base lets its answer print
+// answer came from (source_test.go's TestNoSessionLineNamesAHostOrAStoreID). The decision mode
+// and the approver alone choose the wording, so one switch writes every sentence and the page is
+// the suffix that switch appends: a broker from before that page carries none, the suffix is
+// empty, and the same sentence names the approver alone, with no page - the request waits on the
+// same person, who opens the broker themselves. The broker names an approver for every pending
+// request decided whole; one from before it did names none, and the sentence says so rather than
+// guessing. A per-key request (decisionMode, the answer's decision_mode, "per-key") names no
+// approver, since each key that is still unresolved waits on its own authorized person, whom its
+// keys name, so the sentence says that and names nobody. The page and the approver are the
+// broker's, so each prints as the broker's address base lets its answer print
 // (cipheraddr.Address.Words): on one line beside a clean address, Go-quoted where a control
 // character in it would start a line of its own, and not at all beside one that carries a
 // credential.
@@ -51,7 +52,7 @@ func reportPending(stderr io.Writer, base cipheraddr.Address, shownID string, ap
 // keys are ones the judge decides, so the sentence says the judge is deciding it and that nobody
 // is asked, and never that its approver must approve it. If the judge cannot decide it, a later
 // answer carries the page, and the exec form says so.
-func waitingOn(base cipheraddr.Address, approver *string, brokerPage string, judging bool) string {
+func waitingOn(base cipheraddr.Address, decisionMode string, approver *string, brokerPage string, judging bool) string {
 	if judging {
 		return "the model judge is deciding it; nobody is asked to approve it unless the judge cannot decide it"
 	}
@@ -60,12 +61,12 @@ func waitingOn(base cipheraddr.Address, approver *string, brokerPage string, jud
 		where = ": " + base.Words(brokerPage)
 	}
 	switch {
+	case decisionMode == "per-key":
+		return "waiting for each unresolved key's authorized person on the secrets broker" + where
 	case approver == nil:
 		return "waiting for approval on the secrets broker" + where + "; the broker does not say whose"
 	case *approver == record.AnyoneApprover:
 		return "waiting for anyone signed in to the secrets broker to approve it" + where
-	case *approver == record.AggregateApprover:
-		return "waiting for each unresolved key's authorized person on the secrets broker" + where
 	default:
 		return "waiting for " + base.Words(*approver) + " to approve it on the secrets broker" + where
 	}

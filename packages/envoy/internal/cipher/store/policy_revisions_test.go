@@ -66,6 +66,85 @@ func TestPolicyChangedReadsThroughTheGrantLog(t *testing.T) {
 	}
 }
 
+// TestAnOlderSnapshotWithoutGuidanceRecordsNoGuidanceChange: an unchanged store makes no new
+// revision on upgrade, so the head stays the snapshot an older binary committed, whose audited
+// fields hold judge and no guidance. The next revision records no guidance change against it: no
+// row for a name whose other fields stayed, and no guidance in the row of a name whose owner moved
+// or that was removed; a name it adds still records its guidance. The revision after that, over a
+// snapshot that holds guidance, records a change of guidance again.
+func TestAnOlderSnapshotWithoutGuidanceRecordsNoGuidanceChange(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	start := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	first, err := st.CommitPolicyRevision(t.Context(), policyrev.Candidate{SnapshotDigest: "older", ConfigurationDigest: "configuration", DescriptorVersion: 1, Full: true, Started: start,
+		Snapshot: json.RawMessage(`{"audited":{` +
+			`"KEPT":{"owner":"ada@example.com","tier":"judge","requesters":"","max-grant":"15m0s","judge":900},` +
+			`"MOVED":{"owner":"ada@example.com","tier":"agent","requesters":"","max-grant":"1h0m0s","judge":0},` +
+			`"GONE":{"owner":"ada@example.com","tier":"agent","requesters":"","max-grant":"0s","judge":0}}}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := policyrev.Fields{Owner: "ada@example.com", Tier: "judge", MaxGrant: "15m0s", Guidance: "grant for the release job"}
+	second, err := st.CommitPolicyRevision(t.Context(), revisionCandidate(t, first.Revision, "second", true, start.Add(time.Minute), map[string]policyrev.Fields{
+		"KEPT":  kept,
+		"MOVED": {Owner: "bob@example.com", Tier: "agent", MaxGrant: "1h0m0s", Guidance: "grant for the export"},
+		"ADDED": {Owner: "ada@example.com", Tier: "judge", MaxGrant: "10m0s", Guidance: "grant for the payroll run"},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := kept
+	changed.Guidance = "grant for the release job alone"
+	third, err := st.CommitPolicyRevision(t.Context(), revisionCandidate(t, second.Revision, "third", true, start.Add(2*time.Minute), map[string]policyrev.Fields{
+		"KEPT":  changed,
+		"MOVED": {Owner: "bob@example.com", Tier: "agent", MaxGrant: "1h0m0s", Guidance: "grant for the export"},
+		"ADDED": {Owner: "ada@example.com", Tier: "judge", MaxGrant: "10m0s", Guidance: "grant for the payroll run"},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type change struct{ Old, New any }
+	rowsOf := func(head policyrev.Head) map[string]map[string]change {
+		t.Helper()
+		rows, err := st.Pool.Query(t.Context(), `select detail::text from audit where kind='policy.changed' and detail->>'policy_revision'=$1`, head.RevisionString())
+		if err != nil {
+			t.Fatal(err)
+		}
+		details, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		byName := map[string]map[string]change{}
+		for _, raw := range details {
+			var detail struct {
+				Name    string            `json:"name"`
+				Changes map[string]change `json:"changes"`
+			}
+			if err := json.Unmarshal([]byte(raw), &detail); err != nil {
+				t.Fatal(err)
+			}
+			byName[detail.Name] = detail.Changes
+		}
+		return byName
+	}
+	upgrade := rowsOf(second)
+	if _, written := upgrade["KEPT"]; written || len(upgrade) != 3 {
+		t.Fatalf("the revision over the older snapshot wrote rows %v; want one each for ADDED, GONE and MOVED, and none for KEPT", upgrade)
+	}
+	if moved := upgrade["MOVED"]; !reflect.DeepEqual(moved, map[string]change{"owner": {"ada@example.com", "bob@example.com"}}) {
+		t.Errorf("MOVED's changes are %v; want its owner alone, and no guidance the older snapshot never held", moved)
+	}
+	if gone := upgrade["GONE"]; len(gone) != 4 || gone["owner"] != (change{"ada@example.com", nil}) {
+		t.Errorf("GONE's changes are %v; want its owner, tier, requesters and max-grant removed, and no guidance", gone)
+	}
+	if added := upgrade["ADDED"]; len(added) != 5 || added["guidance"] != (change{nil, "grant for the payroll run"}) {
+		t.Errorf("ADDED's changes are %v; want all five fields added, its guidance among them", added)
+	}
+	if next := rowsOf(third); !reflect.DeepEqual(next, map[string]map[string]change{"KEPT": {"guidance": {kept.Guidance, changed.Guidance}}}) {
+		t.Errorf("the revision over a snapshot that holds guidance wrote %v; want KEPT's guidance change alone", next)
+	}
+}
+
 func TestPolicyRevisionTransactionHoldsItsInvariants(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"head_moved", "generation_decreased", "file_conflict", "configuration_conflict", "partial_generation", "unchanged", "failed_insert"} {

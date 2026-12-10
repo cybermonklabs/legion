@@ -296,30 +296,9 @@ func TestTheMicrosoftStandRecordsTheAssertionItWasGiven(t *testing.T) {
 }
 
 // verdictSchema is the form of reply the model rows ask for: the one the broker's model judge
-// asks for (internal/cipher/judge's finalSchema, copied whole, its members in its order),
-// written here because what the row is about is that a reply of this shape survives the wire
-// the stand-in writes it on.
-const verdictSchema = `{
-	"additionalProperties": false,
-	"properties": {
-		"reason": {
-			"description": "a sentence or two saying why; for a deny, what the request lacked, which its agent reads",
-			"type": "string"
-		},
-		"purpose": {
-			"description": "the stated use, classified separately from guidance; reserved approval acts always go to a person",
-			"enum": ["ordinary", "seed-approval", "root-pr-approval"],
-			"type": "string"
-		},
-		"verdict": {
-			"description": "grant to release the keys for this request, deny to refuse it for good; nobody else is asked",
-			"enum": ["grant", "deny"],
-			"type": "string"
-		}
-	},
-	"required": ["reason", "purpose", "verdict"],
-	"type": "object"
-}`
+// asks for, read from it (judge.ReplySchema), since what the row is about is that a reply of this
+// shape survives the wire the stand-in writes it on.
+var verdictSchema = judge.ReplySchema()
 
 // TestTheModelStandAnswersEachCaseARunCanMeet drives agentloop, the reader the broker's judge
 // asks its model through, against the stand-in on the protocol the local stack configures: the

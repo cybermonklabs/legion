@@ -105,7 +105,7 @@ func TestGrantListFormatsNativePerKeyRowsAndWaitingWords(t *testing.T) {
 	if got := cell(t, row, "DECIDED_BY"); got != "KEY_A=judge:model-1(granted,judge);KEY_B=human:ada@example.com(granted,person)" {
 		t.Errorf("native DECIDED_BY = %q", got)
 	}
-	if got := waitingOn(base, new(record.AggregateApprover), "https://broker.example/approve/abc", false); !strings.Contains(got, "each unresolved key's authorized person") || !strings.Contains(got, "https://broker.example/approve/abc") {
+	if got := waitingOn(base, "per-key", nil, "https://broker.example/approve/abc", false); !strings.Contains(got, "each unresolved key's authorized person") || !strings.Contains(got, "https://broker.example/approve/abc") {
 		t.Errorf("native waitingOn = %q", got)
 	}
 	var buf bytes.Buffer

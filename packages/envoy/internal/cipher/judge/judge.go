@@ -243,7 +243,12 @@ func (r *Runner) consider(ctx context.Context, p requests.PendingRequest) {
 		return
 	}
 	state, err := r.opts.Requests.ReadKeyRequest(ctx, p.RecordID)
-	if err != nil || state.State != "pending" || state.Expired || !state.JudgeHeld {
+	if err != nil {
+		slog.Warn("broker judge: the request could not be read, so this run decides nothing; the deadline sweep hands a key still with the judge to its person when the hold ends",
+			"record", p.RecordID, "err", err)
+		return
+	}
+	if state.State != "pending" || state.Expired || !state.JudgeHeld {
 		return
 	}
 	if !slices.ContainsFunc(state.Keys, askable) {
@@ -271,15 +276,18 @@ func (r *Runner) consider(ctx context.Context, p requests.PendingRequest) {
 			}
 			claim, err := r.opts.Requests.ClaimJudgeKey(ctx, p.RecordID, pending.Name, shown)
 			if err != nil {
+				if claim.AttemptID == "" {
+					slog.Warn("broker judge: the key's model attempt could not be claimed; this run asks the model nothing for it",
+						"record", p.RecordID, "key", pending.Name, "err", err)
+					return
+				}
 				// Even an uncertain claim spends the attempt. Read it, never ask.
-				if claim.AttemptID != "" {
-					read, cancel := rowContext(ctx, r.clock(), runEnd(ctx))
-					_, readErr := r.opts.Requests.ReadJudgeKeyOutcome(read, claim)
-					cancel()
-					if readErr != nil {
-						slog.Warn("broker judge: the model claim outcome could not be read; applied unknown",
-							"record", p.RecordID, "key", pending.Name, "applied", "unknown", "err", err, "read_error", readErr)
-					}
+				read, cancel := rowContext(ctx, r.clock(), runEnd(ctx))
+				_, readErr := r.opts.Requests.ReadJudgeKeyOutcome(read, claim)
+				cancel()
+				if readErr != nil {
+					slog.Warn("broker judge: the model claim outcome could not be read; applied unknown",
+						"record", p.RecordID, "key", pending.Name, "applied", "unknown", "err", err, "read_error", readErr)
 				}
 				return
 			}
@@ -287,7 +295,7 @@ func (r *Runner) consider(ctx context.Context, p requests.PendingRequest) {
 			row := verdictRow{checks: checks}
 			if failed != nil && !r.opts.SkipChecks {
 				if failed.Final {
-					row.verdict = Verdict{Word: Deny, Purpose: "ordinary", Reason: failed.Detail}
+					row.verdict = Verdict{Word: Deny, Purpose: string(requests.PurposeOrdinary), Reason: failed.Detail}
 				} else {
 					row.err = errors.New(failed.Detail)
 				}
@@ -364,6 +372,7 @@ func (r *Runner) writeKey(ctx context.Context, p requests.PendingRequest, claim 
 			result.Denial = requests.DeniedByCheck
 		}
 	}
+	verdict := result.KeyVerdict()
 	write, stop := rowContext(ctx, r.clock(), runEnd(ctx))
 	defer stop()
 	decision, err := r.opts.Requests.ApplyJudgeKeyResult(write, claim, result)
@@ -373,11 +382,7 @@ func (r *Runner) writeKey(ctx context.Context, p requests.PendingRequest, claim 
 		key, readErr := r.opts.Requests.ReadJudgeKeyOutcome(read, claim)
 		cancel()
 		if readErr != nil {
-			what := "approval"
-			if result.Verdict == Deny {
-				what = "refusal"
-			}
-			slog.Warn("broker judge: the proposed key "+what+" outcome could not be read; applied unknown",
+			slog.Warn("broker judge: the outcome of the key's proposed "+proposal(verdict)+" could not be read; applied unknown",
 				"record", p.RecordID, "key", claim.Name, "applied", "unknown", "err", err, "read_error", readErr)
 			return
 		}
@@ -388,7 +393,7 @@ func (r *Runner) writeKey(ctx context.Context, p requests.PendingRequest, claim 
 			}
 			slog.Info("broker judge: the "+what+" committed and only its answer was lost", "record", p.RecordID, "key", claim.Name)
 		} else {
-			r.notApplied(p, claim.Name, err, result.Verdict == Deny)
+			r.notApplied(p, claim.Name, err, verdict)
 		}
 		// A settled parent, an ended hold or a key that already holds an answer refuses the
 		// evidence write too (SaveJudgeKeyEvidence), so the paid answer is saved only where the
@@ -407,7 +412,7 @@ func (r *Runner) writeKey(ctx context.Context, p requests.PendingRequest, claim 
 		return
 	}
 	if decision.AdmissionError != nil && decision.State == "pending" {
-		r.notApplied(p, claim.Name, decision.AdmissionError, result.Verdict == Deny)
+		r.notApplied(p, claim.Name, decision.AdmissionError, verdict)
 	}
 	if decision.FinalizeError != nil {
 		slog.Warn("broker judge: aggregate assembly did not grant", "record", p.RecordID, "key", claim.Name, "err", decision.FinalizeError)
@@ -421,18 +426,49 @@ func keySettled(err error) bool {
 	return errors.Is(err, requests.ErrTerminal) || errors.Is(err, requests.ErrExpired) || errors.Is(err, requests.ErrJudgeHoldEnded)
 }
 
+// proposal is what a run's log lines call the result it proposed for one key, by the verdict the
+// machine takes it for (requests.JudgeKeyResult.KeyVerdict): an approval for grant, a refusal for
+// deny, and for none — a model fault, a malformed answer, a check that hands the request over or a
+// reserved purpose — a result with no verdict, which refuses nothing.
+func proposal(verdict string) string {
+	switch verdict {
+	case Grant:
+		return "approval"
+	case Deny:
+		return "refusal"
+	}
+	return "result with no verdict"
+}
+
 // notApplied is the line for one key's result that the machine did not apply, err being what the
-// write or its admission answered. Losing a race is the ordinary end of a run and no fault of the
-// judge's (D10), so it is INFO; a failure a person may need to see but that refused nothing is
-// WARN; any other refusal is one the judge should not have reached and is an ERROR, even while
-// the broker stops.
-func (r *Runner) notApplied(p requests.PendingRequest, name string, err error, refusal bool) {
+// write or its admission answered, and verdict the one the machine takes the result for
+// (requests.JudgeKeyResult.KeyVerdict). Losing a race is the ordinary end of a run and no fault of
+// the judge's (D10), so it is INFO; a failure a person may need to see but that refused nothing is
+// WARN; any other refusal of an approval or a refusal is one the judge should not have reached and
+// is an ERROR, even while the broker stops.
+func (r *Runner) notApplied(p requests.PendingRequest, name string, err error, verdict string) {
 	attrs := []any{"record", p.RecordID, "request", p.RequestID, "key", name, "model", r.opts.Model.ID, "err", err}
-	if refusal {
+	switch verdict {
+	case Deny:
 		refusalNotApplied(err, attrs)
+	case Grant:
+		approvalNotApplied(err, attrs)
+	default:
+		noVerdictNotApplied(err, attrs)
+	}
+}
+
+// noVerdictNotApplied logs a result with no verdict whose write did not apply. Such a result
+// grants and refuses nothing, and its key goes to its person whether the write lands or not (the
+// run's handover, else the deadline sweep's), so a write cut by a decision, an expiry, a handover,
+// a changed scope or the broker stopping is INFO, and any other failure WARN.
+func noVerdictNotApplied(err error, attrs []any) {
+	if keySettled(err) || errors.Is(err, requests.ErrScopeChanged) || errors.Is(err, context.Canceled) {
+		slog.Info("broker judge: a key's result with no verdict was not written: the request was decided, expired or handed over, its scope changed, or the broker stopped",
+			attrs...)
 		return
 	}
-	approvalNotApplied(err, attrs)
+	slog.Warn("broker judge: a key's result with no verdict was not written; it refuses nothing, and the key goes to its person", attrs...)
 }
 
 // approvalNotApplied logs an approval that did not apply. A person decided the request first, it
@@ -514,6 +550,8 @@ func (r *Runner) finish(ctx context.Context, p requests.PendingRequest, owned ..
 	defer cancel()
 	state, err := r.opts.Requests.ReadKeyRequest(read, p.RecordID)
 	if err != nil {
+		slog.Warn("broker judge: the request could not be read after the run's calls settled, so this run hands no key over and finishes nothing; the deadline sweep hands a key still with the judge to its person when the hold ends",
+			"record", p.RecordID, "err", err)
 		return
 	}
 	if state.State != "pending" || state.Expired {
@@ -534,7 +572,7 @@ func (r *Runner) finish(ctx context.Context, p requests.PendingRequest, owned ..
 		}
 		names = append(names, key.Name)
 		cause := key.Error
-		if key.Purpose == "seed-approval" || key.Purpose == "root-pr-approval" {
+		if requests.Purpose(key.Purpose).IsReserved() {
 			cause = "reserved purpose " + key.Purpose
 		}
 		if cause == "" {

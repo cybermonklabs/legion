@@ -33,6 +33,13 @@ func TestJudgeTierRequiresGuidanceAndExplicitCap(t *testing.T) {
 		{"guidance-byte-order-mark", "guidance", "\ufeff", "guidance-required", false},
 		{"guidance-word-joiner", "guidance", "\u2060", "guidance-required", false},
 		{"guidance-format-and-spaces", "guidance", " \u200b\t\ufeff\u00a0\u2060\n\u2003", "guidance-required", false},
+		// A control character (category Cc) shows as nothing or acts on the terminal or page that
+		// shows it, so guidance of only such characters, or of them and white space, is blank too.
+		{"guidance-escape", "guidance", "\x1b", "guidance-required", false},
+		{"guidance-nul", "guidance", "\x00", "guidance-required", false},
+		{"guidance-delete", "guidance", "\x7f", "guidance-required", false},
+		{"guidance-controls-and-spaces", "guidance", " \x1b\t\x00\u2003\x7f\n\u00a0", "guidance-required", false},
+		{"guidance-controls-beside-text", "guidance", "\x1bgrant\x00 for the release job\x7f", "", false},
 		{"guidance-format-beside-text", "guidance", "\u200bgrant\u2060 for the release job\ufeff", "", false},
 		{"guidance-2000", "guidance", strings.Repeat("é", 2000), "", false},
 		{"guidance-2001", "guidance", strings.Repeat("é", 2001), "guidance-too-long", false},

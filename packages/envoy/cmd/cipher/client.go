@@ -411,10 +411,10 @@ type RequestResult struct {
 	// no page while it is held.
 	JudgeDeciding bool `json:"judge_deciding"`
 	// DecisionMode is "per-key" for a request the broker decides key by key, one the judge was
-	// chosen for, whose Approver is record.AggregateApprover; it is absent for every other
-	// request. Keys is then each key's own decision (wire.KeyDecisionResp: its approver,
-	// controller, result, actor and the judge's verdict and reason), which printKeyDecisions
-	// prints. A broker from before the two fields sends neither.
+	// chosen for, whose Approver is null, since its record's approver names no person; it is
+	// absent for every other request. Keys is then each key's own decision (wire.KeyDecisionResp:
+	// its approver, controller, result, actor and the judge's verdict and reason), which
+	// printKeyDecisions prints. A broker from before the two fields sends neither.
 	DecisionMode string                 `json:"decision_mode,omitempty"`
 	Keys         []wire.KeyDecisionResp `json:"keys,omitempty"`
 }

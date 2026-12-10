@@ -543,11 +543,10 @@ func (m *Machine) ClaimJudgeKey(ctx context.Context, recordID, name string, show
 }
 
 func normalKeyResult(r JudgeKeyResult) (verdict, purpose string) {
-	switch r.Purpose {
-	case "ordinary", "seed-approval", "root-pr-approval":
+	if Purpose(r.Purpose).Known() {
 		purpose = r.Purpose
 	}
-	if r.Error == "" && purpose == "ordinary" && (r.Verdict == "grant" || r.Verdict == "deny") {
+	if r.Error == "" && purpose == string(PurposeOrdinary) && (r.Verdict == "grant" || r.Verdict == "deny") {
 		return r.Verdict, purpose
 	}
 	return "none", purpose

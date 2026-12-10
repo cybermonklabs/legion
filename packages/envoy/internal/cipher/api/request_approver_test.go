@@ -192,6 +192,64 @@ func TestARequestKeepsTheApproverItsRecordNamesAfterTheOwnerChanges(t *testing.T
 	}
 }
 
+// TestAPerKeyRequestNamesNoApprover pins approver null on both answers of a per-key request
+// (decision_mode per-key), while the judge holds it and once its key is its person's to decide: its
+// record names record.AggregateApprover, which is no person, and each key names its own approver in
+// keys. An agent-secrets of an earlier release reads no decision_mode and would print the
+// placeholder as whom the request waits on; with null it says the broker does not say whose. A
+// request decided whole on the same broker still names its person.
+func TestAPerKeyRequestNamesNoApprover(t *testing.T) {
+	t.Parallel()
+	ts := newTestServerWith(t, withJudge(t))
+	session, key := ts.newSessionEnrollment(t, "session-"+t.Name(), "carol@example.com")
+	type perKeyAnswer struct {
+		RequestID     string          `json:"request_id"`
+		State         string          `json:"state"`
+		RecordID      *string         `json:"record_id"`
+		Approver      json.RawMessage `json:"approver"`
+		ApproveURL    *string         `json:"approve_url"`
+		JudgeDeciding bool            `json:"judge_deciding"`
+		DecisionMode  string          `json:"decision_mode"`
+		Keys          []struct {
+			Name     string `json:"name"`
+			Approver string `json:"approver"`
+		} `json:"keys"`
+	}
+	status, body := ts.session(t, key, session, http.MethodPost, "/v1/requests",
+		map[string]any{"request": signAgentSecretRequestFor(t, key, ts.URL, "export the payroll", 600, "DEEL_API_KEY"), "session_id": nil})
+	created := decode[perKeyAnswer](t, body)
+	if status != http.StatusOK || created.State != "pending" || !created.JudgeDeciding || created.DecisionMode != "per-key" || created.RecordID == nil ||
+		string(created.Approver) != "null" || len(created.Keys) != 1 || created.Keys[0].Name != "DEEL_API_KEY" || created.Keys[0].Approver != testApprover {
+		t.Fatalf("POST /v1/requests for a judge key = %d %s; want pending, held, per-key, approver null and its one key's approver %s", status, body, testApprover)
+	}
+	read := func(what string, held bool) {
+		t.Helper()
+		got, body := ts.statusOf(t, key, session, created.RequestID)
+		answer := decode[perKeyAnswer](t, body)
+		if string(got.Approver) != "null" || answer.DecisionMode != "per-key" || answer.JudgeDeciding != held || (answer.ApproveURL != nil) == held ||
+			len(answer.Keys) != 1 || answer.Keys[0].Approver != testApprover {
+			t.Fatalf("GET /v1/requests/{id} %s = %s; want approver null, per-key, judge_deciding %t, and its one key's approver %s", what, body, held, testApprover)
+		}
+	}
+	read("while the judge holds it", true)
+	if _, err := ts.machine.HandOverJudgeKeys(t.Context(), *created.RecordID, nil, "the judge could not decide it", false); err != nil {
+		t.Fatalf("hand the key to its person: %v", err)
+	}
+	read("once its key is its person's", false)
+
+	ts.Secrets.Put(policytest.Secret("REVIEW_KEY", testApprover, policy.TierHuman, "review-v1"))
+	if err := ts.machine.Policy.Refresh(t.Context()); err != nil {
+		t.Fatalf("policy refresh after REVIEW_KEY: %v", err)
+	}
+	whole := ts.ask(t, key, session, "REVIEW_KEY")
+	if whole.State != "pending" || string(whole.Approver) != approverJSON(testApprover) {
+		t.Fatalf("POST /v1/requests REVIEW_KEY = state %q approver %q; want pending on %s", whole.State, whole.Approver, testApprover)
+	}
+	if got, body := ts.statusOf(t, key, session, whole.RequestID); string(got.Approver) != approverJSON(testApprover) || decode[perKeyAnswer](t, body).DecisionMode != "" {
+		t.Fatalf("GET /v1/requests/{id} for REVIEW_KEY = %s; want it on %s, decided whole", body, testApprover)
+	}
+}
+
 // pendingFor reports whether GET /v1/pending lists recordID for approver.
 func pendingFor(t *testing.T, ts *testServer, approver, recordID string) bool {
 	t.Helper()

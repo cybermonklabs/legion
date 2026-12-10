@@ -25,8 +25,8 @@
 // order the secret store's writes. List and Describe can both return older metadata on Google
 // Secret Manager. A stale observed view can therefore commit as another revision, indistinguishable
 // from a console rollback. Each committed change of a served name's owner, tier, requesters,
-// max-grant or judge writes one policy.changed row across the fleet, not one row per provider edit.
-// Unseen intermediate edits cannot be recovered.
+// max-grant or guidance writes one policy.changed row across the fleet, not one row per provider
+// edit. Unseen intermediate edits cannot be recovered.
 //
 // A full load re-describes its local reread anchors and each source whose listing differs from
 // the head, including additions, removals and refusals, before rebuilding the configured set.
@@ -584,13 +584,15 @@ func TagRules(t TagSet) string {
 }
 
 // blankGuidance says whether guidance holds no character a reader sees: each of its characters
-// is Unicode white space (unicode.IsSpace, which strings.TrimSpace trims) or a format character
-// (category Cf, such as U+200B, U+2060 and U+FEFF), which renders as nothing. A tag of only such
-// characters gives the model judge no instruction, so a judge-tier key with it is refused as
-// one with no guidance; a format character beside visible text leaves the text guidance.
+// is Unicode white space (unicode.IsSpace, which strings.TrimSpace trims), a control character
+// (category Cc, such as ESC, NUL and DEL), which a terminal or a page shows as nothing or acts
+// on, or a format character (category Cf, such as U+200B, U+2060 and U+FEFF), which renders as
+// nothing. A tag of only such characters gives the model judge no instruction, so a judge-tier
+// key with it is refused as one with no guidance; a control or format character beside visible
+// text leaves the text guidance.
 func blankGuidance(guidance string) bool {
 	for _, r := range guidance {
-		if !unicode.IsSpace(r) && !unicode.Is(unicode.Cf, r) {
+		if !unicode.IsSpace(r) && !unicode.Is(unicode.Cc, r) && !unicode.Is(unicode.Cf, r) {
 			return false
 		}
 	}
@@ -882,7 +884,7 @@ type Set struct {
 	// excludes value versions and local value-read outcomes.
 	observed map[string]*sourceMetadata
 	// Version is the SHA-256 of every served secret's name, owner, tier, source, max-grant,
-	// github-owners, requesters, scopes, admin, project, project-channels and judge, and of the
+	// github-owners, requesters, scopes, admin, project and project-channels, and of the
 	// fingerprint of each profile it serves and of each name it serves behind the proxy
 	// (Secret.ProfileDigest): equal versions are equal policies. A request records
 	// the version it was decided under, so a live grant is re-evaluated only once the policy

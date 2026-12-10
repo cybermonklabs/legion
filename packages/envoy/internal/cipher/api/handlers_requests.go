@@ -166,7 +166,10 @@ type createRequestResponse struct {
 	// approve_url; for "anyone", in the Inbox of the person responsible for the agent that asked
 	// (the session's operator, a fleet machine's person, or a Legion pod's issue assignee), or in
 	// everyone's when no such person is found. Null when the policy decided it at once, so no
-	// record names one.
+	// record names one, and for a per-key request (decision_mode), whose keys each name their own
+	// approver in keys: an agent-secrets of an earlier release, which reads no decision_mode, then
+	// says the broker does not say whose, rather than naming the broker's per-key placeholder as a
+	// person.
 	Approver *string `json:"approver"`
 	// How many seconds its grant lasts, as the signed request asked; or, when it asked for none, 12
 	// hours; null when every name is tagged default-grant=session and the grant lasts until the
@@ -326,7 +329,8 @@ type requestStatusResponse struct {
 	// "anyone" for a shared secret, which anyone signed in to the broker's approval page may
 	// decide. The record fixes it when the request is made, so a later change to the secret's
 	// owner does not move it, and it stays once the request is decided. Null when the policy
-	// decided it at once, so no record names one.
+	// decided it at once, so no record names one, and for a per-key request, as POST /v1/requests
+	// answers it.
 	Approver *string `json:"approver"`
 	// How many seconds its grant lasts: as the signed request asked, else 15 minutes when any name
 	// is human tier and 12 hours otherwise; null for a
@@ -733,14 +737,17 @@ func airlockReleaseOf(release *requests.AirlockRelease) *oauthwire.AirlockReleas
 
 // nativeRequestView is a per-key request's decision mode and key summary for the session that made
 // it, which already knows every requested name, so the summary is complete; owner-facing reads are
-// narrowed separately by login. It clears req.JudgeDeciding once a key is a person's to decide. A
-// record whose chain no longer verifies answers its mode with no keys, and a WARN line naming the
-// record: the request's own state still holds and its release is refused GRANT_CHAIN_INVALID, so
-// it is no failure for the session to retry. Any other failed read answers its error.
+// narrowed separately by login. It clears req.JudgeDeciding once a key is a person's to decide, and
+// clears req.Approver: the record's approver, record.AggregateApprover, names no person, and each
+// key's own approver is in the summary. A record whose chain no longer verifies answers its mode
+// with no keys, and a WARN line naming the record: the request's own state still holds and its
+// release is refused GRANT_CHAIN_INVALID, so it is no failure for the session to retry. Any other
+// failed read answers its error.
 func (s *server) nativeRequestView(ctx context.Context, req *requests.Request) (string, []wire.KeyDecisionResp, error) {
 	if req.Approver == nil || *req.Approver != record.AggregateApprover || req.RecordID == nil {
 		return "", nil, nil
 	}
+	req.Approver = nil
 	detail, err := s.deps.Machine.ReadRecord(ctx, *req.RecordID)
 	if err != nil {
 		if errors.Is(err, requests.ErrGrantChainInvalid) {

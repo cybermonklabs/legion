@@ -148,7 +148,7 @@ type Aggregate struct {
 }
 
 // KeyedBody is a tagged union. Exactly the payload selected by Mode is present.
-// V1 Body and its canonical bytes remain independent and unchanged.
+// The v1 Body is a separate type with its own canonical form (Body.Canonical).
 type KeyedBody struct {
 	Mode      string      `json:"mode"`
 	Request   *KeyRequest `json:"request,omitempty"`

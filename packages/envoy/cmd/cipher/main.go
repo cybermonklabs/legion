@@ -1122,7 +1122,7 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 		printDetail(stdout, c.baseURL, result.Detail)
 		printKeyDecisions(stdout, c.baseURL, result.Keys)
 		if result.State == "pending" {
-			fmt.Fprintln(stdout, waitingOn(c.baseURL, result.Approver, result.ApproveURL, result.JudgeDeciding))
+			fmt.Fprintln(stdout, waitingOn(c.baseURL, result.DecisionMode, result.Approver, result.ApproveURL, result.JudgeDeciding))
 		}
 	}
 	switch result.State {
@@ -1169,7 +1169,7 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "state: %s\nsource: %s\n", c.baseURL.Words(result.State), c.source(ctx))
 	if result.State == "pending" {
-		fmt.Fprintln(stdout, waitingOn(c.baseURL, result.Approver, result.ApproveURL, result.JudgeDeciding))
+		fmt.Fprintln(stdout, waitingOn(c.baseURL, result.DecisionMode, result.Approver, result.ApproveURL, result.JudgeDeciding))
 	}
 	if result.GrantID != nil {
 		fmt.Fprintf(stdout, "grant_id: %s\n", idWords(c.baseURL, *result.GrantID))
@@ -1421,7 +1421,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	// waiting for is one nothing collects.
 	var pollErr error
 	if state == "pending" {
-		reportPending(stderr, c.baseURL, shownID, result.Approver, result.ApproveURL, result.JudgeDeciding, *wait, src())
+		reportPending(stderr, c.baseURL, shownID, result.DecisionMode, result.Approver, result.ApproveURL, result.JudgeDeciding, *wait, src())
 		keepPending(signer, requestID, stderr)
 		// A renewer killed while the command waits is started again within a second: the
 		// request waits on the enrollment, which nothing else renews while no other command runs.
@@ -1453,7 +1453,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 				// The judge held the request and has given it up: it is its person's now, and the
 				// agent is told who that is and where they decide it, once.
 				if judging && !status.JudgeDeciding && state == "pending" {
-					fmt.Fprintf(stderr, "agent-secrets: the model judge could not decide it; %s\n", waitingOn(c.baseURL, status.Approver, status.ApproveURL, false))
+					fmt.Fprintf(stderr, "agent-secrets: the model judge could not decide it; %s\n", waitingOn(c.baseURL, status.DecisionMode, status.Approver, status.ApproveURL, false))
 					printKeyDecisions(stderr, c.baseURL, status.Keys)
 					judging = false
 				}
