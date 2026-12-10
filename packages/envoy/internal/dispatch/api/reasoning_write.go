@@ -314,13 +314,16 @@ var deletedStandingDocumentQuery = `select stood.slug, stood.name, stood.deleted
 // nodes one of whose parents stands on a document its delete marked (deletedStandingDocumentQuery),
 // read once the issue's owner lock is held: a lens invoked on the document, a finding or a risk
 // under a lens on it or on one of its blocks, and any node written under a node whose part_of walk
-// ends at that document. A block of a deleted document is found under no issue, so a lens invoked
-// on one is FindNodeUnderIssue's 404 before this. A write of the new build to a deleted document
-// is refused, as a comment, an anchor or an ask on it is, and writes nothing. The delete and the
-// restore of an issue's document take the issue's owner lock too (beginDocumentMarkWrite), so the
-// mark read here is the one that stands when the write commits. What stood on the document before
-// its delete stays as it was, and its restore brings it back with the document. A parent the
-// request writes itself, a finding's lens written in the same request, is none of these.
+// ends at that document. A block of a deleted document whose block index stands is found under no
+// issue, so a lens invoked on one is FindNodeUnderIssue's 404 before this; where its block index
+// is owed, FindNodeUnderIssue answers 409 BLOCK_INDEX_OWED before this, or finds the node of a
+// decision or a reading (documentBlockNode), which this refuses. A write of the new build to a
+// deleted document is refused, as a comment, an anchor or an ask on it is, and writes nothing. The
+// delete and the restore of an issue's document take the issue's owner lock too
+// (beginDocumentMarkWrite), so the mark read here is the one that stands when the write commits.
+// What stood on the document before its delete stays as it was, and its restore brings it back
+// with the document. A parent the request writes itself, a finding's lens written in the same
+// request, is none of these.
 func refuseDeletedDocumentParents(ctx context.Context, tx pgx.Tx, nodes []reasoningNode) error {
 	read := make(map[storedEnd]bool, len(nodes)*2)
 	for _, node := range nodes {
