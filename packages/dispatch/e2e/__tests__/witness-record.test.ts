@@ -6,20 +6,24 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import { type OrderId, witnessCases } from "../witness/cases";
-import { judgeNotProducible } from "../witness/judge";
+import type { WireFrame } from "../witness/doc-wire";
+import { judgeNotProducible, type Loss } from "../witness/judge";
 import {
   emptyRecord,
   missingFields,
   type RecordSink,
   recordFields,
+  type ServingBuild,
   type WitnessRecord,
   writeWitnessRecord,
 } from "../witness/record";
 import {
+  artifactSlug,
   DOCUMENT_LIMIT,
   recordFiles,
   recordHeading,
   verdictOf,
+  type WitnessDocument,
   witnessDocuments,
 } from "../witness/report";
 
@@ -27,7 +31,11 @@ import {
 // field of the table is written out here, and a record missing any of them, or a key a field must
 // hold, is named; a record that misses one is still written and attached, with the miss as its
 // error; and no credential value a run names reaches the file. The report (e2e/witness/report.ts)
-// writes no document past its bound, cuts no record, and refuses one that no document can hold.
+// writes its summary first, linking each record's document by the slug Dispatch gives it, then
+// each class's records on each process count and the runs across two builds, each document with
+// its table and each record compact JSON with its frames counted; it writes no document past its
+// bound, cuts no record, titles each document by its final name, and refuses a record that no
+// document can hold.
 
 const FIELDS = [
   "case",
@@ -139,7 +147,27 @@ test("the report reads a row's record once, not again in Playwright's copy of th
   expect(recordFiles(join(directory, "attached"))).toEqual([written.path]);
 });
 
-const header = { command: "the command", job: "the job" };
+const WHOLE_RECORDS = "gs://theorem-build-io/out/linux/linux-3300/run-1/results.tgz";
+
+const header = {
+  command: "the command",
+  job: "the job",
+  linkBase: "dispatch://LINUX-3300/artifact/",
+  wholeRecords: WHOLE_RECORDS,
+};
+
+/** The documents the report writes of `records` that hold records: all but the summary, which
+ *  comes first. */
+function recordDocuments(records: readonly WitnessRecord[]): WitnessDocument[] {
+  const [summary, ...documents] = witnessDocuments(records, header);
+  expect(summary?.name).toBe("witness-summary.md");
+  return documents;
+}
+
+/** The lines of `text` that head a record or a summary table. */
+function headingsOf(text: string): string[] {
+  return text.split("\n").filter((line) => line.startsWith("## "));
+}
 
 /** A record of the first case's class, as case `id` with first child type `block` in `order`,
  *  writer A on process a, whose order holds `pad` bytes more than it otherwise would. */
@@ -158,11 +186,31 @@ function padded(id: string, block: string | null, pad: number, order: OrderId): 
   };
 }
 
+const NEW: ServingBuild = { commit: "the new commit", dashboardEntry: "assets/index-new.js" };
+const OLD: ServingBuild = { commit: "the old commit", dashboardEntry: "assets/index-old.js" };
+
+/** A fresh record of case `id` in `order` on `processes` processes, page A on process a and page B
+ *  on b where there are two, each process serving `NEW`. */
+function caseRecord(id: string, order: OrderId, processes: 1 | 2): WitnessRecord {
+  const entry = witnessCases.find((candidate) => candidate.id === id);
+  if (entry === undefined) throw new Error(`no case ${id}`);
+  const record = emptyRecord(entry, order, "the order's sentence", "");
+  record.topology = { builds: {}, processes, writers: { A: "a", B: processes === 1 ? "a" : "b" } };
+  record.commits = {
+    harness: "the harness",
+    processes: processes === 1 ? { a: NEW } : { a: NEW, b: NEW },
+    source: "the source",
+  };
+  return record;
+}
+
 test("a report document holds a record up to the bound, its final newline counted, and refuses one a byte past it", () => {
-  const [empty] = witnessDocuments([padded("the-case", null, 0, "a-first")], header);
-  if (empty === undefined) throw new Error("the report wrote no document");
+  const record = padded("the-case", null, 0, "a-first");
+  const [empty] = recordDocuments([record]);
+  if (empty === undefined) throw new Error("the report wrote no record document");
+  expect(empty.name).toBe(`witness-${record.case.className}-one-process.md`);
   const room = DOCUMENT_LIMIT - Buffer.byteLength(empty.text);
-  const full = witnessDocuments([padded("the-case", null, room, "a-first")], header);
+  const full = recordDocuments([padded("the-case", null, room, "a-first")]);
   expect(full.map(({ name, text }) => ({ bytes: Buffer.byteLength(text), name }))).toEqual([
     { bytes: DOCUMENT_LIMIT, name: empty.name },
   ]);
@@ -175,7 +223,7 @@ test("a report document holds a record up to the bound, its final newline counte
   );
 });
 
-test("a report past its bound splits by first child type, then by case, then into numbered parts of whole records", () => {
+test("a record document past its bound splits by first child type, then by case, then into numbered parts of whole records, each titled by its final name", () => {
   // Each record takes about two fifths of a document, so two fit one and three do not.
   const pad = Math.floor(DOCUMENT_LIMIT * 0.4);
   const records = [
@@ -187,21 +235,23 @@ test("a report past its bound splits by first child type, then by case, then int
     padded("c4", "b3", pad, "both-local"),
     padded("c4", "b3", pad, "page-before-api"),
   ];
-  const [single] = witnessDocuments([padded("c0", null, 0, "a-first")], header);
+  const [single] = recordDocuments([padded("c0", null, 0, "a-first")]);
   const name = single?.name.replace(/\.md$/u, "");
-  const documents = witnessDocuments(records, header);
+  const documents = recordDocuments(records);
   const headings = records.map(recordHeading);
-  expect(
-    documents.map(({ name: part, text }) => [
-      part,
-      text.split("\n").filter((line) => line.startsWith("## ")),
-    ])
-  ).toEqual([
-    [`${name}-b1-c1.md`, [headings[0], headings[1]]],
-    [`${name}-b1-c2.md`, [headings[2]]],
-    [`${name}-b3-1.md`, [headings[4], headings[5]]],
-    [`${name}-b3-2.md`, [headings[6]]],
-    [`${name}-b3-1-2.md`, [headings[3]]],
+  const laidOut = documents.map(({ name: part, text }) => [
+    part,
+    text.split("\n", 1)[0],
+    headingsOf(text),
+  ]);
+  // The part of b3-1 takes a suffix, since b3's first numbered part took its name, and its title
+  // is the name it takes.
+  expect(laidOut).toEqual([
+    [`${name}-b1-c1.md`, `# ${name}-b1-c1`, [headings[0], headings[1]]],
+    [`${name}-b1-c2.md`, `# ${name}-b1-c2`, [headings[2]]],
+    [`${name}-b3-1.md`, `# ${name}-b3-1`, [headings[4], headings[5]]],
+    [`${name}-b3-2.md`, `# ${name}-b3-2`, [headings[6]]],
+    [`${name}-b3-1-2.md`, `# ${name}-b3-1-2`, [headings[3]]],
   ]);
   for (const { name: part, text } of documents) {
     expect({ part, within: Buffer.byteLength(text) <= DOCUMENT_LIMIT }).toEqual({
@@ -210,13 +260,309 @@ test("a report past its bound splits by first child type, then by case, then int
     });
   }
   for (const record of records) {
-    const complete = JSON.stringify(record, null, 2);
+    const { frames, ...logs } = record.logs;
+    const complete = JSON.stringify({ ...record, logs: { ...logs, frameCount: frames.length } });
     expect(
       documents.filter(({ text }) => text.includes(complete)).length,
       `${record.case.id} ${record.order.id} is kept whole, once`
     ).toBe(1);
   }
-  expect(witnessDocuments([...records].reverse(), header)).toEqual(documents);
+  expect(recordDocuments([...records].reverse())).toEqual(documents);
+});
+
+test("a document whose name Dispatch would slug as an earlier document's takes a suffix, and is titled and linked by the name it takes", () => {
+  // Each record takes three fifths of a document, so the two split by case, and `c1:` reads as
+  // `c1` once slugged.
+  const pad = Math.floor(DOCUMENT_LIMIT * 0.6);
+  const records = [padded("c1", "b", pad, "a-first"), padded("c1:", "b", pad, "a-first")];
+  const [summary, ...documents] = witnessDocuments(records, header);
+  const name = "witness-list-items-one-process";
+  expect(documents.map(({ name: part, text }) => [part, text.split("\n", 1)[0]])).toEqual([
+    [`${name}-c1.md`, `# ${name}-c1`],
+    [`${name}-c1:-2.md`, `# ${name}-c1:-2`],
+  ]);
+  const links = summary?.text.split("\n").map((line) => line.split(" | ").at(-1));
+  expect(links).toContain(
+    `[${name}-c1.md](dispatch://LINUX-3300/artifact/${name}-c1-md): c1 a-first, 1 process(es) |`
+  );
+  expect(links).toContain(
+    `[${name}-c1:-2.md](dispatch://LINUX-3300/artifact/${name}-c1-2-md): c1: a-first, 1 process(es) |`
+  );
+});
+
+test("a document's link names it by the slug Dispatch gives its file name", () => {
+  const names = [
+    "witness-summary.md",
+    "witness-list-items-one-process-control:L-checked-rule-only:alone-A.md",
+    "Witness  Records__(two builds)!.md",
+    "--.Leading, and trailing..--",
+    "é:.",
+  ];
+  expect(names.map(artifactSlug)).toEqual([
+    "witness-summary-md",
+    "witness-list-items-one-process-control-l-checked-rule-only-alone-a-md",
+    "witness-records-two-builds-md",
+    "leading-and-trailing",
+    "artifact",
+  ]);
+});
+
+test("a record document holds each record as compact JSON, every field kept but logs.frames, which reads as its count", () => {
+  const frame = (at: number, phase: WireFrame["phase"]): WireFrame => ({
+    at,
+    bytes: "AAE=",
+    connection: "A-1",
+    direction: "out",
+    frame: { document: "the document", kind: "query-awareness" },
+    page: "A",
+    phase,
+  });
+  const record = caseRecord("L-plain-bullet-list-only", "a-first", 1);
+  record.held = [frame(2, "held")];
+  record.observers = { a: { frames: [frame(3, "released")], scope: "read-write" } };
+  record.logs = {
+    frames: [frame(1, "baseline"), frame(2, "held"), frame(3, "released")],
+    gate: [{ at: 4, what: "acquired" }],
+    navigations: [{ at: 5, by: "harness", page: "A", url: "/WIT/issues/WIT-1" }],
+    sockets: [{ process: "a", url: "/doc/WIT-1" }],
+  };
+  const [document] = recordDocuments([record]);
+  expect(document?.name).toBe("witness-list-items-one-process.md");
+  const lines = document?.text.split("\n") ?? [];
+  const opened = lines.indexOf("```json");
+  // The record is one line between its fences: compact, not indented.
+  expect(lines[opened + 2]).toBe("```");
+  const { logs, ...fields } = record;
+  expect(JSON.parse(lines[opened + 1] ?? "")).toEqual({
+    ...fields,
+    logs: { frameCount: 3, gate: logs.gate, navigations: logs.navigations, sockets: logs.sockets },
+  });
+  // The record the report was handed keeps every frame.
+  expect(record.logs.frames).toHaveLength(3);
+});
+
+test("the report writes its summary first, then one document for each class and process count, and one for the runs across two builds", () => {
+  const crossed = caseRecord("T-menu-delete-type", "a-first", 2);
+  crossed.commits = { ...crossed.commits, processes: { a: NEW, b: OLD } };
+  const records = [
+    caseRecord("L-plain-bullet-list-only", "a-first", 1),
+    caseRecord("L-plain-bullet-list-only", "both-local", 2),
+    caseRecord("A-plain-delete-p2", "api-while-held", 2),
+    caseRecord("T-menu-delete-type", "b-first", 1),
+    caseRecord("T-menu-delete-type", "b-first", 2),
+    crossed,
+  ];
+  const [oneList, twoList, twoApi, oneTable, twoTable, acrossTables] = records.map(recordHeading);
+  expect(recordDocuments(records).map(({ name, text }) => [name, headingsOf(text)])).toEqual([
+    ["witness-api-delete-two-processes.md", [twoApi]],
+    ["witness-cross-build.md", [acrossTables]],
+    ["witness-list-items-one-process.md", [oneList]],
+    ["witness-list-items-two-processes.md", [twoList]],
+    ["witness-tables-one-process.md", [oneTable]],
+    ["witness-tables-two-processes.md", [twoTable]],
+  ]);
+});
+
+test("every document opens with its records' commits, the Job, the command and where the whole records are", () => {
+  const records = [
+    caseRecord("L-plain-bullet-list-only", "a-first", 1),
+    caseRecord("L-plain-bullet-list-only", "both-local", 2),
+  ];
+  const served = "serves commit `the new commit`, dashboard build `assets/index-new.js`";
+  const opening = (...processes: string[]): string[] => [
+    "- Source commit: `the source`",
+    "- Harness commit: `the harness`",
+    ...processes.map((process) => `- Process ${process} ${served}`),
+    "- Job: the job",
+    "- Command: `the command`",
+    `- Whole records, \`logs.frames\` included: ${WHOLE_RECORDS}`,
+  ];
+  const openings = witnessDocuments(records, header).map(({ name, text }) => [
+    name,
+    ...text.split("\n\n", 2).map((part) => part.split("\n")),
+  ]);
+  expect(openings).toEqual([
+    ["witness-summary.md", ["# witness-summary"], opening("a", "b")],
+    ["witness-list-items-one-process.md", ["# witness-list-items-one-process"], opening("a")],
+    [
+      "witness-list-items-two-processes.md",
+      ["# witness-list-items-two-processes"],
+      opening("a", "b"),
+    ],
+  ]);
+});
+
+test("the summary gives each case and order under its class and topology, with its verdict, what it lost or duplicated of its class's fixture, and a link to its record's document beside the record's heading", () => {
+  const lost = caseRecord("L-checked-bullet-list-only", "a-first", 1);
+  expect(lost.fixture).toMatchObject({
+    boxes: [{ checked: true, words: ["ALPHA", "BRAVO", "CHARLIE", "DELTA"] }],
+    marks: [{ mark: "strong", word: "DELTA" }],
+  });
+  const surfaces = ["room:a", "stored", "live:a", "reloaded:A"];
+  const loss = (kind: Loss["kind"], what: string, surface: string): Loss => ({
+    detail: "no text of the surface holds it",
+    kind,
+    surface,
+    what,
+  });
+  lost.judgement = {
+    duplicated: [
+      { kind: "word", of: "CHARLIE", surface: "stored", text: "CHARLIE", within: "CHARLIE" },
+      { kind: "word", of: "CHARLIE", surface: "stored", text: "CHARLIE", within: "CHARLIEx" },
+      { kind: "fragment", of: "DELTA", surface: "live:a", text: "DEL", within: "DELDELTA" },
+    ],
+    expected: lost.fixture,
+    extra: [],
+    lost: [
+      loss("word", "DELTA", "room:a"),
+      ...surfaces.map((surface) => loss("mark", "strong of DELTA", surface)),
+      loss("word", "DELTA", "stored"),
+      loss("box", "checked=true of the item holding ALPHA BRAVO CHARLIE DELTA", "reloaded:A"),
+    ],
+    surfaces,
+    verdict: "loss",
+  };
+  const failed = caseRecord("L-checked-bullet-list-only", "b-first", 1);
+  failed.errors.push("A's producer node-selection-delete did not make its step");
+  const kept = caseRecord("T-menu-delete-type", "b-first", 2);
+  kept.judgement = {
+    duplicated: [],
+    expected: kept.fixture,
+    extra: [],
+    lost: [],
+    surfaces,
+    verdict: "no loss",
+  };
+  const crossed = caseRecord("T-menu-delete-type", "a-first", 2);
+  crossed.commits = { ...crossed.commits, processes: { a: NEW, b: OLD } };
+  crossed.judgement = kept.judgement;
+  const schema = caseRecord("C-programmatic", "a-first", 1);
+  const notProducible = judgeNotProducible("the source", [
+    { content: "paragraph", oneParagraph: true, twoParagraphs: false },
+  ]);
+  schema.judgement = notProducible;
+
+  const [summary] = witnessDocuments([kept, schema, failed, crossed, lost], header);
+  expect(summary?.name).toBe("witness-summary.md");
+  const lines = summary?.text.split("\n") ?? [];
+  const table = (heading: string, ...rows: string[]): string[] => [
+    heading,
+    "",
+    "| Case | Order | Verdict | Lost, duplicated, schema result or error | Document |",
+    "| --- | --- | --- | --- | --- |",
+    ...rows,
+    "",
+  ];
+  // The link to a document is the link base and its file name's slug, beside the heading the
+  // record has there.
+  const at = (document: string, record: WitnessRecord): string =>
+    `[${document}.md](dispatch://LINUX-3300/artifact/${document}-md): ` +
+    recordHeading(record).replace(/^## /u, "");
+  const items = "witness-list-items-one-process";
+  expect(lines.slice(lines.findIndex((line) => line.startsWith("## ")))).toEqual([
+    ...table(
+      "## cell-producers, one process",
+      `| C-programmatic | a-first | not producible | ${notProducible.reason} | ` +
+        `${at("witness-cell-producers-one-process", schema)} |`
+    ),
+    ...table(
+      "## list-items, one process",
+      "| L-checked-bullet-list-only | a-first | loss | lost word DELTA (room:a, stored); " +
+        "lost mark strong of DELTA (every surface); lost box checked=true of the item holding " +
+        "ALPHA BRAVO CHARLIE DELTA (reloaded:A); duplicated word CHARLIE (stored); " +
+        `duplicated fragment DEL of DELTA (live:a) | ${at(items, lost)} |`,
+      "| L-checked-bullet-list-only | b-first | error | A's producer node-selection-delete " +
+        `did not make its step | ${at(items, failed)} |`
+    ),
+    ...table(
+      "## tables, two processes",
+      `| T-menu-delete-type | b-first | no loss |  | ${at("witness-tables-two-processes", kept)} |`
+    ),
+    ...table(
+      "## tables, two processes on two builds",
+      `| T-menu-delete-type | a-first | no loss |  | ${at("witness-cross-build", crossed)} |`
+    ),
+    "",
+  ]);
+  expect(recordHeading(schema)).toBe(
+    "## C-programmatic a-first, 1 process(es) — not producible (no transaction or raw Yjs " +
+      "frame attempted)"
+  );
+});
+
+test("a record document opens with its header, then a table of each of its records, then each record", () => {
+  const lost = caseRecord("L-checked-bullet-list-only", "a-first", 1);
+  lost.judgement = {
+    duplicated: [
+      { kind: "fragment", of: "DELTA", surface: "stored", text: "DEL", within: "DELDELTA" },
+    ],
+    expected: lost.fixture,
+    extra: [],
+    lost: [{ detail: "no text holds it", kind: "word", surface: "stored", what: "DELTA" }],
+    surfaces: ["stored", "live:a"],
+    verdict: "loss",
+  };
+  const failed = caseRecord("L-checked-bullet-list-only", "b-first", 1);
+  failed.errors.push("the observer on a failed");
+  const [document] = recordDocuments([failed, lost]);
+  const [title, opening, table, first] = document?.text.split("\n\n") ?? [];
+  expect([title, opening?.split("\n")[0], table?.split("\n"), first]).toEqual([
+    "# witness-list-items-one-process",
+    "- Source commit: `the source`",
+    [
+      "| Case | Topology | Order | Verdict | Lost, duplicated or schema result |",
+      "| --- | --- | --- | --- | --- |",
+      "| L-checked-bullet-list-only | 1 process(es): A on a, B on a | a-first | loss | " +
+        "lost word DELTA (stored); duplicated fragment DEL of DELTA (stored) |",
+      "| L-checked-bullet-list-only | 1 process(es): A on a, B on a | b-first | error | " +
+        "the observer on a failed |",
+    ],
+    recordHeading(lost),
+  ]);
+});
+
+test("a summary past its bound is split by class, and a class whose own summary passes it is refused", () => {
+  // A record of case `id` in `order` whose error takes `share` of a document in its summary row,
+  // and twice that in its record document, in its table row and in the record.
+  const failing = (id: string, order: OrderId, share: number): WitnessRecord => {
+    const record = caseRecord(id, order, 1);
+    record.errors.push("x".repeat(Math.floor(DOCUMENT_LIMIT * share)));
+    return record;
+  };
+  const records = [
+    failing("L-plain-bullet-list-only", "a-first", 0.4),
+    failing("T-menu-delete-type", "a-first", 0.4),
+    failing("K-tab", "a-first", 0.4),
+  ];
+  const documents = witnessDocuments(records, header);
+  expect(documents.map(({ name }) => name)).toEqual([
+    "witness-summary-list-items.md",
+    "witness-summary-list-kind-and-tab.md",
+    "witness-summary-tables.md",
+    "witness-list-items-one-process.md",
+    "witness-list-kind-and-tab-one-process.md",
+    "witness-tables-one-process.md",
+  ]);
+  expect(documents.slice(0, 3).map(({ text }) => headingsOf(text))).toEqual([
+    ["## list-items, one process"],
+    ["## list-kind-and-tab, one process"],
+    ["## tables, one process"],
+  ]);
+  for (const { name, text } of documents) {
+    expect({ name, within: Buffer.byteLength(text) <= DOCUMENT_LIMIT }).toEqual({
+      name,
+      within: true,
+    });
+  }
+  const crowded = [
+    failing("K-tab", "a-first", 0.4),
+    failing("K-tab", "b-first", 0.4),
+    failing("K-tab", "both-local", 0.4),
+  ];
+  expect(() => witnessDocuments(crowded, header)).toThrow(
+    /^the summary of list-kind-and-tab is \d+ bytes/u
+  );
+  expect(() => witnessDocuments(crowded, header)).toThrow(`past the ${DOCUMENT_LIMIT}-byte bound`);
 });
 
 test("a not-producible record is complete and its report draws no content-loss conclusion", async () => {
@@ -237,8 +583,9 @@ test("a not-producible record is complete and its report draws no content-loss c
   const written = await writeWitnessRecord(sink("not-producible"), record, []);
   expect(written.record.errors).toEqual([]);
   expect(verdictOf(written.record)).toBe("not producible");
-  const [document] = witnessDocuments([written.record], header);
-  expect(document?.text).toContain("| not producible | At source merge-base-source");
+  const [summary] = witnessDocuments([written.record], header);
+  expect(summary?.name).toBe("witness-summary.md");
+  expect(summary?.text).toContain("| not producible | At source merge-base-source");
   expect(recordHeading(written.record)).toContain(
     "not producible (no transaction or raw Yjs frame attempted)"
   );
