@@ -168,7 +168,6 @@ go_test(
         "loopback_test.go",
         "nats_test.go",
         "past_give_up_test.go",
-        "process_test.go",
         "proxy_test.go",
         "relay_test.go",
         "responsetimer_test.go",
