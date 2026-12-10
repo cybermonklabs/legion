@@ -746,13 +746,14 @@ type RouteMux interface {
 func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	s := register(mux, lifetime, deps)
 	return Background{
-		Wait:              s.waitBackground,
-		ArmExit:           s.natsExit.arm,
-		ResumeDeliveries:  s.resumeOwedDeliveries,
-		EventHead:         s.eventFeedHead,
-		EventHorizon:      s.horizon,
-		PostSystemMessage: s.postSystemMessage,
-		PrepareOpenAPI:    s.openAPI.load,
+		Wait:               s.waitBackground,
+		ArmExit:            s.natsExit.arm,
+		ResumeDeliveries:   s.resumeOwedDeliveries,
+		RetainCheckResults: s.retainCheckResults,
+		EventHead:          s.eventFeedHead,
+		EventHorizon:       s.horizon,
+		PostSystemMessage:  s.postSystemMessage,
+		PrepareOpenAPI:     s.openAPI.load,
 	}
 }
 
@@ -768,6 +769,11 @@ type Background struct {
 	// process that died left owed is sent, once, under its own attempt number. The maintenance loop
 	// runs it (RunMaintenanceSweep).
 	ResumeDeliveries func(context.Context) error
+	// RetainCheckResults is one pass of the check-result retention (retainCheckResults,
+	// results_retention.go), logging to the logger it is given: the superseded results of done
+	// issues a week after both their issues closed are deleted, and every result at an open or
+	// merged pull request's head is kept. The maintenance loop runs it last (RunMaintenanceSweep).
+	RetainCheckResults func(context.Context, *slog.Logger) error
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
 	EventHead func(context.Context) (int64, error)
@@ -2840,51 +2846,4 @@ func refuseClosed(open bool, write closedWrite) error {
 		return errIssueClosed
 	}
 	return nil
-}
-
-// namedVersionDiff is the diff a named version's event carries: from the version before it to it.
-// Either may be the version this transaction has just queued (ledger), which the table holds only
-// once Commit has run its insert, so each is taken from the ledger when it is that version, and
-// read from the table otherwise (transactionVersionMarkdown). A previous version that stores no
-// markdown - the file a document was before an upload made it one (storeArtifact), whose
-// converting upload names its version when it carries a summary - is read as the empty text, so
-// the diff is the whole of the named version.
-func (s *server) namedVersionDiff(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifactID string, version model.Version) (*string, error) {
-	if !version.Named || version.Number < 2 {
-		return nil, nil
-	}
-	previous, found, err := transactionVersionMarkdown(ctx, tx, ledger, artifactID, version.Number-1)
-	if err != nil {
-		return nil, fmt.Errorf("load previous artifact version: %w", err)
-	}
-	if !found {
-		return nil, nil
-	}
-	current, found, err := transactionVersionMarkdown(ctx, tx, ledger, artifactID, version.Number)
-	if err == nil && !found {
-		err = pgx.ErrNoRows
-	}
-	if err != nil {
-		return nil, fmt.Errorf("load current artifact version: %w", err)
-	}
-	diff := text.UnifiedDiff(previous, current)
-	return &diff, nil
-}
-
-// transactionVersionMarkdown is the markdown of version number of artifactID as tx sees it once its
-// queue has run: the ledger's, when it is the version this transaction queued
-// (docs.Ledger.PendingVersionMarkdown), else the stored row's, the empty text for a stored file
-// version, which holds no markdown. False when neither holds it.
-func transactionVersionMarkdown(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifactID string, number int) (string, bool, error) {
-	if markdown, pending := ledger.PendingVersionMarkdown(artifactID, number); pending {
-		return markdown, true, nil
-	}
-	var markdown *string
-	err := tx.QueryRow(ctx, `
-		select markdown from artifact_versions where artifact_id = $1 and number = $2
-	`, artifactID, number).Scan(&markdown)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
-	}
-	return deref(markdown), err == nil, err
 }

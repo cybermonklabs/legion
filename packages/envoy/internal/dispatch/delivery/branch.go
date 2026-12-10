@@ -667,15 +667,12 @@ func cannotSeeRepository(err error) bool {
 // name with capitals at another commit for good — the squash-merged, branch-deleted case the seed
 // exists for above all (UpsertPullRequestHead).
 //
-// It is lowercased on the way in rather than compared with `lower(repo)`, which is how
-// HeadStoredAt meets the same split one table over, because the two tables were in different
-// positions when each was keyed. pull_request_heads already held rows under GitHub's spelling,
-// with an index built on `(lower(repo), head_sha)` to read them by; branch_commits was new and
-// held no row in any deployment, so it could be keyed once instead. One spelling per row is
-// what keeps its primary key (repo, branch, sha) the whole of its identity: two spellings
-// would make two rows the writer's `on conflict` could not fold together, and a
-// case-insensitive read of them would want a functional index — a migration — where this
-// wants none, since `repo = lower($1)` is an exact lookup on the primary key.
+// branch_commits lowercases the repository on the way in, so repo = lower($1) is an exact
+// lookup on its primary key (repo, branch, sha). pull_request_heads instead keeps each row
+// under the spelling it was first written with: UpsertPullRequestHead, under lockHeadLinkRead,
+// finds the pull request's row without regard to case and writes under that row's spelling,
+// or, where two spellings of one pull request are stored, under the writer's own
+// (headIssueBefore).
 //
 // The branch is not lowercased with it. Git's branch names are case-sensitive, so `Release`
 // and `release` are two branches and a compare read of one says nothing about the other.

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The `DispatchEvent` union and `DISPATCH_EVENT_TYPES` list `access_group.changed`, with its
+  payload `{name, change}`, which Dispatch already appended. The `diff` of an `artifact.version`
+  payload stays optional: only an event stored before Dispatch stopped storing it carries one.
+time: 2026-12-02T10:51:29Z
+custom:
+    Issue: access-group-changed-event

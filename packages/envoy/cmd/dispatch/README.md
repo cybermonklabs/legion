@@ -3220,10 +3220,13 @@ A process that finds it held tries again
   Sampled usage and limits are never caller charges or caller budgets, and old reading-only inputs remain UNKNOWN.
   `packages/envoy/githubrate/native-cost.md` and its adjacent JSON schemas publish the full contract, result fields and shared behavioral fixtures.
 
-- The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) deletes the `Idempotency-Key` rows past their 24 hours, ends the answer runs the going routes leave behind, states gone each run asked more than an hour ago and removes its rows (Answering a question, below), deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below), and then sends every delivery a process that died left owed (Keyed writes, below), once a minute across the processes:
-  its pass records its period in `duty_passes` like the timers above, so the other process's tick inside a period already served skips.
+- The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) runs once a minute across the processes.
+  In order, it deletes `Idempotency-Key` rows past their 24 hours, ends the answer runs the going routes leave behind, states gone each run asked more than an hour ago and removes its rows (Answering a question, below), deletes up to 1,000 search records past their 90 days with their opened hits (Search, below), and sends every delivery a process that died left owed (Keyed writes, below).
   Once it has ended the overdue runs, it reads the runs whose `going_requests` row is more than an hour old (`goingRunsPastTheHour`), and the `interaction` nodes of the source `going_requests`, not gone and more than an hour old, whose row a process of the release before deleted (`goingRowlessRuns`, through `graph_nodes_interaction_live`, migration `20261122230407`), each read at most 200 runs a pass (`goingGoneBatch`), and states each run's node gone and removes its rows in a transaction of its own (`goRunGone`).
   It logs `dispatch: the going sweep stated the runs past the hour gone` where it did anything, with how many runs of the first read it stated gone (`runs_stated_gone`), how many runs' rows it removed (`rows_removed`) and how many nodes of the second read it stated gone (`rowless_nodes_stated_gone`).
+  The check-result retention runs last and deletes superseded `before_merge` results of issues done for a week whose commits are off their repository's default branch and head no open or merged pull request (`api/results_retention.go`).
+  From the start of the retention pass, GitHub reads have a 30-second deadline and the whole pass has a 45-second deadline so it cannot hold up a later tick indefinitely.
+  The sweep records its period in `duty_passes` like the timers above, so the other process's tick inside a period already served skips.
   `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` replaces the minute for an end-to-end test, and a deployment never sets it.
   No notification replaces this timer, which is why it is the one piece of maintenance that stayed one:
   a key passes its window by the clock alone, an answer run passes its own and a search record its 90 days by the clock too, and a delivery is owed because the process holding it died, which commits nothing to announce.
@@ -7449,12 +7452,12 @@ Each item below names a status and code, then its meaning.
 
   A repeat under a key whose first request finished, with the same run named in `Dispatch-Going-Run` (or none), method, route, path values, query, media type and body:
   the stored status, every header the first answer set and its body, and nothing runs again.
-  What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in `packages/contracts/src/dispatch-api-constants.ts`.
+  What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in `packages/contracts/src/dispatch-api-idempotency.ts`.
 
 - The first status with `ANSWER_NOT_KEPT`
 
-  A repeat whose first answer Dispatch gives no copy of: one larger than the 1 MiB a key keeps, or one that holds a comment or a message that was deleted or a document version name a delete replaced.
-  What a caller does with it - what a request that wrote made is read back, and a call that wrote nothing may be sent again under a new key - is `IDEMPOTENCY_ANSWER_NOT_KEPT`'s description in `packages/contracts/src/dispatch-api-constants.ts`.
+  A repeat whose first answer Dispatch gives no copy of: one larger than the 1 MiB a key keeps, a success of a route that writes nothing (the four markdown round trips, whose keys keep a success's status and headers alone; a refusal of theirs is kept and replayed), or one that holds a comment or a message that was deleted or a document version name a delete replaced.
+  What a caller does with it - what a request that wrote made is read back, and a call that wrote nothing may be sent again under a new key - is `IDEMPOTENCY_ANSWER_NOT_KEPT`'s description in `packages/contracts/src/dispatch-api-idempotency.ts`.
 
 - `409 KEY_IN_FLIGHT`, `Retry-After: 1`
 
@@ -8053,7 +8056,7 @@ Only `Dispatch-As-Of` does.
 
 **The error of a cut.**
 Nothing records when a transaction committed.
-So the cut compares the time at which the transaction of each record began: `events.created_at`, and the `created_at` of each append-only table, each the `now()` of the transaction that wrote the row.
+So the cut compares the time at which the transaction of each record began: `events.created_at`, and the `created_at` of each table whose rows are only inserted, never updated into a past state (`createdByTheCut`), each the `now()` of the transaction that wrote the row; the check-result retention deletes rows of two of them, `check_results` and `check_result_retractions`, and a read at a cut before such a delete leaves those rows out.
 Dispatch answers a cut at or before the database's `now()` whatever transactions are still open, so a write that began before the cut and committed after it reads as made at its start.
 A priority tuple's `at` is its handler's clock, a time later than the start of its transaction, so its error is the length of that transaction.
 Three measurements of production (INFRA-4620's plan, 2026-11-19) bound the error of a cut by the length of one write transaction.

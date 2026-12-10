@@ -141,7 +141,8 @@ var mergedPullRequestOfQuery = `
 var mergedPullRequestRead = newHeadsStatement("", mergedPullRequestOfQuery, 2, "")
 
 // headForRefresh is the current request's row that a writer's unreadable refresh would stamp.
-// It uses the same head relation as every comparison, including earlier local learning.
+// It matches the repository without regard to case, as the writer's stamp does, over the same
+// head relation as every comparison, including earlier local learning.
 func headForRefresh(ctx context.Context, q store.Queryer, repo string, number int, answers HeadAnswers) (PullRequestHead, bool, error) {
 	query, args := headForRefreshRead.query(answers, repo, number)
 	var head PullRequestHead
@@ -159,7 +160,7 @@ func headForRefresh(ctx context.Context, q store.Queryer, repo string, number in
 var headForRefreshQuery = `
 	select repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at,
 		merge_commit_sha, merged_at
-	from pull_request_heads where repo = $1 and number = $2`
+	from pull_request_heads where lower(repo) = lower($1) and number = $2`
 
 var headForRefreshRead = newHeadsStatement("", headForRefreshQuery, 2, "")
 

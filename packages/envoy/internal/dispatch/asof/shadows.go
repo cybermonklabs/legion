@@ -53,11 +53,11 @@ func ShadowedTables() []string {
 	return tables
 }
 
-// createdByTheCut is the shadow of an append-only table: each row whose insert began at or before
-// the cut, as the row stands. created_at is the inserting transaction's now(), the clock events
-// keep. Every column of the table is the row's own, so a column added later is answered with no
-// change here. These writers change such a row after its insert, and the row as it stands is
-// right at the cut too:
+// createdByTheCut is the shadow of a table whose rows are inserted and never updated into a past
+// state: each row whose insert began at or before the cut, as the row stands. created_at is the
+// inserting transaction's now(), the clock events keep. Every column of the table is the row's
+// own, so a column added later is answered with no change here. These writers change such a row
+// after its insert, and the row as it stands is right at the cut too:
 //   - artifact_reviews.event_seq: the transaction of the review's insert writes it (docs.QueueReview).
 //   - artifact_reviews.carries_version: the back-fill 20261130181734 writes it, with no event, into
 //     a review written before migration 20261130181700, which left it null. Every later review
@@ -80,6 +80,12 @@ func ShadowedTables() []string {
 // a review whose source is backfill and names both absent (reason E, the api package's
 // approvalAtTheCut). The insert's own trigger writes every other pin, which the review held from
 // its insert.
+//
+// A deleted row is left out at every cut, since the shadow reads the present rows. The
+// check-result retention (api/results_retention.go) deletes rows of check_results, a superseded
+// before_merge result of two issues done a week, and with each its rows of
+// check_result_retractions (the foreign key cascades), keeping no copy, so a read at a cut before
+// such a delete leaves out the result and its retraction, which the cut held.
 func createdByTheCut(table string) func(cut string) string {
 	return func(cut string) string {
 		return "select * from public." + table + " where created_at <= " + cut

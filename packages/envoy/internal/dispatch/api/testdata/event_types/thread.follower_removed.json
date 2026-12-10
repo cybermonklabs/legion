@@ -1,0 +1,40 @@
+{
+  "id": 1625090,
+  "issue_key": "ACME-1",
+  "artifact_id": null,
+  "project": "ACME",
+  "seq": 1781,
+  "type": "thread.follower_removed",
+  "actor": {
+    "kind": "session",
+    "id": "01a228de-a1f8-7512-aef9-5b0e3ffe1ff9",
+    "origin": {
+      "host": "lor",
+      "machine": "lorem ipsum",
+      "cwd": "lorem ipsum dolor sit",
+      "tmux": "lorem ipsu",
+      "pane": "lore",
+      "session_title": "lorem ipsum dolor sit amet lorem ipsum do"
+    },
+    "owner": "alice@example.com"
+  },
+  "notify": false,
+  "created_at": "2026-11-30T20:33:38.731382Z",
+  "payload": {
+    "by": {
+      "id": "01a228de-a1f8-7512-aef9-5b0e3ffe1ff9",
+      "kind": "session",
+      "owner": "alice@example.com",
+      "origin": {
+        "cwd": "lorem ipsum dolor sit",
+        "host": "lor",
+        "pane": "lore",
+        "tmux": "lorem ipsu",
+        "machine": "lorem ipsum",
+        "session_title": "lorem ipsum dolor sit amet lorem ipsum do"
+      }
+    },
+    "comment_id": "910eefc8-16ef-448e-9aed-bbd036192ee8",
+    "session_id": "01a228de-a1f8-7512-aef9-5b0e3ffe1ff9"
+  }
+}

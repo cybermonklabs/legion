@@ -312,13 +312,16 @@ jobs:
       # exclusive or run on this dedicated runner).
       - name: Test the timing-sensitive and xid-window rows, alone
         uses: ./.github/actions/bazel-test
+        env:
+          # why: docs/testing/a-database-a-go-test-creates.md#a-database-a-go-test-creates
+          DISPATCH_TEST_PG_TOOLS: docker exec -i -e PGPASSWORD ${{ job.services.postgres.id }}
         with:
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: alone
           go-cpu-exec: .github/scripts/go-cpu-exec.py
-          flags: --test_timeout=600
+          flags: --test_timeout=600 --test_env=DISPATCH_TEST_PG_TOOLS
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()

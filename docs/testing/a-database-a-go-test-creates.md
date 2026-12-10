@@ -14,6 +14,25 @@ in `internal/dispatch/refs` one oracle statement spent 445-475 ms of each 453-56
 The setting is the database's, and a clone does not copy its template's, so each database takes it when it is made, a template included.
 Each module's `internal/textcheck` test `TestEveryCreatedDatabaseRunsWithoutJIT` fails on any function that opens a database's creation in a string and calls no `WithoutJIT`, and `TestEveryDatabaseRunsWithoutJIT` (Dispatch's `storetest`, the daemon's `testpg`) reads `jit = off` from the source `database` on each kind of database those harnesses hand out.
 
+A test that calls `storetest.Restore` (`packages/envoy/internal/dispatch/store/storetest/restore.go`) needs `pg_dump` and `pg_restore` of the server's PostgreSQL major.
+Restore dumps the test's database with `pg_dump` and restores the dump into a new database with `pg_restore`, and it fails the test, never skips it, when either tool does not run or its major is not the server's.
+It runs the tools from `PATH`, or, where `DISPATCH_TEST_PG_TOOLS` (`storetest.PGToolsEnv`) is set, through the command prefix it names, split on spaces.
+Wherever that prefix runs them, the tools dial the host and port of the URL in `DISPATCH_TEST_DATABASE_URL`, with the password in `PGPASSWORD`, so a prefix works only where that host and port reach the server.
+Three CI Bazel steps set `DISPATCH_TEST_PG_TOOLS` to `docker exec -i -e PGPASSWORD <the service container>` and pass `--test_env=DISPATCH_TEST_PG_TOOLS`:
+
+- The API race legs in `.github/workflows/ci-job-envoy-go-race-api.yaml`.
+
+- The race packages in `.github/workflows/ci-job-envoy-go-race.yaml`.
+
+- The plain alone targets in `.github/workflows/ci-job-envoy-go.yaml`.
+
+The prefix chooses the service's matching tools regardless of which PostgreSQL clients are installed on the runner.
+Each step sets the prefix in its `env:`, since bazel-test splits its `flags` input on whitespace, and the bare `--test_env` passes the value whole.
+The API race job's PostgreSQL 18 client install serves a separate restore test in `api_group2_test`, which runs the runner's tools directly (`requireR3RestoreTools`).
+The service publishes its port 5432 as the runner's 5432, so the URL's `localhost:5432` reaches the server inside the container too.
+That prefix does not reach the development database: `packages/envoy/scripts/dev-postgres.sh` runs the container `dispatch-pg` with its port 5432 published as the host's `127.0.0.1:55432`, the address of the URL it prints, and inside the container nothing listens at 55432.
+With `dispatch-pg`, install the PostgreSQL 18 client tools on the host and leave `DISPATCH_TEST_PG_TOOLS` unset, or set it to a prefix that runs the tools on the host's network.
+
 In Envoy, a test that already holds a server's URL makes its database with `internal/testpg/testdb`'s `DatabaseOn`, never `internal/testpg`'s:
 `testpg` links testcontainers, whose package init walks every process on the machine before any test runs, and on a box running some 26,000 processes that cost a test binary about 9.8 seconds of start (`GODEBUG=inittrace=1`).
 `testpg.URL`, which may start a container, keeps that cost for the tests that need it.

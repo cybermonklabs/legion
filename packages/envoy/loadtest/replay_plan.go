@@ -184,7 +184,7 @@ func registerReplayFlags(fs *flag.FlagSet) *replayFlags {
 		rate:     fs.Float64("replay-rate", 0.05, "rate factor F: the share of issues replayed, whole (0 < F <= 1)"),
 		reads:    fs.Float64("replay-reads", 1, "read actions before each write (a fraction is a Bernoulli draw)"),
 		mix:      fs.String("replay-read-mix", defaultReplayReadMix, "read action mix kind=weight,... over "+strings.Join(replayReadKinds, ", ")),
-		uploads:  fs.Float64("replay-uploads", 0.25, "share of named versions with a diff re-sent as a whole-document upload"),
+		uploads:  fs.Float64("replay-uploads", 0.25, "share of named versions re-sent as a whole-document upload"),
 		from:     fs.Duration("replay-from", 0, "sub-window start, from the bundle's instant"),
 		to:       fs.Duration("replay-to", 39*time.Minute, "sub-window end, from the bundle's instant"),
 		roster:   fs.Int("replay-roster", 762, "sessions registered with the listener (the bundle's roster first)"),
@@ -942,9 +942,10 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			}
 			return act, "", nil
 		}
-		if v.Version.Named && v.Diff == nil {
-			return nil, "settlement:artifact.version", nil
-		}
+		// A named version is a named edit whether or not its event carries a diff: Dispatch
+		// stores none on a new named version, and the server's settlement writes an unnamed
+		// version (docs/settlement.go), so no named version is a settlement's. One with no diff
+		// is planned from its size change, as an unnamed edit is.
 		if d == nil {
 			return nil, "unknown_document:artifact.version", nil
 		}
@@ -962,7 +963,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			summary = *v.Version.Summary
 		}
 		act.ContentSub = !fromDiff
-		upload := v.Version.Named && v.Diff != nil && replayUnit(pl.o.rngSeed, "upload", eid) < pl.o.uploads
+		upload := v.Version.Named && replayUnit(pl.o.rngSeed, "upload", eid) < pl.o.uploads
 		switch {
 		case upload:
 			act.Kind = rkUpload

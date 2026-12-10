@@ -212,6 +212,7 @@ go_library(
         "results_linked.go",
         "results_merge.go",
         "results_pass_stands.go",
+        "results_retention.go",
         "results_retract.go",
         "results_rows.go",
         "results_settled_check.go",
@@ -1127,6 +1128,7 @@ go_test(
         "event_list_bounds_test.go",
         "event_stream_relay_cadence_test.go",
         "event_stream_relay_test.go",
+        "events_bytes_test.go",
         "events_exclude_test.go",
         "events_identity_test.go",
         "events_log_test.go",
@@ -1487,6 +1489,7 @@ go_test(
         "reply_quote_routes_test.go",
         "reply_quote_test.go",
         "request_keys_precision_test.go",
+        "request_keys_retention_test.go",
         "request_keys_test.go",
         "request_keys_unkeyed_test.go",
         "request_keys_v2_test.go",
@@ -1518,6 +1521,7 @@ go_test(
         "results_pass_and_fail_heads_test.go",
         "results_pass_and_fail_test.go",
         "results_read_only_test.go",
+        "results_retention_test.go",
         "results_retract_test.go",
         "results_serves_test.go",
         "results_subject_test.go",
@@ -1779,11 +1783,13 @@ go_test(
         # Hold the module's go_tree so none of those directories needs a hand-kept list.
         "//packages/envoy:go_tree",  # keep
         "//packages/envoy/cmd/dispatch:README.md",  # keep
+        "//packages/envoy/internal/dispatch/asof:files_testdata_payloads_any_json",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-not-available.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        "//packages/envoy/internal/dispatch/textversions:files_testdata_payloads_any_json_but_all_any_expected_json",  # keep
         # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
         "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
@@ -1853,6 +1859,7 @@ go_test(
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/delivery/deliveryseed",
         "//packages/envoy/internal/dispatch/delivery/deliverytest",
+        "//packages/envoy/internal/dispatch/delivery/githubcaptures",
         "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/docs",
@@ -1893,6 +1900,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
+        "//packages/envoy/internal/dispatch/prclose",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",

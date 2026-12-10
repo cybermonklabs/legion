@@ -2003,16 +2003,16 @@ func (s *Service) retrySettleLocked(room string, state *roomState, generation ui
 // ArtifactVersionEventPayload is the one shape an `artifact.version` event is built from,
 // wherever it is appended, and it takes what the write moved in the reference graph, so no
 // producer can stay silent about the batched backlink counts it changed.
+//
+// It carries no `diff`: artifact_versions keeps the whole markdown of each version, so a reader
+// that needs the change reads the two versions, and a diff in the event would store a part of that
+// text again. An event stored with a diff keeps it, and every reader serves it.
 func ArtifactVersionEventPayload(
 	artifactID, name string,
 	version model.Version,
-	diff *string,
 	changes model.ReferenceChanges,
 ) map[string]any {
 	payload := map[string]any{"artifact_id": artifactID, "name": name, "version": version}
-	if diff != nil {
-		payload["diff"] = *diff
-	}
 	model.NameReferenceChanges(payload, changes)
 	return payload
 }

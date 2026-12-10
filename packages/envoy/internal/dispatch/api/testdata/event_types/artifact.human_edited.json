@@ -1,0 +1,26 @@
+{
+  "id": 1632417,
+  "issue_key": "ACME-1",
+  "artifact_id": null,
+  "project": "ACME",
+  "seq": 8,
+  "type": "artifact.human_edited",
+  "actor": {
+    "kind": "user",
+    "id": "alice@example.com",
+    "proven": true
+  },
+  "notify": true,
+  "created_at": "2026-11-30T21:44:13.035336Z",
+  "payload": {
+    "diff": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit am",
+    "name": "lorem i",
+    "editors": [
+      "alice@example.com"
+    ],
+    "to_version": 5,
+    "artifact_id": "b87d3e34-497a-49f7-9b32-ce138b9b6138",
+    "from_version": 1,
+    "diff_truncated": false
+  }
+}

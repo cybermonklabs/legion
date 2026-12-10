@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,6 +55,11 @@ type serverWriteState struct {
 	// renewal lands between its aging and the read it makes, and one whose key must stay inside its
 	// lease however long the machine takes sets the lease to the run's time left or past it.
 	requestKeyLease, requestKeyRenewal, requestKeyRunLimit time.Duration
+	// requestKeyLogger is the logger a repeat that finds its key past its window logs that key's
+	// delete to (claimRequestKey, deleteExpiredRequestKeys); nil, which every server the deployment
+	// builds leaves it, logs to the default logger. Only a test sets it, to read that line with no
+	// swap of the default logger every test beside it shares.
+	requestKeyLogger *slog.Logger
 	// repeatFoundInFlight is called when the keyed layer finds a repeat's key held by a first
 	// request still running, before it reads a byte of the repeat's body; nil, which every server
 	// the deployment builds leaves it, calls nothing. Only a test sets it, to send the rest of a

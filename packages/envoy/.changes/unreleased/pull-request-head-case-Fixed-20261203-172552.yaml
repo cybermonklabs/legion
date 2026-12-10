@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch serializes pull-request head writes regardless of repository capitalization, so concurrent writes keep one head row and do not record a spurious attribution change.
+time: 2026-12-03T17:25:52Z
+custom:
+  Issue: pull-request-head-case

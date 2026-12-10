@@ -180,9 +180,10 @@ func markHeadNotStored(err error) error {
 	return fmt.Errorf("%w: %w", ErrHeadNotStored, err)
 }
 
-// UpsertPullRequestHead writes one pull request's head row. An event older than the one the row
-// already holds changes nothing: GitHub redelivers and the reconcile reads concurrently, so the
-// row keeps the newest `updated_at` either has seen rather than whichever write landed last.
+// UpsertPullRequestHead writes one pull request's head row. It matches the repository name
+// without regard to case and keeps the stored spelling; a new row takes the writer's spelling.
+// An event older than the one the row already holds changes nothing: GitHub redelivers and the
+// reconcile reads concurrently, so the row keeps the newest updated_at either has seen.
 // Every writer carries one — the envelope its own, the reconcile and the read-through the
 // pull request's `updated_at` as GitHub answered it — so a write with no event time is only one
 // whose envelope carried none; it always applies, as does one landing on a row that has none.
@@ -274,6 +275,13 @@ func markHeadNotStored(err error) error {
 // (ReadThroughCommitPulls). Both statements are `on conflict … do update`, so a write made
 // again writes the same pair and costs nothing.
 //
+// The transaction's first statement takes lockHeadLinkRead, keyed by the lowercased repository
+// and number, so the writers of one pull request take turns whatever spelling each brings, also
+// where no row exists yet. headIssueBefore, a statement after the lock that sees every commit of
+// the lock's previous holder, finds the stored row without regard to case, preferring the
+// writer's spelling if several match. The write uses the chosen spelling and the primary key
+// (repo, number).
+//
 // A write with a delivery id in ctx (deliveryIDOf: the intake's) claims its effect (claimEffect,
 // effectPullRequestHead) in the same transaction, so a delivery seen again writes the head, its
 // event and its branch commit no second time.
@@ -306,7 +314,6 @@ func markHeadNotStored(err error) error {
 // Every error this function answers is ErrHeadNotStored: nothing of the row, the seed and the
 // events was written, and the caller may write all three again.
 func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) error {
-	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -322,23 +329,21 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	if _, err := tx.Exec(ctx, lockHeadLinkRead, head.Repo, head.Number); err != nil {
 		return markHeadNotStored(err)
 	}
-	var left *string
-	if records || head.attributionCheck != nil {
-		var stored bool
-		if left, stored, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
-			return err
+	storedRepo, left, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
+	if err != nil {
+		return err
+	}
+	head.Repo = storedRepo
+	if !stored && head.attributionCheck != nil {
+		// There is no row to lock yet. Insert an unattributed row, or wait for the
+		// concurrent first writer, then take that row's lock before checking the inputs.
+		if _, err := tx.Exec(ctx, insertHeadForAttribution,
+			head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
+			head.EventAt, head.CheckedAt, AttributionRuleVersion); err != nil {
+			return markHeadNotStored(err)
 		}
-		if !stored && head.attributionCheck != nil {
-			// There is no row to lock yet. Insert an unattributed row, or wait for the
-			// concurrent first writer, then take that row's lock before checking the inputs.
-			if _, err := tx.Exec(ctx, insertHeadForAttribution,
-				head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
-				head.EventAt, head.CheckedAt, AttributionRuleVersion); err != nil {
-				return markHeadNotStored(err)
-			}
-			if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
-				return err
-			}
+		if _, left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
+			return err
 		}
 	}
 	overtaken := false
@@ -381,7 +386,7 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 			return markHeadNotStored(owed)
 		}
 	}
-	if seedsBranch {
+	if head.seedsBranch() {
 		if err := writeBranchCommit(ctx, tx, head.Repo, head.BaseRef, head.MergeCommitSHA, true, time.Now()); err != nil {
 			return fmt.Errorf("%w: %w", ErrHeadNotStored, err)
 		}
@@ -477,21 +482,27 @@ func writeHeadAttributionAndLinkRead(
 	return changes, nil
 }
 
-// headIssueBefore is the issue the stored row credits the pull request to, read for no key
-// update so that no other writer moves it between this read and the write that follows: the
-// "from" of the move, and whether a row was stored. A stored row may credit nobody.
-func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (*string, bool, error) {
+// headIssueBefore prefers the row under the caller's own spelling where two spellings of one
+// pull request are stored, because a refresh of a row that ListStalePullRequestHeads listed
+// writes under that row's spelling (refs.Renames.Canonical keeps the case of a name with no
+// rename): the preference lands that write on the listed row and stamps its checked_at, where
+// another choice would leave the listed row unread and offered to GitHub again on every pass.
+// The caller holds lockHeadLinkRead, so this read sees every commit of the lock's previous holder.
+func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (string, *string, bool, error) {
+	var repo string
 	var issue *string
 	err := tx.QueryRow(ctx, `
-		select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update
-	`, repoFull, number).Scan(&issue)
+		select repo, issue_key from pull_request_heads
+		where lower(repo) = lower($1) and number = $2
+		order by (repo = $1) desc, repo limit 1 for no key update
+	`, repoFull, number).Scan(&repo, &issue)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
+		return repoFull, nil, false, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("%w: read the issue of %s#%d: %w", ErrHeadNotStored, repoFull, number, err)
+		return "", nil, false, fmt.Errorf("%w: read the head of %s#%d: %w", ErrHeadNotStored, repoFull, number, err)
 	}
-	return issue, true, nil
+	return repo, issue, true, nil
 }
 
 // ownContextRollbackBound bounds a rollback rollbackOnItsOwnContext runs, which runs on a context
@@ -513,7 +524,7 @@ func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) {
 }
 
 // headLaidColumns is the columns of a pull_request_heads row that the reads of the results path
-// read besides its key, (repo, number), in the order headLaidRules writes them.
+// read apart from the repository and pull request number, in the order headLaidRules writes them.
 const headLaidColumns = `head_sha, base_ref, state, issue_key, event_at, checked_at, head_ref, merge_commit_sha, merged_at, attribution_rule`
 
 // headComparisons is how a caller of headLaidRules compares a write with the row it lands on, over
@@ -693,7 +704,8 @@ var upsertHeadQuery = `
 	returning 1)
 	select exists (select from written)`
 
-// upsertHeadRow writes the head. The caller makes a parked link read due separately.
+// upsertHeadRow writes the head under the spelling its caller gives, the stored one where a row
+// exists (headIssueBefore). The caller makes a parked link read due separately.
 //
 // It answers whether the write applied: false where the event-time guard (headWriteApplies), or
 // the refusal of a write that says a merged row is not merged (headWriteKeepsMerge), left the row
@@ -724,12 +736,11 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 	return applied, nil
 }
 
-// upsertHeadUnderCanonicalName writes head, which every caller has already keyed by the
-// canonical name of its repository (refs.Renames.Canonical), and drops the row the same pull
-// request is stored under as storedUnder when that is another name. A row keyed under a
-// repository's old name can be read at all only under the canonical one — the App answers 404
-// for the old name's installation, so nothing can refresh it and no issue is ever held to it
-// (attributionHeld) — so one pull request keeps one row and one attribution.
+// upsertHeadUnderCanonicalName writes head using the canonical repository name
+// (refs.Renames.Canonical) and drops the row for storedUnder when that is a different name,
+// not just a different spelling. The App cannot refresh a pull request under a name the
+// repository was renamed away from, so only the row under the canonical name is kept.
+// The upsert keeps that row's spelling if it already exists.
 //
 // Where both rows exist, because the pull request arrived under both names, the canonical row
 // wins and the old row goes: the write above lands on the canonical row and its own event-time
@@ -750,7 +761,7 @@ func upsertHeadUnderCanonicalName(
 		return nil
 	}
 	if _, err := pool.Exec(ctx, `
-		delete from pull_request_heads where repo = $1 and number = $2
+		delete from pull_request_heads where lower(repo) = lower($1) and number = $2
 	`, storedUnder, head.Number); err != nil {
 		return fmt.Errorf("drop the head of %s#%d, now %s#%d: %w", storedUnder, head.Number, head.Repo, head.Number, err)
 	}
@@ -887,10 +898,10 @@ const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColum
 //     answered_heads again: a step that joined answered_heads would scan it once a step, and the
 //     laying's time would grow with the square of the answers of one pull request.
 //   - laid_heads lays each kept pull request's answers on its stored row in turn, by upsertHeadRow's
-//     own rules: the row stored for the pull request under the canonical name its answers carry,
-//     read once by its key, and then, with no row stored, the answer as the insert writes it, and
-//     with a row, headLaidRules where the writer's guard holds (headWriteApplies and
-//     headWriteKeepsMerge) and the row as it stands where it does not, each column in one
+//     own rules. It finds the stored row by repository name without regard to case and by
+//     number, and keeps its spelling. With no row, the first answer supplies the spelling and
+//     facts; with a row, headLaidRules applies where the writer's guard holds (headWriteApplies
+//     and headWriteKeepsMerge) and keeps the row as it stands otherwise, each column in one
 //     expression, so a step is one row made from the row before it. So two answers of one request
 //     for one pull request give what the upsert gives when it stores both in turn. The guard and the
 //     rule for a read of the row's own second (headReadConflict) compare heads and states, which a
@@ -923,8 +934,9 @@ const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColum
 //     that a join cannot drive by an index (a linked read then scanned the whole table, 95 ms on
 //     60,000 rows): with none, the stored arm takes the statement's predicates, its joins' among
 //     them, to the table's indexes. The rows an answer replaces are left out by a filter over both
-//     arms, which the laid arm passes, `not in` the keys of the kept pull requests, each once, and
-//     the names their reads were asked under: a list PostgreSQL hashes once and which holds no null.
+//     arms, which the laid arm passes. The filter compares the keys of the kept pull requests
+//     and the names their reads were asked under without regard to case, using a list PostgreSQL
+//     hashes once and which holds no null.
 func answeredHeadsRelation(first int, keeps string) string {
 	parameters := make([]string, len(answerArrays))
 	arrayOf := make(map[string]answerArray, len(answerArrays))
@@ -993,9 +1005,9 @@ func answeredHeadsRelation(first int, keeps string) string {
 	// names some, the term that lists them, once for the statement.
 	kept, keptPulls := "true", ""
 	if keeps != "" {
-		kept = "(answer.repo, answer.number) in (select pull.repo, pull.number from kept_pulls pull)"
+		kept = "(answer.repo_key, answer.number) in (select pull.repo_key, pull.number from kept_pulls pull)"
 		keptPulls = `kept_pulls as materialized (
-		select distinct answer.repo, answer.number from ` + unnest("repo", "number", "head_sha", "renamed_from") + `
+		select distinct lower(answer.repo) as repo_key, answer.number from ` + unnest("repo", "number", "head_sha", "renamed_from") + `
 		where ` + keeps + `
 	),
 	`
@@ -1004,21 +1016,21 @@ func answeredHeadsRelation(first int, keeps string) string {
 		select ` + strings.Join(parameters, ", ") + `
 	),
 	answered_heads as (
-		select answer.*,
+		select answer.repo, lower(answer.repo) as repo_key, answer.number, lower(answer.renamed_from) as renamed_from, answer.place,
 			row_number() over pull as step,
 			lead(answer.place, 1, 0::bigint) over pull as next_place
 		from ` + unnest("repo", "number", "renamed_from") + `
-		window pull as (partition by answer.repo, answer.number order by answer.place)
+		window pull as (partition by lower(answer.repo), answer.number order by answer.place)
 	),
 	` + keptPulls + `answer_places as materialized (
 		select array_agg(answer.next_place order by answer.place) as next_places from answered_heads answer
 	),
 	laid_heads (repo, number, next_place, found, head_code, state_code, ` + headLaidColumns + `, ` + strings.Join(storedNames, ", ") + `) as (
-		select answer.repo, answer.number, answer.place, stored.repo is not null, ` + startedCodes + `,
+		select coalesce(stored.repo, answer.repo), answer.number, answer.place, stored.repo is not null, ` + startedCodes + `,
 			` + strings.Join(started, ", ") + `,
 			` + strings.Join(stored, ", ") + `
 		from answered_heads answer
-		left join public.pull_request_heads stored on stored.repo = answer.repo and stored.number = answer.number
+		left join public.pull_request_heads stored on lower(stored.repo) = answer.repo_key and stored.number = answer.number
 		where answer.step = 1 and ` + kept + `
 		union all
 		select stored.repo, stored.number, (select places.next_places from answer_places places)[stored.next_place],
@@ -1036,8 +1048,8 @@ func answeredHeadsRelation(first int, keeps string) string {
 			select laid.repo, laid.number, ` + strings.Join(laid, ", ") + `, true from laid_heads laid
 			where laid.next_place = 0
 		) heads
-		where heads.laid or (heads.repo, heads.number) not in (
-			select answer.repo, answer.number from answered_heads answer where answer.step = 1 and ` + kept + `
+		where heads.laid or (lower(heads.repo), heads.number) not in (
+			select answer.repo_key, answer.number from answered_heads answer where answer.step = 1 and ` + kept + `
 			union all
 			select answer.renamed_from, answer.number from answered_heads answer
 			where answer.renamed_from is not null and ` + kept + `)
@@ -1061,8 +1073,8 @@ type HeadAnswers struct {
 	headCodes map[string]int32
 }
 
-// pullRequestKey is one pull request as pull_request_heads keys its row: the repository, as
-// written, and the number.
+// pullRequestKey is the lowercased repository name and pull request number, the same key
+// answeredHeadsRelation uses to group a pull request's answers.
 type pullRequestKey struct {
 	repo   string
 	number int
@@ -1186,7 +1198,7 @@ func (a *HeadAnswers) Add(pulls CommitPulls) {
 			under := pulls.storedUnder
 			renamedFrom = &under
 		}
-		pull := pullRequestKey{repo: head.Repo, number: head.Number}
+		pull := pullRequestKey{repo: strings.ToLower(head.Repo), number: head.Number}
 		run, known := a.runs[pull]
 		held := 1
 		if known && c.equalsButCheckedAt(run.place, head, renamedFrom) {
@@ -1439,13 +1451,10 @@ var newestPullRequestHeadRead = newHeadsStatement("", newestPullRequestHeadQuery
 // result at that commit standing at no basis for good.
 //
 // repoFull is the canonical name of the repository (refs.Renames.Canonical), compared without
-// case, as every other comparison of a repository here is: a row written from a `pull_request`
-// envelope carries GitHub's own spelling of the repository (`Acme/Widgets`), while the results
-// read is passed the lowercased spelling an issue's own repository and a project's default
-// repository are stored under (refs.ExternalRepo), so an exact comparison would answer "no row"
-// for a repository whose owner writes their name with capitals. The read is one index lookup on
-// pull_request_heads_repo_head (migration 20261105112616), which is built on
-// `(lower(repo), head_sha)` for that reason: pull_request_heads_issue_head is partial on
+// case. An envelope can supply GitHub's spelling (Acme/Widgets), and a results read can supply
+// Dispatch's lowercase spelling (refs.ExternalRepo). The stored row keeps the first writer's
+// spelling. The read uses pull_request_heads_repo_head on (lower(repo), head_sha):
+// pull_request_heads_issue_head is partial on
 // `issue_key is not null` and keyed on the issue, so it serves no lookup by repository and head
 // commit.
 //
@@ -1485,12 +1494,12 @@ var headStoredAtRead = newHeadsStatement("", headStoredAtQuery, 2, headStoredAtA
 // whose rows or answers heads the commit lays no row that heads it. The stored rows at the commit
 // are one lookup on pull_request_heads_repo_head, which PostgreSQL hashes once for the statement.
 const headStoredAtAnswers = `lower(answer.repo) = lower($1) and answer.head_sha = $2
-	or (answer.repo, answer.number) in (` + headsStoredAtCommit + `)
-	or (answer.renamed_from, answer.number) in (` + headsStoredAtCommit + `)`
+	or (lower(answer.repo), answer.number) in (` + headsStoredAtCommit + `)
+	or (lower(answer.renamed_from), answer.number) in (` + headsStoredAtCommit + `)`
 
 // headsStoredAtCommit is the key of each row stored for repository $1, compared without case, whose
 // head is commit $2.
-const headsStoredAtCommit = `select repo, number from public.pull_request_heads where lower(repo) = lower($1) and head_sha = $2`
+const headsStoredAtCommit = `select lower(repo), number from public.pull_request_heads where lower(repo) = lower($1) and head_sha = $2`
 
 // PullRequestHeadBatch is how many rows the reconcile reads in one pass.
 const PullRequestHeadBatch = 200
@@ -1656,7 +1665,7 @@ func listStaleHeads(ctx context.Context, pool *store.Pool, query string, args ..
 
 const stampPullRequestHeadChecked = `
 	update pull_request_heads set checked_at = $3, attribution_rule = $4
-	where repo = $1 and number = $2`
+	where lower(repo) = lower($1) and number = $2`
 
 // MarkPullRequestHeadChecked stamps checked_at on a row the reconcile read but could not
 // complete — the repository unreadable, the pull request gone — so one unreadable pull request
@@ -1674,14 +1683,15 @@ func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull 
 
 // stampRefusedWindowHead preserves the delivery batch's stamp without changing
 // an unread issue into a known lack of attribution in the merge window.
+// It stamps every stored spelling of the pull request, but the window owes at most one read.
 func stampRefusedWindowHead(ctx context.Context, pool *store.Pool, repoFull, canonical string, number int, now time.Time) error {
 	_, err := pool.Exec(ctx, `
 		with stamped as (`+stampPullRequestHeadChecked+`
-			returning number, state, issue_key
+			returning state, issue_key
 		), owed as (
 			insert into pull_request_link_reads (repo, number, generation, due_at)
-			select lower($5), number, nextval('pull_request_link_read_generations'), clock_timestamp() + $6::interval
-			from stamped where state = 'open' and issue_key is null
+			select lower($5), $2::integer, nextval('pull_request_link_read_generations'), clock_timestamp() + $6::interval
+			where exists (select from stamped where state = 'open' and issue_key is null)
 			on conflict (repo, number) do update set generation = excluded.generation
 			returning repo
 		)
@@ -2125,14 +2135,11 @@ func payloadFacts(repoFull string, payload pullRequestPayload) attributionFacts 
 // incomplete, leaves any attribution the row already carries standing; the pull request's next
 // event reads the commit messages again where its attribution needs them.
 //
-// repoFull is the key ListStalePullRequestHeads read off the row, which may be a name the
-// repository has been renamed away from, and every step here but the stamp works on the
-// canonical name instead (refs.Renames.Canonical): the token is minted for it, since GitHub
-// answers 404 for the installation of a name no longer in use; the attribution holds the pull
-// request's issue to it; and the row is written under it, with the row under the old key
-// dropped in the same step (upsertHeadUnderCanonicalName). The stamp stays on the key the batch
-// handed over, since that is the row the batch must stop offering: a canonical repository the
-// App cannot read teaches this row nothing under either name.
+// repoFull may name a repository that has been renamed. The App and the attribution use the
+// canonical name (refs.Renames.Canonical), since GitHub cannot mint a token for an old name.
+// A successful refresh updates the row under the canonical name and drops any row under the old
+// name (upsertHeadUnderCanonicalName). An unreadable refresh stamps the row under repoFull
+// without regard to case, since that is the row the reconcile must stop offering.
 //
 // broker is the reconcile's own, so a row this pass re-judges under a newer attribution rule
 // records the move on both issues (UpsertPullRequestHead).
@@ -2374,6 +2381,19 @@ func (a *Attributor) ReadThroughCommitPulls(
 type CommitPulls struct {
 	Heads  []PullRequestHead
 	AtHead bool
+	// Complete is whether Heads is every pull request GitHub names for the commit: every page
+	// answered 200, the last one held fewer than 100, within commitPullPages, and GitHub did not
+	// answer 422. It speaks of the list, not of each row's attribution: an attribution that fails
+	// ends the read with its error, and one that is incomplete is recorded on its head row
+	// (AttributionComplete) while the read stays Complete. A complete read of one page (Pages 1) is
+	// the one answer that proves no other pull request holds the commit, which the check-result
+	// retention deletes on (api/results_retention.go). A read of more pages stores what it names
+	// and proves no absence: GitHub numbers the pages, so a pull request that closes between two
+	// page reads moves each one after it up a page, and one of them can fall between the pages
+	// read.
+	Complete bool
+	// Pages is how many pages of 100 the read asked GitHub for.
+	Pages int
 	// storedUnder is the name of the repository the read was asked under, which may be one the
 	// repository was renamed away from: the store drops the row a pull request is kept under by
 	// that name where it is not the canonical one the heads are keyed by
@@ -2416,12 +2436,12 @@ func (a *Attributor) ReadCommitPulls(
 	if err != nil {
 		return CommitPulls{}, err
 	}
-	payloads, err := fetchCommitPullPayloads(ctx, clock.Real(), client, token, owner, repo, sha)
+	answer, err := fetchCommitPullPayloads(ctx, clock.Real(), client, func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }, owner, repo, sha)
 	if err != nil {
 		return CommitPulls{}, err
 	}
-	pulls := CommitPulls{storedUnder: repoFull}
-	for _, payload := range payloads {
+	pulls := CommitPulls{storedUnder: repoFull, Pages: answer.pages}
+	for _, payload := range answer.payloads {
 		if payload.Head.SHA == sha {
 			pulls.AtHead = true
 		}
@@ -2438,15 +2458,15 @@ func (a *Attributor) ReadCommitPulls(
 		}
 		pulls.Heads = append(pulls.Heads, head)
 	}
+	pulls.Complete = answer.complete
 	return pulls, nil
 }
 
-// StoreCommitPulls is the store half of ReadThroughCommitPulls: it writes each head row pulls
-// holds, in order, under the canonical name its read keyed it by, dropping the row the same pull
-// request is kept under by the name the read was asked under where that is another
-// (upsertHeadUnderCanonicalName). Each write records its attribution move through broker and a
-// merge's branch answer with it (UpsertPullRequestHead). It answers how many rows it wrote, and
-// stops at the first write that fails.
+// StoreCommitPulls is the store half of ReadThroughCommitPulls. It writes each head in order,
+// matching the canonical repository name without regard to case and dropping any row under the
+// old name (upsertHeadUnderCanonicalName). UpsertPullRequestHead records attribution moves
+// through broker and seeds the branch answer for a merge. StoreCommitPulls returns the number
+// of heads it wrote before the first write that failed, if any.
 func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls) (int, error) {
 	written := 0
 	for _, head := range pulls.Heads {

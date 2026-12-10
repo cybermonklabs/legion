@@ -138,7 +138,7 @@ type Ledger struct {
 	// numbers is, per document this transaction has numbered a version of, the number it gave the
 	// last one (NextVersion), and latest that version as it will stand once written, which
 	// latestVersion answers for it; now is the transaction's start, read once (Now). latest is read
-	// only while the ledger is unsealed (PendingVersionMarkdown, PendingMarkdown, queueFor), and
+	// only while the ledger is unsealed (pendingVersionMarkdown, PendingMarkdown, queueFor), and
 	// Discard drops it: each entry holds its version's whole markdown.
 	numbers map[string]int
 	latest  map[string]latestVersionRow
@@ -451,12 +451,11 @@ func (l *Ledger) NextVersion(ctx context.Context, artifactID string) (int, time.
 	return number, *l.now, nil
 }
 
-// PendingVersionMarkdown is the markdown of version number of artifactID when it is the version
-// this transaction last numbered and queued (writeVersionTx) and has not written yet: a route that
-// reads the version it just made - the diff a named version's event carries - takes it from here,
-// since the table holds the row only once Commit has run the queue. False when this transaction
-// queued no such version.
-func (l *Ledger) PendingVersionMarkdown(artifactID string, number int) (string, bool) {
+// pendingVersionMarkdown is the markdown of version number of artifactID when it is the version
+// this transaction last numbered and queued (writeVersionTx) and has not written yet: a reader of
+// the version it just made takes it from here (QueuedVersionMarkdown), since the table holds the
+// row only once Commit has run the queue. False when this transaction queued no such version.
+func (l *Ledger) pendingVersionMarkdown(artifactID string, number int) (string, bool) {
 	if l.sealed {
 		return "", false
 	}
@@ -467,7 +466,7 @@ func (l *Ledger) PendingVersionMarkdown(artifactID string, number int) (string, 
 	return pending.markdown, true
 }
 
-// QueuedVersionMarkdown is PendingVersionMarkdown for a reader that holds tx and the context its
+// QueuedVersionMarkdown is pendingVersionMarkdown for a reader that holds tx and the context its
 // reads run under rather than the ledger: the markdown of version number of artifactID when the
 // ledger that queues tx's writes (queueFor) numbered and queued that version and has not written
 // it yet. False when no ledger queues tx's writes or it queued no such version; the table then
@@ -479,11 +478,11 @@ func QueuedVersionMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, nu
 	if ledger == nil {
 		return "", false
 	}
-	return ledger.PendingVersionMarkdown(artifactID, number)
+	return ledger.pendingVersionMarkdown(artifactID, number)
 }
 
 // queuedVersion records pending as the latest version of artifactID, which this transaction has
-// queued and not yet written (latestVersion, PendingVersionMarkdown).
+// queued and not yet written (latestVersion, pendingVersionMarkdown).
 func (l *Ledger) queuedVersion(artifactID string, pending latestVersionRow) {
 	if l.latest == nil {
 		l.latest = make(map[string]latestVersionRow)

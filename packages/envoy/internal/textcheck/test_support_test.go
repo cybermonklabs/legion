@@ -77,6 +77,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryTestSupport,
+		entry:  "internal/dispatch/delivery/githubcaptures",
+		reason: "The answers captured from GitHub that the stand-in GitHub of delivery's and the API's tests serves.",
+	},
+	{
+		kind:   entryTestSupport,
 		entry:  "internal/dispatch/pmdoc/heavybodies",
 		reason: "The heavy bodies that pmdoc's and the API's tests write.",
 	},

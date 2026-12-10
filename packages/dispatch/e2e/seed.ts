@@ -286,13 +286,26 @@ const storeDeletes = [
 ].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
 
 // The singleton rows the reset keeps and writes back to the value their migration seeded, because
-// that value names a place in the event log this reset restarts. The suggestion outcome sweep's
-// cursor (migration 0154) is the highest event id a pass judged, and a pass reads only the events
-// above it (internal/dispatch/api/suggestion_outcomes.go): left where an earlier scenario moved it,
-// it would pass over every event of the next one below that id. Its pass needs the row, so it is
-// written back rather than deleted, and it is locked beside the tables the reset empties, so a pass
-// holding it waits for the reset rather than meeting it in a cycle.
-const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }];
+// each holds a pass's place in rows this reset deletes and the next scenario writes again. The
+// suggestion outcome sweep's cursor (migration 0154) is the highest event id a pass judged, and a
+// pass reads only the events above it (internal/dispatch/api/suggestion_outcomes.go): left where
+// an earlier scenario moved it, it would pass over every event of the next one below that id. The
+// check-result retention's row (migration 20261202084234) holds its pass's cursor over the done
+// issues by (closed_at, key), the run in progress with its totals, and first_run_ended_at, the
+// end of the first run, which the pass logs once (internal/dispatch/api/results_retention.go).
+// Left where a scenario moved it, the cursor names the (closed_at, key) of an issue the reset
+// deletes and the next scenario writes again under the same key, and a pass judges only the done
+// issues after it; a run that a scenario started or ended would carry over, and so would
+// first_run_ended_at. Each pass needs its row, so the row is written back rather than deleted,
+// and it is locked beside the tables the reset empties, so a pass holding it waits for the reset
+// rather than meeting it in a cycle.
+const rewrites = [
+  { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
+  {
+    table: "check_results_retention",
+    set: "cursor_closed_at = NULL, cursor_issue_key = NULL, run_started_at = NULL, run_ended_at = NULL, first_run_ended_at = NULL, issues_judged = 0, results_deleted = 0, pairs_held = 0, pairs_read = 0, pairs_incomplete = 0",
+  },
+];
 
 // The tables the reset touches beside the closure: the store's two and the write-backs. The reset
 // locks them (`resetDatabaseOnce`), and the schema check counts them as covered
@@ -715,7 +728,7 @@ async function resetDatabaseOnce(): Promise<void> {
         -- Every table this block empties, which is the closure plus the store's own two, and every
         -- row it writes back: the locks cover what the scoped deletes and the write-backs below
         -- touch as well, so nothing writes a node or a tuple between the projection's delete and
-        -- theirs, and no pass reads a cursor between the log's delete and its write-back.
+        -- theirs, and no pass reads a cursor between the deletes and its write-back.
         locked := targets || ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[];
         LOOP
           tries := tries + 1;
