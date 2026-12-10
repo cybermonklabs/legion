@@ -146,3 +146,7 @@ func (s *finalReviewStore) TreeChecksToReconcile(context.Context, string, int) (
 func (s *finalReviewStore) RecordTreeReconciled(context.Context, string, uuid.UUID, []int64, bool) error {
 	return errors.ErrUnsupported
 }
+
+func (s *finalReviewStore) ClaimTreeStep(context.Context, string, time.Duration) (bool, error) {
+	return false, errors.ErrUnsupported
+}
