@@ -2982,8 +2982,7 @@ echo "case: a file under a directory whose context_tree the image target holds n
 # context_files leave out (bazel/go/defs.bzl's CONTEXT_EXCLUDED: a Go test file, testdata) is in no
 # list whatever the script writes, so its refusal keeps the one remedy of the target's data, as the
 # refusal of a file outside every such directory does (the case above). The check reads both lists
-# from those two files, which every fixture links but the ones that replace them. The rows are
-# plan.md's decision table, rows 2 to 10; row 6 is the case above.
+# from those two files, which every fixture links but the ones that replace them.
 # copied_file <root> <directory> <path>...: the Dockerfile's web stage copies <directory>, on its
 # line 3, and the tree holds each <path>, which the stand-in's data do not hold.
 copied_file() {
@@ -3014,7 +3013,7 @@ refusal() {
 tree_remedy() {
   printf '%s' "$1 is under $2, whose context_tree lists the context_files of every Bazel package under it: for a file of a package that list does not hold yet, run bazel/tree-aggregates.sh, and add any other such file to that target's data"
 }
-data_remedy="add it to that target's data"
+data_only_remedy="add it to that target's data"
 
 root=$(fixture bazel-undeclared-context-tree)
 ci_router "$root"
@@ -3038,7 +3037,7 @@ copied_file "$root" packages/daemon packages/daemon/newpkg/main_test.go
 run_check "$root"
 check "a Go test file under a context tree, which the .dockerignore keeps, fails" "$(is "$status" 1)"
 check "  with the target's data as its one remedy" \
-  "$(has_line "$out" "$(refusal packages/daemon 'packages/daemon/newpkg/main_test.go is' "$data_remedy")")"
+  "$(has_line "$out" "$(refusal packages/daemon 'packages/daemon/newpkg/main_test.go is' "$data_only_remedy")")"
 
 for row in "packages/daemon packages/daemon/testdata/a" "packages/envoy packages/envoy/x/testdata/a.json"; do
   read -r tree testdata <<<"$row"
@@ -3048,7 +3047,7 @@ for row in "packages/daemon packages/daemon/testdata/a" "packages/envoy packages
   run_check "$root"
   check "a testdata file under a context tree, $testdata, which the .dockerignore keeps, fails" "$(is "$status" 1)"
   check "  with the target's data as its one remedy" \
-    "$(has_line "$out" "$(refusal "$tree" "$testdata is" "$data_remedy")")"
+    "$(has_line "$out" "$(refusal "$tree" "$testdata is" "$data_only_remedy")")"
 done
 
 for prefixed in packages/envoy-client/x.go packages/daemonx/a; do
@@ -3058,7 +3057,7 @@ for prefixed in packages/envoy-client/x.go packages/daemonx/a; do
   run_check "$root"
   check "a file whose path starts with a context tree's name but not its directory, $prefixed, fails" "$(is "$status" 1)"
   check "  with the target's data as its one remedy" \
-    "$(has_line "$out" "$(refusal "${prefixed%/*}" "$prefixed is" "$data_remedy")")"
+    "$(has_line "$out" "$(refusal "${prefixed%/*}" "$prefixed is" "$data_only_remedy")")"
 done
 
 # Several files of one COPY: the message names the first the walk lists (workflow_paths.walk), which
@@ -3079,7 +3078,7 @@ copied_file "$root" packages packages/daemon/newpkg/main.go
 run_check "$root"
 check "several files, the first outside every context tree and a later one under one, fail" "$(is "$status" 1)"
 check "  with the remedy of the file the message names, which is outside" \
-  "$(has_line "$out" "$(refusal packages 'packages/other/readme.md and 1 more are' "$data_remedy")")"
+  "$(has_line "$out" "$(refusal packages 'packages/other/readme.md and 1 more are' "$data_only_remedy")")"
 
 root=$(fixture context-tree-path-trigger)
 copied_file "$root" packages/daemon packages/daemon/newpkg/main.go
@@ -3090,8 +3089,8 @@ check "  with that trigger's remedy alone, since no image target holds the build
 
 # Where the check cannot read either list, the refusal keeps the remedy of the target's data, and the
 # whole output is that of the run with neither file.
-# unread_lists <fixture> <what> <tree-aggregates.sh> <defs.bzl>: row 1's file, with each source as
-# set_source leaves it.
+# unread_lists <fixture> <what> <tree-aggregates.sh> <defs.bzl>: packages/daemon/newpkg/main.go,
+# the file of the first case above, with each source as set_source leaves it.
 unread_lists() {
   local root
   root=$(fixture "$1")
@@ -3102,7 +3101,7 @@ unread_lists() {
   run_check "$root"
   check "$2: a file under a context tree fails" "$(is "$status" 1)"
   check "  with the target's data as its one remedy" \
-    "$(has_line "$out" "$(refusal packages/daemon 'packages/daemon/newpkg/main.go is' "$data_remedy")")"
+    "$(has_line "$out" "$(refusal packages/daemon 'packages/daemon/newpkg/main.go is' "$data_only_remedy")")"
 }
 unread_lists context-lists-neither "with neither source file" absent absent
 neither=$out

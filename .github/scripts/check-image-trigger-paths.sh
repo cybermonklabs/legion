@@ -340,9 +340,11 @@ def bash_array(text: str, name: str) -> list[str] | None:
     start = re.search(rf"^{name}=\(", text, re.M)
     if start is None:
         return None
+    lexer = shlex.shlex(text[start.end() :], posix=True, punctuation_chars="()")
+    lexer.whitespace_split = True  # a word ends at white space or a parenthesis alone
     words = []
     try:
-        for word in shlex.shlex(text[start.end() :], posix=True, punctuation_chars="()"):
+        for word in lexer:
             if word == ")":
                 return words
             words.append(word)
