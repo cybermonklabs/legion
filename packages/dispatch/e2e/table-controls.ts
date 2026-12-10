@@ -1365,15 +1365,15 @@ function faultAddress(fault: (typeof PRIORITY_FAULTS)[number], count: number): s
  *  them, in the order a row takes them: the first one, two, three or all six, each one chip.
  *  Every page keeps its bar under all six, and the seed keeps rows under the first three. The
  *  Inbox keeps every row under all six: each of its asks is a question on CORE, and its one
- *  thread a reply on CORE. The Board narrows by every label it names at once and each seeded
- *  issue carries one, so its last two leave it no card; a priority's own issue has no ask, so
- *  `needs-you` leaves its table no row; the Agents page's role and the Delivery page's last four
+ *  thread a comment thread on CORE. The Board narrows by every label it names at once and each
+ *  seeded issue carries one, so its last two leave it no card; a priority's own issue has no ask,
+ *  so `needs-you` leaves its table no row; the Agents page's role and the Delivery page's last four
  *  name nothing the seed holds; no reading of a bar needs a row. The search bar keeps its
  *  narrowings in its dialog, and an issue's Artifacts tab has none but its words (`narrowBar`). */
 const BAR_NARROWINGS: Partial<Record<SurfaceName, readonly string[]>> = {
   Inbox: [
     "type=question",
-    "type=reply",
+    "type=comment",
     "type=decision",
     "type=approval",
     "type=agent",
@@ -1426,7 +1426,7 @@ const BAR_NARROWINGS: Partial<Record<SurfaceName, readonly string[]>> = {
 /** The Inbox's six, as a reader picks them from its Filter panel: a field, and its option. */
 export const INBOX_PICKS: readonly (readonly [string, RegExp])[] = [
   ["type", /^Question,/],
-  ["type", /^Reply,/],
+  ["type", /^Comment,/],
   ["type", /^Decision,/],
   ["type", /^Approval,/],
   ["type", /^Agent message,/],

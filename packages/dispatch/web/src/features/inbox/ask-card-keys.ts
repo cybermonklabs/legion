@@ -12,7 +12,8 @@ export interface AskCardActions {
   /** Absent on an approval request, which is not rewritten, and while the reader changes a
    *  recorded answer. */
   rewrite?: () => void;
-  /** Absent while the reader changes a recorded answer, where the card offers Save answer alone. */
+  /** Sends what the answer box holds as a question back, at once, as the menu's Ask back does.
+   *  Absent while the reader changes a recorded answer, where the card offers Save answer alone. */
   askBack?: () => void;
   /** Absent on an approval request, which cannot be declined, and while the reader changes a
    *  recorded answer. */
@@ -28,9 +29,7 @@ export interface AskCardActions {
   hasSelection: () => boolean;
   /** Present while the card shows a rewrite, whose original wording `w` shows in place. */
   toggleOriginal?: () => void;
-  /** Leaves Ask back for answering again; false when the card is not asking back. */
-  stopAskingBack: () => boolean;
-  /** Sends what the answer box holds: the answer, or the question back while asking back. */
+  /** Sends what the answer box holds: the answer, or a question back where the action asks one. */
   send: () => void;
 }
 
@@ -54,9 +53,6 @@ export function askCardActions(element: Element | null): AskCardActions | undefi
   const body = element?.closest(ANSWERING) ?? element?.querySelector(ANSWERING);
   return body === null || body === undefined ? undefined : cards.get(body);
 }
-
-/** The answer box of a card that is asking back, whose Escape returns it to answering. */
-export const ASKING_BACK_SELECTOR = '[data-ask-answer][data-asking-back="true"]';
 
 /** The card's own `1`–`9` and Enter, acting on `card`: an option by its place, and the answer
  *  box. A host that decides more about them (the Inbox, whose Enter carries the reader from a
@@ -99,8 +95,8 @@ const OPTION_PLACES = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
  * and with the labels of the card's menu: `lead` first (`1`–`9` and Enter, `askCardLeadKeys`),
  * then `r` Rewrite, `b` Ask back, `a` Hand this question to, `n` Decline to answer, `d` Define
  * selected words, `q` Quote reply, `w` the original wording, and, from the answer box, the
- * modified Enter that sends and Escape, which leaves Ask back. `card` names the card in hand, or
- * null for none. The ask body pushes the `ask` scope itself while the focus is inside its card
+ * modified Enter that sends. `card` names the card in hand, or null for none. The ask body pushes
+ * the `ask` scope itself while the focus is inside its card
  * (`AskBody`, `appKeymap.pushScope`), and the Inbox pushes it above its own (`useKeymapScope`),
  * so these act before the host's keys. A host drawn in a dialog (the Inbox's drawer) registers
  * them in `scope`, the dialog's, which is the one scope a dialog consults.
@@ -137,7 +133,8 @@ export function useAskCardKeys(
       when: () => actions()?.rewrite !== undefined,
     },
     {
-      effect: "moves the reader",
+      // A write that sends the box as a question back: it moves neither the focus nor the place.
+      effect: "moves nothing",
       id: "ask-back",
       keys: "b",
       label: "Ask back",
@@ -196,18 +193,6 @@ export function useAskCardKeys(
       palette: false,
       run: () => actions()?.send(),
       when: () => actions() !== undefined && card()?.contains(document.activeElement) === true,
-    },
-    {
-      // A definition closes itself on Escape first (`DefinePopover`), and the Inbox's Escape back
-      // to the row stands down while this one applies (`Inbox.tsx`).
-      effect: "moves nothing",
-      id: "stop-asking-back",
-      inEditable: true,
-      keys: "Escape",
-      label: "Close a definition, or stop asking back",
-      palette: false,
-      run: () => actions()?.stopAskingBack(),
-      when: () => card()?.querySelector(ASKING_BACK_SELECTOR) != null,
     },
   ]);
 }

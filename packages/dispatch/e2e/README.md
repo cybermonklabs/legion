@@ -141,6 +141,10 @@ the SPA first, or the Playwright command itself, as in
 `bunx playwright test --config e2e/playwright.config.ts --project=chromium e2e/broadcast.e2e.ts`,
 which builds nothing. Playwright stops the harness
 when the run ends, a Ctrl-C included, and exits with its own status.
+A run writes its traces and failure shots under `e2e/test-results` (`outputDir` in
+`e2e/playwright.config.ts`) and empties that directory when it starts, so a second run in the same
+checkout deletes the first one's: give each of two runs that share a checkout its own
+`--output <dir>`.
 
 For a spec you add or change, the applicable [browser CI checks](../../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
 must pass at the head to prove the change.

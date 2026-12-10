@@ -862,8 +862,8 @@ test("a question closed under the reader keeps their unsent answer, out of the f
   const { queryClient, view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
   const card = within(view.container);
   try {
-    await user.clear(card.getByLabelText("Your answer"));
-    await user.click(card.getByLabelText("Your answer"));
+    await user.clear(card.getByLabelText("Ask a question back"));
+    await user.click(card.getByLabelText("Ask a question back"));
     await user.paste(typed);
 
     // The server withdraws the question while that answer is still a draft.
@@ -1037,7 +1037,7 @@ for (const surface of ["inline", "collapsed"] as const) {
           <QueryClientProvider client={queryClient}>{card(reopened)}</QueryClientProvider>
         </MemoryRouter>
       );
-      expect(await scope.findByLabelText("Your answer")).toBeInTheDocument();
+      expect(await scope.findByLabelText("Ask a question back")).toBeInTheDocument();
       expect(await scope.findByTestId("ask-unsent-reply")).toHaveTextContent(typed);
       expect(scope.queryByRole("textbox", { name: "Reply" })).not.toBeInTheDocument();
     } finally {
@@ -1498,7 +1498,7 @@ for (const order of ["oldest", "newest"] as const) {
       // options and answer box beside it.
       const fold = view.getByRole("button", { name: "Show 1 earlier reply" });
       const newest = view.getByText("Reply reply-3");
-      const answerBox = view.getByLabelText("Your answer");
+      const answerBox = view.getByLabelText("Ask a question back");
       expect(precedes(fold, newest)).toBe(order === "oldest");
       expect(precedes(answerBox, view.getByTestId("thread-ask-1"))).toBe(order === "newest");
     } finally {
@@ -1542,7 +1542,7 @@ test("an open ask's thread keeps its fold and its element when the thread order 
       "Reply reply-2",
       "Reply reply-3",
     ]);
-    expect(precedes(threadElement, view.getByLabelText("Your answer"))).toBe(true);
+    expect(precedes(threadElement, view.getByLabelText("Ask a question back"))).toBe(true);
 
     for (const [pick, bodies] of [
       ["Newest first", ["Reply reply-3", "Reply reply-2", "Reply reply-1"]],
@@ -1551,7 +1551,7 @@ test("an open ask's thread keeps its fold and its element when the thread order 
       await user.click(view.getByRole("button", { name: pick }));
       // The same section, not one drawn again, on the side of the answer box the order names.
       expect(view.getByTestId("thread-ask-1"), pick).toBe(threadElement);
-      expect(precedes(view.getByLabelText("Your answer"), threadElement), pick).toBe(
+      expect(precedes(view.getByLabelText("Ask a question back"), threadElement), pick).toBe(
         pick === "Newest first"
       );
       // The fold the reader opened is still open, and every reply reads in the order picked.

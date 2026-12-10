@@ -4632,25 +4632,26 @@ interface AskCardControl {
   readonly again: (scope: CardScope, user: UserEvent, control: HTMLElement) => Promise<void>;
 }
 
+/** The card's answer box, by the name it has in either mode: the answer's, or the question
+ *  back's while the action asks one. */
 function answerBoxOf(scope: CardScope): HTMLTextAreaElement {
-  return scope.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
+  return scope.getByRole("textbox", {
+    name: /^(Your answer|Ask a question back)$/,
+  }) as HTMLTextAreaElement;
 }
 
 async function radioOf(scope: CardScope, name: string): Promise<HTMLInputElement> {
   return (await scope.findByRole("radio", { name })) as HTMLInputElement;
 }
 
-/** The card's Ask back: the item of the menu its split button's chevron opens, which the menu
- *  draws in a panel of the page's body, out of the card's scope. Pressing it turns the split
- *  button's action into Ask back, which sends the question back; answers that action. */
-async function askBackOf(scope: CardScope, user: UserEvent): Promise<HTMLElement> {
-  await user.click(scope.getByRole("button", { name: "More actions" }));
-  await user.click(within(document.body).getByRole("menuitem", { name: "Ask back" }));
+/** The card's Ask back: the question offers options and none is picked, so the split button's
+ *  action is Ask back, which sends the question back; answers that action. */
+function askBackOf(scope: CardScope): HTMLElement {
   return scope.getByRole("button", { name: "Ask back" });
 }
 
 /** Types a question-shaped answer and sends it from the box, which offers to ask it back
- *  instead; answers the choice's two actions once drawn. */
+ *  instead, on a question that offers no options; answers the choice's two actions once drawn. */
 async function offerToAskBack(
   scope: CardScope,
   user: UserEvent
@@ -4755,7 +4756,7 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
     name: "Ask back",
     press: async (scope, user) => {
       await user.type(answerBoxOf(scope), "Stage it before the release");
-      const askBack = await askBackOf(scope, user);
+      const askBack = askBackOf(scope);
       act(() => {
         askBack.focus();
       });
@@ -4766,6 +4767,7 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
   },
   {
     again: pressEnter,
+    ask: { options: [] },
     name: "Ask back instead",
     press: async (scope, user) => {
       const { instead } = await offerToAskBack(scope, user);
@@ -4776,6 +4778,7 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
   },
   {
     again: pressEnter,
+    ask: { options: [] },
     heldOutside: (_scope, pressed) => pressed,
     name: "Answer with it anyway",
     press: async (scope, user) => {
@@ -5128,7 +5131,7 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
       const scope = within(view.container);
       await settleReads();
       await user.type(answerBoxOf(scope), "Stage it before the release");
-      const askBack = await askBackOf(scope, user);
+      const askBack = askBackOf(scope);
       act(() => {
         askBack.focus();
       });
@@ -5167,13 +5170,13 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
       answerReread(threadOf(ask));
       await waitFor(() => expect(askBack.getAttribute("aria-describedby")).not.toBeNull());
       await settleReads();
-      // After Ask back lands the split button's action returns to Answer, which refuses the
-      // empty card with Answer's reason while keeping the reader's focus.
+      // No option is picked, so the split button's action stays Ask back once it lands, and
+      // refuses the emptied box with its reason while keeping the reader's focus.
       expect(askBack.hasAttribute("disabled")).toBe(false);
       expect(askBack.getAttribute("aria-disabled")).toBe("true");
       expect(
         document.getElementById(askBack.getAttribute("aria-describedby") ?? "")?.textContent
-      ).toBe(ASK_FORM_WORDS.refused.answer);
+      ).toBe(ASK_FORM_WORDS.refused.empty);
       expect(document.activeElement).toBe(askBack);
       expect(focus.moved).toHaveLength(0);
       expect(createComment).toHaveBeenCalledTimes(1);
@@ -5199,7 +5202,7 @@ test("inside NoTooltips Ask back instead keeps the focus until the ask is read a
   for (const surface of ["inside", "outside"] as const) {
     const unemulate = emulateChromiumFocusFixup();
     const focus = recordFocusMoves();
-    const ask = openAsk({ id: `ask-${surface}` });
+    const ask = openAsk({ id: `ask-${surface}`, options: [] });
     const reads = askReads(ask);
     const said = Promise.withResolvers<Comment>();
     const createComment = answerIssueComments().mockImplementation(() => said.promise);
@@ -5250,12 +5253,12 @@ test("inside NoTooltips Ask back instead keeps the focus until the ask is read a
   }
 });
 
-// Outside `NoTooltips` the card never waits for a read of the ask. A question back empties the
-// box as it lands, leaves the option the reader picked still picked, and reads the ask again:
-// while that read is out nothing of the form is refused, and Answer pressed then sends the answer
-// at once, as on `main`. Inside, the same press sends nothing while the read is out, and Answer
-// pressed once the read is drawn sends the answer: on both sides the first press comes while the
-// read is out.
+// Outside `NoTooltips` the card never waits for a read of the ask. A question back - asked with
+// `b` over the option the reader picked - empties the box as it lands, leaves that option still
+// picked, and reads the ask again: while that read is out nothing of the form is refused, and
+// Answer pressed then sends the answer at once, as on `main`. Inside, the same press sends nothing
+// while the read is out, and Answer pressed once the read is drawn sends the answer: on both sides
+// the first press comes while the read is out.
 test("outside NoTooltips AskCard sends an answer pressed while the ask is read again after a question back", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
@@ -5265,13 +5268,21 @@ test("outside NoTooltips AskCard sends an answer pressed while the ask is read a
     const createComment = answerIssueComments().mockImplementation(() => said.promise);
     const answered = Promise.withResolvers<Ask>();
     const answerAsk = answerAskAnswers().mockImplementation(() => answered.promise);
-    const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
+    const view = draw(
+      <KeymapProvider>
+        <AskRow ask={ask} getAskThread={reads.read} />
+      </KeymapProvider>,
+      surface
+    );
     try {
       const scope = within(view.container);
       await settleReads();
-      await user.click(await radioOf(scope, "Ship"));
+      const ship = await radioOf(scope, "Ship");
+      await user.click(ship);
       await user.type(answerBoxOf(scope), "Stage it before the release");
-      await user.click(await askBackOf(scope, user));
+      act(() => ship.focus());
+      // `b` sends what the box holds as a question back in one press.
+      await user.keyboard("b");
       await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
       await settleReads();
 
@@ -5352,7 +5363,9 @@ test("inside NoTooltips an unsent answer draws in the page's colours, and its wo
   );
   try {
     await settleReads();
-    await user.click(within(openCard.container).getByRole("textbox", { name: "Your answer" }));
+    await user.click(
+      within(openCard.container).getByRole("textbox", { name: "Ask a question back" })
+    );
     await user.paste(typed);
   } finally {
     undraw(openCard);

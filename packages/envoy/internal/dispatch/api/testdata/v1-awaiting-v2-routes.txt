@@ -25,6 +25,8 @@ POST /api/v1/issues/{key}/nodes/{id}/state # #4193, write a node's state (post-f
 GET /api/v1/issues/{key}/proposed # #4193, list the proposed nodes under an issue (post-freeze, awaiting /api/v2)
 POST /api/v1/issues/{key}/risks # #4193, record a risk under an issue (post-freeze, awaiting /api/v2)
 GET /api/v1/lenses # #4193, read the lenses invoked on a node and their triggered chains (post-freeze, awaiting /api/v2)
+POST /api/v1/me/inbox/dismiss-by-type # INFRA-8695, the Inbox's Mark all read and its dismissal by the list's narrowing follow its Type filter (post-freeze, awaiting /api/v2)
+POST /api/v1/me/inbox/read-by-type # INFRA-8695, the Inbox's Mark all read and its dismissal by the list's narrowing follow its Type filter (post-freeze, awaiting /api/v2)
 GET /api/v1/me/reviews # filtered direct document reviews (post-freeze, awaiting /api/v2)
 GET /api/v1/merge-window/repos/{owner}/{name}/tail # #7274, the merge window's queue cap and its one tail removal (post-freeze, awaiting /api/v2)
 GET /api/v1/people # #7085, people directory (post-freeze, awaiting /api/v2)

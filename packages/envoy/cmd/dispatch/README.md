@@ -7329,12 +7329,13 @@ Each item below names a field of the line, then what it holds.
 
   How many Inbox threads the request dismissed, on a signed-in person's successful (`2xx`) request whose handler set it.
   The five `inbox_` fields come after every field above, in the order listed here; a failed, refused, aborted or client-closed (`499`) request names none of them.
-  `POST /api/v1/me/inbox/dismiss` carries it, and so does `PATCH /api/v2/me/marks` (its named items and its filter form) and `PATCH /api/v2/me/marks/{kind}/{id}` where the request dismisses or restores a thread.
-  So does a write that dismisses its writer's own thread: an answer to an ask, an approval review that answers an approval request, a comment reply or an answer comment, an issue message reply, and a reply under an Agent row.
-  One of those own writes that dismissed none names `0`: its thread was not in the Inbox, or the writer had already dismissed it, as a reply sent from the Dismissed view has.
+  `POST /api/v1/me/inbox/dismiss` and `POST /api/v1/me/inbox/dismiss-by-type` carry it, and so do `PATCH /api/v2/me/marks` (its named items and its filter form) and `PATCH /api/v2/me/marks/{kind}/{id}` where the request dismisses or restores a thread.
+  So does a write that dismisses its writer's own thread: an answer to an ask, an approval review that answers an approval request, and a decline of an ask.
+  No comment or message write names it, since a person's own reply dismisses nothing.
+  One of those own writes that dismissed none names `0`: its thread was not in the Inbox, the writer had already dismissed it, or somebody else wrote in the thread later than the write's own time, which keeps the thread in the Inbox.
   An own write that waited for a restore of its thread to commit, and then dismissed the thread that restore put back, names `1`.
   A dismissal or a marks request that dismissed none names `0`, and so does a restore, which dismisses none whatever it put back; a marks request that only moves read marks or snoozes names none.
-  A dismissal or a marks request that only moved the mark of a thread already dismissed, for example by the person's own reply that committed first, names `0`, though its answer counts that thread as changed.
+  A dismissal or a marks request that only moved the mark of a thread already dismissed, for example by another Dismiss of it that committed first, names `0`, though its answer counts that thread as changed.
   A keyed replay names none: it runs no handler.
 
 - `inbox_state`
@@ -8315,6 +8316,8 @@ Each item below names a path with its method and identity, then its purpose.
   A row names the thread, its owner, its issue's own priority (`priority`), the priority that issue resolves to (`resolved_priority`) and the issue that priority comes from (`priority_from`), the last two always present and null on a row with no issue, its project, its subject, its root's deep link, the newest reply's author, first line and time, the caller's read mark, whether it is unread, how many writes they have not read, and its dismissal mark when it has been dismissed.
   A row of kind `ask`, `comment` or `message` also carries `root_author`, the actor who wrote the thread's root in the shape of the reply's `author`: the ask's asker, the root comment's author or the root message's author, as it is stored, so a root the Legion daemon wrote reads as its session, `legion-daemon:<PROJECT>`.
   An `agent` row carries none.
+  A row of kind `ask` also carries `ask_type`, the type the Inbox draws that ask as: `decision` for an ask written as a document's ask block (its block and the block's document both named), else `approval` for an approval request, else `question`.
+  The Inbox's Type filter draws a thread row by it: an ask's thread as its `ask_type`, a `comment` or `message` thread by its kind, and an `agent` row as an Agent message.
   With `state=inbox` or `state=dismissed`, an issue thread also carries `approval_gate`, in the same shape as an Inbox ask.
   The `state=unread` read, Agent rows and project-document rows do not carry the gate.
   `issue` or `artifact` narrows to one owner (both is `400 INVALID_QUERY`, and either leaves out every agent row, which has neither).
@@ -8335,6 +8338,15 @@ Each item below names a path with its method and identity, then its purpose.
   It marks exactly the threads `GET /api/v1/me/replies?state=unread` answers under that narrowing whose newest reply is at or before `read_through`, so a thread written in since stays unread and one already read past the mark keeps its later mark.
   Answers `{marked}`, how many threads it moved.
 
+- `/api/v1/me/inbox/read-by-type` (POST; cookie, trusted header, or bearer; needs the `person` scope)
+
+  Mark all read under the Inbox's Type filter: `POST /api/v1/me/inbox/read` with `type` in place of `kind`.
+  `type` is required, one or more of the types the Type filter draws a thread row as: `question`, `decision` and `approval` for an ask's thread (its row's `ask_type`), `comment`, `message` and `agent`.
+  So a list narrowed to Comment and Message marks no ask's thread, which `kind` cannot say.
+  Every other field is read as `POST /api/v1/me/inbox/read` reads it; no `type`, an empty list and any other value are `400 INVALID_QUERY`.
+  The narrowing by type is a route of its own rather than a member of that route's body: a build that does not serve it answers `404`, where it would ignore a `type` member and mark every thread of the kind (Two builds at once, above).
+  Answers `{marked}`.
+
 - `/api/v1/me/inbox/dismiss` (POST; cookie, trusted header, or bearer; needs the `person` scope)
 
   Take threads out of the caller's Inbox, or put them back.
@@ -8350,11 +8362,18 @@ Each item below names a path with its method and identity, then its purpose.
   a row's version moves on every write by somebody else, and why no comparison of this request's mark with the row's own times can stand in for that check is written on migration `20261105093501`'s increment.
   Seven more `400 INVALID_QUERY`: a row `threads` names that `seen_replies` leaves out, a key naming a row `threads` does not, a `reply:` entry that is not that row's one `version` (of the wrong type, or missing it, as an Agent entry in its place does; a member this build does not declare is ignored there, as it is in a body), an `agent:` entry that is not the `newest_reply` and `unread_replies` the page drew (the same three), an id that is not a uuid, `seen_replies` on a `restore` (which draws the rows back and checks nothing), and `seen_replies` with the narrowing, where the server draws the rows itself.
   A dismissal marks the thread read as well, so a dismissed thread counts as unread nowhere.
-  A person's own answer or reply to an Inbox thread also dismisses it, at the write's timestamp and in the same transaction.
-  An Agent reply writes the unread replies' individual read marks, not a session-wide read mark.
-  A later reply from somebody else brings the thread back unread, and the person's own reply leaves it dismissed.
+  A person's own answer to an ask, through the answer route or as an approval review or a request for changes on its document, and their own decline of it also dismiss the ask's thread, at the answer's or the decline's time and in the same transaction.
+  A person's own reply dismisses no thread: a comment on an ask, a reply in a comment thread, a reply to an issue message and a reply under an Agent row leave the thread in the Inbox, read.
+  A reply under an Agent row writes the session's unread replies' individual read marks, not a session-wide read mark.
+  A later write by somebody else brings a dismissed thread back unread, and the person's own write leaves it dismissed.
   An Ask row's id, a row id of neither shape and an id that is not a uuid are each `400 INVALID_QUERY`.
   Answers `{dismissed}`, how many threads it changed; a request that changes nothing answers 0 and appends no event.
+
+- `/api/v1/me/inbox/dismiss-by-type` (POST; cookie, trusted header, or bearer; needs the `person` scope)
+
+  The dismissal under the list's narrowing, and with `restore` the Move to Inbox under it, by the Inbox's Type filter: `POST /api/v1/me/inbox/dismiss`'s narrowing form with `type` in place of `kind`, read as `POST /api/v1/me/inbox/read-by-type` reads it, with `{dismiss_through}` (required) and `restore`.
+  It names no rows: a press that names its rows names them by id on `POST /api/v1/me/inbox/dismiss`, whatever their type.
+  Answers `{dismissed}`.
 
 - `/api/v1/agents` (GET; cookie, trusted header, or bearer)
 

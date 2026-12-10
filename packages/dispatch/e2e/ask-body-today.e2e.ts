@@ -195,7 +195,7 @@ const SURFACES: readonly Surface[] = [
     question: "Which orders work for the next batch?",
     async open(page, seed) {
       await wide(page);
-      await page.goto("/?type=reply");
+      await page.goto("/?type=question");
       await inboxRow(page, replyRowId(seed.records.thread)).locator("time").first().click();
       return ask(inboxPane(page).locator('[data-inbox-thread-body="ask"]'), seed.records.thread);
     },
@@ -449,9 +449,10 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
         ...options,
         other,
         body.locator(ANSWER),
-        button(body, surface.changing ? "Save answer" : "Answer"),
-        // The split button's chevron, whose menu holds Ask back and Decline to answer;
-        // a change of a recorded answer is saved or cancelled alone.
+        // Every surface's ask offers options and none is picked, so its action asks back in one
+        // press; a change of a recorded answer is saved or cancelled alone.
+        button(body, surface.changing ? "Save answer" : "Ask back"),
+        // The split button's chevron, whose menu holds Decline to answer and the hand-on.
         button(body, surface.changing ? "Cancel" : "More actions"),
       ]);
 
@@ -573,7 +574,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
     name: "the Inbox's reply-thread card",
     async open(page, seed) {
       if (!isPhone(page)) await wide(page);
-      await page.goto("/?type=reply");
+      await page.goto("/?type=question");
       await selectRow(page, replyRowId(seed.records.thread));
       return {
         asker: seed.plannerName,
@@ -1476,7 +1477,7 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   }
   await measure("reading pane");
 
-  await page.goto("/?type=reply");
+  await page.goto("/?type=question");
   await inboxRow(page, replyRowId(seeded.thread)).locator("time").first().click();
   const thread = ask(inboxPane(page).locator('[data-inbox-thread-body="ask"]'), seeded.thread);
   await thread.getByText(ASK_TODAY.reply, { exact: true }).waitFor({ state: "visible" });

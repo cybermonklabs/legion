@@ -352,9 +352,10 @@ func (s *server) getUserAgentState(w http.ResponseWriter, r *http.Request) {
 // else must be an RFC3339 timestamp no further ahead of now than agentStateCutoffSkew. now is the
 // server clock's reading (server.clock()), which a test can move. It judges the cutoffs of PUT
 // /api/v1/me/agents/{session_id}/state (through parseUserAgentStateInput), PUT
-// /api/v1/me/threads/{id}/read (putThreadRead), POST /api/v1/me/inbox/read (markInboxRead), POST
-// /api/v1/me/inbox/dismiss (dismissInbox), and PATCH /api/v2/me/marks and PATCH
-// /api/v2/me/marks/{kind}/{id} (planMarkWrite, planThreadMark and patchMarksByFilter).
+// /api/v1/me/threads/{id}/read (putThreadRead), POST /api/v1/me/inbox/read and read-by-type
+// (markInboxReadUnder), POST /api/v1/me/inbox/dismiss and dismiss-by-type (inboxDismissMark), and
+// PATCH /api/v2/me/marks and PATCH /api/v2/me/marks/{kind}/{id} (planMarkWrite, planThreadMark and
+// patchMarksByFilter).
 func parseAgentStateCutoff(now time.Time, name string, value *string) (*time.Time, error) {
 	if value == nil {
 		return nil, nil

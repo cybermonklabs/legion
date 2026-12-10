@@ -902,6 +902,20 @@ export function inboxDismissRequest(body: Body<"/api/v1/me/inbox/dismiss", "post
   return writeRequest("post", "/api/v1/me/inbox/dismiss", {}, body);
 }
 
+/** `POST /api/v1/me/inbox/read-by-type`: **Mark all read** under a Type filter that narrows the
+ *  threads, which names the types it shows in `type` in place of `kind`. A server that serves no
+ *  such route answers 404, and the press is refused rather than marking every thread. */
+export function markInboxReadByTypeRequest(body: Body<"/api/v1/me/inbox/read-by-type", "post">) {
+  return writeRequest("post", "/api/v1/me/inbox/read-by-type", {}, body);
+}
+
+/** `POST /api/v1/me/inbox/dismiss-by-type`: the dismissal, and the **Move to Inbox**, under the
+ *  list's narrowing where its Type filter narrows the threads, named by `type`. It names no rows:
+ *  a press over rows it holds names them by id on the dismiss route, whatever their type. */
+export function inboxDismissByTypeRequest(body: Body<"/api/v1/me/inbox/dismiss-by-type", "post">) {
+  return writeRequest("post", "/api/v1/me/inbox/dismiss-by-type", {}, body);
+}
+
 /** `PUT /api/v1/me/documents/{id}/read`: the person's last read version of a document
  *  (`putDocumentRead`). */
 export function documentReadRequest(id: string, version: number) {

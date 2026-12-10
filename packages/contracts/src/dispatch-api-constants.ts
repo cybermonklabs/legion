@@ -316,6 +316,20 @@ export const INBOX_DISMISSED_PAGE = 200;
  *  that it answered. */
 export const INBOX_THREAD_KINDS = ["reply", "agent"] as const;
 
+/** The types the Inbox draws a thread row as, which `POST /api/v1/me/inbox/read-by-type` and
+ *  `POST /api/v1/me/inbox/dismiss-by-type` narrow by in `type`: the thread of an ask is its ask's
+ *  type (`MyReplyRow.ask_type`: a question, a decision block's ask or an approval request), a
+ *  comment thread and an issue message thread are their kinds, and an Agent row is `agent`. Every
+ *  type but `agent` is a Reply row's. */
+export const INBOX_THREAD_TYPES = [
+  "question",
+  "decision",
+  "approval",
+  "comment",
+  "message",
+  "agent",
+] as const;
+
 /** A row id `POST /api/v1/me/inbox/dismiss` names a thread by, as the Inbox draws its rows: a Reply
  *  row is `reply:<thread id>` and an Agent row `agent:<root message id>`, each id a uuid. An Ask
  *  row, the third kind the Inbox draws, has no Dismiss at all, and naming `ask:<id>` is

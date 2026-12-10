@@ -27,6 +27,7 @@ import type { OwnedAsk } from "../features/inbox/ask-name";
 import { Inbox } from "../features/inbox/Inbox";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
+import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { commentDeliveryFields } from "./comment-fixture";
 import { realClock, tick } from "./fake-clock";
 import { graphNode } from "./graph-fixture";
@@ -177,9 +178,9 @@ function reviewedDocument(document: {
   };
 }
 
-/** The card's Ask back, from its split button's menu: the action then reads Ask back, and the
- *  text in the answer box is what it sends. `view` reads the whole page, the portalled menu with
- *  it. */
+/** The card's Ask back, from its split button's menu, which sends what the answer box holds as a
+ *  question back in one press (offered wherever the action reads Answer). `view` reads the whole
+ *  page, the portalled menu with it. */
 async function chooseAskBack(user: UserEvent, view: RenderResult): Promise<void> {
   await user.click(view.getByRole("button", { name: "More actions" }));
   await user.click(await view.findByRole("menuitem", { name: "Ask back" }));
@@ -713,16 +714,18 @@ test("AskCard submits the selected single option with the revision the human rev
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    const answer = view.getByLabelText("Your answer");
-    expect(answer).toHaveAttribute("placeholder", "Answer in your own words");
-    const submit = view.getByRole("button", { name: "Answer" });
-    // A refused Answer stays in the tab order and says why (`RefusableButton`), so it is
+    const answer = view.getByLabelText("Ask a question back");
+    // With no option picked the box holds a question back, and the action is Ask back.
+    expect(answer).toHaveAttribute("placeholder", "Ask a question back");
+    const askBack = view.getByRole("button", { name: "Ask back" });
+    // A refused action stays in the tab order and says why (`RefusableButton`), so it is
     // `aria-disabled` rather than `disabled`.
-    expect(submit.getAttribute("aria-disabled")).toBe("true");
-    expect(submit.getAttribute("title")).toBe("Pick an option or write an answer.");
+    expect(askBack.getAttribute("aria-disabled")).toBe("true");
+    expect(askBack.getAttribute("title")).toBe("Write something first.");
 
     await user.click(await view.findByRole("radio", { name: "Ship" }));
     expect(answer).toHaveAttribute("placeholder", "Add a note (optional)");
+    const submit = view.getByRole("button", { name: "Answer" });
     expect(submit).not.toHaveAttribute("aria-disabled");
     await user.click(submit);
 
@@ -928,9 +931,9 @@ test("AskCard submits a selected Other option with free text", async () => {
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    const submit = view.getByRole("button", { name: "Answer" });
     const other = await view.findByRole("radio", { name: "Other" });
     await user.click(other);
+    const submit = view.getByRole("button", { name: "Answer" });
     expect(submit).toHaveAttribute("aria-disabled", "true");
     await user.click(view.getByLabelText("Your answer"));
     await user.paste("Try a hybrid");
@@ -945,7 +948,11 @@ test("AskCard submits a selected Other option with free text", async () => {
   }
 });
 
-test("AskCard offers to ask back for a question-shaped answer without closing the ask", async () => {
+// On an ask that offers options, an answer is an option or Other with the reader's own words, so
+// the box's text while no option is picked is a question back: the action reads Ask back, and one
+// press of it posts the text on the ask, which stays open. No step asks whether the text was an
+// answer.
+test("AskCard asks back in one press on an ask with options, without closing the ask", async () => {
   const user = userEvent.setup();
   const answerCalls: AnswerAskInput[] = [];
   const replyCalls: Array<{ issueKey: string; input: CreateCommentInput }> = [];
@@ -961,17 +968,11 @@ test("AskCard offers to ask back for a question-shaped answer without closing th
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    await user.click(view.getByLabelText("Your answer"));
+    await view.findByRole("radio", { name: "Ship" });
+    await user.click(view.getByLabelText("Ask a question back"));
     await user.paste("How does this fit our release plan?");
-    await user.click(view.getByRole("button", { name: "Answer" }));
-
-    const choice = await view.findByRole("group", { name: "Your answer reads as a question" });
-    const clarification = within(choice).getByRole("button", { name: "Ask back instead" });
-    expect(answerCalls).toEqual([]);
-    expect(clarification).toHaveFocus();
-    // Enter on the focused button is the press: user-event's keyboard activates it, so the
-    // separate click this row used to make would ask back a second time.
-    await user.keyboard("{Enter}");
+    expect(view.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
+    await user.click(view.getByRole("button", { name: "Ask back" }));
 
     await waitFor(() =>
       expect(replyCalls).toEqual([
@@ -982,7 +983,88 @@ test("AskCard offers to ask back for a question-shaped answer without closing th
       ])
     );
     expect(answerCalls).toEqual([]);
+    expect(
+      view.queryByRole("group", { name: "Your answer reads as a question" })
+    ).not.toBeInTheDocument();
+    // The ask is still open, its options there to answer it with.
     expect(view.getByTestId("ask-ask-1")).toBeTruthy();
+    expect(view.getByRole("radio", { name: "Ship" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+// The answer box's modified Enter sends what the action reads: the question back while no option
+// is picked, the answer once one is.
+test("AskCard's modified Enter sends a question back with no option picked, and the answer once one is", async () => {
+  const user = userEvent.setup();
+  const answerCalls: AnswerAskInput[] = [];
+  const replyCalls: CreateCommentInput[] = [];
+  const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  answerAskAnswers().mockImplementation(async (_id, submission) => {
+    answerCalls.push(submission);
+    return answered(input, submission.selected, submission.text ?? null);
+  });
+  answerIssueComments().mockImplementation(async (_issueKey, replyInput) => {
+    replyCalls.push(replyInput);
+    return reply({ ask_id: replyInput.ask_id, body: replyInput.body });
+  });
+  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
+
+  try {
+    await view.findByRole("radio", { name: "Ship" });
+    const field = view.getByLabelText("Ask a question back");
+    await user.click(field);
+    await user.paste("Why wait?");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(replyCalls).toEqual([{ ask_id: "ask-1", body: "Why wait?" }]));
+    await waitFor(() => expect(field).toHaveProperty("value", ""));
+    expect(answerCalls).toEqual([]);
+
+    await user.click(view.getByRole("radio", { name: "Ship" }));
+    expect(view.getByRole("button", { name: "Answer" })).toBeTruthy();
+    await user.click(field);
+    await user.paste("After the freeze.");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() =>
+      expect(answerCalls).toEqual([
+        { selected: ["Ship"], text: "After the freeze.", expected_edited_at: null },
+      ])
+    );
+    expect(replyCalls).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+// An approval request is answered with Approve or Request changes: until one is picked, its
+// action asks back too.
+test("AskCard asks back on an approval request until Approve or Request changes is picked", async () => {
+  const user = userEvent.setup();
+  const replyCalls: CreateCommentInput[] = [];
+  const input = ask({
+    kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+    question: "Approve this document?",
+  });
+  answerIssueComments().mockImplementation(async (_issueKey, replyInput) => {
+    replyCalls.push(replyInput);
+    return reply({ ask_id: replyInput.ask_id, body: replyInput.body });
+  });
+  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
+
+  try {
+    await view.findByRole("radio", { name: "Approve" });
+    await user.click(view.getByLabelText("Ask a question back"));
+    await user.paste("Which version should I read?");
+    await user.click(view.getByRole("button", { name: "Ask back" }));
+    await waitFor(() =>
+      expect(replyCalls).toEqual([{ ask_id: "ask-1", body: "Which version should I read?" }])
+    );
+
+    await user.click(view.getByRole("radio", { name: "Approve" }));
+    expect(view.getByRole("button", { name: "Answer" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Ask back" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }
@@ -994,7 +1076,7 @@ test("AskCard offers to ask back for a question-shaped answer without closing th
 // instead at each one.
 test("AskCard gives Ask back instead the focus once, and a later render leaves the focus where the reader moved it", async () => {
   const user = userEvent.setup();
-  const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const input = ask();
   const getAskThread = emptyThread(input);
   // A new element each time, so the second render is a render of the card itself.
   const card = () => <AskCard ask={input} getAskThread={getAskThread} />;
@@ -1025,7 +1107,7 @@ test("AskCard gives Ask back instead the focus once, and a later render leaves t
 test("AskCard lets a human explicitly answer with a question-shaped response", async () => {
   const user = userEvent.setup();
   const submitted: AnswerAskInput[] = [];
-  const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const input = ask();
   answerAskAnswers().mockImplementation(async (_id, submission) => {
     submitted.push(submission);
     return answered(input, submission.selected, submission.text ?? null);
@@ -1048,7 +1130,7 @@ test("AskCard lets a human explicitly answer with a question-shaped response", a
 
 test("AskCard dismisses the question-shaped guard when the response becomes an answer", async () => {
   const user = userEvent.setup();
-  const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const input = ask();
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
@@ -1158,10 +1240,13 @@ test("an approval-kind ask carries no label saying it is one, and has one reason
     await view.findByRole("radio", { name: "Approve" });
     expect(within(card).getByRole("radio", { name: "Request changes" })).toBeTruthy();
     expect(within(card).queryByRole("radio", { name: "Other" })).not.toBeInTheDocument();
-    expect(view.getByLabelText("Reason")).toHaveAttribute(
+    // With neither Approve nor Request changes picked, the box holds a question back, and its
+    // name says so as its placeholder does: it is a reason only once Request changes asks for one.
+    expect(view.getByLabelText("Ask a question back")).toHaveAttribute(
       "placeholder",
-      "Answer in your own words"
+      "Ask a question back"
     );
+    expect(view.queryByLabelText(/^Reason/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }
@@ -1182,9 +1267,13 @@ test("an approval-kind ask submits Approve with an optional note", async () => {
 
   try {
     await user.click(await view.findByRole("radio", { name: "Approve" }));
-    const reason = view.getByLabelText("Reason");
-    expect(reason).toHaveAttribute("placeholder", "Note (optional)");
-    await user.click(reason);
+    // With Approve picked the box holds an optional note, and its name says so as its
+    // placeholder does.
+    const note = view.getByLabelText("Note (optional)");
+    expect(note).toHaveAttribute("placeholder", "Note (optional)");
+    expect(view.queryByLabelText(/^Reason/)).not.toBeInTheDocument();
+    expect(view.queryByLabelText("Your answer")).not.toBeInTheDocument();
+    await user.click(note);
     await user.paste("Ready to ship.");
     await user.click(view.getByRole("button", { name: "Answer" }));
 
@@ -1193,6 +1282,24 @@ test("an approval-kind ask submits Approve with an optional note", async () => {
         { selected: ["Approve"], text: "Ready to ship.", expected_edited_at: null },
       ])
     );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a question that offers options names its box for the question back until an option is picked, and for the answer after", async () => {
+  const user = userEvent.setup();
+  const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
+
+  try {
+    const ship = await view.findByRole("radio", { name: "Ship" });
+    const box = view.getByLabelText("Ask a question back");
+    expect(box).toHaveAttribute("placeholder", "Ask a question back");
+    expect(view.queryByLabelText("Your answer")).not.toBeInTheDocument();
+    await user.click(ship);
+    expect(view.getByLabelText("Your answer")).toBe(box);
+    expect(view.queryByLabelText("Ask a question back")).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }
@@ -1445,7 +1552,7 @@ for (const variant of ["full", "compact"] as const) {
   });
 }
 
-test("a form refusal keeps focus on the reason field when the reader moves there while Answer is pending", async () => {
+test("a form refusal keeps focus on the answer box when the reader moves there while Answer is pending", async () => {
   const user = userEvent.setup();
   const input = ask({
     kind: "approval",
@@ -1459,7 +1566,7 @@ test("a form refusal keeps focus on the reason field when the reader moves there
     const card = within(view.getByTestId("ask-ask-1"));
     await user.click(await card.findByRole("radio", { name: "Approve" }));
     const submit = card.getByRole("button", { name: "Answer" });
-    const reason = card.getByRole("textbox", { name: "Reason" });
+    const reason = card.getByRole("textbox", { name: "Note (optional)" });
     await user.click(submit);
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(submit).toHaveAttribute("aria-disabled", "true");
@@ -1864,7 +1971,7 @@ test("a form refusal of Approve puts Dispatch's reason before the note that the 
     const first = within(view.getByTestId("first")).getByTestId("ask-ask-1");
     const second = within(view.getByTestId("second")).getByTestId("ask-ask-1");
     await user.click(await within(first).findByRole("radio", { name: "Approve" }));
-    await user.click(within(first).getByLabelText("Reason"));
+    await user.click(within(first).getByLabelText("Note (optional)"));
     await user.paste(note);
     await user.click(within(second).getByRole("radio", { name: "Approve" }));
     await user.click(within(second).getByRole("button", { name: "Answer" }));
@@ -2011,7 +2118,7 @@ test("the compact card focuses the reason field when Request changes is picked, 
     const card = view.getByTestId("ask-ask-1");
     await user.click(await within(card).findByRole("radio", { name: "Approve" }));
     // The answer box stands in place, and picking Approve leaves the reader on the option.
-    expect(within(card).getByLabelText("Reason")).not.toHaveFocus();
+    expect(within(card).getByLabelText("Note (optional)")).not.toHaveFocus();
     const sendable = within(card).getByRole("button", { name: "Answer" });
     expect(sendable).not.toHaveAttribute("aria-disabled");
     expect(sendable).not.toHaveAttribute("disabled");
@@ -2211,7 +2318,8 @@ test("AskCard reloads a changed question, requires the human to reconfirm, and a
     await view.findByText(/This question changed while you were answering/);
     expect(view.getByText("Should we hold this release?")).toBeTruthy();
     expect(view.getByRole("radio", { name: "Hold" })).not.toHaveAttribute("checked");
-    expect(view.getByRole("button", { name: "Answer" })).toHaveAttribute("aria-disabled", "true");
+    // The pick is cleared, so the action asks back again, and the empty box refuses it.
+    expect(view.getByRole("button", { name: "Ask back" })).toHaveAttribute("aria-disabled", "true");
     expect(
       within(view.getByRole("alert")).queryByRole("button", { name: "Retry" })
     ).not.toBeInTheDocument();
@@ -2451,6 +2559,8 @@ test("the thread composer appears only once an ask is no longer open", async () 
   }
 });
 
+// `b` asks back over a picked option, which on an ask with options is the one way to: with no
+// option picked the action already asks back.
 test("AskCard asks back from its answer field and clears the text without clearing the selection", async () => {
   const user = userEvent.setup();
   const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
@@ -2463,7 +2573,11 @@ test("AskCard asks back from its answer field and clears the text without cleari
     posted.push({ issueKey, body: body.body, askId: body.ask_id });
     return reply({ body: body.body });
   });
-  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
+  const { view } = renderCard(
+    <KeymapProvider>
+      <AskCard ask={input} getAskThread={emptyThread(input)} />
+    </KeymapProvider>
+  );
 
   try {
     const ship = await view.findByRole("radio", { name: "Ship" });
@@ -2471,8 +2585,10 @@ test("AskCard asks back from its answer field and clears the text without cleari
     const field = view.getByLabelText("Your answer");
     await user.click(field);
     await user.paste("Any update on this?");
-    await chooseAskBack(user, view);
-    await user.click(view.getByRole("button", { name: "Ask back" }));
+    expect(view.getByRole("button", { name: "Answer" })).toBeTruthy();
+    // `b` sends the box as a question back in one press; the pick stays.
+    act(() => ship.focus());
+    await user.keyboard("b");
 
     await waitFor(() =>
       expect(posted).toEqual([{ issueKey: "CORE-1", body: "Any update on this?", askId: "ask-1" }])
@@ -2500,8 +2616,8 @@ test("AskCard surfaces a retryable error when asking back fails", async () => {
   try {
     await user.click(view.getByLabelText("Your answer"));
     await user.paste("Retry me");
+    // The menu's Ask back sends the box as a question back in one press.
     await chooseAskBack(user, view);
-    await user.click(view.getByRole("button", { name: "Ask back" }));
     const alert = await view.findByRole("alert");
     expect(alert).toHaveTextContent("Could not send your clarification.");
     await user.click(view.getByRole("button", { name: "Retry" }));
@@ -3272,7 +3388,11 @@ test("asking back from a document ask posts an artifact comment and keeps the se
     options: [{ label: "Ship" }, { label: "Hold" }],
   });
   const createArtifactComment = answerArtifactComments().mockResolvedValue(reply());
-  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
+  const { view } = renderCard(
+    <KeymapProvider>
+      <AskCard ask={input} getAskThread={emptyThread(input)} />
+    </KeymapProvider>
+  );
 
   try {
     const ship = await view.findByRole("radio", { name: "Ship" });
@@ -3280,8 +3400,9 @@ test("asking back from a document ask posts an artifact comment and keeps the se
     const field = view.getByLabelText("Your answer");
     await user.click(field);
     await user.paste("Does this include the rollback?");
-    await chooseAskBack(user, view);
-    await user.click(view.getByRole("button", { name: "Ask back" }));
+    // Over a picked option, `b` sends the box as a question back in one press.
+    act(() => ship.focus());
+    await user.keyboard("b");
 
     await waitFor(() =>
       expect(createArtifactComment).toHaveBeenCalledWith(
@@ -3332,7 +3453,7 @@ test("the compact card's answer box stands in place, and picking an option leave
   try {
     const card = view.getByTestId("ask-ask-1");
     // The box stands in place with nothing pressed, and takes no focus of its own.
-    const answer = await within(card).findByLabelText("Your answer");
+    const answer = await within(card).findByLabelText("Ask a question back");
     expect(answer).not.toHaveFocus();
 
     // Picking an option that needs no words takes the reader off neither the option they just
@@ -3376,12 +3497,12 @@ test("AskCard compact variant renders long options as the same wrapping choice r
     expect(
       options.querySelectorAll('[class*="whitespace-nowrap"], [class*="rounded-full"]')
     ).toHaveLength(0);
-    // The answer box and Answer stand in place, and Answer refuses with its reason until a pick:
-    // it stays focusable and says why.
-    const refused = within(card).getByRole("button", { name: "Answer" });
+    // The answer box and the action stand in place. With no option picked the action asks back,
+    // and refuses the empty box with its reason: it stays focusable and says why.
+    const refused = within(card).getByRole("button", { name: "Ask back" });
     expect(refused).toHaveAttribute("aria-disabled", "true");
     expect(refused).not.toHaveAttribute("disabled");
-    expect(refused).toHaveAccessibleDescription("Pick an option or write an answer.");
+    expect(refused).toHaveAccessibleDescription("Write something first.");
 
     await user.click(first);
     expect((first as HTMLInputElement).checked).toBe(true);
@@ -3480,11 +3601,12 @@ test("AskCard compact variant keeps the focus on Answer while its answer is out,
 });
 
 // Outside `NoTooltips` a write of the form holds every send of it, not only the one pressed:
-// while Ask back's question is out Answer is held, and while the answer is out Ask back is, each
-// `aria-disabled` with its label kept, never `disabled`, and a press of it sends nothing.
+// while Ask back's question is out Answer is held, and while the answer is out the menu's Ask
+// back is, each `aria-disabled` with its label kept, never `disabled`, and a press of it sends
+// nothing. An ask with no options holds both sends at once: Ask back in its menu, and Answer.
 test("while one of the card's writes is out, its other sends are held and send nothing", async () => {
   const user = userEvent.setup();
-  const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const input = ask();
   const answers: AnswerAskInput[] = [];
   const questions: string[] = [];
   const answerOut = Promise.withResolvers<Ask>();
@@ -3504,10 +3626,7 @@ test("while one of the card's writes is out, its other sends are held and send n
     await user.click(field);
     await user.paste("Which release?");
     await chooseAskBack(user, view);
-    await user.click(view.getByRole("button", { name: "Ask back" }));
     await waitFor(() => expect(questions).toEqual(["Which release?"]));
-    await user.click(view.getByRole("button", { name: "More actions" }));
-    await user.click(await view.findByRole("menuitem", { name: "Answer instead" }));
     const answer = view.getByRole("button", { name: "Answer" });
     expect(answer.getAttribute("aria-disabled")).toBe("true");
     expect(answer.hasAttribute("disabled")).toBe(false);
@@ -3516,19 +3635,18 @@ test("while one of the card's writes is out, its other sends are held and send n
     questionOut.resolve(reply({ body: "Which release?" }));
     await waitFor(() => expect(field).toHaveProperty("value", ""));
 
-    await user.click(await view.findByRole("radio", { name: "Ship" }));
     await user.click(field);
     await user.paste("Ship it on Friday.");
     await user.click(view.getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(answers).toHaveLength(1));
-    await chooseAskBack(user, view);
-    const askBack = view.getByRole("button", { name: "Ask back" });
+    await user.click(view.getByRole("button", { name: "More actions" }));
+    const askBack = await view.findByRole("menuitem", { name: "Ask back" });
     expect(askBack.getAttribute("aria-disabled")).toBe("true");
-    expect(askBack.hasAttribute("disabled")).toBe(false);
     await user.click(askBack);
+    await user.keyboard("{Escape}");
     expect(questions).toEqual(["Which release?"]);
-    answerOut.resolve(answered(input, ["Ship"], "Ship it on Friday."));
-    await view.findByRole("img", { name: "Selected" });
+    answerOut.resolve(answered(input, [], "Ship it on Friday."));
+    await view.findByText(/Answered by/);
   } finally {
     view.unmount();
   }
@@ -3557,7 +3675,7 @@ test("the compact card's Answer waits for a picture its box is still taking, wit
 
   try {
     const card = view.getByTestId("ask-ask-1");
-    const note = await within(card).findByLabelText("Your answer");
+    const note = await within(card).findByLabelText("Ask a question back");
     // user-event's paste carries text, never the file this row uploads.
     fireEvent.paste(note, { clipboardData: { files: [png("shot.png")] } });
     await within(card).findByText("Uploading file…");

@@ -786,8 +786,9 @@ test("the person's note survives a refused Approve: the field holds Dispatch's r
     const note = "I read each statement, and I approve it.";
     await card.getByRole("radio", { name: /^Approve / }).check();
     // The answer box of an ask body always stands in place, so the note goes straight into it: an
-    // approval's box is labelled Reason until a pick needs one, and Reason (required) then.
-    await card.getByLabel("Reason", { exact: true }).fill(note);
+    // approval's box is named Note (optional) once Approve is picked, as its placeholder reads,
+    // and Reason (required) only while Request changes is.
+    await card.getByLabel("Note (optional)", { exact: true }).fill(note);
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
 
     for (const each of [card, margin]) {

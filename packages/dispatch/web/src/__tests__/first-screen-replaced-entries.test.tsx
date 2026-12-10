@@ -511,12 +511,12 @@ test("a load of an item's link under another issue's key times the owner issue's
   );
 });
 
-test("a load of the old Replies address times the Inbox's Reply rows from the load", async () => {
+test("a load of the old Replies address times the Inbox's Comment and Message rows from the load", async () => {
   await onTimedShell(
     "/replies",
     async ({ mark, paint, startView }) => {
       const content = await inboxContent();
-      expect(`${location.pathname}${location.search}`).toBe("/?type=reply");
+      expect(`${location.pathname}${location.search}`).toBe("/?type=comment%2Cmessage");
       expect(startView).toHaveBeenLastCalledWith("/");
       expect(firstScreenMarks(mark)).toEqual([]);
 

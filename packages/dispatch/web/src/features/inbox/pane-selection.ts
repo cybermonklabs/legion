@@ -617,8 +617,10 @@ export function usePaneSelection({
    * draws its closed state, with that text under it - until they select another row, so an
    * answer they are in the middle of writing is never taken off the screen under their hands.
    *
-   * Their own send. The row may leave before the write's response, but its pane stays until the
-   * reply or answer and its read-back settle (`ownSendHeld`). Once an own send has landed
+   * Their own send. An answer's row may leave before the write's response, since Dispatch takes
+   * the ask and its thread out of the Inbox as it records the answer, and any row may leave by a
+   * read another write brought; a reply keeps its row. Either way the pane stays until the reply
+   * or answer and its read-back settle (`ownSendHeld`). Once an own send has landed
    * (`ownSendLanded`), its unsent answer no longer keeps the question.
    *
    * A kept row is drawn as its row among `candidates` where it is one, else as last seen.

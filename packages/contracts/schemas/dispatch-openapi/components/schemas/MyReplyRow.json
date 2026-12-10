@@ -9,6 +9,14 @@
       },
       "type": "array"
     },
+    "ask_type": {
+      "enum": [
+        "question",
+        "decision",
+        "approval"
+      ],
+      "type": "string"
+    },
     "deleted_at": {
       "format": "date-time",
       "type": "string"

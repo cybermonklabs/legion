@@ -587,7 +587,16 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 			if err := s.writeClosedBlockState(ctx, ask, actor); err != nil {
 				return model.Ask{}, err
 			}
-			return docs.WriteAskResolution(ctx, tx, ask, model.AskResolutionDeclined, note, actor, held)
+			// The decline's moment is the transaction's now(), read under the ask's owner lock, as
+			// an answer's is (answerTransition): the database's clock, not this process's. The
+			// dismissal closeAskTx writes for the person who declined is dated by it, and its read
+			// mark is the same now(), so a filtered Move to Inbox, which compares dismissed_at with
+			// the database's clock, reads the decline at the time it was made.
+			var declinedAt time.Time
+			if err := tx.QueryRow(ctx, `select now()`).Scan(&declinedAt); err != nil {
+				return model.Ask{}, err
+			}
+			return docs.WriteAskResolutionAt(ctx, tx, ask, model.AskResolutionDeclined, note, actor, declinedAt.UTC(), held)
 		},
 	}, readBack)
 	if err != nil {
@@ -639,11 +648,19 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
-	if transition.EventType == "ask.answered" && ask.Answer != nil {
-		login := directPersonLogin(actor)
-		if login != "" && login == model.CanonicalLogin(ask.Answer.User) {
+	// A person's own answer or decline takes the ask's thread out of their Inbox (own_dismiss.go),
+	// at the moment the close records; an answer or decline an agent makes for them does not.
+	if login := directPersonLogin(actor); login != "" {
+		var closedAt *time.Time
+		switch {
+		case transition.EventType == "ask.answered" && ask.Answer != nil && login == model.CanonicalLogin(ask.Answer.User):
+			closedAt = &ask.Answer.At
+		case ask.Resolution != nil && ask.Resolution.Kind == model.AskResolutionDeclined:
+			closedAt = &ask.Resolution.At
+		}
+		if closedAt != nil {
 			if err := ledger.Queue(func(b *store.WriteBatch) error {
-				queueOwnReplyDismissal(ctx, b, "", login, ask.ID, ask.Answer.At)
+				queueOwnReplyDismissal(ctx, b, login, ask.ID, *closedAt)
 				return nil
 			}); err != nil {
 				return model.Ask{}, nil, err

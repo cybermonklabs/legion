@@ -814,7 +814,9 @@ test("a tab of a retired build keeps its refused write and its drafts through th
       });
     });
     const conversation = page.getByRole("region", { name: "Conversation" });
-    const answerBox = conversation.getByTestId(`ask-${ask.id}`).getByLabel("Your answer");
+    // The box by its own mark: build B names it for the answer and this build for the question
+    // back it holds while no option is picked, and the row reads it on both.
+    const answerBox = conversation.getByTestId(`ask-${ask.id}`).locator("[data-ask-answer]");
     const composer = page
       .getByRole("form", { name: "Comment composer" })
       .getByRole("textbox", { name: "Comment" });

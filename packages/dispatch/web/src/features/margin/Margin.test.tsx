@@ -586,7 +586,7 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
     expect(await within(needsYou).findByText(unanchoredAsk.question)).toBeTruthy();
     expect(within(needsYou).getAllByRole("time")).toHaveLength(1);
     // The answer box stands in place: no disclosure folds it.
-    expect(within(needsYou).getByLabelText("Your answer")).toBeInTheDocument();
+    expect(within(needsYou).getByLabelText("Ask a question back")).toBeInTheDocument();
     expect(
       within(needsYou).queryByText("Add a note or answer in your own words", { exact: true })
     ).not.toBeInTheDocument();

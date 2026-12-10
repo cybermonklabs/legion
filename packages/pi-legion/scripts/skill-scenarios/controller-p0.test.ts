@@ -4366,7 +4366,9 @@ test("controller-p0 T14: the priority inventory covers both OpenAPI contracts, e
     .sort();
   expect(routeNames(PRIORITY_FILTER_ROUTES)).toEqual([
     "POST /api/v1/me/inbox/dismiss",
+    "POST /api/v1/me/inbox/dismiss-by-type",
     "POST /api/v1/me/inbox/read",
+    "POST /api/v1/me/inbox/read-by-type",
   ]);
   expect(routeNames([...PRIORITY_WRITE_ROUTES, ...PRIORITY_FILTER_ROUTES])).toEqual(expected);
 });

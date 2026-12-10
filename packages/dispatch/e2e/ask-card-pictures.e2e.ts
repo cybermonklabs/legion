@@ -745,7 +745,8 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
       const items = await page
         .locator("[data-ask-menu-item]")
         .evaluateAll((all) => all.map((item) => item.getAttribute("data-ask-menu-item")));
-      expect(items).toEqual(["ask-back", "hand-on", "define"]);
+      // Ask back is the request's action while neither choice is picked, not a menu item.
+      expect(items).toEqual(["hand-on", "define"]);
       await rest(page);
       await shoot("ask-card-16-approval-menu");
     }));
@@ -830,7 +831,9 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
       const answer = card.locator("[data-ask-answer]");
       const action = card.locator("[data-ask-action]");
       await answer.fill(APPEND_TYPED);
-      await expect(action).toBeDisabled();
+      // No option is picked, so the action sends what the box holds as a question back.
+      await expect(action).toHaveText("Ask back");
+      await expect(action).toBeEnabled();
       await drag(
         page,
         card.locator("[data-ask-question]"),
@@ -839,9 +842,10 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
       );
       await page.keyboard.press("q");
       await expectQuoted(answer, APPEND_QUOTE);
-      // The quote ends in a question mark and the typed line does not: Answer stands as the
-      // typed line alone leaves it, refused until an option is picked.
-      await expect(action).toBeDisabled();
+      // The quote joins the typed line, and the action asks the two back together, as it would
+      // the typed line alone, until an option is picked.
+      await expect(action).toHaveText("Ask back");
+      await expect(action).toBeEnabled();
       await rest(page);
       await shoot("ask-card-27-quote-append", { caret: true });
     }));
