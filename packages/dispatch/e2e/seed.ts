@@ -253,7 +253,8 @@ const truncated = `WITH RECURSIVE truncated(rel) AS (
 // holds nodes whose rows are gone, which `envoy-dispatch census --store` reads as "a live node no
 // row projects". `graph_tuples` carries no foreign key at all. So the two are emptied here
 // instead, by a delete of their own, and locked beside the closure's tables so the reset still
-// holds every table it empties.
+// holds every table it empties. After the block commits, the reset vacuums these two tables so
+// their deleted row versions do not accumulate between scenarios.
 //
 // The schema's own nodes stay: migration 20261109051232 seeds one `supertag` node per block type
 // and one `attribute` node per attribute, with their base-attribute and `attribute_of` tuples,
@@ -582,8 +583,8 @@ export async function restoreRetiredBuilds(): Promise<void> {
 // The wait has no bound of its own (`lock_timeout` 0 for the block): a table that is never let go
 // ends the row at the row's own deadline, and the line naming its holders is the reset's last.
 //
-// A reset its row gave up on is still running (dispatch://INFRA-3149, run 46190736647). At the
-// row's deadline Playwright ends the worker, psql goes with it (the exit handler in e2e/psql.ts),
+// A reset its row gave up on is still running. At the row's deadline Playwright ends the worker,
+// psql goes with it (the exit handler in e2e/psql.ts),
 // and PostgreSQL does not see a client that left while one of its statements runs, so that
 // statement - the reset's own DO block - runs on, holding every table it locked, and the next
 // row's reset meets those locks. So each reset first ends every other backend of its database
@@ -606,6 +607,15 @@ export async function restoreRetiredBuilds(): Promise<void> {
 // of the copy's nodes, unless autovacuum has analyzed the table since the copy was written. So the
 // block first discards the plans the session keeps (DISCARD PLANS), and each check is planned
 // again for the tables as the reset finds them.
+//
+// The store deletes leave dead row versions until a vacuum reclaims them. The block's ACCESS
+// EXCLUSIVE locks keep autovacuum out, and repeated large copies can leave dead versions faster
+// than autovacuum clears them between blocks. Later store deletes then scan those versions, and
+// the next seed's writes slow down too. So after the block commits, the reset vacuums the two
+// tables of `storeDeletes`: their delete times grew with repeated copies, while the closure's
+// delete pass stayed flat. VACUUM runs as a separate statement, outside the block's transaction.
+// It waits for ShareUpdateExclusiveLock rather than using SKIP_LOCKED: autovacuum takes that same
+// conflicting lock, and skipping a table would leave its dead versions for the next reset.
 //
 // The block keeps a record of itself, which nothing but the shard record reads back
 // (.github/scripts/dispatch-browser-shard-record.sh). Each phase ends with a line of its own,
@@ -633,9 +643,8 @@ const slowStatementMs = 1000;
 /** The elapsed milliseconds since `phase_start`, in the block's own SQL. */
 const elapsedMs = "round(1000 * extract(epoch FROM clock_timestamp() - phase_start))";
 
-// One statement: a DO block is a transaction of its own, so the inserts that end it are the ones
-// the delete's own transaction makes, and the reset pays psql one round trip rather than the five
-// a BEGIN, the block, each insert and a COMMIT paid.
+// The deletes and inserts share one DO block, so they commit together in one psql request.
+// The vacuum is a separate request after that transaction commits (sql, e2e/psql.ts).
 async function resetDatabaseOnce(): Promise<void> {
   await sql(
     `DO $$
@@ -853,7 +862,8 @@ ${rewrites
         RAISE LOG 'reset: people and sessions % ms; the block % ms', ${elapsedMs},
           round(1000 * extract(epoch FROM clock_timestamp() - reset_start));
       END
-    $$`
+    $$`,
+    `VACUUM ${storeDeletes.map((entry) => entry.table).join(", ")}`
   );
 }
 
