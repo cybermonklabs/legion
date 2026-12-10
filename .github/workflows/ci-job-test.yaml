@@ -37,6 +37,10 @@ name: CI job test
 # The test job runs its complete native post-cutover suite, with no path or graph gates.
 # tooling-checks remains modelled and runs the reached targets of its Bazel unit.
 #
+# Each step below whose env: holds CHECK_CLASS: quality runs a quality check outside Bazel. GitHub
+# reads no such variable: bazel/bazel-select.sh's effective verb exports the step, and
+# bazel/prepush.sh, which runs no such step, names it as a check it did not run.
+#
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
@@ -263,6 +267,8 @@ jobs:
       - name: Test the router outputs' label terms
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-router-outputs.test.sh .github/scripts/ci-router-outputs.test.sh
       - name: Check that every checksum a download in the root or the envoy workspace needs is committed
+        env:
+          CHECK_CLASS: quality
         run: .github/scripts/check-go-work-sum.sh
 
       # These regression suites test the replacement selector and shared workflow/cache rules.
@@ -282,6 +288,10 @@ jobs:
         run: .github/scripts/harness-pool.sh start bazel/bazel-select.test.sh bash bazel/bazel-select.test.sh
       - name: Test the shared Bazel bootstrap and setup-bazel's run body
         run: .github/scripts/harness-pool.sh start .github/scripts/setup-bazel-bootstrap.test.sh .github/scripts/setup-bazel-bootstrap.test.sh
+      # It builds the head's native verdict reader (//tools/bazelci/cmd/bazel-cache) with the Go
+      # that setup-go installs above, since a native run has no Bazel runfiles to take it from.
+      - name: Test the check of a pushed commit on CI's selection
+        run: .github/scripts/harness-pool.sh start bazel/prepush.test.sh bash bazel/prepush.test.sh
       - name: Test the complete test inventory comparison
         run: .github/scripts/harness-pool.sh start bazel/coverage-list.test.sh bash bazel/coverage-list.test.sh
       - name: Test the Bazel cache fill

@@ -148,6 +148,7 @@ bun_script_test(
     data = _PACK_DATA + _COMPILED + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
+    tags = ["quality"],
 )
 
 # Job pi-legion-build (unit pi-legion-build/pi-legion-build): the skills' guard (`bun test
@@ -158,6 +159,7 @@ bun_test(
     bun_args = ["src/skills-guard.test.ts"],
     data = _PACK_DATA + _GUARD_DATA,
     script = None,
+    tags = ["quality"],
 )
 
 # Job pi-legion-build (unit pi-legion-build/pi-legion-build): the release's pack
@@ -170,6 +172,7 @@ bun_script_test(
         "scripts/pack-check.sh",
     ],
     data = _PACK_DATA,
+    tags = ["quality"],
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the

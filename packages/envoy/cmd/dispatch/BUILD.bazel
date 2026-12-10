@@ -585,6 +585,7 @@ harness_test(
         ":dispatch",
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
     ],
+    tags = ["quality"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

@@ -1110,6 +1110,11 @@ run_invocation test "--host_jvm_args=-Xmx1g" "--config=race" "" \
   --execution_log_compact_file "/out dir/execution.log" --profile "/out dir/profile.json"
 check "closed host/evidence options use startup and command segments without changing the unit flags" \
   "$(is "$invocation_out" '["--host_jvm_args=-Xmx1g","--output_base=/output base","--batch","test","--config=ci","--config=race","--nozip_undeclared_test_outputs","--keep_going","--execution_log_compact_file=/out dir/execution.log","--profile=/out dir/profile.json","--build_event_json_file=/out dir/bep.json","--target_pattern_file=/out dir/targets.txt"]')"
+run_invocation test "" "--config=race --test_timeout=60" "" --quality --keep_going
+check "--quality adds the shared quality configuration after the unit's flags, and nothing else" \
+  "$(is "$invocation_status/$invocation_out" '0/["test","--config=ci","--config=race","--test_timeout=60","--config=quality","--nozip_undeclared_test_outputs","--keep_going","--build_event_json_file=/out dir/bep.json","--target_pattern_file=/out dir/targets.txt"]')"
+run_invocation build "" "" "" --quality
+refused_invocation "--quality beside the build command" "--quality runs .bazelrc's test:quality, a configuration of test alone, and the command is build"
 run_invocation run "" "" ""
 refused_invocation "another command" "command is run, and a unit is run with test or build"
 run_invocation "" "" "" ""
@@ -1366,10 +1371,13 @@ check "fallback runs after the two whole-graph queries for an unmatched pattern"
 # step (ci_router_outputs runs it from this checkout, as it runs ci.yaml's own) and answers from
 # steps.select; each job calls a workflow of its own that hands its bazel-test step
 # toJSON(needs.changes) and its job.workflow_file_path, as ci.yaml's do.
-#   lint             no output gates it (always run): plain steps, one gated on the event, one on
-#                    the answer and one whose env reads the runner, and its unit's step has no if:
-#   conflicts        an inline job no output gates (always run), with one plain step
-#   text-checks      gated on its own output alone; its step names no workflow
+#   lint             no output gates it (always run): plain steps, each a check its env: marks
+#                    (CHECK_CLASS: quality) but the one gated on the event, a marked one gated on
+#                    the answer, one whose env reads the runner and a marked step of a local
+#                    action; and its unit's step has no if:
+#   conflicts        an inline job no output gates (always run), with one marked plain step
+#   text-checks      gated on its own output alone, with one marked plain step; its unit's step
+#                    names no workflow
 #   envoy-go-checks  a slow suite a pull request holds back without its lane label
 #   dispatch-memory  a step whose flags and env read the outputs of a step only CI runs
 #   daemon-go        a unit on two legs whose legs matrix reads bazel_units, as ci.yaml's units do
@@ -1404,9 +1412,10 @@ jobs:
   conflicts:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    runs-on: ubuntu-24.04
     steps:
       - name: Check no file holds a conflict marker
+        env:
+          CHECK_CLASS: quality
         run: echo no conflicts
   text-checks:
     needs: changes
@@ -1435,17 +1444,26 @@ jobs:
 YAML
   effective_called "$root" lint lint //tools/... <<'YAML'
       - name: Check bun.lock agrees with the workspace manifests
+        env:
+          CHECK_CLASS: quality
         run: echo lockfile
       - name: Find main's commit under this merge group
         if: ${{ !cancelled() && github.event_name == 'merge_group' }}
         run: echo merge group base
       - name: Check the text when text-checks is selected
         if: fromJSON(inputs.ci-ok-changes).outputs.text_checks == 'true'
-        run: echo text
-      - name: Keep the report
         env:
+          CHECK_CLASS: quality
+        run: echo text
+      - name: Check the report
+        env:
+          CHECK_CLASS: quality
           OUT: ${{ runner.temp }}/report
         run: echo "$OUT"
+      - name: Check the notes with a local action
+        uses: ./.github/actions/notes-check
+        env:
+          CHECK_CLASS: quality
       - uses: ./.github/actions/setup-bazel
         with:
           job: lint
@@ -1458,6 +1476,10 @@ YAML
           changes: ${{ inputs.ci-ok-changes }}
 YAML
   effective_called "$root" text-checks text-checks //packages/daemon/internal/textcheck:textcheck_test <<'YAML'
+      - name: Check the text's own rule
+        env:
+          CHECK_CLASS: quality
+        run: echo text rule
       - uses: ./.github/actions/bazel-test
         with:
           job: text-checks
@@ -1595,16 +1617,21 @@ check "daemon-go, whose legs matrix reads bazel_units, which lists no leg of it:
 check "the decision holds the plan's base, the answer and the changes outputs" \
   "$(is "$(jq -c '.decision | [.event, .selects_as_pull_request, .labels, .mode, .selector_failed, .base == .plan.base, .base_fact, .changes_outputs.text_checks, .changes_unresolved]' "$effective")" \
     '["local",true,[],"query",false,true,null,"false",null]')"
-check "always_run holds lint and conflicts, the jobs ci-ok's classes put there, and neither changes nor a gated job" \
-  "$(is "$(jq -c '.always_run | keys' "$effective")" '["conflicts","lint"]')"
-check "  lint's steps, each admitted on the run's facts: a plain step yes, the merge group's and the answer's gated ones no" \
-  "$(is "$(jq -c '[.always_run.lint.runs[] | [.workflow, .job, .admitted, (.steps | map([(.name // .uses), .admitted]))]]' "$effective")" \
-    '[[".github/workflows/ci-job-lint.yaml","lint",true,[["Check bun.lock agrees with the workspace manifests",true],["Find main'"'"'s commit under this merge group",false],["Check the text when text-checks is selected",false],["Keep the report",true],["./.github/actions/setup-bazel",true],["./.github/actions/bazel-test",true]]]]')"
+check "plain_checks holds each job that runs a step its env: marks a check, gated or not, and no other job" \
+  "$(is "$(jq -c '.plain_checks | keys' "$effective")" '["conflicts","lint","text-checks"]')"
+check "  lint's marked steps, each admitted on the run's facts: the plain ones yes, the answer's gated one no; the merge group's step and the bazel-test step, with no mark, are not there" \
+  "$(is "$(jq -c '[.plain_checks.lint | .class, .admitted, (.runs[] | [.workflow, .job, .admitted, (.steps | map([.index, .name, .admitted]))])]' "$effective")" \
+    '["always_run",true,[".github/workflows/ci-job-lint.yaml","lint",true,[[1,"Check bun.lock agrees with the workspace manifests",true],[3,"Check the text when text-checks is selected",false],[4,"Check the report",true],[5,"Check the notes with a local action",true]]]]')"
 check "  a step's run and env as CI gives them, an env value that reads the runner null and unresolved" \
-  "$(is "$(jq -c '.always_run.lint.runs[0].steps[3] | [.run, .env, .unresolved]' "$effective")" '["echo \"$OUT\"",{"OUT":null},["env.OUT"]]')"
-check "  and the inline job's one step" \
-  "$(is "$(jq -c '[.always_run.conflicts | .admitted, (.runs[] | [.workflow, .job, (.steps | map([.run, .admitted]))])]' "$effective")" \
+  "$(is "$(jq -c '.plain_checks.lint.runs[0].steps[2] | [.run, .env, .unresolved]' "$effective")" '["echo \"$OUT\"",{"CHECK_CLASS":"quality","OUT":null},["env.OUT"]]')"
+check "  a marked step of a local action, with its uses and no run" \
+  "$(is "$(jq -c '.plain_checks.lint.runs[0].steps[3] | [.uses, .run]' "$effective")" '["./.github/actions/notes-check",null]')"
+check "  the inline job's one step" \
+  "$(is "$(jq -c '[.plain_checks.conflicts | .admitted, (.runs[] | [.workflow, .job, (.steps | map([.run, .admitted]))])]' "$effective")" \
     '[true,[".github/workflows/ci.yaml","conflicts",[["echo no conflicts",true]]]]')"
+check "  and text-checks' marked step, which the answer does not admit, since it leaves the job's output false" \
+  "$(is "$(jq -c '[.plain_checks["text-checks"] | .class, .admitted, (.runs[] | .steps | map([.name, .admitted]))]' "$effective")" \
+    '["selected_by:text_checks",false,[["Check the text'"'"'s own rule",false]]]')"
 # A bazel-reached that holds a file, but none of lint's: CI uploads it, the download succeeds, and
 # lint's leg runs the unit whole.
 mkdir -p "$root.run/reached/text-checks"
@@ -1641,6 +1668,9 @@ check "plans the workflow mode: ci.yaml changed, so the answer selects every job
 run_effective "$root" GITHUB_RUN_ATTEMPT=1
 check "a pull request with no lane label: the label term holds the suite back, and it is not admitted" \
   "$(is "$effective_status/$(lane)" '0/[false,false,"false"]')"
+check "  text-checks, a job its output selects and not one ci-ok runs on every change, is admitted, and so is its marked plain step" \
+  "$(is "$(jq -c '[.plain_checks["text-checks"] | .class, .admitted, (.runs[] | .steps | map([.name, .admitted]))]' "$effective")" \
+    '["selected_by:text_checks",true,[["Check the text'"'"'s own rule",true]]]')"
 pull_request_lane=$(lane)
 run_effective "$root"
 check "the same pull request with no GITHUB_RUN_ATTEMPT: each job's if: reads the attempt, so its admission stays null" \

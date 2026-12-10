@@ -98,3 +98,12 @@ build:pulumilive --@rules_go//go/config:tags=pulumilive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+
+# The quality checks of a selection: of the test targets a command names, run only those tagged
+# quality, the tag each test target carries that is a quality check (one that lints, type-checks,
+# formats, vets, builds or checks a fixed rule over the tree, asserts no product behaviour and
+# needs no service or Docker as it runs). bazel/prepush.sh, which checks a commit before a push,
+# adds it to each test command of CI's selection; CI does not use it. It filters which tests run,
+# not what builds: --build_tag_filters would filter a wildcard's expansion and not each target a
+# command names.
+test:quality --test_tag_filters=quality

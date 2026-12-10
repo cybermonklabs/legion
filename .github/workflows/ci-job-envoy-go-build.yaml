@@ -35,6 +35,11 @@ name: CI job envoy-go-build
 # cannot write for later steps); and every step that runs bazel, since one Bazel server runs one
 # command at a time and a second waits for the first.
 #
+# Each step below whose env: holds CHECK_CLASS: quality runs a quality check outside Bazel. GitHub
+# reads no such variable: bazel/bazel-select.sh's effective verb exports the step, and
+# bazel/prepush.sh, which runs no such step, names it as a check it did not run. The four plain
+# steps that targets of the unit port carry no mark: those targets are the checks.
+#
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
@@ -149,11 +154,14 @@ jobs:
       - id: architecture-notes
         name: Check this repository's architecture notes with the composite action
         uses: ./.github/actions/architecture-check
+        env:
+          CHECK_CLASS: quality
       # A caller reads the count through env, never inside run:, and so does this step. It runs
       # only when the action succeeded, which without allow-empty means a valid set of one note or
       # more, so a count that is missing or not a positive whole number is the action's fault.
       - name: Read the note count the action hands to the job
         env:
+          CHECK_CLASS: quality
           COUNT: ${{ steps.architecture-notes.outputs.count }}
         run: |
           if ! [[ $COUNT =~ ^[1-9][0-9]*$ ]]; then
@@ -170,12 +178,15 @@ jobs:
       - id: spec-files
         name: Check this repository's spec files with the composite action
         uses: ./.github/actions/spec-check
+        env:
+          CHECK_CLASS: quality
         with:
           allow-empty: 'true'
       # It runs only when the action succeeded: a valid tree, or with allow-empty the empty one, so
       # 0 is a count, and a count that is missing or not a whole number is the action's fault.
       - name: Read the statement count the spec-file action hands to the job
         env:
+          CHECK_CLASS: quality
           COUNT: ${{ steps.spec-files.outputs.count }}
         run: |
           if ! [[ $COUNT =~ ^(0|[1-9][0-9]*)$ ]]; then
@@ -323,6 +334,7 @@ jobs:
       # lines (internal/pgmigrate, Reconcile). Building and running the binary keeps exit code 2.
       - name: Check that no migration a database may have run is edited without its replaces line
         env:
+          CHECK_CLASS: quality
           BASE: ${{ steps.migration-base.outputs.base }}
         run: |
           bazel build --config=ci //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations
