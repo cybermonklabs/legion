@@ -2006,7 +2006,7 @@ check_k10e() {
 ###############################################################################################
 
 check_k10f() {
-	expect "both logins list the judged grant, the second login ends it, and the call after the revoke gets 407"
+	expect "the owner's login lists the judged grant of the owned secret once, neither login lists the judged grant of the shared secret, the second login still ends that grant by its id, and the call after the revoke gets 407"
 	expect "the negative control, a judged grant of an owned secret, is not in the list of a login other than its owner's"
 
 	start_stack
@@ -2016,16 +2016,20 @@ check_k10f() {
 	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"the reason names a check run, as the guidance asks"}'
 
 	# A shared judge-tier key, whose scoped approver is anyone signed in (record.AnyoneApprover).
+	# The stack's session is a service's pod, which acts for no person, so no login's list holds
+	# this grant, and its scoped approver is read from its own row.
 	ask 15m "reach s.airlock.test for $open" "$AIRLOCK_SHARED_SECRET"
 	local shared_id="$ASK_ID"
 	await_granted "$shared_id" 60
-	local shared_state="$AWAIT_STATE" shared_grant shared_decider
+	local shared_state="$AWAIT_STATE" shared_grant shared_decider shared_approver
 	shared_grant="$(request_grant "$shared_id")"
 	shared_decider="$(request_decider "$shared_id")"
+	shared_approver="$(psql_stack -c "select coalesce(key_approver,'') from request_secrets where request_id='$shared_id' and name='$AIRLOCK_SHARED_SECRET'")"
 	release "$shared_grant" "$AIRLOCK_SHARED_SECRET"
 	local shared_pw="$PROXY_PASSWORD" shared_ph="$PLACEHOLDER"
 
-	# And one owned judge-tier key, for the owner-privacy control.
+	# And one owned judge-tier key, which records its owner, the first login, as its scoped
+	# approver: the grant the owner's list holds, and the control.
 	ask 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	local owned_id="$ASK_ID"
 	await_granted "$owned_id" 60
@@ -2039,17 +2043,17 @@ check_k10f() {
 	local first_list second_list
 	first_list="$(account_get "/v1/grants?approver=$first")"
 	second_list="$(account_get "/v1/grants?approver=$second")"
-	local first_has second_has first_approver second_approver
-	first_has="$(printf '%s' "$first_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g)] | length')"
-	second_has="$(printf '%s' "$second_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g)] | length')"
-	first_approver="$(printf '%s' "$first_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g) | .approver] | first // ""')"
-	second_approver="$(printf '%s' "$second_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g) | .approver] | first // ""')"
+	local shared_in_first shared_in_second owned_in_first owned_in_second owned_approver owned_listed_decider
+	shared_in_first="$(printf '%s' "$first_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g)] | length')"
+	shared_in_second="$(printf '%s' "$second_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g)] | length')"
+	owned_in_first="$(printf '%s' "$first_list" | jq -r --arg g "$owned_grant" '[.grants[] | select(.grant_id == $g)] | length')"
 	local first_keys second_keys scoped_record
-	scoped_record="$(psql_stack -c "select decision_record_id from request_secrets where request_id='$shared_id' and name='$AIRLOCK_SHARED_SECRET'")"
-	first_keys="$(jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id==$g) | .keys[] | [.name,.actor,.record_id,.result] | join(":")] | join(",")' <<<"$first_list")"
-	second_keys="$(jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id==$g) | .keys[] | [.name,.actor,.record_id,.result] | join(":")] | join(",")' <<<"$second_list")"
-	local owned_in_second
+	scoped_record="$(psql_stack -c "select decision_record_id from request_secrets where request_id='$owned_id' and name='$AIRLOCK_JUDGED_SECRET'")"
+	first_keys="$(jq -r --arg g "$owned_grant" '[.grants[] | select(.grant_id==$g) | .keys[] | [.name,.actor,.record_id,.result] | join(":")] | join(",")' <<<"$first_list")"
+	second_keys="$(jq -r --arg g "$owned_grant" '[.grants[] | select(.grant_id==$g) | .keys[] | [.name,.actor,.record_id,.result] | join(":")] | join(",")' <<<"$second_list")"
 	owned_in_second="$(printf '%s' "$second_list" | jq -r --arg g "$owned_grant" '[.grants[] | select(.grant_id == $g)] | length')"
+	owned_approver="$(printf '%s' "$first_list" | jq -r --arg g "$owned_grant" --arg n "$AIRLOCK_JUDGED_SECRET" '[.grants[] | select(.grant_id == $g) | .keys[] | select(.name == $n) | .approver] | first // ""')"
+	owned_listed_decider="$(printf '%s' "$first_list" | jq -r --arg g "$owned_grant" '[.grants[] | select(.grant_id == $g) | .decided_by] | first // ""')"
 
 	call_s "$shared_pw" "$shared_ph"
 	local before_status="$CALL_STATUS"
@@ -2060,21 +2064,22 @@ check_k10f() {
 	local revoked_by
 	revoked_by="$(psql_stack -c "select coalesce(revoked_by,'') from grants where id='$shared_grant'")"
 
-	observe "the shared judge-tier grant ($shared_state, $shared_grant) has scoped actor '$shared_decider' and parent summary '$(request_parent_decider "$shared_id")'; each viewer sees approver '$first_approver'/'$second_approver'"
-	observe "both logins are signed in at the broker ($first: $first_in, $second: $second_in); each lists the grant ($first: $first_has row(s), $second: $second_has row(s)), and the list names its approver '$first_approver' and '$second_approver'"
-	observe "the two API-account grant-list calls retain the scoped model actor; its request.judged actor is '$(judged_actor "$shared_id" "$AIRLOCK_SHARED_SECRET")'. This drives the grant-list HTTP route, not a CLI-list execution"
-	observe "the second login's revoke answered $revoke_status and the grants row reads revoked_by '$revoked_by'; the call through the grant answered $before_status before it and $after_status after it"
-	assert "$([ "$first_in" = yes ] && [ "$second_in" = yes ] && [ "$first_has" = 1 ] && [ "$second_has" = 1 ] &&
-		[ "$shared_decider" = "$JUDGE_ACTOR" ] && [ "$(judged_actor "$shared_id")" = "$JUDGE_ACTOR" ] &&
-		[ "$first_keys" = "$AIRLOCK_SHARED_SECRET:$JUDGE_ACTOR:$scoped_record:granted" ] && [ "$second_keys" = "$first_keys" ] &&
+	observe "the shared judge-tier grant ($shared_state, $shared_grant) has scoped actor '$shared_decider', scoped approver '$shared_approver', and parent summary '$(request_parent_decider "$shared_id")'"
+	observe "both logins are signed in at the broker ($first: $first_in, $second: $second_in); neither lists the shared grant ($first: $shared_in_first row(s), $second: $shared_in_second row(s)), whose approver names no person and whose session, a service's pod, acts for no person"
+	observe "the owner's list (GET /v1/grants?approver=<login>, the route agent-secrets grant list reaches) holds the judged grant of the owned secret ($owned_grant) $owned_in_first time(s), naming the key's own approver '$owned_approver' and scoped decider '$owned_listed_decider'; the listed key's name, actor, scoped record and result are '$first_keys', and the second login sees '$second_keys'. This drives the grant-list HTTP route, not a CLI-list execution"
+	observe "the second login's revoke by the grant's id answered $revoke_status and the grants row reads revoked_by '$revoked_by'; the call through the grant answered $before_status before it and $after_status after it"
+	assert "$([ "$first_in" = yes ] && [ "$second_in" = yes ] && [ "$owned_in_first" = 1 ] &&
+		[ "$shared_in_first" = 0 ] && [ "$shared_in_second" = 0 ] && [ "$shared_approver" = anyone ] &&
+		[ "$shared_decider" = "$JUDGE_ACTOR" ] && [ "$(judged_actor "$shared_id" "$AIRLOCK_SHARED_SECRET")" = "$JUDGE_ACTOR" ] &&
+		[ "$first_keys" = "$AIRLOCK_JUDGED_SECRET:$JUDGE_ACTOR:$scoped_record:granted" ] && [ -z "$second_keys" ] &&
 		[ "$revoke_status" = 200 ] && [ "$before_status" = 200 ] && [ "$after_status" = 407 ] && echo 0 || echo 1)" \
-		"both logins list the judged grant whose decider is judge:<model id>, the second login ends it, and the call after the revoke gets 407" \
-		"both people listed the grant once; scoped actor '$shared_decider', audit actor '$(judged_actor "$shared_id" "$AIRLOCK_SHARED_SECRET")'; revoke $revoke_status, proxy $before_status then $after_status"
+		"the owner's login lists the judged grant of the owned secret once, neither login lists the judged grant of the shared secret whose decider is judge:<model id>, the second login still ends that grant by its id, and the call after the revoke gets 407" \
+		"both logins signed in and the owner listed the owned grant $owned_in_first time(s); the shared grant was in the two lists $shared_in_first and $shared_in_second time(s), its key names the approver '$shared_approver', and its scoped decider is '$shared_decider' with audit actor '$(judged_actor "$shared_id" "$AIRLOCK_SHARED_SECRET")'; the revoke answered $revoke_status and the call went $before_status then $after_status"
 
-	control "the owned judge-tier grant ($owned_grant, approver $first) appears $owned_in_second time(s) in the other person's list; the shared grant appears $second_has time(s)"
+	control "the owned judge-tier grant ($owned_grant, scoped approver $first) is in the list of a login other than its owner's $owned_in_second time(s), and in its owner's list $owned_in_first time(s)"
 	assert "$([ "$owned_in_second" = 0 ] && echo 0 || echo 1)" \
 		"negative control: a judged grant of an owned secret is not in the list of a login other than its owner's" \
-		"$second's list holds the shared grant $second_has time(s) and the owned one $owned_in_second time(s)"
+		"$second's list holds the owned grant $owned_in_second time(s) and the shared one $shared_in_second time(s)"
 
 	stop_stack
 }

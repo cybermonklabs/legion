@@ -324,9 +324,10 @@ func redactKeyParent(detail *RecordDetail, partial bool) {
 }
 
 // scopedGrantSummary narrows g, a per-key grant of GrantsForApprover's list, to the keys login
-// may see and revoke. A grant whose request's record does not verify for this broker
-// (ErrGrantChainInvalid) is left out and logged (leaveOutGrant), so it does not take down the list
-// of every person it is listed to; any other failed read is the list's error.
+// may see and revoke. Shared keys appear only for the session's current operator; revocation by
+// id still admits anyone who may see them. A grant whose request's record does not verify for
+// this broker (ErrGrantChainInvalid) is left out and logged (leaveOutGrant), so it does not take
+// down the list of every person it is listed to; any other failed read is the list's error.
 func (m *Machine) scopedGrantSummary(ctx context.Context, g *ApproverGrant, login string, notOwn bool) (bool, error) {
 	g.RevokeWhole = !notOwn
 	facts, err := m.readRowFacts(ctx, grantKey, g.GrantID)
@@ -356,7 +357,7 @@ func (m *Machine) scopedGrantSummary(ctx context.Context, g *ApproverGrant, logi
 	g.Names, g.Keys, g.RevokeNames = nil, nil, nil
 	set := m.Policy.Get()
 	for _, k := range s.Keys {
-		if !slices.Contains(facts.names, k.Name) {
+		if !slices.Contains(facts.names, k.Name) || notOwn && k.Approver == record.AnyoneApprover {
 			continue
 		}
 		g.Names = append(g.Names, k.Name)

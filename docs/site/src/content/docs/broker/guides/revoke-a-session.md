@@ -25,45 +25,42 @@ and stop it starting more, [revoke its machine login](#end-a-machines-login).
 
 ## Revoke a grant in Dispatch
 
-Dispatch's **Settings** page lists your **Live grants**: every live grant of a session you operate,
-whether it was granted automatically or approved by someone, and every grant whose approver is
-you, on anyone's session — the ones you approved, and the ones the model judge approved in your
-stead — or a Google group the broker's last read lists you in, whichever member approved it
-([A group's secret](/legion/broker/concepts/#a-groups-secret)). It lists to everyone, in the same
-way, every live grant the judge approved in anyone's stead: a grant with a key of a shared secret,
-whose approver is the sentinel `anyone`, so it names no person who could end it. The grant row of
-such a judged grant records `broker:per-key` as its approver, and each key keeps its own approver,
-which is who may end the grant. It also lists, to everyone, every live grant that belongs to no
-person: one a pod or a VM got without asking, under a machine login that is a service's rather than
-a person's.
-Nobody operates such a session and nobody approved such a grant, so without this nobody would see
-what a pod had taken. A pod whose account the broker's `BROKER_POD_OPERATORS` maps to a person is
-that person's session here: its grants are listed to that person, as their own sessions' are
-([Concepts](/legion/broker/concepts/#a-persons-pod)). Each row names its enrollment, its secrets,
-how it was **Granted**, and when it was created and expires. **Granted** reads **Automatically**,
-or **Approved by** whoever decided it for a grant decided whole. For a grant whose keys were
-decided one by one, such as one the model judge decided, it holds instead one entry for each of its
-keys the broker shows you, joined by `;`: `<NAME>: granted by <actor>`, the actor `judge:<model id>` or
-`human:<login>`, and `<NAME>: automatic` for a key the policy gave without asking. You see every
-key of it when you operate its session, and otherwise only its granted keys you may revoke. Click
-**Revoke** to end one at once; the session's next read of it is refused `GRANT_NOT_LIVE`. The
-broker allows it when you are the grant's approver or the person its session acts for, whatever
-project the grant touches and whether or not Dispatch answers: you are named on the grant, and a
-revoke only takes access away. A grant revoked by someone it does not name is asked about first:
-one of a private Dispatch project they are not on, by a secret's project tag, a project its
-session's credential names, or an issue key its reason names, answers `404 NOT_FOUND`, as for a
-grant id no grant has, and a Dispatch that does not answer gets `503 PROJECT_ACCESS_UNAVAILABLE`,
-revoking nothing. Of the grants they may see, they end one whose approver is `anyone`, and one
-whose approver is a group the broker's last read of it lists them in, however old that read is,
-and the broker refuses them any other `NOT_APPROVER` — so a grant with no approver and no operator
-has no **Revoke** button at all. Its
-row reads **Ends with its machine login** instead: revoke the machine login that enrolled the
-session ([end a machine's login](#end-a-machines-login)), which ends every session it started,
-rather than that one row. Anyone signed in may revoke a service's login; a person's pod login only
-the person `BROKER_POD_OPERATORS` now maps the pod's account to may revoke. Whoever revokes, a
-grant that its session's new enrollments moved to another box each time the broker read it,
-three times in a row, is refused `409 GRANT_MOVING` with nothing revoked; run the same revoke
-again once the session stays on one box.
+Dispatch's **Settings** page lists your **Live grants**.
+It lists each live grant for which one of these is true:
+
+- Its recorded approver is you: a grant you approved, or one the model judge approved in your stead, on anyone's session.
+- Its recorded approver is a Google group that the broker's last read lists you in, however old that read is, whichever member approved it ([A group's secret](/legion/broker/concepts/#a-groups-secret)).
+- A session that acts for you now holds it, whether it was granted automatically or approved by someone.
+- A key decided on its own, in a per-key grant, records you or one of your groups as its approver.
+
+It lists no other grant.
+A grant decided whole that the judge approved in anyone's stead, for a shared secret, records the sentinel `anyone` as its approver, which names no person, so it is on your list only when a session that acts for you holds it.
+A per-key grant records `broker:per-key` as its approver; each key keeps its own approver.
+A shared key whose approver is `anyone` is likewise listed only to the person whose session holds the grant.
+A grant that a pod or a VM got without asking, under a machine login that is a service's rather than a person's, has no approver, and its session acts for no person, so it is on no person's list.
+A pod whose account the broker's `BROKER_POD_OPERATORS` maps to a person is that person's session here: its grants are listed to that person, as their own sessions' are ([Concepts](/legion/broker/concepts/#a-persons-pod)).
+Each row names its enrollment, its secrets, how it was **Granted**, and when it was created and expires.
+**Granted** reads **Automatically**, or **Approved by** whoever decided it for a grant decided whole.
+For a grant whose keys were decided one by one, such as one the model judge decided, it holds instead one entry for each of its keys the broker shows you, joined by `;`: `<NAME>: granted by <actor>`, the actor `judge:<model id>` or `human:<login>`, and `<NAME>: automatic` for a key the policy gave without asking.
+You see every key of it when you operate its session, and otherwise only its granted keys you may revoke that name you or one of your groups as their approver.
+
+Click **Revoke** to end one at once.
+The session's next read of it is refused `GRANT_NOT_LIVE`.
+The broker allows the revoke when you are the grant's approver or the person its session acts for, whatever project the grant touches and whether or not Dispatch answers: you are named on the grant, and a revoke only takes access away.
+A grant revoked by someone it does not name is asked about first.
+One of a private Dispatch project they are not on, by a secret's project tag, a project its session's credential names, or an issue key its reason names, answers `404 NOT_FOUND`, as for a grant id no grant has, and a Dispatch that does not answer gets `503 PROJECT_ACCESS_UNAVAILABLE`, revoking nothing.
+Of the grants they may see, they end one whose approver is `anyone`, and one whose approver is a group the broker's last read of it lists them in, however old that read is, and the broker refuses them any other with `NOT_APPROVER`.
+A revoke names the grant by its id, and your list does not limit it.
+You may end a grant whose approver is `anyone` when you may see it, though your list shows that grant only when a session that acts for you holds it: end it by its id with `agent-secrets grant revoke <grant id>` ([below](#revoke-a-grant-from-your-shell)).
+Such an id comes from the session that holds the grant: run `agent-secrets self --json` inside that existing session, and each `grants[].grant_id` of its answer is one of that session's live grants ([Revoke a grant from its session](#revoke-a-grant-from-its-session)).
+That command reads the session's own enrollment; it signs nobody in and makes no enrollment, request or grant.
+A grant that a service's pod or VM got without asking names no approver and no operator, so no person's revoke of it is allowed.
+It ends when it expires or when its session ends, whichever comes first.
+Its session ends when someone revokes the machine login that enrolled it ([end a machine's login](#end-a-machines-login)), which ends every session that login started, or in another way ([end a session](#end-a-session)).
+Any signed-in full member may revoke a service's login, the login of a service's pod included.
+The login of a person's pod is different: only the person `BROKER_POD_OPERATORS` now maps the pod's account to may revoke it.
+Whoever revokes, a grant that its session's new enrollments moved to another box each time the broker read it, three times in a row, is refused `409 GRANT_MOVING` with nothing revoked.
+Run the same revoke again once the session stays on one box.
 
 ```console
 $ printf 'Authorization: Bearer %s' "$(cat "$AGENT_SECRETS_ACCOUNT_TOKEN_FILE")" | curl -s -X POST -H @- -d '{"approver":"ada@example.com"}' "$AGENT_SECRETS_URL/v1/grants/<grant id>/revoke-by-approver"
@@ -88,11 +85,10 @@ registered session's process tree (`IN_SESSION`), so an agent's own commands can
 as `agent-secrets revoke` is, which ends only a grant given to the broker identity (enrollment)
 the session signs as. The check covers that process tree only. A process a session sends out of
 it, with `( cmd & )`, `setsid -f` or a tmux server the session started, passes it, and any
-process running as your user can stop the helper anyway. Through these commands such a process
-can list and revoke your own machine logins, never a service's machine login, and your grants,
-which include every grant whose approver is you, on any session, a service's pod among them —
-those you approved, and those the model judge approved in your stead — and every grant the judge
-approved in anyone's stead.
+process running as your user can stop the helper anyway.
+Through these commands such a process can list and revoke your own machine logins, never a service's machine login.
+It can list your grants: every grant whose approver is you or a group the broker lists you in, on any session, a service's pod among them, the ones the model judge approved in your or the group's stead included, and every grant of a session that acts for you.
+It can also revoke each grant you may revoke by its id, a grant the judge approved in anyone's stead included, which your list shows only when a session that acts for you holds it.
 `agent-secrets enroll --helper` is open to any process of your user, so such a process can also
 enroll a box and read your agent secrets.
 
@@ -254,9 +250,11 @@ its earlier logins included. Click **Revoke** on its row and confirm. The broker
   pending requests cancelled, and its next call is refused `PROOF_INVALID`.
 
 Only the person who approved a person's machine login may revoke it; the broker refuses anyone else
-`NOT_APPROVER`. Only the person `BROKER_POD_OPERATORS` maps a pod's account to may revoke that
-pod's login, and the broker refuses anyone else `NOT_APPROVER` too. Anyone signed in may revoke a
-service's login. A revoked login stays revoked: the machine runs `agent-secrets machine login`
+`NOT_APPROVER`.
+For a person's pod login, only the person `BROKER_POD_OPERATORS` now maps the pod's account to may revoke it.
+The broker refuses anyone else `NOT_APPROVER` too.
+Any signed-in full member may revoke a service's login.
+A revoked login stays revoked: the machine runs `agent-secrets machine login`
 again and its person approves the new code, while the Legion daemon logs in again with its own
 Kubernetes token, which no person approves, and enrolls the pods it launches from then on. A worker
 pod already running when its login was revoked stays without secrets until the daemon replaces it.

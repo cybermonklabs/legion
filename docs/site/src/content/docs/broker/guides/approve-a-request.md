@@ -53,6 +53,8 @@ joined by `;`: `<NAME>: granted by judge:<model id>` for a key the judge decided
 policy gave without asking. Revoking your key in a
 multi-owner judged grant ends that aggregate grant without changing another owner's key decision
 or unrelated grants, and withholds nothing.
+A shared key is listed only to the person whose session holds the grant now, since its approver `anyone` names no person.
+Any full member who may see it can still end it by its id.
 [Concepts](/legion/broker/concepts/#the-model-judge) says what the judge checks before it asks a
 model anything.
 

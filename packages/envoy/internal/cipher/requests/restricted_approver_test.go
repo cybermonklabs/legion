@@ -241,11 +241,11 @@ func dismissals(t *testing.T, m *Machine, recordID string) int {
 // TestARestrictedMemberIsNoApprover drives each approver route as a restricted member who is a
 // secret's approver by each arm — a member of the Google group that owns it, its owner, and
 // anyone, for a shared secret — and as a full member in the same place, the control: the full
-// member's lists hold the arm's pending and expired requests and its grant, and the full member
-// dismisses the expired request and ends the grant; the restricted member's lists hold none of
-// them, and their dismissal and their revoke are refused record.ErrNotApprover and ErrNotApprover,
-// each in words that say why (requireRestrictedRefusal), writing no dismissal and leaving the grant
-// live.
+// member's pending list holds the arm's pending and expired requests, and they dismiss the
+// expired request and end the grant. Their grant list holds owner and group grants, but not
+// anyone-approved grants of service pods. The restricted member's lists hold none of them, and
+// their dismissal and revoke are refused record.ErrNotApprover and ErrNotApprover, each in words
+// that say why (requireRestrictedRefusal), writing no dismissal and leaving the grant live.
 func TestARestrictedMemberIsNoApprover(t *testing.T) {
 	t.Parallel()
 	people := []struct {
@@ -256,12 +256,13 @@ func TestARestrictedMemberIsNoApprover(t *testing.T) {
 		{"a full member", secondMember, false},
 	}
 	for _, arm := range []struct {
-		name  string
-		build func(t *testing.T, person string) approverRows
+		name      string
+		build     func(t *testing.T, person string) approverRows
+		listGrant bool
 	}{
-		{"of the Google group that owns the secret", func(t *testing.T, _ string) approverRows { return groupApproverRows(t) }},
-		{"as the secret's owner", ownerApproverRows},
-		{"as anyone, of a shared secret", func(t *testing.T, _ string) approverRows { return anyoneApproverRows(t) }},
+		{"of the Google group that owns the secret", func(t *testing.T, _ string) approverRows { return groupApproverRows(t) }, true},
+		{"as the secret's owner", ownerApproverRows, true},
+		{"as anyone, of a shared secret", func(t *testing.T, _ string) approverRows { return anyoneApproverRows(t) }, false},
 	} {
 		t.Run(arm.name, func(t *testing.T) {
 			for _, who := range people {
@@ -279,8 +280,9 @@ func TestARestrictedMemberIsNoApprover(t *testing.T) {
 					})
 
 					t.Run("its grant list", func(t *testing.T) {
-						if listed := listsGrant(t, m, who.person, rows.grant); listed != approves {
-							t.Errorf("GrantsForApprover(%s) holds grant %s: %v, want %v", who.person, rows.grant, listed, approves)
+						want := approves && arm.listGrant
+						if listed := listsGrant(t, m, who.person, rows.grant); listed != want {
+							t.Errorf("GrantsForApprover(%s) holds grant %s: %v, want %v", who.person, rows.grant, listed, want)
 						}
 					})
 
@@ -676,24 +678,20 @@ func TestALegacyServiceLoginNamingAPersonIsNoLoginOfTheirOwn(t *testing.T) {
 // takes its grants, as samisPod is fixtureOperator's.
 var guestPod = personPod{person: guestMember, service: "person-guest", account: "system:serviceaccount:people:guest"}
 
-// TestARestrictedMembersGrantListHoldsOnlyTheirOwnSessionsGrants: a person Dispatch calls a
-// restricted member is no approver of a secret and sees nothing beyond their own projects, so
-// their grant list holds the grants of the sessions that act for them, which they end as the
-// operator, and no other: a grant someone else approved on their own session is on it, and none of
-// a session that does not act for them now, read by its operator (operatorOf) and not by its row:
-// not a service pod's grant it took without asking, though the person rule shows that grant to
-// anyone, and not the grants of their own pod once BROKER_POD_OPERATORS no longer maps it to them,
-// though the list still finds that pod by its row. The control is a full member in the same place:
-// their own session's approved grant, the service pod's grant and their former pod's grants are
-// all on their list.
+// TestARestrictedMembersGrantListHoldsOnlyTheirOwnSessionsGrants: both kinds of member list a
+// grant another person approved on their current session. Neither lists automatic grants of
+// service pods or the grants of a pod no longer mapped to them that they did not approve. Only a
+// full member lists a grant they approved on another session. Each ends their own session's
+// grant as its operator.
 func TestARestrictedMembersGrantListHoldsOnlyTheirOwnSessionsGrants(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	m, _, _ := newPersonPodFixture(t)
+	m, approvalSession, approvalKey := newPersonPodFixture(t)
+	retag(t, m, policytest.Secret("GUEST_KEY", guestMember, policy.TierHuman, "guest-v1"))
 	m.PodOperators[guestPod.account] = guestPod.person
 	servicePod, serviceKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-service-"+t.Name())
 	_, serviceGrant := grantOf(t, m, servicePod, serviceKey, "no issue named", "SERVICE_KEY")
-	type theirs struct{ own, podApproved, podAutomatic string }
+	type theirs struct{ own, podApproved, podAutomatic, approved string }
 	grants := map[string]theirs{}
 	for _, p := range []personPod{guestPod, alicesPod} {
 		approved := func(enrollmentID string, key *ecdsa.PrivateKey, box string) string {
@@ -708,6 +706,11 @@ func TestARestrictedMembersGrantListHoldsOnlyTheirOwnSessionsGrants(t *testing.T
 		pod, podKey := p.enroll(t, m.Store, "pod-"+p.person+"-"+t.Name())
 		g := theirs{own: approved(session, key, "session"), podApproved: approved(pod, podKey, "pod")}
 		_, g.podAutomatic = grantOf(t, m, pod, podKey, "shared work", personPodShared)
+		secret := "ALICE_KEY"
+		if p.person == guestMember {
+			secret = "GUEST_KEY"
+		}
+		_, g.approved = approvedGrant(t, m, testAudience, approvalSession, approvalKey, p.person, secret)
 		grants[p.person] = g
 	}
 	delete(m.PodOperators, guestPod.account)
@@ -724,18 +727,15 @@ func TestARestrictedMembersGrantListHoldsOnlyTheirOwnSessionsGrants(t *testing.T
 	} {
 		t.Run(who.name, func(t *testing.T) {
 			g := grants[who.person]
-			for _, row := range []struct {
-				what, grant string
-				want        bool
-			}{
-				{"their own session's grant, which someone else approved", g.own, true},
-				{"a service pod's grant, which it took without asking", serviceGrant, !who.restricted},
-				{"the approved grant of their pod, which acts for no person now", g.podApproved, !who.restricted},
-				{"the automatic grant of their pod, which acts for no person now", g.podAutomatic, !who.restricted},
-			} {
-				if listed := listsGrant(t, m, who.person, row.grant); listed != row.want {
-					t.Errorf("GrantsForApprover(%s) holds %s (%s): %v, want %v", who.person, row.what, row.grant, listed, row.want)
-				}
+			want := []string{g.own}
+			if !who.restricted {
+				want = append(want, g.approved)
+			}
+			listed := approverGrants(t, m, who.person)
+			slices.Sort(want)
+			slices.Sort(listed)
+			if !slices.Equal(listed, want) {
+				t.Errorf("GrantsForApprover(%s) = %v; want %v; personal approval %s, automatic service grant %s, formerly mapped pod approvals %s and automatic grant %s", who.person, listed, want, g.approved, serviceGrant, g.podApproved, g.podAutomatic)
 			}
 			if err := m.RevokeByApprover(ctx, g.own, who.person, record.HumanActor(who.person)); err != nil {
 				t.Fatalf("RevokeByApprover of their own session's grant by %s = %v; want it ended", who.person, err)
@@ -1360,7 +1360,7 @@ func TestAMemberKindReadDispatchDoesNotAnswerEndsWithinTheRelaysWait(t *testing.
 		requireRevokedBy(t, rows.m, rows.grant, secondMember)
 	})
 	t.Run("the lists and the dismissal", func(t *testing.T) {
-		rows := anyoneApproverRows(t)
+		rows := groupApproverRows(t)
 		login := insertMachineLogin(t, rows.m, secondMember, "own-host", "BCDF-GHJK", time.Now().Add(time.Hour))
 		fake := clocktest.New(time.Now())
 		rows.m.Clock = fake
@@ -1375,7 +1375,7 @@ func TestAMemberKindReadDispatchDoesNotAnswerEndsWithinTheRelaysWait(t *testing.
 		}
 		got := listings(pending.value)
 		if !slices.Contains(got, listing(login, "pending")) || slices.Contains(got, listing(rows.pending, "pending")) || slices.Contains(got, listing(rows.expired, "expired")) {
-			t.Errorf("PendingForApprover(%s) while Dispatch does not answer = %v; want their own machine login %s, and neither shared request", secondMember, got, login)
+			t.Errorf("PendingForApprover(%s) while Dispatch does not answer = %v; want their own machine login %s, and neither group request", secondMember, got, login)
 		}
 		grants := endsAtTheBound(t, stalled, fake, "the grant list", func() ([]ApproverGrant, error) {
 			return rows.m.GrantsForApprover(ctx, secondMember)
@@ -1384,7 +1384,7 @@ func TestAMemberKindReadDispatchDoesNotAnswerEndsWithinTheRelaysWait(t *testing.
 			t.Fatalf("GrantsForApprover(%s): %v", secondMember, grants.err)
 		}
 		if slices.ContainsFunc(grants.value, func(g ApproverGrant) bool { return g.GrantID == rows.grant }) {
-			t.Errorf("GrantsForApprover(%s) while Dispatch does not answer holds the shared grant %s", secondMember, rows.grant)
+			t.Errorf("GrantsForApprover(%s) while Dispatch does not answer holds the group grant %s", secondMember, rows.grant)
 		}
 		dismissed := endsAtTheBound(t, stalled, fake, "the dismissal", func() (Dismissal, error) {
 			return rows.m.Dismiss(ctx, rows.expired, secondMember)

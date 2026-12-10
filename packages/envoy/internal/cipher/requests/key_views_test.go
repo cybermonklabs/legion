@@ -294,6 +294,41 @@ func TestAnOwnerListsAndRevokesItsJudgedGrants(t *testing.T) {
 	})
 }
 
+// TestAPerKeyGrantListsSharedKeysOnlyToItsCurrentOperator keeps the list's relationship rule
+// separate from revocation by id, including when an owned key admits a grant with a shared sibling.
+// Removing the pod mapping removes its operator view but must leave its key owner's view intact.
+func TestAPerKeyGrantListsSharedKeysOnlyToItsCurrentOperator(t *testing.T) {
+	t.Parallel()
+	m, _, _ := newScopedFixture(t)
+	m.PodOperators = map[string]string{samisPod.account: samisPod.person}
+	enr, key := samisPod.enroll(t, m.Store, "per-key-list-"+t.Name())
+	_, grant := scopedGrant(t, m, enr, key, "DEEL_API_KEY", "SHARED_KEY")
+	listed := func(login string, names []string, whole bool) {
+		t.Helper()
+		rows, err := m.GrantsForApprover(t.Context(), login)
+		if err != nil {
+			t.Fatalf("GrantsForApprover(%s): %v", login, err)
+		}
+		if len(names) == 0 {
+			if len(rows) != 0 {
+				t.Fatalf("unrelated person's grant list = %+v; want no shared-key grant", rows)
+			}
+			return
+		}
+		if len(rows) != 1 || rows[0].GrantID != grant || !slices.Equal(rows[0].Names, names) || len(rows[0].Keys) != len(names) || rows[0].RevokeWhole != whole {
+			t.Fatalf("related person's grant list = %+v; want keys %v, revoke-whole=%v", rows, names, whole)
+		}
+		if !whole && !slices.Equal(rows[0].RevokeNames, names) {
+			t.Fatalf("owner's revoke names = %v; want %v", rows[0].RevokeNames, names)
+		}
+	}
+	listed(fixtureOperator, []string{"DEEL_API_KEY", "SHARED_KEY"}, true)
+	listed(otherPerson, nil, false)
+	delete(m.PodOperators, samisPod.account)
+	listed(fixtureOperator, []string{"DEEL_API_KEY"}, false)
+	listed(otherPerson, nil, false)
+}
+
 func TestScopedRevokeGuardMissRollsBackEveryChange(t *testing.T) {
 	t.Parallel()
 	m, _, _ := newScopedFixture(t)
@@ -384,9 +419,15 @@ func TestNativeKeyViewsRespectMemberStanding(t *testing.T) {
 						t.Fatalf("native pending/expired list = %+v,%v; want %d", rows, err, want)
 					}
 				}
+				// A shared key is listed only to its session's person; this service pod has none.
+				// A full member's revoke by id below stays allowed even though their list is empty.
 				grants, err := m.GrantsForApprover(t.Context(), guestMember)
-				if err != nil || (len(grants) == 1) != full {
-					t.Fatalf("native grant list = %+v,%v", grants, err)
+				wantGrants := 0
+				if full && arm != "shared" {
+					wantGrants = 1
+				}
+				if err != nil || len(grants) != wantGrants {
+					t.Fatalf("native grant list = %+v,%v; want %d", grants, err, wantGrants)
 				}
 				session, err := m.signInToThePage(t.Context(), guestMember)
 				if err != nil {

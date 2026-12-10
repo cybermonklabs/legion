@@ -713,9 +713,8 @@ type enrollmentRow struct {
 // Otherwise the pod acts for no person: it is its account's own, and its service is read as
 // serviceOf reads it. A pod whose login carried no person acts for no person.
 // Every other session acts for its enrollment's operator. The enrollment row keeps the person it
-// was made for, which the approval record, the grant log and the grant list's selection read;
-// mayRevoke, the person rule's exemption and the grant list's operator read whom the enrollment
-// acts for now (operatorOf), as this does.
+// was made for, which the approval record and the grant log read; mayRevoke, the person rule's
+// exemption and the grant list read whom the enrollment acts for now (operatorOf), as this does.
 // It is read on every request, decision and release, so a change to one of these settings
 // changes what an enrolled pod or machine gets at its next call, not at its lease's end. A
 // caller that decides
@@ -2510,7 +2509,9 @@ func (d decider) actor() string {
 	return record.HumanActor(d.login)
 }
 
-// grantApprover keeps group ownership on a legacy person's grant.
+// grantApprover keeps group ownership on a legacy person's grant. The grant list admits a
+// person through that stored approver only when it names them or a group listing them, whereas
+// mayRevoke also admits any full member who may see an anyone-approved grant by its id.
 func (d decider) grantApprover(recordApprover string) string {
 	if _, group := record.GroupOf(record.CanonicalLogin(recordApprover)); group {
 		return recordApprover

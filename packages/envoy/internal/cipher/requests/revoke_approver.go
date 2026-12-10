@@ -490,8 +490,9 @@ func withhold(ctx context.Context, tx pgx.Tx, set *policy.Set, enrollmentID, req
 // nobody else's to end outside it.
 //
 // A grant whose approver is the sentinel record.AnyoneApprover is every signed-in person's to
-// end: the model judge approved it in anyone's stead, so it names no person who could end it,
-// and GrantsForApprover lists it to everyone the person rule shows it to for that same reason.
+// end by its id: the model judge approved it in anyone's stead, so it names no person who could
+// end it. GrantsForApprover lists such a grant only to the person whose session holds it now, so
+// a person may end one that their own grant list does not show.
 // The revoke is the approver's and not the operator's, since whoever ends it stands in for the
 // record's approver and withholds nothing from a session that is not theirs. A grant whose
 // approver is a group (grantApprover) is each member's to end, as the one owner ends their own,

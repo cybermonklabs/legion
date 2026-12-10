@@ -1057,16 +1057,12 @@ another person:
   enrollment, the second person's. `agent-secrets whoami` reads the enrollment's record, so for the
   old enrollment it still names the first person;
 - the grant log (`GET /v1/grant-log`) and the record of each request's approval keep naming the
-  first person, since they read the enrollment's record. Their **Live grants** (`GET /v1/grants`)
-  still finds the pod's grants, which it selects by that record, but names no operator on them,
-  since the pod no longer acts for them: they see each one they may see, and end it only if they
-  approved it or its approver is `anyone`, withholding nothing from the pod. A grant the policy
-  gave the pod without asking names no approver either, so it is listed, as a service's pod's is,
-  to every signed-in person who may see it, and its row reads **Ends with its machine login**:
-  revoking the pod's login ends it, as its expiry does. A grant of a private project the first
-  person is not on, which the pod may get through its exchange entry, is hidden from them as from
-  anyone outside the project, and is on the pages of that project's people. Each new request's
-  `request.created` row records, in its own detail, the person the broker decided for: none.
+  first person, since they read the enrollment's record.
+  Their **Live grants** (`GET /v1/grants`) lists only the pod's grants whose recorded approver is that person or a group the broker lists them in, and names no operator on them, since the pod no longer acts for them.
+  They end such a grant as its approver or as a member of its approver group, and a grant of the pod whose approver is `anyone` as any full member who may see it may, withholding nothing from the pod.
+  A grant the policy gave the pod without asking names no approver, and the pod acts for no person, so that grant is on no person's list, as a service's pod's grant is: revoking the pod's login ends it, as its expiry does.
+  A grant of a private project the first person is not on, which the pod may get through its exchange entry, is hidden from them as from anyone outside the project, unless it names them as its approver.
+  Each new request's `request.created` row records, in its own detail, the person the broker decided for: none.
 
 After a move, have the second person revoke the pod's login on Dispatch's machine-login page, which
 ends the old enrollment, or replace the pod.
@@ -1126,9 +1122,10 @@ included, and never a session a request names. No other token the exchange mints
 `<service account>=<service>=<session>` entries, for example
 `BROKER_EXCHANGE_READ_ACCOUNTS=system:serviceaccount:example-ns:example-reader=example-reader=example-reader-session`.
 The token of such an entry, traded with no scope, holds the OAuth scope `read` alone and the project
-scope `none`, names that service and that session, and names no person and no project. Dispatch
-serves it on the GET routes it classes as reads, and answers it `403 READ_ONLY_TOKEN` on every other
-route. That token reads every read of Dispatch that needs no OAuth scope, for every project: each
+scope `none`, names that service and that session, and names no person and no project.
+Dispatch serves it on the GET routes it classes as reads and on caller-introspection routes, currently `GET /api/v2/openapi`.
+Other routes refuse it with `403 READ_ONLY_TOKEN`.
+That token reads every read of Dispatch that needs no OAuth scope, for every project: each
 issue, closed and iceboxed ones included, with its documents, comments and asks, and each project's
 architecture at `GET /api/v2/projects/{key}/architecture` or its deprecated `/api/v1` path. No setting
 holds a read entry to some projects. The Envoy listener answers it `401`. Beside one bare issuer URL
