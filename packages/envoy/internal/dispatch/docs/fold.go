@@ -382,7 +382,13 @@ type LoadedDocument struct {
 // read more than one row. Its document is the one Load's state decodes into (documentThrough), so
 // a read of it shows what a room load would. A history that does not decode is
 // ErrDocumentUnloadable.
+var faultLoadBallast []byte
+
 func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
+	faultLoadBallast = make([]byte, 512<<20)
+	for i := range faultLoadBallast {
+		faultLoadBallast[i] = 1
+	}
 	var doc *crdt.Doc
 	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource) (err error) {
 		doc, err = documentThrough(p.logger, room, head, updates, p.maxPendingItems)
