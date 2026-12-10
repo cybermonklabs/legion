@@ -145,11 +145,13 @@ type filler struct {
 	// version each new one replaced from them (specVectors). Only a fill that runs the pass keeps
 	// them (newRunner); nil keeps none. A reset of the log forgets them with the rows.
 	kept map[string]struct{}
-	// maxSweepRows bounds one batch of the pass (sweepRows), maxStaleMarks the marks of a table a
-	// reset emptied that one batch of a first sweep deletes (sweepStaleMarks), and sweepWritten,
-	// when set, is called in each batch of the pass once it has written, before it commits, with
-	// its transaction and what it did: a test reads the batch's locks and writes there.
+	// maxSweepRows and maxSweepBytes bound one batch of the pass and of the restore (sweepRows,
+	// sweepBytes; filler.batchFull), maxStaleMarks the marks of a table a reset emptied that one
+	// batch of a first sweep deletes (sweepStaleMarks), and sweepWritten, when set, is called in
+	// each batch of the pass once it has written, before it commits, with its transaction and what
+	// it did: a test reads the batch's locks and writes there.
 	maxSweepRows  int
+	maxSweepBytes int64
 	maxStaleMarks int
 	sweepWritten  func(ctx context.Context, tx pgx.Tx, result sweepResult)
 }
@@ -175,6 +177,7 @@ func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMar
 		reachMargin:   reachMargin,
 		rules:         &currentRules,
 		maxSweepRows:  sweepRows,
+		maxSweepBytes: sweepBytes,
 		maxStaleMarks: sweepStaleMarks,
 	}
 }
