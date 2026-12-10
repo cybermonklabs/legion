@@ -127,12 +127,13 @@ func TestLoadRefusesAllowedHostsWithAPortSchemeOrPath(t *testing.T) {
 }
 
 // loadWith runs Load with ENVOY_NATS_REPLICAS, ENVOY_STREAM_MAX_BYTES, ENVOY_SESSION_MAX_AGE,
-// ENVOY_PROFILE_PORT and ENVOY_LISTEN_HOST as values says: a variable values lacks is unset.
+// ENVOY_PROFILE_PORT, ENVOY_RELAY_LOG and ENVOY_LISTEN_HOST as values says: a variable values
+// lacks is unset.
 func loadWith(t *testing.T, values map[string]string) (Service, error) {
 	t.Helper()
 	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
 	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_SESSION_MAX_AGE", ProfilePortEnvVar, "ENVOY_LISTEN_HOST"} {
+	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_SESSION_MAX_AGE", ProfilePortEnvVar, RelayLogEnvVar, "ENVOY_LISTEN_HOST"} {
 		if value, ok := values[name]; ok {
 			t.Setenv(name, value)
 		} else {
@@ -220,6 +221,36 @@ func TestLoadRefusesASettingItsParserRefuses(t *testing.T) {
 			_, err := loadWith(t, map[string]string{tc.name: tc.value})
 			if want := fmt.Sprintf("invalid %s %q", tc.name, tc.value); err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("Load error = %v, want a refusal naming %s and %q", err, tc.name, tc.value)
+			}
+		})
+	}
+}
+
+// ENVOY_RELAY_LOG is 1 for the relay log records and unset, empty or 0 for none, the default; any
+// other value refuses the start, naming the variable and the value.
+func TestARelayLogSettingOutsideItsValuesRefusesStart(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		values map[string]string
+		want   bool
+	}{
+		{"unset", nil, false},
+		{"empty", map[string]string{RelayLogEnvVar: ""}, false},
+		{"off", map[string]string{RelayLogEnvVar: "0"}, false},
+		{"on", map[string]string{RelayLogEnvVar: " 1 "}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service, err := loadWith(t, tc.values)
+			if err != nil || service.RelayLog != tc.want {
+				t.Fatalf("Load = RelayLog %t, error %v; want %t and no error", service.RelayLog, err, tc.want)
+			}
+		})
+	}
+	for _, value := range []string{"true", "yes", "on", "2", "-1", "01", "1,0"} {
+		t.Run(RelayLogEnvVar+"="+value, func(t *testing.T) {
+			_, err := loadWith(t, map[string]string{RelayLogEnvVar: value})
+			if want := fmt.Sprintf("invalid %s %q", RelayLogEnvVar, value); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("Load error = %v, want a refusal naming %s and %q", err, RelayLogEnvVar, value)
 			}
 		})
 	}

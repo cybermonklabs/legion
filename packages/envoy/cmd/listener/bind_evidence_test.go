@@ -29,11 +29,11 @@ func TestABindKeepsItsFirstHolderReadUntilItSucceeds(t *testing.T) {
 	info.Config.DeliverSubject = "later-holder"
 	info.Created = start.Add(4 * time.Second)
 	acquisition.read(info, start.Add(5*time.Second), own)
-	acquisition.read(nil, time.Time{}, own)
+	acquisition.readMissing(start.Add(6 * time.Second))
 	if holder.acquire() != acquisition {
 		t.Fatal("polling started a new acquisition before a bind succeeded")
 	}
-	acquisition.bound()
+	acquisition.bound(own)
 	evidence := holder.evidence()
 	if evidence.heldBefore || evidence.holder == nil || evidence.holder.deliverSubject != "first-holder" || !evidence.holder.created.Equal(start.Add(-time.Hour)) || !evidence.holder.readAt.Equal(firstRead) || evidence.holder.source != bindReadConsumerInfo || !evidence.processStart.Equal(start) {
 		t.Fatalf("published first bind evidence = %+v, holder %+v", evidence, evidence.holder)
@@ -49,7 +49,7 @@ func TestABindKeepsItsFirstHolderReadUntilItSucceeds(t *testing.T) {
 	if next == acquisition || next.held != nil {
 		t.Fatal("a successful acquisition leaked its holder into the next one")
 	}
-	next.bound()
+	next.bound(own)
 	if rebound := holder.evidence(); !rebound.heldBefore || rebound.countsMove(start.Add(-time.Hour), 1) {
 		t.Errorf("a same-process rebind counted a binding move: %+v", rebound)
 	}

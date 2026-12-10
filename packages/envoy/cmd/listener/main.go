@@ -467,7 +467,7 @@ func rebuildListenerDependencies(
 	if boundErr := awaitDurableBound(ctx, clock.Real(), client, consumer, durableRebindInterval, durableRebindDeadline); boundErr != nil {
 		return errors.Join(err, fmt.Errorf("rebind durable consumer: %w", boundErr))
 	}
-	acquisition.bound()
+	acquisition.bound(client.SubSubject())
 	if rebound != nil {
 		rebound()
 	}
@@ -1646,8 +1646,11 @@ func main() {
 	// answer, read beside the durable check and before /v1 opens, so a session registered through
 	// this process has its consumer created after it. A first bind that found no other process
 	// holding the binding counts a relay's binding move when the session's consumer was created
-	// before it (bindEvidence.countsMove). No local time stands in for the server's.
-	bindings := &bindEvidenceHolder{}
+	// before it (bindEvidence.countsMove). No local time stands in for the server's. Each
+	// successful bind writes its record through the relay log, as the relays write theirs (nil,
+	// writing none, unless ENVOY_RELAY_LOG=1).
+	relayLog := newRelayLog(cfg.RelayLog, logger)
+	bindings := &bindEvidenceHolder{log: relayLog}
 	if at, err := client.StreamInfoTime(bus.Stream); err != nil {
 		log.Fatalf("read the server's time at the listener's start: %v", err)
 	} else {
@@ -2052,8 +2055,9 @@ func main() {
 		os.Exit(1)
 	}
 	// Each gain of the binding copies the evidence of the bind it came with into the relays it
-	// starts, which judge their binding moves by it; set before the first setOwned(true) below.
-	relays.bindings = bindings
+	// starts, which judge their binding moves by it; set before the first setOwned(true) below,
+	// with the relay log the relays write their records through.
+	relays.bindings, relays.log = bindings, relayLog
 	// An edge listener serves its sessions' relay sockets on a NATS connection of the sockets'
 	// own, as the main client's but for its name, whose slow consumers stay off the main
 	// connection's last error (confirmPublished reads it); every other listener serves none.

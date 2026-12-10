@@ -6,7 +6,8 @@
 // named consumer delivery on another machine id (relayMoveMarks); and the evidence of the bind
 // whose gain started the relay (bindEvidence), which each successful bind publishes into the
 // listener's holder (bindEvidenceHolder) before it calls setOwned(true), and which the relay loop
-// copies into each relay that gain starts. No move writes a log line.
+// copies into each relay that gain starts. No move writes a line of its own; under ENVOY_RELAY_LOG
+// the relay log records carry each bind's evidence and each start's judgment (relay_log.go).
 
 package main
 
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nuid"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -94,21 +96,25 @@ func (m *relayMoveMarks) take(sessionID string) bool {
 // and any other answer clears where no relay took it. subscribeHandler makes one for each
 // registration and settles it once, as it settles the registration's gap mark (registrationGap):
 // answerRegistration where it writes the 200, and the handler's deferred settle on every other
-// answer.
+// answer. From its making to its settle the registration is under way for the relay's start
+// causes (relayRegistrations).
 type registrationMove struct {
-	marks     *relayMoveMarks
-	sessionID string
-	mark      uint64
-	settled   bool
+	marks         *relayMoveMarks
+	registrations *relayRegistrations
+	sessionID     string
+	mark          uint64
+	settled       bool
 }
 
 // registrationMove is the part of sessionID's registration in the session's machine mark, on the
-// marks of m's relay (sessionDelivery.moves); a delivery with no relay keeps none.
+// marks of m's relay (sessionDelivery.moves), and the registration under way on its registrations
+// (sessionDelivery.registrations); a delivery with no relay keeps none.
 func (m *sessionDelivery) registrationMove(sessionID string) *registrationMove {
 	r := &registrationMove{sessionID: sessionID}
 	if m != nil {
-		r.marks = m.moves
+		r.marks, r.registrations = m.moves, m.registrations
 	}
+	r.registrations.begin(sessionID)
 	return r
 }
 
@@ -123,9 +129,11 @@ func (r *registrationMove) marked() {
 // answeredOK is the registration's 200, about to be written: its mark stays for the relay's first
 // start.
 func (r *registrationMove) answeredOK() {
-	if r != nil {
-		r.settled = true
+	if r == nil || r.settled {
+		return
 	}
+	r.settled = true
+	r.registrations.end(r.sessionID)
 }
 
 // refused settles a registration that answered anything but 200: its mark clears, unless a relay
@@ -135,25 +143,34 @@ func (r *registrationMove) refused() {
 		return
 	}
 	r.settled = true
+	r.registrations.end(r.sessionID)
 	if r.mark != 0 {
 		r.marks.clear(r.sessionID, r.mark)
 	}
 }
 
-// bindReadConsumerInfo is the source of a read's time that is the "ts" of the durable's own info
-// answer (bus.Client.ConsumerInfoWithTime).
-const bindReadConsumerInfo = "consumer_info"
+// The sources of a bind read's time (bindRead.source): the "ts" of the durable's own info answer
+// (bus.Client.ConsumerInfoWithTime), and, after a not-found answer, which carries none, the "ts" of
+// the stream info answer read after it (bus.Client.StreamInfoTime).
+const (
+	bindReadConsumerInfo = "consumer_info"
+	bindReadStreamInfo   = "stream_info"
+)
 
-// bindHolderRead is a read of the machine's durable, in one acquisition of its binding, that found
-// another process holding the binding (heldElsewhere). It names no process: the answer names none,
-// and the processes that bind one durable share its deliver subject.
-type bindHolderRead struct {
-	// deliverSubject and created are the durable's deliver subject and the server's time of its
-	// creation, as the answer reads them.
+// bindRead is a read of the machine's durable that an attempt of one acquisition of its binding
+// made. It names no process: the answer names none, and the processes that bind one durable share
+// its deliver subject.
+type bindRead struct {
+	// found is set where the durable's info answered; a not-found answer leaves it and the three
+	// fields after it unset. pushBound, deliverSubject and created are the durable's subscription
+	// evidence as the answer reads them: push-bound, its deliver subject, and the server's time
+	// of its creation.
+	found          bool
+	pushBound      bool
 	deliverSubject string
 	created        time.Time
 	// readAt is the time the server wrote on the answer, and source where that time comes from
-	// (bindReadConsumerInfo).
+	// (bindReadConsumerInfo, bindReadStreamInfo).
 	readAt time.Time
 	source string
 }
@@ -169,16 +186,47 @@ func heldElsewhere(info *nats.ConsumerInfo, own string) bool {
 
 // bindEvidence is what one successful bind of the machine's binding read, published before that
 // bind's setOwned(true) and never changed after: the relay loop copies it into each relay of the
-// gain it starts (sessionRelays.gain), and each of those relays judges its binding move by it.
+// gain it starts (sessionRelays.gain), and each of those relays judges its binding move by it, and
+// names its bind id in its relay_start record (relay_log.go).
 type bindEvidence struct {
+	// bindID is the bind's id, new at each successful bind, and acquisition the ordinal of the
+	// acquisition it ended, from 1 for the process's first.
+	bindID      string
+	acquisition uint64
 	// heldBefore is set where this process held the binding before this bind: a rebind of the same
 	// process.
 	heldBefore bool
 	// holder is the first read of the bind's acquisition that found another process holding the
 	// binding, nil where none did.
-	holder *bindHolderRead
+	holder *bindRead
+	// read is the read that judged the bind: holder where there is one, and otherwise the latest
+	// read of the acquisition; nil where no read of it was answered.
+	read *bindRead
+	// deliverSubject is the subject of this process's own subscription the bind made
+	// (bus.Client.SubSubject).
+	deliverSubject string
 	// processStart is the server's time at this process's start (bindEvidenceHolder.started).
 	processStart time.Time
+}
+
+// The branches of a bind's binding move judgment (bindEvidence.branch).
+const (
+	bindBranchSame   = "same"
+	bindBranchHolder = "holder"
+	bindBranchNone   = "none"
+)
+
+// branch is the branch the binding move judgment of e takes, the one countsMove follows: same for a
+// process that held the binding before, otherwise holder where the bind read another holder, and
+// otherwise none.
+func (e *bindEvidence) branch() string {
+	switch {
+	case e.heldBefore:
+		return bindBranchSame
+	case e.holder != nil:
+		return bindBranchHolder
+	}
+	return bindBranchNone
 }
 
 // countsMove reports whether a relay of the gain e started takes its session over from another
@@ -205,14 +253,18 @@ func (e *bindEvidence) countsMove(created time.Time, delivered uint64) bool {
 // the self-health monitor's rebinds share (bindListenerDurable, rebuildListenerDependencies): the
 // acquisition under way, whose first read that found another holder stands through every polling
 // attempt of it, and the evidence of the latest successful bind, which the relay loop reads at a
-// gain (sessionRelays.loop) and copies into the gain's relays. A nil holder keeps nothing: a bind
-// a test makes with no evidence.
+// gain (sessionRelays.loop) and copies into the gain's relays. Each successful bind writes its
+// bind record (relayLog.bind) through log, nil for none. A nil holder keeps nothing: a bind a
+// test makes with no evidence.
 type bindEvidenceHolder struct {
-	mu sync.Mutex
+	log *relayLog
+	mu  sync.Mutex
 	// processStart is the server's time at the process's start (started).
 	processStart time.Time
-	// acquiring is the acquisition under way, nil until the first attempt after a successful bind.
-	acquiring *bindAcquisition
+	// acquiring is the acquisition under way, nil until the first attempt after a successful bind;
+	// acquisitions counts the acquisitions begun.
+	acquiring    *bindAcquisition
+	acquisitions uint64
 	// bound is set once a bind of this process succeeded.
 	bound bool
 	// latest is the evidence of the latest successful bind, nil before the first.
@@ -240,7 +292,8 @@ func (h *bindEvidenceHolder) acquire() *bindAcquisition {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.acquiring == nil {
-		h.acquiring = &bindAcquisition{holder: h}
+		h.acquisitions++
+		h.acquiring = &bindAcquisition{holder: h, ordinal: h.acquisitions}
 	}
 	return h.acquiring
 }
@@ -259,38 +312,63 @@ func (h *bindEvidenceHolder) evidence() *bindEvidence {
 // successful bind until the next one succeeds. A nil acquisition keeps nothing.
 type bindAcquisition struct {
 	holder *bindEvidenceHolder
+	// ordinal is the acquisition's place among the process's acquisitions, from 1.
+	ordinal uint64
 	// held is the first read of the acquisition that found another process holding the binding;
-	// a later read that finds the durable unbound or missing leaves it. Under holder.mu.
-	held *bindHolderRead
+	// a later read that finds the durable unbound or missing leaves it. last is the latest read
+	// of the acquisition that was answered. Both under holder.mu.
+	held, last *bindRead
 }
 
 // read takes info, a read of the durable an attempt of the acquisition made, whose answer the
 // server wrote at at, own being the subject of this process's subscription then: the acquisition's
-// first read that found another process holding the binding is kept as its evidence.
+// first read that found another process holding the binding is kept as its evidence, and every
+// read as its latest.
 func (a *bindAcquisition) read(info *nats.ConsumerInfo, at time.Time, own string) {
-	if a == nil || !heldElsewhere(info, own) {
+	if a == nil || info == nil {
+		return
+	}
+	read := &bindRead{found: true, pushBound: info.PushBound, deliverSubject: info.Config.DeliverSubject, created: info.Created, readAt: at, source: bindReadConsumerInfo}
+	a.holder.mu.Lock()
+	defer a.holder.mu.Unlock()
+	a.last = read
+	if a.held == nil && heldElsewhere(info, own) {
+		a.held = read
+	}
+}
+
+// readMissing takes a read of the durable an attempt of the acquisition made that answered not
+// found, at being the time the server wrote on the stream info answer read after it, since a
+// not-found answer carries none: the acquisition's latest read, and never holder evidence.
+func (a *bindAcquisition) readMissing(at time.Time) {
+	if a == nil {
 		return
 	}
 	a.holder.mu.Lock()
 	defer a.holder.mu.Unlock()
-	if a.held == nil {
-		a.held = &bindHolderRead{deliverSubject: info.Config.DeliverSubject, created: info.Created, readAt: at, source: bindReadConsumerInfo}
-	}
+	a.last = &bindRead{readAt: at, source: bindReadStreamInfo}
 }
 
-// bound is the acquisition's successful bind: it publishes the bind's evidence as the holder's
-// latest, before the bind's caller calls setOwned(true), and ends the acquisition, so the next
-// attempt to bind starts one of its own.
-func (a *bindAcquisition) bound() {
+// bound is the acquisition's successful bind, own being the deliver subject of the subscription
+// it made: it publishes the bind's evidence, under a new bind id, as the holder's latest, and
+// writes the bind's record, before the bind's caller calls setOwned(true), and ends the
+// acquisition, so the next attempt to bind starts one of its own.
+func (a *bindAcquisition) bound(own string) {
 	if a == nil {
 		return
 	}
 	h := a.holder
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.latest = &bindEvidence{heldBefore: h.bound, holder: a.held, processStart: h.processStart}
+	read := a.held
+	if read == nil {
+		read = a.last
+	}
+	evidence := &bindEvidence{bindID: nuid.Next(), acquisition: a.ordinal, heldBefore: h.bound, holder: a.held, read: read, deliverSubject: own, processStart: h.processStart}
+	h.latest = evidence
 	h.bound = true
 	h.acquiring = nil
+	h.mu.Unlock()
+	h.log.bind(evidence)
 }
 
 // relayMoveJudgment is a relay's move judgment, made once at its first successful consumer start

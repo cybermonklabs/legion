@@ -52,6 +52,9 @@ type Service struct {
 	// ListenHost on that port, port 0 being one the kernel chooses (parseProfilePort). Empty when
 	// the variable is unset or empty, and then no profile server starts.
 	ProfileAddress string
+	// RelayLog is ENVOY_RELAY_LOG (parseRelayLog): whether the listener writes its relay log
+	// records (cmd/listener's relay_log.go). Off when the variable is unset or 0.
+	RelayLog bool
 }
 
 func (s Service) ListenAddress() string {
@@ -134,6 +137,10 @@ func Load(defaultPort int) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
+	relayLog, err := parseRelayLog(os.Getenv(RelayLogEnvVar))
+	if err != nil {
+		return Service{}, err
+	}
 	return Service{
 		AllowedHosts:   allowedHosts,
 		MachineID:      machine,
@@ -146,6 +153,7 @@ func Load(defaultPort int) (Service, error) {
 		ListenSocket:   listenSocket,
 		EdgeProjects:   edgeProjects,
 		ProfileAddress: profileAddress,
+		RelayLog:       relayLog,
 	}, nil
 }
 
@@ -217,6 +225,24 @@ func parseProfilePort(raw, host string) (string, error) {
 		return "", fmt.Errorf("invalid %s %q: want a port from 0 to 65535", ProfilePortEnvVar, raw)
 	}
 	return net.JoinHostPort(host, strconv.FormatUint(port, 10)), nil
+}
+
+// RelayLogEnvVar names the setting that turns on the listener's relay log records
+// (Service.RelayLog).
+const RelayLogEnvVar = "ENVOY_RELAY_LOG"
+
+// parseRelayLog reads ENVOY_RELAY_LOG: 1 writes the relay log records, and unset, empty or 0
+// writes none. Any other value is refused naming the variable, so a listener asked for the records
+// in a way it does not read never starts without them, and one asked to leave them off never
+// writes them.
+func parseRelayLog(raw string) (bool, error) {
+	switch strings.TrimSpace(raw) {
+	case "", "0":
+		return false, nil
+	case "1":
+		return true, nil
+	}
+	return false, fmt.Errorf("invalid %s %q: want 1 to write the relay log records, or 0 or unset for none", RelayLogEnvVar, raw)
 }
 
 // EdgeProjectsEnvVar names the projects an edge listener serves (Service.EdgeProjects).

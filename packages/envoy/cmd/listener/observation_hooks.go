@@ -46,6 +46,9 @@ func observeRelayBeforeRestart(context.Context, string) bool { return false }
 // nothing held it.
 func observeRelayAfterRestart(context.Context, string, observedBoundary) bool { return false }
 
+// observeRelayStartBeforeRecord passes relay-start-after-judgment-before-record at once.
+func observeRelayStartBeforeRecord(context.Context, observationPoint) {}
+
 // observeBeforeBind passes listener-before-bind at once.
 func observeBeforeBind(context.Context) {}
 
