@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
@@ -276,7 +277,7 @@ func caseUnknownRow(ctx context.Context, cfg driverConfig, report *caseReport) {
 		s.close()
 	}()
 
-	// Step 1: prepare and set a buckets-create hold cleanly so row is held and hold set is done.
+	// Prepare the hold; buckets create sets it with its target expected absent.
 	prepArgs := append([]string{"prepare", "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "unknown-row prepare"},
 		s.commonHoldFlags(s.natsURLs(), false)...)
 	prepCode, prepOut, prepErr := s.runHeldCmd(ctx, "hold", prepArgs)
@@ -286,29 +287,19 @@ func caseUnknownRow(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return
 	}
 
-	setArgs := append([]string{"set", "--hold", holdID, "--reason", "unknown-row set"},
-		s.commonHoldFlags(s.natsURLs(), true)...)
-	setArgs = append(setArgs, s.brokerSelectFlags()...)
-	setCode, _, setErr := s.runHeldCmd(ctx, "hold", setArgs)
-	stBefore := s.readHoldStatus(ctx, holdID)
-	if setCode != 0 || stBefore.Phase != "held" {
-		markUnknown(report, "hold-set", "hold set failed (exit=%d phase=%q): %s", setCode, stBefore.Phase, strings.TrimSpace(setErr))
-		return
-	}
-
-	d0, err := s.snapshotProtected(ctx)
+	// Only the callback's operator connection uses this forwarder, after set is
+	// recorded done. Read D0 after set's barriers, then delete the row after the
+	// callback authenticates but before its first PONG lets it reach Admit.
+	records, err := s.deps().Records(ctx, writerhold.HubFlags{
+		BrokerURL:  s.brokerURL(),
+		TokenFile:  s.operatorToken,
+		VerifyKeys: s.verifyKeys,
+	}, false)
 	if err != nil {
-		markUnknown(report, "precondition", "snapshot D0: %v", err)
+		markUnknown(report, "hold-records", "open hold records client: %v", err)
 		return
 	}
-	if d0.Streams["KV_"+bus.CIStateBucket].Present {
-		markUnknown(report, "precondition", "KV_envoy_ci_state unexpectedly present before callback")
-		return
-	}
-
-	// Step 2: start harness TCP forwarder in front of envoy-nats-0. When the server emits the
-	// first PONG\r\n to the callback's operator connection (after callout authorized Operator(held)),
-	// delete public.nats_hold synchronously before forwarding PONG\r\n so Admit sees no row.
+	var d0 protectedSnapshot
 	fwd, err := startPongForwarder(fmt.Sprintf("127.0.0.1:%d", s.servers[0].clientPort), func() error {
 		dctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -319,11 +310,30 @@ func caseUnknownRow(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return
 	}
 	defer fwd.close()
+	s.connectHook = func(cctx context.Context, next func(context.Context) (*nats.Conn, error)) (*nats.Conn, error) {
+		journal, _, err := records.Journal(cctx, holdID)
+		if err != nil {
+			return nil, fmt.Errorf("read hold journal before operator connect: %w", err)
+		}
+		set, done := journal.Latest(holdrecord.CommandSet)
+		if !done || set.State != holdrecord.StateDone {
+			return next(cctx)
+		}
+		d0, err = s.snapshotProtected(cctx)
+		if err != nil {
+			return nil, fmt.Errorf("snapshot D0: %w", err)
+		}
+		if d0.Streams["KV_"+bus.CIStateBucket].Present {
+			return nil, fmt.Errorf("KV_envoy_ci_state unexpectedly present before callback")
+		}
+		return writerhold.ConnectOperator([]string{"nats://" + fwd.addr()}, s.operatorToken, "envoy-infra hold")
+	}
 
 	cbArgs := append([]string{
 		"create", "--hold", holdID, "--bucket", bus.CIStateBucket, "--replicas", "3",
 		"--reason", "unknown-row callback",
-	}, s.commonHoldFlags([]string{"nats://" + fwd.addr()}, false)...)
+	}, s.commonHoldFlags(s.natsURLs(), true)...)
+	cbArgs = append(cbArgs, s.brokerSelectFlags()...)
 	cbCode, cbOut, cbErr := s.runHeldCmd(ctx, "buckets", cbArgs)
 
 	triggered, hookErr := fwd.result()

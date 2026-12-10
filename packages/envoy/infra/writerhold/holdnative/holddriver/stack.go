@@ -631,7 +631,7 @@ func (s *stack) renderNATSConfig() (string, string, error) {
 `
 	case "gateways":
 		extraBlock = `  "gateway": {
-    "name": "extra-gw",
+    "name": "envoy-nats",
     "listen": $HOLD_NATS_EXTRA_ADDR
   },
 `
@@ -1241,6 +1241,10 @@ func (s *stack) withSetupHold(ctx context.Context, fn func(ctx context.Context, 
 		KeySecret:  signingKeySecret,
 		NATS:       s.natsURLs(),
 	}
+	token, err := readTokenFile(s.operatorToken)
+	if err != nil {
+		return fmt.Errorf("read setup operator token: %w", err)
+	}
 	records, err := s.deps().Records(ctx, flags, true)
 	if err != nil {
 		return fmt.Errorf("open setup hold records client: %w", err)
@@ -1268,24 +1272,45 @@ func (s *stack) withSetupHold(ctx context.Context, fn func(ctx context.Context, 
 		return fmt.Errorf("done setup set: %w", err)
 	}
 
-	// Ensure the operator connects with Operator(held). When replica 1 has
-	// HOLD_READ=false, retry connecting until an aware replica grants held.
-	var nc *nats.Conn
+	// STREAM.NAMES is read-only and belongs only to Operator(held). Qualify that
+	// grant before seeding, without reconnecting into a different replica's grant.
+	// A permission error cancels the request immediately, before any seed hang guard.
 	var fnErr error
 	for attempt := range 12 {
-		nc, err = writerhold.ConnectOperator(s.natsURLs(), s.operatorToken, "holddriver setup")
+		grantCtx, cancelGrant := context.WithCancelCause(ctx)
+		nc, err := s.connectWithToken(grantCtx, strings.Join(s.natsURLs(), ","), token, "holddriver setup",
+			nats.CustomInboxPrefix(natsgrant.OperatorInbox),
+			nats.NoReconnect(),
+			nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+				if errors.Is(err, nats.ErrPermissionViolation) {
+					cancelGrant(err)
+				}
+			}))
 		if err != nil {
+			cancelGrant(nil)
 			fnErr = fmt.Errorf("connect operator for setup (attempt %d): %w", attempt+1, err)
 			continue
 		}
-		fnErr = fn(ctx, nc)
+		_, err = nc.RequestWithContext(grantCtx, "$JS.API.STREAM.NAMES", nil)
+		if cause := context.Cause(grantCtx); cause != nil {
+			err = cause
+		}
+		if err != nil {
+			nc.Close()
+			cancelGrant(nil)
+			fnErr = fmt.Errorf("qualify held setup grant (attempt %d): %w", attempt+1, err)
+			if s.opts.replica1NoHoldRead && errors.Is(err, nats.ErrPermissionViolation) {
+				continue
+			}
+			break
+		}
+		fnErr = fn(grantCtx, nc)
+		if cause := context.Cause(grantCtx); cause != nil {
+			fnErr = errors.Join(fnErr, cause)
+		}
 		nc.Close()
-		if fnErr == nil {
-			break
-		}
-		if !s.opts.replica1NoHoldRead || !strings.Contains(strings.ToLower(fnErr.Error()), "permissions violation") {
-			break
-		}
+		cancelGrant(nil)
+		break
 	}
 
 	// Always release the setup hold back to released so the case starts cleanly.
