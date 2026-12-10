@@ -1,0 +1,9 @@
+kind: Added
+body: >-
+  Added the cross-module `PipeHolder`, `PipeHolderMark`, and
+  `ReleasePipeHolder` helpers to `packages/envoy/testexec` so tests that
+  exercise held child output pipes share one mark-and-release fixture while
+  retaining caller-chosen `setsid` or plain-`sh` process-group ownership.
+time: 2026-12-09T06:33:56Z
+custom:
+  Issue: pr8355

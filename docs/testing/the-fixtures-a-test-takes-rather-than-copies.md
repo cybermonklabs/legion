@@ -1,6 +1,7 @@
 # The fixtures a test takes rather than copies
 
-Each of these is one body per Go module, and a test that needs what it does calls it rather than writing the body again.
+Each of these fixtures has one body, either per Go module or shared across both modules (`clitest`, `tlstimeouttest`, and `testexec`).
+A test that needs what it does calls it rather than writing the body again.
 Each bullet says what the helper does not do, so a site that must keep its own body is not folded into it.
 
 - A test that captures a log takes its buffer from the module's own: `packages/daemon/internal/testlog`'s `Buffer`, and `packages/envoy/internal/logtest`'s, which lives beside that package's default-logger swap and carries `Lines`, the logged lines holding a substring.
@@ -49,6 +50,11 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The runner chooses no binary — `argv[0]` does, so a fixture that runs a pinned git or jj passes that path itself.
   `packages/envoy` has no Go git or jj fixture runner, so this one is the daemon module's alone.
 
+- A child that holds a command's output pipes past its exit until the test releases it takes `packages/envoy/testexec`'s `PipeHolder`, shared across both modules.
+  It writes `PipeHolderMark(dir)` (`dir/holding`) and holds the pipes until `ReleasePipeHolder(dir)` writes an empty `dir/release` file with mode `0600`, or `dir` is removed.
+  It does not choose the child's process group or replace a bare short-lived background sleep whose test checks no release handshake: the caller chooses `setsid sh` to put the child outside the command's process group or plain `sh` to keep it in that group.
+  Register `t.Cleanup(func() { _ = testexec.ReleasePipeHolder(dir) })` before starting the command so an early failure still releases the child, and ignore the cleanup error (`_ =`) so cleanup never fails if the directory is already gone or the child already exited.
+
 - A fake GitHub server is the module's `internal/githubtest`: `Server` for a fake its caller reaches by URL, `Serve` where the caller needs the server itself, and `Unexpected` as the default arm of a fake for which an unplanned request is a failure.
   `Spec` carries the opt-in bearer gate and the opt-in request recorder.
   The `switch`, its `default:` arm and the fake's own state stay the caller's, because they are what each test proves: a fake that reads the per-owner token the daemon minted must answer a request it then reads, and a `default:` that logs, that answers 400 or that is the happy path says something a shared arm would take away.
@@ -71,7 +77,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `internal/dispatch/pmdoc` runs `go list`, `go test -c`, and counted children rather than `go build`, so it uses `countedCommand`.
 
 - A peer that is not there is the module's `internal/testport`: `Refused(t)` is a loopback address whose port the test holds bound, never listening, until it ends, so every dial to it is refused and no other program can bind the port, with or without `SO_REUSEADDR` or `SO_REUSEPORT`.
-  It replaces the address of a server or listener the test closed: a freed port is any program's to take, and on a shared machine one took it and answered HTTP (dispatch://INFRA-3904).
+  It replaces the address of a server or listener the test closed: a freed port is any program's to take, so another program can take it and answer HTTP.
   It holds no listening socket and hands nothing to a child: a process the test starts takes a socket the test holds (`cmdtest.HoldPort` and `Pass`, `DISPATCH_LISTEN_FD`, `ENVOY_LISTEN_FD`, `LEGION_LISTEN_FD`) or binds port 0 and names its port, never a port the test picked and let go of.
   A server that takes neither and can listen on a unix socket listens on one in a directory of the test's own (`testtmp.Dir`), and on no TCP port, as `internal/ompsessions`' PgBouncer does in a directory docker mounts into its container.
   A daemon a test boots in its own process (`packages/daemon/internal/daemon`) takes its API listener from a socket the test holds (`heldListen`, through `overrides.listen`), and a test whose daemons must listen on one port across a restart, as the controller sandbox rig's worker stream must, hands each boot a descriptor of a socket it holds for its whole run (`heldSocketListen`, through `overrides.listen` and `overrides.streamListen`).
@@ -100,7 +106,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `internal/smoke`'s NATS container keeps Docker's default binding: envoy-smoke runs that binary alone on its runner, and its one client, the listener container, reaches it over the Docker network.
   `infra/core`'s `nats_monitor_test.go` server keeps the address its start script binds, which is what that test checks.
   `infra/host/heldportwrapper`'s test address accepts no connection, so a stranger changes nothing it checks.
-  A test still closes every client it opens before its server, and registers the close as soon as the connect succeeds, so a setup that fails closes it too: `cmd/listener`'s `setupTestNATS` left ten tests' bus clients dialing for minutes after their tests had ended, and they reached the test servers of other packages' binaries.
+  A test still closes every client it opens before its server, and registers the close as soon as the connect succeeds, so a setup that fails closes it too and leaves no client dialing the server's address after the test ends.
   A container start tried again after a taken port refused it builds its container's options anew, a configuration file's reader among them: testcontainers reads a file's reader to its end as it creates the container, before Docker refuses the publish, so a retry handed the first attempt's reader copies an empty file in, and a server started from it enforces none of the users its configuration names.
 
 - A test that needs `packages/envoy`'s notification stream full fills it with `internal/testnats`'s `FillStream`:
@@ -109,7 +115,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   It measures that size from a one-byte message the stream stored alone, by the sequences around it, so another writer into the stream does not skew it.
   A refusal alone does not show the stream full:
   a three-copy stream's leader counts the message it last acknowledged as still in flight until it has finished applying it, a moment after the acknowledgement, so the publish that follows can be refused while the stream has room for it (nats-server 2.15.1).
-  A fill that stopped at such a refusal left room for the role forward its test expected refused, and the stream stored the forward (dispatch://INFRA-3904).
+  A fill that stops at such a refusal can leave room for a later message, even a role forward the test expects the stream to refuse.
   It does not fill a stream with no byte limit, which fails the test, and a test that reads back what a fill stored keeps a loop of its own, as the single-server `TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage` does.
 
 - A test that counts the client connections an in-process test NATS server took, open and closed, or reads when each opened and closed, takes `packages/envoy/internal/testnats`'s `Server.Connections`.
