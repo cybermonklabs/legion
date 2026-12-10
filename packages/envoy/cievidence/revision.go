@@ -2,22 +2,39 @@ package cievidence
 
 import (
 	"bytes"
+	"compress/flate"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
+	"sync"
 )
 
 // revisionKind is the kind every revision's text names, so a value of another kind, a JetStream
 // API answer among them, is never read as one.
 const revisionKind = "ci-revision"
 
+// DecodedRevisionBytes is the most bytes a revision's text decompresses to: 16 MiB, about thirteen
+// times the largest JSON revision measured over the 200 public heads with the most check runs in a
+// week, 1,242,216 bytes with no output. EncodeRevision writes no text that decompresses to more,
+// and DecodeRevision refuses one.
+const DecodedRevisionBytes = 16 << 20
+
+// revisionCompression is the compress/flate level of a revision's text.
+const revisionCompression = 6
+
+// revisionWriters holds compress/flate writers of revision texts for reuse: each holds about a
+// megabyte of compression state, and Envoy publishes up to 1,000 revisions a second.
+var revisionWriters sync.Pool
+
 // Revision is one revision of a head's record, published on the head's subject (HeadSubject). It
 // carries the head's whole record at one committed version, held runs left out, and the inclusive
 // range of record changes it carries: from LowestSeq, the first change it carries, to Seq, the
 // last, the sequence of the version it carries. Changes it carries after the first are changes
 // joined into it. The sequence only grows for a head, so a consumer drops a revision it holds a
-// newer one of (RevisionNewer).
+// newer one of (RevisionNewer). Its text is its JSON, deflate-compressed (compress/flate), and
+// decompresses to at most DecodedRevisionBytes, 16 MiB (EncodeRevision, DecodeRevision).
 type Revision struct {
 	Seq       uint64 `json:"seq"`
 	LowestSeq uint64 `json:"lowest_seq"`
@@ -58,12 +75,37 @@ func (r Revision) problem() string {
 	return r.Record.problem()
 }
 
-// EncodeRevision is r's text, or why r is no revision a reader would take.
+// EncodeRevision is r's text, or why r is no revision a reader would take: r's JSON, compressed
+// with deflate (compress/flate, level 6). It writes no text that decompresses to more than
+// DecodedRevisionBytes, 16 MiB, since DecodeRevision refuses such a text.
 func EncodeRevision(r Revision) ([]byte, error) {
 	if reason := r.problem(); reason != "" {
 		return nil, fmt.Errorf("cievidence: the revision %d of %s: %s", r.Seq, r.Head(), reason)
 	}
-	return json.Marshal(revisionText{Kind: revisionKind, Revision: r})
+	text, err := json.Marshal(revisionText{Kind: revisionKind, Revision: r})
+	if err != nil {
+		return nil, err
+	}
+	if len(text) > DecodedRevisionBytes {
+		return nil, fmt.Errorf("cievidence: the revision %d of %s: its JSON is %d bytes, above %d", r.Seq, r.Head(), len(text), DecodedRevisionBytes)
+	}
+	var compressed bytes.Buffer
+	writer, _ := revisionWriters.Get().(*flate.Writer)
+	if writer == nil {
+		if writer, err = flate.NewWriter(&compressed, revisionCompression); err != nil {
+			return nil, err
+		}
+	} else {
+		writer.Reset(&compressed)
+	}
+	defer revisionWriters.Put(writer)
+	if _, err := writer.Write(text); err != nil {
+		return nil, err
+	}
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	return compressed.Bytes(), nil
 }
 
 // NotARevisionError is DecodeRevision's refusal of a message on Subject: it is no revision of the
@@ -77,35 +119,43 @@ func (e *NotARevisionError) Error() string {
 	return fmt.Sprintf("cievidence: the message on %s is no revision of its head: %s", e.Subject, e.Reason)
 }
 
-// DecodeRevision reads data, a message on subject, as a revision of the head subject names. It
-// decodes strictly and fails closed, with a *NotARevisionError: a text that is not one JSON object,
-// that holds a member the contract does not know, that names another kind, that breaks a rule of
-// the contract (a held run, a range of no changes, a head GitHub cannot name, an output above its
-// bound), that is not the text EncodeRevision writes of the revision it holds (a member missing,
-// at any depth, or written otherwise), or whose head's subject is not subject. Any caller can have
-// the server store a JetStream API answer on a subject of the stream, as the reply of its request,
-// so such an answer is refused like any other text that is no revision.
+// DecodeRevision reads data, a message on subject, as a revision of the head subject names: JSON
+// compressed with deflate, as EncodeRevision writes it. It decompresses data through a reader
+// bounded at DecodedRevisionBytes plus one byte, so it never holds more of a text that would
+// decompress further. It decodes strictly and fails closed, with a *NotARevisionError: a text that
+// does not decompress, that decompresses to more than DecodedRevisionBytes (16 MiB), that holds
+// any byte after the end of its compressed stream, whose JSON is not one JSON object, that holds a
+// member the contract does not know, that names another kind, that breaks a rule of the contract
+// (a held run, a range of no changes, a head GitHub cannot name, an output above its bound), that
+// is not the JSON EncodeRevision writes of the revision it holds (a member missing, at any depth,
+// or written otherwise), or whose head's subject is not subject. Any caller can have the server
+// store a JetStream API answer on a subject of the stream, as the reply of its request, so such an
+// answer is refused like any other text that is no revision.
 func DecodeRevision(subject string, data []byte) (Revision, error) {
-	// The text EncodeRevision writes, as a reader most often takes it: decoded once, it passes
-	// every rule, and written again it is data byte for byte, so the full reading below would take
-	// it too. Any other text, and every text refused, takes the full reading, which names why.
-	if text, err := decodeRevisionText(data); err == nil && text.Kind == revisionKind &&
-		text.Revision.problem() == "" && HeadSubject(text.Head()) == subject {
-		if canonical, err := json.Marshal(text); err == nil && bytes.Equal(canonical, data) {
-			return text.Revision, nil
-		}
-	}
 	refuse := func(format string, args ...any) (Revision, error) {
 		return Revision{}, &NotARevisionError{Subject: subject, Reason: fmt.Sprintf(format, args...)}
 	}
+	plain, reason := inflateRevision(data)
+	if reason != "" {
+		return refuse("%s", reason)
+	}
+	// The JSON EncodeRevision writes, as a reader most often takes it: decoded once, it passes
+	// every rule, and written again it is plain byte for byte, so the full reading below would
+	// take it too. Any other JSON, and every JSON refused, takes the full reading, which names why.
+	if text, err := decodeRevisionText(plain); err == nil && text.Kind == revisionKind &&
+		text.Revision.problem() == "" && HeadSubject(text.Head()) == subject {
+		if canonical, err := json.Marshal(text); err == nil && bytes.Equal(canonical, plain) {
+			return text.Revision, nil
+		}
+	}
 	var given any
-	if err := json.Unmarshal(data, &given); err != nil {
+	if err := json.Unmarshal(plain, &given); err != nil {
 		return refuse("it is not one JSON value: %v", err)
 	}
 	if _, ok := given.(map[string]any); !ok {
 		return refuse("it is not a JSON object")
 	}
-	text, err := decodeRevisionText(data)
+	text, err := decodeRevisionText(plain)
 	if err != nil {
 		return refuse("%v", err)
 	}
@@ -130,6 +180,25 @@ func DecodeRevision(subject string, data []byte) (Revision, error) {
 		return refuse("it is a revision of %s, whose subject is %s", text.Head(), own)
 	}
 	return text.Revision, nil
+}
+
+// inflateRevision is the JSON data, a revision's text, compresses, or why data is no such text:
+// it does not decompress, it decompresses to more than DecodedRevisionBytes, or a byte follows the
+// end of its compressed stream. It reads through a reader bounded at DecodedRevisionBytes plus one
+// byte, so no text makes it hold more. It reads data through a bytes.Reader, an io.ByteReader, so
+// compress/flate reads no byte past the end of its stream, and what follows is left to see.
+func inflateRevision(data []byte) ([]byte, string) {
+	compressed := bytes.NewReader(data)
+	plain, err := io.ReadAll(io.LimitReader(flate.NewReader(compressed), DecodedRevisionBytes+1))
+	switch {
+	case err != nil:
+		return nil, fmt.Sprintf("it does not decompress: %v", err)
+	case len(plain) > DecodedRevisionBytes:
+		return nil, fmt.Sprintf("it decompresses to more than %d bytes", DecodedRevisionBytes)
+	case compressed.Len() > 0:
+		return nil, fmt.Sprintf("it holds bytes after the end of its compressed stream (%d)", compressed.Len())
+	}
+	return plain, ""
 }
 
 // decodeRevisionText decodes data's first JSON value strictly: a member the contract does not
