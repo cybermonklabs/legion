@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/workgraph/operations.go
 +++ b/packages/envoy/internal/dispatch/workgraph/operations.go
-@@ -76,9 +76,6 @@
+@@ -75,9 +75,6 @@
  	}
  	revision, err := compositionRevision(ctx, tx, in.CompositionIssue)
  	if err != nil {

@@ -1,18 +1,24 @@
--- 20261209063000_canonical_work_graph.up.sql
+-- 20261210030531_canonical_work_records.up.sql
 --
 -- Canonical work keeps its original identity and project across contextual bindings,
 -- management handovers and execution reservations. These seven lookup projections commit
 -- beside the work's graph facts. They are new and empty; the previous release reads and
--- writes none of them. An image-only downgrade to an incapable writer is safe only
--- before activation and while no canonical records or work history exist.
+-- writes none of them.
 --
 -- Operations retain their immutable prepared intent, exact full-claim consent and
 -- receipt scope beside their graph facts; HTTP request-key expiry removes none of them.
 --
--- Neither supertag declares block_type: canonical work and operations are not document blocks.
--- The installed block schema stays at version 17. As in 20261122230406_interaction_source,
--- each node and its two base-attribute tuples are bounded literal VALUES inserts, with
--- no SELECT, CTE or ON CONFLICT on the graph tables. No event records these declarations.
+-- This migration writes no graph row: each statement creates one of the seven tables or an
+-- index of a table it creates, and none reads or writes an existing row. The two supertags
+-- the work's and the operation's graph nodes carry are declared by
+-- 20261209063000_graph_supertags_canonical_work, a type migration of its own: the census
+-- admits a write of graph_tuples beside that table's question-map triggers only in a
+-- migration whose every statement is a bounded write the census reads whole, and a create
+-- table is none (cmd/dispatch/README.md, "Pre-deploy census"). That header says why the
+-- type migration sorts below 20261209083726_primary_version_issue_lock_order; this one
+-- defines no code and writes neither graph table, so it may sort above both, and the
+-- server, which applies every pending migration before it serves, writes no canonical
+-- record before both have applied.
 --
 -- Rolling deploy and rollback
 --
@@ -22,30 +28,19 @@
 -- a reservation check. Do not clear a binding, holder, receipt or composition revision
 -- to admit an old writer. Never turn cancelled or removed work into delivered work.
 --
--- Reversing an unused schema:
--- 1. This is supported only before any canonical work, binding, reservation, selection,
---    disposition, merge inclusion, operation receipt or canonical graph history exists.
---    Inactive bindings, released reservations, pending transitions and refused receipts
---    are retained history, not an unused schema.
--- 2. Pause assignments and starts for every affected project through the normal project
---    pause procedure, then stop its assignment/start writers through the normal daemon
---    shutdown procedure. Stop every Dispatch process that can write canonical work.
---    Verify that no such writer remains, including another process or an older
---    deployment sharing the database. Retain a database backup and record participating
---    Dispatch/daemon source commits and images before running the down migration.
--- 3. Run 20261209063000_canonical_work_graph.down.sql by hand with
---    psql '<dispatch_postgres_dsn>' -X -v ON_ERROR_STOP=1 -f '<down_migration_path>'.
---    Replace both placeholders with approved deployment inputs. These instructions
---    authorize no live operation.
--- 4. The down migration locks all seven new tables and both graph tables before its
---    checks. It refuses with SQLSTATE 55000 if any canonical record or graph history
---    exists, or the type declaration differs from this migration's unused seed.
---    A refusal rolls the whole statement back and changes nothing. Use fix-forward
---    rather than deleting records to make the guard pass.
--- 5. On an unused schema, the same statement drops only the seven empty tables,
---    removes only the untouched type seed and removes this schema_migrations row.
---    It changes no original work, workflow plan/run, daemon task/attempt, event or
---    archival tag. A later boot of a release carrying this migration applies it again.
+-- Before canonical activation, while no canonical record exists (every canonical write is
+-- refused while DISPATCH_CANONICAL_WORKFLOWS_ENABLED is off, its default), roll back the
+-- image alone, leaving the seven tables, empty, and this migration's record in place;
+-- 20261209063000's header says the same of the two supertag nodes and their tuples. The
+-- release before, read at 843acbaa181a (paths under packages/envoy), does this with each:
+-- - The record: pgmigrate.Reconcile leaves a recorded version it has no file of as it is
+--   (internal/pgmigrate/identity.go:265-267 and 305-308), so its boot passes this record.
+--   Its `envoy-dispatch versions` reports the version as NO FILE and exits 1
+--   (internal/pgmigrate/identity.go:592-594 and 608-610, cmd/dispatch/census.go:131-133
+--   and 145-147), as it does for every version a later release applied.
+-- - The seven tables: no code of that release names one, so it reads and writes none of
+--   them, and its boot reads no list of the database's tables.
+-- A later return to this image finds the migration recorded and runs nothing.
 --
 -- Returning after canonical activation:
 -- 1. There is no lossless in-place downgrade to an incapable writer after activation.
@@ -64,7 +59,7 @@
 --    through the canonical decision. Keep new canonical entry disabled until the repair
 --    is proved. Resume only through that release's supported recovery path, retaining
 --    manager/execution coordinates instead of rewriting history. Leave the tables,
---    their data, the supertag and this migration record in place.
+--    their data, the two supertag nodes and both migrations' records in place.
 -- 4. An old-format return requires the deployment's approval for a destructive restore.
 --    With assignment/start writers stopped and the post-cutover copies retained,
 --    restore a matched set of pre-cutover Dispatch and daemon backups before any old
@@ -74,17 +69,6 @@
 --    procedure must reconcile external side effects and confirm that the restored
 --    state suits the chosen binaries. If backups or approval are missing, remain
 --    stopped and use compatible fix-forward.
-insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-values
-  ('supertag', 'canonical_work_operation', 'supertag', 'project', 'live', '{}'::jsonb, '2026-12-09 06:30:00+00', '{"id": "canonical-work-graph", "kind": "system"}', 0),
-  ('supertag', 'canonical_work', 'supertag', 'project', 'live', '{}'::jsonb, '2026-12-09 06:30:00+00', '{"id": "canonical-work-graph", "kind": "system"}', 0);
-
-insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
-values
-  ('supertag', 'canonical_work', 'state', 'value', 'live', '2026-12-09 06:30:00+00', '{"id": "canonical-work-graph", "kind": "system"}', 0, null, true),
-  ('supertag', 'canonical_work_operation', 'state', 'value', 'live', '2026-12-09 06:30:00+00', '{"id": "canonical-work-graph", "kind": "system"}', 0, null, true),
-  ('supertag', 'canonical_work_operation', 'visibility', 'value', 'project', '2026-12-09 06:30:00+00', '{"id": "canonical-work-graph", "kind": "system"}', 0, null, true),
-  ('supertag', 'canonical_work', 'visibility', 'value', 'project', '2026-12-09 06:30:00+00', '{"id": "canonical-work-graph", "kind": "system"}', 0, null, true);
 
 create table canonical_works (
     work_id uuid primary key,
