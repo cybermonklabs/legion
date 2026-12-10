@@ -164,12 +164,30 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
           );
         }
       }).observe(document, { attributes: true, childList: true, subtree: true });
+      // The drawer's windowed list: its spacer, its top in the drawer and its drawn rows.
+      const listState = () => {
+        const drawer = document.querySelector('[data-testid="inbox-drawer"]');
+        const list = drawer?.querySelector("ul.flex.flex-col");
+        if (drawer == null || !(list instanceof HTMLElement)) return "no list";
+        const rows = [...list.querySelectorAll("[data-inbox-row]")];
+        const top = list.getBoundingClientRect().top - drawer.getBoundingClientRect().top + drawer.scrollTop;
+        const firstRow = rows[0];
+        const lastRow = rows.at(-1);
+        return `list padTop=${list.style.paddingTop} padBottom=${list.style.paddingBottom} top=${top} rows=${rows.length} first=${firstRow?.getAttribute("data-inbox-row")}@${firstRow === undefined ? "" : firstRow.getBoundingClientRect().top - drawer.getBoundingClientRect().top + drawer.scrollTop} last=${lastRow?.getAttribute("data-inbox-row")} heights=${[...new Set(rows.map((row) => row.getBoundingClientRect().height))].join(",")}`;
+      };
+      new MutationObserver((records) => {
+        for (const record of records) {
+          if (record.target instanceof HTMLUListElement && record.target.closest('[data-testid="inbox-drawer"]')) {
+            log(`ul ${record.type} ${record.attributeName ?? ""} +${record.addedNodes.length} -${record.removedNodes.length} ${listState()}`);
+          }
+        }
+      }).observe(document, { attributes: true, attributeFilter: ["style"], childList: true, subtree: true });
       document.addEventListener(
         "scroll",
         (event) => {
           const target = event.target;
           const at = target instanceof Element ? target.scrollTop : window.scrollY;
-          log(`scroll event ${describe(target)} at ${at}`);
+          log(`scroll event ${describe(target)} at ${at} ${listState()}`);
           if (snap !== null && target instanceof Element && target.matches('[data-testid="inbox-drawer"]')) {
             const changed: string[] = [];
             for (const [el, top, height] of snap.rects) {
@@ -191,7 +209,7 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
       document.addEventListener(
         "focusin",
         (event) => {
-          log(`focusin ${describe(event.target)}`);
+          log(`focusin ${describe(event.target)} ${listState()}`);
           const target = event.target;
           if (target instanceof Element && target.matches('[data-testid="inbox-drawer"]')) {
             snap = {
