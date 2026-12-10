@@ -125,8 +125,11 @@ func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
 // readers until its own next write.
 func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	t.Parallel()
-	clock := time.Now()
-	known := openKnown(t, func() time.Time { return clock })
+	// The store's sweeper reads the clock on its own goroutine, in its start pass once the store's
+	// first read has completed (sweepUntilStopped), so the test moves the clock through
+	// knownClock's lock.
+	clock := &knownClock{at: time.Now()}
+	known := openKnown(t, clock.Now)
 	const sessionID = "ses_newer_build"
 	const field, value = "newer_build_field", `{"kept":["by","both"]}`
 	kv := watchHandle(known)
@@ -135,7 +138,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	storeNewer := func(title string) {
 		t.Helper()
 		raw := fmt.Sprintf(`{"session_id":%q,"title":%q,"capabilities":["aside"],"topics":["notifications.team.newer"],"last_seen":%d,%q:%s}`,
-			sessionID, title, clock.UnixMilli(), field, value)
+			sessionID, title, clock.Now().UnixMilli(), field, value)
 		if _, err := kv.Put(sessionID, []byte(raw)); err != nil {
 			t.Fatalf("put the newer build's record: %v", err)
 		}
@@ -157,8 +160,8 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 		if err := json.Unmarshal(entry.Value(), &stored); err != nil {
 			t.Fatalf("the record %s stored is no JSON object: %v: %s", rewrite, err, entry.Value())
 		}
-		if got := string(stored["last_seen"]); got != fmt.Sprint(clock.UnixMilli()) {
-			t.Fatalf("the record's last_seen is %s, want %s's %d: the rewrite stored nothing: %s", got, rewrite, clock.UnixMilli(), entry.Value())
+		if got := string(stored["last_seen"]); got != fmt.Sprint(clock.Now().UnixMilli()) {
+			t.Fatalf("the record's last_seen is %s, want %s's %d: the rewrite stored nothing: %s", got, rewrite, clock.Now().UnixMilli(), entry.Value())
 		}
 		got, ok := stored[field]
 		if !ok {
@@ -170,7 +173,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	}
 
 	storeNewer("written by a newer build")
-	clock = clock.Add(time.Second)
+	clock.set(clock.Now().Add(time.Second))
 	if err := register(t, known, KnownSession{
 		SessionID:    sessionID,
 		Title:        "registered through this build",
@@ -183,7 +186,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	requireKept("RecordRegistrationWithin")
 
 	storeNewer("written by a newer build again")
-	clock = clock.Add(time.Second)
+	clock.set(clock.Now().Add(time.Second))
 	if err := known.RecordWithin(context.Background(), KnownSession{
 		SessionID:    sessionID,
 		Title:        "its topics changed through this build",
@@ -195,7 +198,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	requireKept("RecordWithin")
 
 	storeNewer("written by a newer build once more")
-	clock = clock.Add(time.Second)
+	clock.set(clock.Now().Add(time.Second))
 	if err := known.TouchWithin(context.Background(), sessionID, nil); err != nil {
 		t.Fatalf("touch: %v", err)
 	}

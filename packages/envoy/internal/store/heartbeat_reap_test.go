@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// interestLastWrite keeps existing reaper fixtures on their registration's last write.
 func interestLastWrite(reg *Registry) func(string) int64 {
 	return func(id string) int64 {
 		row, _ := reg.Cached(id)
