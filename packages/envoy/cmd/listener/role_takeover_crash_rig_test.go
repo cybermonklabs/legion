@@ -172,11 +172,11 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	}
 	holdDeliveryBoundsOn(cfg, held)
 	forward := cfg.forwardRole
-	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, bound holdBound) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {
 			(*hold)(item)
 		}
-		wait, err := forward(subject, item, msgID, timeout, keep)
+		wait, err := forward(subject, item, msgID, timeout, keep, bound)
 		if err != nil {
 			return nil, err
 		}

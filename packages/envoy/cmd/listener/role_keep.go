@@ -1329,7 +1329,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		// walks forward it; a takeover's copy carries a dedupe key of its own
 		// (takenFrameDedupeKey), so its forward takes no id an earlier forward took.
 		msgID := handed.msgID(subject)
-		ack, forwarded := cfg.forwardAndWait(subject, forward, msgID, roleForwardBound(), stored.Keep)
+		ack, forwarded := cfg.forwardAndWait(subject, forward, msgID, roleForwardBound(), stored.Keep, holdBound{})
 		duplicate := forwarded == nil && ack.Duplicate
 		if duplicate {
 			forwarded = forwardPastLateFrame(ctx, cfg, role, holder, forward, msgID, ack.Sequence)
@@ -1421,7 +1421,7 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 			return err
 		}
 		forward, msgID = original.frame, withdrawnForwardMsgID(cmp.Or(original.stored.MsgID, msgID), seq)
-		ack, err := cfg.forwardAndWait(subject, forward, msgID, roleForwardBound(), original.stored.Keep)
+		ack, err := cfg.forwardAndWait(subject, forward, msgID, roleForwardBound(), original.stored.Keep, holdBound{})
 		if err != nil || !ack.Duplicate {
 			return err
 		}

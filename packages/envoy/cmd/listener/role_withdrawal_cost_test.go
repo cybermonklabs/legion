@@ -107,6 +107,7 @@ func runIndexCost(t *testing.T, entry, state string, length int, age time.Durati
 	}
 	defer client.Close()
 	harness := newListenerDeliveryHarnessOn(t, client, session.WithSessionClock(rig.harness.sessionClock.Now))
+	holdHarnessDeliveryBounds(t, &harness)
 	cfg := harness.config
 	cfg.now = rig.clock.Now
 	cfg.takeoverFaults = rig.cfg().takeoverFaults
@@ -116,7 +117,7 @@ func runIndexCost(t *testing.T, entry, state string, length int, age time.Durati
 		t.Fatal("hold measured listener's late-copy handover")
 	}
 	defer releaseMeasured()
-	deps := &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, delivery: &cfg, confirmed: newConfirmedRecord(t)}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, delivery: &cfg, confirmed: newConfirmedRecord(t)})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, "cost-machine", cfg.logger)
 	if entry == "confirmed" || state == "KeptAt" || state == "legacy late" {

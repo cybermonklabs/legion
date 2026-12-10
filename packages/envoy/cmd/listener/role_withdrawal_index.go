@@ -16,10 +16,6 @@ import (
 
 const withdrawalIndexPrefix = bus.KeptTopicPrefix + "withdrawn."
 
-// A recovery must start inside the duplicate window, with the kept-copy hour left for its
-// recipient. Equality permits the final attempt; a claim read cannot extend this bound.
-const withdrawalRecoveryBound = contracts.DeliveryDuplicateWindow - roleKeepWindow
-
 // withdrawalFactKind is the one meaning a withdrawal fact's kind may have.
 const withdrawalFactKind = "withdrawn"
 
@@ -275,13 +271,14 @@ func recoverRoleStoredFrame(ctx context.Context, cfg listenerDeliveryHandlerConf
 			msgID = withdrawnForwardMsgID(original.stored.MsgID, original.stored.Sequence)
 		}
 		// Check after the blocking holder read and immediately before starting the forward.
-		if cfg.now().Sub(time.UnixMilli(message.IssuedAt)) > withdrawalRecoveryBound {
+		bound := holdBound{since: time.UnixMilli(message.IssuedAt), now: cfg.now}
+		if bound.passed() {
 			return roleStoredFrame{}, fmt.Errorf("%w: the withdrawn message is past its recovery bound", errLateFrameUnsettled)
 		}
 		if err := ctx.Err(); err != nil {
 			return roleStoredFrame{}, fmt.Errorf("%w: the recovery operation ended before its forward: %v", errLateFrameUnsettled, err)
 		}
-		ack, err := cfg.forwardAndWait(subject, forward.forwarded(), msgID, roleForwardBound(), bus.Keep{})
+		ack, err := cfg.forwardAndWait(subject, forward.forwarded(), msgID, roleForwardBound(), original.stored.Keep, bound)
 		if err != nil {
 			return roleStoredFrame{}, fmt.Errorf("%w: replacement forward: %v", errLateFrameUnsettled, err)
 		}
@@ -345,7 +342,7 @@ func takenRoleFrameOutcome(ctx context.Context, cfg listenerDeliveryHandlerConfi
 	}
 	copy := raw.envelope()
 	expectedID := takenFrameMsgID(key, role, seq)
-	if stored.Subject != bus.KeptRoleSubject(role) || stored.MsgID != expectedID || storedFrameRole(copy, "") != role || copy.EventID != original.frame.EventID || copy.Source != original.frame.Source || copy.SourceSession != original.frame.SourceSession {
+	if stored.Subject != (keptLane{role: role, keepFor: original.stored.Keep.For}).subject() || stored.MsgID != expectedID || storedFrameRole(copy, "") != role || copy.EventID != original.frame.EventID || copy.Source != original.frame.Source || copy.SourceSession != original.frame.SourceSession {
 		return fmt.Errorf("%w: arbitration receipt has another role, event or message id", errLateFrameUnsettled)
 	}
 	if isWithdrawnFrame(copy.DedupeKey, stored.MsgID, role) {

@@ -1,13 +1,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -144,7 +150,7 @@ func runWithdrawalRecoveryInvariants(t *testing.T) {
 					t.Fatal(err)
 				}
 				indexFixture(t, rig.cfg().client, rig.cfg().takeoverFaults, original, nil)
-				rig.clock.set(time.UnixMilli(item.IssuedAt).Add(withdrawalRecoveryBound + after))
+				rig.clock.set(time.UnixMilli(item.IssuedAt).Add(roleHoldBound + after))
 				answer := indexMarkedSend(t, rig, holder, role, "bound-key")
 				if after == 0 {
 					if answer.Code != http.StatusOK || len(rig.stored(original.Subject)) != 2 {
@@ -159,6 +165,171 @@ func runWithdrawalRecoveryInvariants(t *testing.T) {
 			})
 		}
 	})
+	t.Run("B-WINDOW", func(t *testing.T) { runRecoveryWindowBound(t, 2*time.Millisecond) })
+	t.Run("B-EQUAL", func(t *testing.T) { runRecoveryWindowBound(t, time.Millisecond) })
+	t.Run("B-RETRY", runRecoveryRetryBound)
+}
+
+// runRecoveryWindowBound holds a valid-fact recovery after its forward's window is armed, with
+// the original one millisecond inside its hold bound. Only the application clock moves: the
+// forward's own window is held throughout. Equality stores one replacement for the holder;
+// past the bound the HTTP entry stays unsettled, with no forward, cursor or acknowledgement.
+func runRecoveryWindowBound(t *testing.T, move time.Duration) {
+	t.Helper()
+	rig := newCrashRig(t)
+	const holder, role, key = "ses_recovery_native_bound", "recovery-native-bound", "native-bound-key"
+	rig.gone(holder)
+	rig.claim(rig.away, holder, role)
+	if first := indexMarkedSend(t, rig, holder, role, key); first.Code != http.StatusOK {
+		t.Fatal(first.Body.String())
+	}
+	ctx := testwait.Context(t)
+	cfg := rig.cfg()
+	original, err := cfg.client.LastStoredMessage(ctx, contracts.LegacyAgentSubject(holder))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(original.Data, &item); err != nil {
+		t.Fatal(err)
+	}
+	indexFixture(t, cfg.client, cfg.takeoverFaults, original, nil)
+	rig.idle(cfg, role)
+	cursorBefore, err := cfg.client.ReadKeptRoleCursor(ctx, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	floorBefore, err := rig.consumers.Info(ctx, holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.clock.set(time.UnixMilli(item.IssuedAt).Add(roleHoldBound - time.Millisecond))
+	window := clocktest.New(time.Now())
+	defer window.Advance(roleForwardBound())
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	defer release()
+	cfg.forwardRole = startRoleForward(cfg.client, pausedForwardWindow{Fake: window, release: gate})
+	rig.deps.delivery = &cfg
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- indexMarkedSend(t, rig, holder, role, key) }()
+	window.AwaitArmedAt(t, "the recovery's window before its native start", window.Now().Add(roleForwardBound()))
+	rig.clock.advance(move)
+	release()
+	answer := testwait.Receive(t, "the recovery's HTTP entry after its window construction", answered)
+	frames := rig.stored(original.Subject)
+	if move > time.Millisecond {
+		if len(frames) != 1 || frames[0].seq != original.Sequence {
+			t.Fatalf("a recovery native start past the hold bound left %d frames on %s, want the original alone at %d", len(frames), original.Subject, original.Sequence)
+		}
+		requireIndexUnavailable(t, answer)
+		cursorAfter, err := cfg.client.ReadKeptRoleCursor(ctx, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cursorAfter.Cursor.Kept != cursorBefore.Cursor.Kept {
+			t.Fatalf("an unsettled recovery moved the kept cursor from %d to %d", cursorBefore.Cursor.Kept, cursorAfter.Cursor.Kept)
+		}
+		floorAfter, err := rig.consumers.Info(ctx, holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if floorAfter.AckFloor.Stream != floorBefore.AckFloor.Stream {
+			t.Fatalf("an unsettled recovery moved the acknowledgement floor from %d to %d", floorBefore.AckFloor.Stream, floorAfter.AckFloor.Stream)
+		}
+		return
+	}
+	if answer.Code != http.StatusOK || len(frames) != 2 || frames[1].item.EventID != item.EventID {
+		t.Fatalf("the recovery at exactly the hold bound did not store one replacement: %d %s; frames=%d", answer.Code, answer.Body.String(), len(frames))
+	}
+	stand := rig.relayed(holder, answerDone)
+	if got := framesOf(rig.throughHandover(stand, holder, role), item.PayloadSummary); len(got) != 1 || got[0].item.EventID != item.EventID {
+		t.Fatalf("the holder received %v at exactly the recovery bound, want event %s once", frameEvents(got), item.EventID)
+	}
+}
+
+// runRecoveryRetryBound gives recovery a real in-process answer from the clustered stream.
+// The existing in-process rig keeps the claim and fact reads on its separate server. A relay
+// moves only the application clock after the first native start's bound check and before its
+// publish reaches the frozen leader, so the answer is 10158 and the retry must check again.
+func runRecoveryRetryBound(t *testing.T) {
+	t.Helper()
+	rig := newInProcessRig(t)
+	const holder, role = "ses_recovery_retry_bound", "recovery-retry-bound"
+	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, holder, role, nil)
+	item, original := indexOriginal(t, rig.harness.client, holder, role)
+	indexFixture(t, rig.harness.client, rig.harness.config.takeoverFaults, original, nil)
+	app := &stateClock{}
+	app.set(time.UnixMilli(item.IssuedAt).Add(roleHoldBound - time.Millisecond))
+	cfg := rig.harness.config
+	cfg.now = app.Now
+	holdDeliveryBounds(&cfg)
+	relay := startListenerRelay(t, rig.cluster.Servers[rig.leader].URL())
+	client, err := bus.ConnectOwningStream([]string{relay.relayed}, heldClient(t, bus.WithReplicas(3))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	window := clocktest.New(time.Now())
+	defer window.Advance(roleForwardBound())
+	cfg.forwardRole = startRoleForward(client, window)
+	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
+	defer cancel()
+	subject := original.Subject
+	msgID := withdrawnForwardMsgID(original.MsgID, original.Sequence)
+	heard := rig.hear(t, subject)
+	rig.requireLeader(t)
+	thaw := rig.cluster.FreezeRoutes(t)
+	defer thaw()
+	// The earlier native request stages the recovery's id on the leader without a sequence.
+	// Recovery's first request under it is therefore answered in-process, not stored.
+	earlier, err := rig.d.client.StartRequestStoredWithin(ctx, subject, item, msgID, bus.Keep{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		thaw()
+		if _, err := earlier.Wait(); err != nil {
+			t.Errorf("the earlier staged request after thaw: %v", err)
+		}
+	}()
+	awaitHanded(t, heard, 1)
+	relay.pause(subject+" ", 1, func() { app.advance(2 * time.Millisecond) })
+	answered := make(chan error, 1)
+	go func() {
+		_, _, err := settleRoleStoredCopy(ctx, cfg, roleStoredFrame{frame: item, stored: original}, role, holder)
+		answered <- err
+	}()
+	first := awaitHanded(t, heard, 1)[0]
+	if first.Header.Get("Nats-Msg-Id") != msgID {
+		t.Fatalf("the first recovery native request used %q, want %q", first.Header.Get("Nats-Msg-Id"), msgID)
+	}
+	// The next native request, if any, races only the recovery's answer, not a quiet wait.
+	// A control that removes recovery's bound is ended by that request on the held window.
+	type outcome struct {
+		err    error
+		native bool
+	}
+	result := make(chan outcome, 2)
+	readCtx, stopRead := context.WithCancel(ctx)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		msg, err := heard.NextMsgWithContext(readCtx)
+		result <- outcome{err: err, native: msg != nil}
+	}()
+	go func() { result <- outcome{err: <-answered} }()
+	got := testwait.Receive(t, "the recovery to refuse a second native request past its bound", result)
+	window.Advance(roleForwardBound())
+	stopRead()
+	testwait.Receive(t, "the native request observer to end", readDone)
+	if got.native {
+		testwait.Receive(t, "the recovery whose control made a second native request to end", result)
+		t.Fatal("recovery made a second native request after its hold bound")
+	}
+	if !errors.Is(got.err, errLateFrameUnsettled) || !strings.Contains(got.err.Error(), errPastHoldBound.Error()) || !strings.Contains(got.err.Error(), errEarlierAttemptInProcess.Error()) {
+		t.Fatalf("the recovery's in-process retry ended with %v, want an unsettled frame past its hold bound", got.err)
+	}
 }
 
 // relayedEventIDs is the event id of each relayed frame, in relay order, without its sequence.

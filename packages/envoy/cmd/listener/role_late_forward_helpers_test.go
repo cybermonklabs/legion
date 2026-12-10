@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -27,6 +29,20 @@ import (
 // lateForwardMachine is the machine id of the crash rig's listener (newListenerDeliveryHarnessOn),
 // for which lateForwardHub renders the listener's grant.
 const lateForwardMachine = "test-machine"
+
+// pausedForwardWindow arms the real forward's window on Fake, then holds the call
+// before it enters the bus. The row can move the application clock or spend the
+// window before releasing it, as a process paused before its publish can.
+type pausedForwardWindow struct {
+	*clocktest.Fake
+	release <-chan struct{}
+}
+
+func (c pausedForwardWindow) WithTimeout(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	window, cancel := c.Fake.WithTimeout(parent, timeout)
+	<-c.release
+	return window, cancel
+}
 
 // lateForwardProcess is the process instance a row's previous holder claims the role under, so a
 // row can hand the role back with the release route (releaseRoleThrough).

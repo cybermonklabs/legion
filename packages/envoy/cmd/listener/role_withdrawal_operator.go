@@ -59,6 +59,8 @@ type withdrawalEvidence struct {
 	IndexSequence  uint64          `json:"index_sequence,omitempty"`
 	Reason         string          `json:"reason,omitempty"`
 	fact           withdrawalFact
+	// legacySubject is the lane on which the audit found the legacy mark.
+	legacySubject string
 	// forwarded is the original's envelope, which the bootstrap validates its write against.
 	forwarded contracts.Envelope
 }
@@ -173,41 +175,46 @@ func auditWithdrawalIndex(ctx context.Context, client *bus.Client) (withdrawalAu
 	audit.Config = info.Config
 	seen := map[withdrawalSelection]bool{}
 	var failures []error
-	for next := uint64(1); next <= audit.Cut; {
-		mark, err := nextStoredThrough(ctx, client, bus.KeptRoleSubject(">"), next, audit.Cut)
-		if errors.Is(err, nats.ErrMsgNotFound) {
-			break
-		}
-		if err != nil {
-			failures = append(failures, err)
-			break
-		}
-		next = mark.Sequence + 1
-		role := strings.TrimPrefix(mark.Subject, bus.KeptRoleSubjectPrefix)
-		raw, err := readRoleFrame(mark.Data)
-		if err != nil {
-			audit.Evidence = append(audit.Evidence, withdrawalEvidence{State: withdrawalUnknown, LegacySequence: mark.Sequence, Reason: err.Error()})
-			failures = append(failures, err)
-			continue
-		}
-		// Only a listener-minted id can be a legacy mark; an ordinary kept copy is skipped before
-		// its envelope is decoded.
-		if _, _, minted := takenFrameOf(mark.MsgID, role); !minted || !strings.HasPrefix(raw.envelope().DedupeKey, withdrawnFrameKeyPrefix) {
-			continue
-		}
-		entry, err := legacyWithdrawalEvidence(ctx, client, mark, role, audit.Cut)
-		audit.Evidence = append(audit.Evidence, entry)
-		if err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		if seen[entry.withdrawalSelection] {
-			failures = append(failures, fmt.Errorf("multiple legacy marks name role %s's frame %d", entry.Role, entry.FrameSequence))
-			continue
-		}
-		seen[entry.withdrawalSelection] = true
-		if entry.State == withdrawalMissing {
-			audit.Missing.Frames = append(audit.Missing.Frames, entry.withdrawalSelection)
+	for _, filter := range [...]string{bus.KeptRoleSubject(">"), bus.KeptRoleForSubjects(">")} {
+		for next := uint64(1); next <= audit.Cut; {
+			mark, err := nextStoredThrough(ctx, client, filter, next, audit.Cut)
+			if errors.Is(err, nats.ErrMsgNotFound) {
+				break
+			}
+			if err != nil {
+				failures = append(failures, err)
+				break
+			}
+			next = mark.Sequence + 1
+			lane, ok := keptLaneOf(mark.Subject)
+			if !ok {
+				continue
+			}
+			raw, err := readRoleFrame(mark.Data)
+			if err != nil {
+				audit.Evidence = append(audit.Evidence, withdrawalEvidence{State: withdrawalUnknown, LegacySequence: mark.Sequence, Reason: err.Error()})
+				failures = append(failures, err)
+				continue
+			}
+			// Only a listener-minted id can be a legacy mark; an ordinary kept copy is skipped before
+			// its envelope is decoded.
+			if _, _, minted := takenFrameOf(mark.MsgID, lane.role); !minted || !strings.HasPrefix(raw.envelope().DedupeKey, withdrawnFrameKeyPrefix) {
+				continue
+			}
+			entry, err := legacyWithdrawalEvidence(ctx, client, mark, lane.role, audit.Cut)
+			audit.Evidence = append(audit.Evidence, entry)
+			if err != nil {
+				failures = append(failures, err)
+				continue
+			}
+			if seen[entry.withdrawalSelection] {
+				failures = append(failures, fmt.Errorf("multiple legacy marks name role %s's frame %d", entry.Role, entry.FrameSequence))
+				continue
+			}
+			seen[entry.withdrawalSelection] = true
+			if entry.State == withdrawalMissing {
+				audit.Missing.Frames = append(audit.Missing.Frames, entry.withdrawalSelection)
+			}
 		}
 	}
 	// A complete audit classifies retained index records too. An orphan, malformed subject or
@@ -280,7 +287,7 @@ func indexedFactEvidence(ctx context.Context, client *bus.Client, stored bus.Sto
 }
 
 func legacyWithdrawalEvidence(ctx context.Context, client *bus.Client, mark bus.StoredMessage, role string, cut uint64) (withdrawalEvidence, error) {
-	entry := withdrawalEvidence{withdrawalSelection: withdrawalSelection{Role: role}, LegacySequence: mark.Sequence, State: withdrawalUnknown}
+	entry := withdrawalEvidence{withdrawalSelection: withdrawalSelection{Role: role}, LegacySequence: mark.Sequence, legacySubject: mark.Subject, State: withdrawalUnknown}
 	fail := func(err error) (withdrawalEvidence, error) { entry.Reason = err.Error(); return entry, err }
 	raw, err := readRoleFrame(mark.Data)
 	if err != nil {
@@ -357,7 +364,7 @@ func bootstrapWithdrawalIndex(ctx context.Context, client *bus.Client, set withd
 	for _, candidate := range selected {
 		// Re-read both originals at their exact sequences immediately before this selected
 		// write. An audit is evidence, never permission to write a different or new mark.
-		mark, err := readStoredAt(ctx, client, bus.KeptRoleSubject(candidate.Role), candidate.LegacySequence)
+		mark, err := readStoredAt(ctx, client, candidate.legacySubject, candidate.LegacySequence)
 		if err != nil {
 			return audit, err
 		}
