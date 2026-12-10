@@ -19,7 +19,10 @@ go_binary(
 
 go_test(
     name = "edited-migrations_test",
-    srcs = ["statement_rule_test.go"],
+    srcs = [
+        "main_test.go",
+        "statement_rule_test.go",
+    ],
     embed = [":edited-migrations_lib"],
     deps = [
         "//packages/envoy/internal/fixtureenv",

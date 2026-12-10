@@ -21,7 +21,7 @@ type indexStatement struct {
 	}
 }
 
-// concurrentStatement is the one statement of a non-transactional migration, as concurrentIndexOf
+// concurrentStatement is the one statement of a non-transactional migration, as concurrentIndex
 // admits it: a concurrent build of one index, whose index, table and flags Build holds, or a
 // concurrent drop of one index, for which Drop is true and Build is the zero indexStatement.
 // ExecNonTransactional runs a drop as it stands, so the drop's names are read nowhere.
@@ -30,7 +30,7 @@ type concurrentStatement struct {
 	Drop  bool
 }
 
-// The two statement shapes a non-transactional migration may hold, as concurrentIndexOf's
+// The two statement shapes a non-transactional migration may hold, as concurrentIndex's
 // refusals name them.
 const (
 	buildShape = "CREATE INDEX CONCURRENTLY IF NOT EXISTS"
@@ -38,56 +38,42 @@ const (
 )
 
 // oneStatementRefusal begins the refusal of a text that holds no statement or more than one, in
-// concurrentIndexOf and scanConcurrentIndex alike.
+// concurrentIndex and scanConcurrentIndex alike.
 const oneStatementRefusal = "non-transactional migration must contain exactly one statement, " + buildShape + " or " + dropShape
 
 // concurrentIndex accepts exactly one idempotent concurrent index statement: a non-unique build of
-// one index, or a drop of one index. A UNIQUE build validates existing rows and must not receive
-// this mode's census size exception. Keeping this mode idempotent makes a successful statement
+// one index, or a drop of one index. Keeping this mode idempotent makes a successful statement
 // safe to repeat if recording its version fails: unlike a transactional migration, the statement
 // and version cannot commit atomically. The build's IF NOT EXISTS skips an index already built,
 // and the drop's IF EXISTS skips an index already dropped.
-// It reads the statement with libpg_query, for Load; the census reads the same statement with
-// concurrentIndexOf, from the tree it already parsed. A runner reads a marked migration with
+// It reads the statement with libpg_query, for Load. A runner reads a marked migration with
 // scanConcurrentIndex instead (ExecNonTransactional says why).
 // TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes holds the two readings to one answer
 // on each marked migration of Dispatch's set, and
 // TestTheScannerRefusesEachShapeConcurrentIndexRefuses holds both to refusing each shape it lists.
 // The scanner reads a build's head alone, so Postgres refuses the rest of what this refuses when
 // it runs the statement.
+// This parser refuses, in this order: a text the parser refuses (concurrentIndexParseError);
+// a count other than one, and a statement that is neither an IndexStmt nor a DropStmt, each naming
+// both shapes; for a build, a UNIQUE index, refused before the flags, keeping the fields read,
+// and a build without CONCURRENTLY, without IF NOT EXISTS, or with no index name or no table name;
+// for a drop, a drop of anything but an index, a drop of two or more indexes, a drop with CASCADE,
+// and a drop without CONCURRENTLY or without IF EXISTS.
 func concurrentIndex(sql string) (concurrentStatement, error) {
 	tree, err := parseTree(sql)
 	if err != nil {
 		return concurrentStatement{}, concurrentIndexParseError(err)
 	}
-	// An unreadable tree gives nil statements, which concurrentIndexOf refuses.
+	// An unreadable tree gives nil statements, which the count refuses.
 	statements, _ := statementsOf(sql, tree)
-	return concurrentIndexOf(statements)
-}
-
-func concurrentIndexParseError(err error) error {
-	if errors.Is(err, errParserPanicked) {
-		return errors.New("cannot parse non-transactional migration")
-	}
-	return fmt.Errorf("parse non-transactional migration: %w", err)
-}
-
-// concurrentIndexOf reads the one statement of a non-transactional migration from its
-// already-parsed statements, which the census parsed once for the whole migration. It refuses, in
-// this order: a count other than one, and a statement that is neither an IndexStmt nor a DropStmt,
-// each naming both shapes; for a build, a UNIQUE index, refused before the flags, keeping the
-// fields read, and a build without CONCURRENTLY, without IF NOT EXISTS, or with no index name or no
-// table name; for a drop, a drop of anything but an index, a drop of two or more indexes, a drop
-// with CASCADE, and a drop without CONCURRENTLY or without IF EXISTS.
-func concurrentIndexOf(statements []statement) (concurrentStatement, error) {
 	var admitted concurrentStatement
 	if len(statements) != 1 {
 		return admitted, errors.New(oneStatementRefusal)
 	}
-	if drop := statements[0].tree.GetDropStmt(); drop != nil {
+	if drop := statements[0].GetDropStmt(); drop != nil {
 		return concurrentStatement{Drop: true}, concurrentDropRefusal(drop)
 	}
-	build := statements[0].tree.GetIndexStmt()
+	build := statements[0].GetIndexStmt()
 	if build == nil {
 		return admitted, errors.New("non-transactional migration must be " + buildShape + " or " + dropShape)
 	}
@@ -105,6 +91,13 @@ func concurrentIndexOf(statements []statement) (concurrentStatement, error) {
 		return admitted, errors.New("non-transactional migration must be " + buildShape)
 	}
 	return admitted, nil
+}
+
+func concurrentIndexParseError(err error) error {
+	if errors.Is(err, errParserPanicked) {
+		return errors.New("cannot parse non-transactional migration")
+	}
+	return fmt.Errorf("parse non-transactional migration: %w", err)
 }
 
 // concurrentDropRefusal is why a non-transactional migration may not hold drop, nil for a
@@ -159,15 +152,14 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // index's INVALID state in a transaction of its own, leaves the index standing, INVALID, and the
 // next attempt's drop finishes it: Postgres lets a DROP INDEX CONCURRENTLY run again over an index
 // that an earlier one left so (index_set_state_flags).
-// The session takes the settings that Pin gives Exec's transaction (PinSession): lock_timeout at
-// l's Timeout, which the statement's own lock_timeout then replaces, the text settings
-// (textSettings), so Postgres reads the statement as the census read it, and
-// session_authorization, role and search_path at the values that RESET gives them
-// (resetSettings), so the statement resolves its names as the census did. A build runs with
-// maintenance_work_mem at IndexBuildMaintenanceWorkMem or the session's own, whichever is larger,
-// and with max_parallel_maintenance_workers at 0 (indexBuildMemory), which
-// IndexBuildMaintenanceWorkMem says why; a drop builds nothing and leaves both as the session has
-// them. Each takes its value whatever the session, a connection option or a database default set.
+// The session takes PinSession's settings: lock_timeout at l's Timeout, which the statement's own
+// lock_timeout then replaces, the text settings (textSettings), and session_authorization, role
+// and search_path at the values that RESET gives them (resetSettings). It leaves statement_timeout
+// unchanged. A build runs with maintenance_work_mem at IndexBuildMaintenanceWorkMem or the
+// session's own, whichever is larger, and with max_parallel_maintenance_workers at 0
+// (indexBuildMemory), which IndexBuildMaintenanceWorkMem says why. A drop builds nothing and
+// leaves both as the session has them. Each takes its value whatever the session, a connection
+// option or a database default set.
 // Each setting it sets, nine for a build and seven for a drop, is read first and given its value
 // back on return, under diagnosisCleanupTimeout on l's Clock, so a caller that pinned the session
 // before it (PinSession) has the pinned values on return too, lock_timeout at l's Timeout among

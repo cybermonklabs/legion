@@ -55,8 +55,8 @@ func scannerRefusesAlike(sql string, scan func(string) (concurrentStatement, err
 }
 
 // ExecNonTransactional reads a marked migration with the scanner, and Load reads it with
-// libpg_query (concurrentIndex), and the census through concurrentIndexOf on the tree it parsed,
-// so the scanner must read the same statement. For a build, dropOwnLeftover needs the same index
+// libpg_query (concurrentIndex), so the scanner must read the same statement.
+// For a build, dropOwnLeftover needs the same index
 // name, schema and table: a name read otherwise than Postgres reads it would leave the leftover
 // in place, or find another relation. Each marked migration of Dispatch's set is read by both,
 // and so is each crafted row. The CREATE rows also assert their names explicitly: quoted

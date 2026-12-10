@@ -304,7 +304,7 @@ func seededDatabase(t *testing.T, ctx context.Context, prefix fstest.MapFS, seed
 }
 
 // migrationSubset is the files of fsys's migrations directory whose version keep holds, each file
-// of a version (its up, down and census files) together, as a set the runner reads.
+// of a version (its up and down files) together, as a set the runner reads.
 func migrationSubset(t *testing.T, fsys fs.FS, keep func(version int) bool) fstest.MapFS {
 	t.Helper()
 	entries, err := fs.ReadDir(fsys, "migrations")
@@ -1881,10 +1881,19 @@ func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 	root := gitRevParse(testcheckout.Dir(t), "--show-toplevel")
 	head = gitRevParse(root, "--verify", head+"^{commit}")
 	const dir = "packages/envoy/internal/dispatch/store"
-	migrationsAt := func(which, revision string) fs.FS {
+	migrationsAt := func(which, revision string, historical bool) fs.FS {
 		files, err := gitfs.Read(root, revision, dir+"/migrations")
 		if err != nil {
 			t.Fatalf("read the %s's migrations: %v", which, err)
+		}
+		// A base predating the census removal still holds companions its loader accepted.
+		// Leave only those historical companions out; the head must satisfy today's loader.
+		if historical {
+			for name := range files {
+				if strings.HasSuffix(name, ".census.sql") {
+					delete(files, name)
+				}
+			}
 		}
 		set, err := fs.Sub(files, dir)
 		if err != nil {
@@ -1892,7 +1901,7 @@ func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 		}
 		return set
 	}
-	base, headSet := migrationsAt("base", commit), migrationsAt("head", head)
+	base, headSet := migrationsAt("base", commit, true), migrationsAt("head", head, false)
 	t.Logf("apply order: base %s (DISPATCH_MIGRATION_BASE), head %s; both sets read with git from %s/migrations", commit, head, dir)
 	result := compareApplyOrders(t, ctx, base, headSet, seedEveryTable(t.Logf), nil)
 	if result.difference != "" {
@@ -2165,9 +2174,9 @@ func TestTheApplyOrderTestNamesTheDivergentPairAmongTwo(t *testing.T) {
 }
 
 // The real path, at a head that adds no migration: the base is the set this binary embeds without
-// 20261125163551_asks_node_index (its up, down and census files: the loader refuses a census with
-// no forward migration), as a branch that added that migration before every later one merged
-// would see it, and the head is the whole set. The pairs are that migration and every later one,
+// 20261125163551_asks_node_index (its up and down files), as a branch that added that migration
+// before every later one merged would see it, and the head is the whole set.
+// The pairs are that migration and every later one,
 // and the comparison runs over the seed of the real prefix's tables, a non-transactional index in
 // the runner, and the dumps and digests of every real table, and finds both orders equal.
 func TestTheApplyOrderTestAgreesOnARealPairOfTheSet(t *testing.T) {

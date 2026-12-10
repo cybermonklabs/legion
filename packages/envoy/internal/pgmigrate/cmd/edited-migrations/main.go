@@ -96,8 +96,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 // checkStore loads the base's set of dir, every file of dir as the base commit holds it
 // (gitfs.Read), and this tree's, both with pgmigrate.Load, and compares them under the store's
 // rule. A base that has no dir but has former, the store's directory before it moved, holds the
-// set there. The base's set was merged, so Load accepts it; a refusal of it is reported, as a
-// check that could not be taken.
+// set there. Historical census companions are left out before Load reads the base, since they
+// are no longer valid migration files.
 func checkStore(repository, base, store, dir, former string, rule pgmigrate.EditRule) (*pgmigrate.EditCheck, error) {
 	baseDir := dir
 	if former != "" {
@@ -108,6 +108,11 @@ func checkStore(repository, base, store, dir, former string, rule pgmigrate.Edit
 	files, err := gitfs.Read(repository, base, baseDir)
 	if err != nil {
 		return nil, err
+	}
+	for name := range files {
+		if strings.HasSuffix(name, ".census.sql") {
+			delete(files, name)
+		}
 	}
 	// Load names each migration by its file name alone, so the set read under former is the one a
 	// base that holds it under dir gives.

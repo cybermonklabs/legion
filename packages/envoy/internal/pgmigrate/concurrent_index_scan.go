@@ -14,7 +14,7 @@ const (
 
 // errUniqueIndex is the refusal of a unique build, by scanConcurrentIndex and concurrentIndex alike,
 // so the two readers refuse it in one text.
-var errUniqueIndex = errors.New("non-transactional migration must create a non-unique index; UNIQUE builds cannot bypass the census size limit")
+var errUniqueIndex = errors.New("non-transactional migration must create a non-unique index")
 
 // scanConcurrentIndex is concurrentIndex's reading of a marked migration, made with this package's
 // scanner (scanSQL, the transcription of Postgres's scan.l) rather than libpg_query, whose
