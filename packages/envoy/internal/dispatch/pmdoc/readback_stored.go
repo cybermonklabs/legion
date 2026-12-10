@@ -84,11 +84,11 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
 			continue
 		}
 		if verdict.Refusal == nil {
-			verdict.Refusal, verdict.Block = refuseMisread(found.reason, nil, nil), found.id
+			verdict.Refusal, verdict.Block = refuseMisread(found, nil, nil), found.id
 		}
 	}
 	if len(reading.found) == 0 {
-		verdict.Refusal = refuseMisread(reading.misread().reason, nil, nil)
+		verdict.Refusal = refuseMisread(reading.misread(), nil, nil)
 	}
 	return verdict, nil
 }
@@ -102,14 +102,14 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
 // aside the same way.
 func refusedStoredVerdict(before *Node, previous string, after *Node, refused error) (StoredVerdict, error) {
 	if before == nil {
-		return StoredVerdict{Refusal: refuseMisread("", refused, nil)}, nil
+		return StoredVerdict{Refusal: refuseMisread(misread{}, refused, nil)}, nil
 	}
 	_, previousRefused, err := storedMisread(before, previous)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
 	if previousRefused == nil {
-		return StoredVerdict{Refusal: refuseMisread("", refused, nil)}, nil
+		return StoredVerdict{Refusal: refuseMisread(misread{}, refused, nil)}, nil
 	}
 	rest, parts, blocking, err := setAside(after, refusedBefore(before))
 	if err != nil {
@@ -117,7 +117,7 @@ func refusedStoredVerdict(before *Node, previous string, after *Node, refused er
 	}
 	whole := storedRefusalClass(refused)
 	if blocking != "" || !slices.ContainsFunc(parts, func(part StoredMisread) bool { return part.Kind == whole }) {
-		return StoredVerdict{Refusal: refuseMisread("", refused, nil), Block: blocking}, nil
+		return StoredVerdict{Refusal: refuseMisread(misread{}, refused, nil), Block: blocking}, nil
 	}
 	if len(rest.Children) == 0 {
 		return StoredVerdict{Excused: parts}, nil

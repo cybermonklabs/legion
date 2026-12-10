@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `issue.claimed` and `issue.released` carry `ancestors`, the issue's parent chain, parent first
+  up to the root, and `[]` for a root, as `issue.created`, `issue.updated` and `issue.closed` do.
+  The claim, the release and the release a close makes each read it in their own transaction. An
+  event written before this carries no `ancestors`.
+time: 2026-12-04T05:38:06Z
+custom:
+    Issue: INFRA-7670

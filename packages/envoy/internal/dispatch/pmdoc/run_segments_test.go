@@ -47,8 +47,8 @@ func TestARunNoOneSpellingReadsBackIsWrittenInOneForEachSegment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, misread, refused, err := documentMisread(doc); misread != "" || refused != nil || err != nil {
-		t.Fatalf("%q reads back otherwise: %q, %v, %v", rendered, misread, refused, err)
+	if _, misread, refused, err := documentMisread(doc); misread.reason != "" || refused != nil || err != nil {
+		t.Fatalf("%q reads back otherwise: %q, %v, %v", rendered, misread.reason, refused, err)
 	}
 	if _, err := ParseForWrite(rendered, nil); err != nil {
 		t.Fatalf("an upload of %q is refused: %v", rendered, err)
