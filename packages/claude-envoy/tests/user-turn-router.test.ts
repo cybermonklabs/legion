@@ -3771,9 +3771,7 @@ test("a Send a Stop withdrew whose answer never reached Dispatch gets the Stop's
  * posts, with the delivery it answers and the session's turn file: a throw is the post failing.
  */
 async function unreservedWithdrawal(
-  options: {
-    readonly replying?: (messageId: string, stateFile: string) => Promise<void>
-  } = {},
+  options: { readonly replying?: (messageId: string, stateFile: string) => Promise<void> } = {},
 ) {
   let clock = 1_000_000
   const requestedAt = clock

@@ -3940,9 +3940,7 @@ describe("the live view's stop", () => {
     } finally {
       died.resolve();
     }
-    await until("the withdrawn Send's frame to settle", () =>
-      relayAnswers(inbox).includes("done")
-    );
+    await until("the withdrawn Send's frame to settle", () => relayAnswers(inbox).includes("done"));
     expect(first.replies).toEqual([]);
 
     // The process dies here: a restored session reads its entries and its records back.

@@ -316,7 +316,7 @@ export class ReferenceDriver implements HostDriver {
       this.#early.delete(`${generation}/${route}`);
       const body = requestBody(route, request.purpose);
       if (this.misbehaviour === "corrupt-result" && request.purpose === "ran")
-        body["body"] = "a corrupt saved command result";
+        body.body = "a corrupt saved command result";
       this.#posted.set(key, early ?? (await this.#send(route, body)));
     }
     for (const arrival of this.#retryArrivals.splice(0))
