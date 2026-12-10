@@ -2597,19 +2597,28 @@ def go_code(text: str) -> str:
     return "".join(out)
 
 
+def go_in_raw(code: str, index: int) -> bool:
+    """Whether a position of blanked Go code (go_code) lies inside a raw string literal: go_code keeps a
+    raw string's two backticks and blanks every other backtick (in comments and in other literals), so an
+    odd count of them before the position opens one."""
+    return code.count("`", 0, index) % 2 == 1
+
+
 def go_statement_ends(code: str, newline: int) -> bool:
     """Whether a newline of blanked Go code (go_code) ends a statement, as Go inserts a semicolon there:
-    after an identifier, keyword or literal, a closing bracket, ++ or --."""
+    outside a raw string literal, after an identifier, keyword or literal, a closing bracket, ++ or --."""
     line = code[code.rfind("\n", 0, newline) + 1:newline].rstrip()
-    return bool(line) and (line[-1].isalnum() or line[-1] in "_\"'`)]}" or line.endswith(("++", "--")))
+    return (bool(line) and not go_in_raw(code, newline)
+            and (line[-1].isalnum() or line[-1] in "_\"'`)]}" or line.endswith(("++", "--"))))
 
 
 def go_declarations(code: str) -> dict[str, tuple[int, int] | None]:
     """Each top-level declaration of Go code that go_code blanked, by name, with its span from the start
     of its line. A func (Type.Method for a method) or type runs to its closing brace, or to the end of
-    its line where its top level holds no brace. A const or var spec runs to the end of the line where
-    its statement ends; each name of a const or var group maps to the whole group, to its closing
-    parenthesis. A name declared twice, or one with no end, maps to None."""
+    its line where its top level holds no brace, outside any raw string literal. A const or var spec runs
+    to the end of the line where its statement ends (go_statement_ends), so past every raw string literal
+    of it; each name of a const or var group maps to the whole group, to its closing parenthesis. A name
+    declared twice, or one with no end, maps to None."""
     found: dict[str, tuple[int, int] | None] = {}
     for match in GO_DECLARATION.finditer(code):
         depth, end, names = 0, None, []
@@ -2629,7 +2638,7 @@ def go_declarations(code: str) -> dict[str, tuple[int, int] | None]:
                     if braces == 0:
                         end = index + 1
                         break
-                elif depth == 0 and braces == 0 and char == "\n":
+                elif depth == 0 and braces == 0 and char == "\n" and not go_in_raw(code, index):
                     end = index
                     break
         elif match[4] == "(":
