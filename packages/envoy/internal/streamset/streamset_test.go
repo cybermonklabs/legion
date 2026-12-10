@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // deployed is stream as the build makes it, at replicas copies: the info a deployment that has
@@ -93,4 +94,164 @@ func TestServerWritesNamesASubjectDeleteMarkerTTL(t *testing.T) {
 				streamset.Difference{Setting: streamset.SettingSubjectDeleteMarkerTTL, Want: "0s", Got: "30s"})
 		})
 	}
+}
+
+// Every row of topology.Declared is a declared stream by its backing stream's name, at the
+// deployment's copies, with the row's configuration and metadata: ENVOY_CI_REVISIONS with its byte
+// limit and topology stamps, and KV_envoy_listener with its age and history. Neither is Protected,
+// so a fixture's EnsureStreams leaves it to the operator's update; the Legion task bucket stays
+// Protected. The rows outside the table keep their place before it.
+func TestTheDeclaredSetTakesEveryTopologyRow(t *testing.T) {
+	t.Parallel()
+	declared := streamset.Declared(streamset.Settings{Replicas: 3})
+	for _, store := range topology.Declared() {
+		stream, ok := streamset.Find(declared, store.Name())
+		require.True(t, ok, "the declared set lacks %s", store.Name())
+		require.Equal(t, 3, stream.Config.Replicas, "%s", store.Name())
+		require.Equal(t, store.Config().MaxBytes, stream.Config.MaxBytes, "%s", store.Name())
+		require.Equal(t, store.Config().MaxAge, stream.Config.MaxAge, "%s", store.Name())
+		require.Equal(t, store.Config().MaxMsgsPerSubject, stream.Config.MaxMsgsPerSubject, "%s", store.Name())
+		require.Equal(t, store.Config().Metadata, stream.Config.Metadata, "%s", store.Name())
+		require.Equal(t, store.Bucket != nil, stream.Bucket != nil, "%s", store.Name())
+	}
+	revisions, ok := streamset.Find(declared, topology.CIRevisionsStream)
+	require.True(t, ok)
+	require.False(t, revisions.Protected)
+	require.Equal(t, int64(48_424<<20), revisions.Config.MaxBytes)
+	require.Equal(t, topology.Version, revisions.Config.Metadata[topology.VersionMetadataKey])
+	require.NotEmpty(t, revisions.Config.Metadata[topology.InputsMetadataKey])
+	listener, ok := streamset.Find(declared, "KV_"+topology.ListenerStateBucket)
+	require.True(t, ok)
+	require.False(t, listener.Protected)
+	require.Equal(t, 20*time.Minute, listener.Config.MaxAge)
+	tasks, ok := streamset.Find(declared, "KV_legion_tasks")
+	require.True(t, ok)
+	require.True(t, tasks.Protected, "EnsureStreams no longer makes the Legion task bucket")
+	require.Equal(t, bus.Stream, declared[0].Name)
+}
+
+// rowWith is the declared row named name under settings with change applied to its configuration.
+func rowWith(t *testing.T, settings streamset.Settings, name string, change func(*nats.StreamConfig)) streamset.Stream {
+	t.Helper()
+	stream, ok := streamset.Find(streamset.Declared(settings), name)
+	require.True(t, ok, "no declared row %s", name)
+	change(&stream.Config)
+	return stream
+}
+
+// limitOf is the one difference of drift for setting, failing when there is not exactly one.
+func limitOf(t *testing.T, drift []streamset.Difference, setting string) streamset.Difference {
+	t.Helper()
+	var found []streamset.Difference
+	for _, d := range drift {
+		if d.Setting == setting {
+			found = append(found, d)
+		}
+	}
+	require.Len(t, found, 1, "the %s differences of %v", setting, drift)
+	return found[0]
+}
+
+// A byte, message or age limit is a raise from a finite deployed value to a larger one, or to
+// none, and a Lowering from no limit (0 or less) to a finite one or from a finite one to a smaller
+// one, on the notification stream, a bucket and another stream alike; Lowerings holds exactly the
+// lowerings. A deployed copy count above the build's is no difference, though IsLowering reads the
+// build's smaller count as a lowering, and one below it is a raise.
+func TestDriftClassesLimitRaisesAndLowerings(t *testing.T) {
+	t.Parallel()
+	settings := streamset.Settings{Replicas: 3, StreamMaxBytes: 1 << 20}
+	type row struct {
+		name      string
+		setting   string
+		change    func(want, got *nats.StreamConfig)
+		lowering  bool
+		wantValue string
+		gotValue  string
+	}
+	rows := []row{
+		{bus.Stream, "max_bytes", func(_, got *nats.StreamConfig) { got.MaxBytes = 512 << 10 }, false, "1048576", "524288"},
+		{bus.Stream, "max_bytes", func(_, got *nats.StreamConfig) { got.MaxBytes = -1 }, true, "1048576", "-1 (no limit)"},
+		{bus.Stream, "max_bytes", func(_, got *nats.StreamConfig) { got.MaxBytes = 2 << 20 }, true, "1048576", "2097152"},
+		{"KV_" + bus.WebhookRedeliveryBucket, "max_bytes", func(want, got *nats.StreamConfig) { want.MaxBytes, got.MaxBytes = 1<<20, 1<<10 }, false, "1048576", "1024"},
+		{"KV_" + bus.WebhookRedeliveryBucket, "max_bytes", func(want, got *nats.StreamConfig) { want.MaxBytes, got.MaxBytes = 1<<20, -1 }, true, "1048576", "-1 (no limit)"},
+		{"KV_" + bus.WebhookRedeliveryBucket, "max_bytes", func(want, got *nats.StreamConfig) { want.MaxBytes, got.MaxBytes = -1, 1<<10 }, false, "-1 (no limit)", "1024"},
+		{topology.CIRevisionsStream, "max_bytes", func(want, got *nats.StreamConfig) { got.MaxBytes = want.MaxBytes / 2 }, false, "50776244224", "25388122112"},
+		{topology.CIRevisionsStream, "max_bytes", func(want, got *nats.StreamConfig) { got.MaxBytes = 0 }, true, "50776244224", "0 (no limit)"},
+		{topology.CIRevisionsStream, "max_msgs", func(want, got *nats.StreamConfig) { want.MaxMsgs, got.MaxMsgs = 100, 10 }, false, "100", "10"},
+		{topology.CIRevisionsStream, "max_msgs", func(want, got *nats.StreamConfig) { want.MaxMsgs, got.MaxMsgs = 100, -1 }, true, "100", "-1 (no limit)"},
+		{"KV_" + topology.ListenerStateBucket, "max_msgs", func(want, got *nats.StreamConfig) { want.MaxMsgs, got.MaxMsgs = 10, 100 }, true, "10", "100"},
+		{"KV_" + topology.ListenerStateBucket, "max_age", func(_, got *nats.StreamConfig) { got.MaxAge = 10 * time.Minute }, false, "20m0s", "10m0s"},
+		{"KV_" + topology.ListenerStateBucket, "max_age", func(_, got *nats.StreamConfig) { got.MaxAge = time.Hour }, true, "20m0s", "1h0m0s"},
+		{"KV_" + topology.ListenerStateBucket, "max_age", func(_, got *nats.StreamConfig) { got.MaxAge = 0 }, true, "20m0s", "0s (no limit)"},
+		{"KV_" + topology.ListenerStateBucket, "max_msgs_per_subject", func(_, got *nats.StreamConfig) { got.MaxMsgsPerSubject = 5 }, true, "1", "5"},
+		{bus.Stream, "max_age", func(want, got *nats.StreamConfig) { got.MaxAge = 0 }, true, "", "0s (no limit)"},
+	}
+	for _, r := range rows {
+		t.Run(r.name+"/"+r.setting+"/"+r.gotValue, func(t *testing.T) {
+			stream, ok := streamset.Find(streamset.Declared(settings), r.name)
+			require.True(t, ok)
+			info := deployed(stream, 3)
+			r.change(&stream.Config, &info.Config)
+			d := limitOf(t, streamset.Drift(stream, info), r.setting)
+			if r.wantValue != "" {
+				require.Equal(t, r.wantValue, d.Want)
+			}
+			require.Equal(t, r.gotValue, d.Got)
+			require.Equal(t, r.lowering, d.Lowering, "%v", d)
+			require.Equal(t, !r.lowering, d.Raise, "%v", d)
+			lowerings := streamset.Lowerings(stream, info)
+			if r.lowering {
+				require.Equal(t, []streamset.Difference{d}, lowerings)
+			} else {
+				require.Empty(t, lowerings)
+			}
+		})
+	}
+
+	// A notification stream whose deployment sets no byte limit keeps whatever the stream has.
+	stream, _ := streamset.Find(streamset.Declared(streamset.Settings{Replicas: 3}), bus.Stream)
+	info := deployed(stream, 3)
+	info.Config.MaxBytes = 4 << 20
+	require.Empty(t, streamset.Drift(stream, info))
+
+	// Copies: IsLowering reads a smaller count as a lowering, Drift reports none above the count.
+	require.True(t, streamset.IsLowering(3, 5))
+	require.False(t, streamset.IsLowering(5, 3))
+	require.True(t, streamset.IsLowering(1, -1))
+	require.False(t, streamset.IsLowering(-1, 1))
+	require.False(t, streamset.IsLowering(0, -1))
+	for _, name := range []string{bus.Stream, "KV_" + topology.ListenerStateBucket, topology.CIRevisionsStream} {
+		stream, _ := streamset.Find(streamset.Declared(streamset.Settings{Replicas: 3}), name)
+		require.Empty(t, streamset.Drift(stream, deployed(stream, 5)), "%s", name)
+		require.Equal(t, []streamset.Difference{{Setting: "num_replicas", Want: "3", Got: "1", Raise: true}}, streamset.Drift(stream, deployed(stream, 1)), "%s", name)
+	}
+}
+
+// A support flag nats-server changes on no update of an existing stream is Immutable, one of
+// Lowerings, where a mutable difference of the same stream, its subjects, is neither.
+func TestDriftNamesImmutableFlags(t *testing.T) {
+	t.Parallel()
+	settings := streamset.Settings{}
+	for setting, change := range map[string]func(*nats.StreamConfig){
+		"storage":       func(c *nats.StreamConfig) { c.Storage = nats.MemoryStorage },
+		"sealed":        func(c *nats.StreamConfig) { c.Sealed = true },
+		"allow_msg_ttl": func(c *nats.StreamConfig) { c.AllowMsgTTL = true },
+		"deny_purge":    func(c *nats.StreamConfig) { c.DenyPurge = true },
+	} {
+		t.Run(setting, func(t *testing.T) {
+			stream := rowWith(t, settings, topology.CIRevisionsStream, func(*nats.StreamConfig) {})
+			info := deployed(stream, 1)
+			change(&info.Config)
+			d := limitOf(t, streamset.Drift(stream, info), setting)
+			require.True(t, d.Immutable, "%v", d)
+			require.False(t, d.Raise)
+			require.Equal(t, []streamset.Difference{d}, streamset.Lowerings(stream, info))
+		})
+	}
+	stream := rowWith(t, settings, topology.CIRevisionsStream, func(*nats.StreamConfig) {})
+	info := deployed(stream, 1)
+	info.Config.Subjects = append(info.Config.Subjects, "odd.>")
+	d := limitOf(t, streamset.Drift(stream, info), "subjects")
+	require.False(t, d.Immutable || d.Lowering || d.Raise, "%v", d)
+	require.Empty(t, streamset.Lowerings(stream, info))
 }

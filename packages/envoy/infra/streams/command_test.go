@@ -21,7 +21,7 @@ import (
 
 // serviceHub starts a lone server whose user service, with token as its password, holds grant, as
 // the auth service answers the identity token presents, and an admin every credential-less
-// connection is.
+// connection is. Its file store limit holds ENVOY_CI_REVISIONS' byte limit (hubConfig).
 func serviceHub(t *testing.T, token string, grant natsgrant.Permissions) (string, natsgo.JetStreamContext) {
 	t.Helper()
 	quote := func(subjects []string) string {
@@ -31,7 +31,7 @@ func serviceHub(t *testing.T, token string, grant natsgrant.Permissions) (string
 		}
 		return strings.Join(quoted, ", ")
 	}
-	config := fmt.Sprintf(`jetstream {}
+	config := fmt.Sprintf(`jetstream { max_file_store: %d }
 authorization {
   users = [
     { user: "admin", password: "admin" },
@@ -39,7 +39,7 @@ authorization {
   ]
 }
 no_auth_user: "admin"
-`, natscred.ServiceUser, token, quote(grant.Publish), quote(grant.Subscribe))
+`, int64(testnats.LargeFileStoreLimit), natscred.ServiceUser, token, quote(grant.Publish), quote(grant.Subscribe))
 	_, url := testnats.StartConfig(t, config, []string{"-js"}, true)
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)

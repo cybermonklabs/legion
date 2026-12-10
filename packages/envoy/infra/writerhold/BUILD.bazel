@@ -45,6 +45,7 @@ go_library(
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
+        "//packages/envoy/topology",
         "@com_github_nats_io_jsm_go//:jsm_go",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",

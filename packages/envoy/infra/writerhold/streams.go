@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // kvStreamPrefix begins the stream name of every KV bucket: bucket B is stream KV_B.
@@ -23,10 +24,26 @@ const kvStreamPrefix = "KV_"
 // kvSubjects is the subject space of every KV bucket: bucket B's records are $KV.B.<key>.
 const kvSubjects = "$KV.>"
 
-// isProtectedStream reports whether name is a stream the hold protects: the notification stream
-// and every KV bucket's stream, the ones the build names and any other.
+// declaredStoreStreams are the backing streams of every store topology.Declared names
+// (topology.Store.Name), read once.
+var declaredStoreStreams = func() []string {
+	stores := topology.Declared()
+	names := make([]string, len(stores))
+	for index, store := range stores {
+		names[index] = store.Name()
+	}
+	return names
+}()
+
+// isProtectedStream reports whether name is a stream the hold protects: the notification stream,
+// every KV bucket's stream and every object store's (topology.ObjectStoreStreamPrefix), the ones
+// the build names and any other, and the backing stream of every other store topology.Declared
+// names, ENVOY_CI_REVISIONS and ENVOY_MEASURE among them. The writer census and the postcheck's
+// census refuse a server write aimed at any of them or at its subjects. It is wider than
+// streamset.HoldStreams, the streams the preflight and the postcheck read by name.
 func isProtectedStream(name string) bool {
-	return name == bus.Stream || strings.HasPrefix(name, kvStreamPrefix)
+	return name == bus.Stream || strings.HasPrefix(name, kvStreamPrefix) || strings.HasPrefix(name, topology.ObjectStoreStreamPrefix) ||
+		slices.Contains(declaredStoreStreams, name)
 }
 
 // StreamReading is one protected stream as a step read it by name. Absent is true only for a

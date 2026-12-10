@@ -10,6 +10,7 @@ go_library(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/legiontasks",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -23,6 +24,7 @@ go_test(
     deps = [
         ":streamset",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",
     ],

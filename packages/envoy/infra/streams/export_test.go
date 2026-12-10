@@ -23,3 +23,17 @@ func UpdateRowsWithoutTheMarkerRefusal(ctx context.Context, conn *nats.Conn, row
 	}
 	return makeAndRaise(ctx, conn, rows)
 }
+
+// UpdateRowsWithoutTheLoweringGuard is UpdateRows with only its refusal, before any store write,
+// of every lowering and immutable flag (streamset.Lowerings) removed: such a difference then stops
+// the run only at its store's turn, after the stores before it were made or raised. The fault
+// control of the lowering refusals.
+func UpdateRowsWithoutTheLoweringGuard(ctx context.Context, conn *nats.Conn, rows []streamset.Stream, phase Phase) (Report, error) {
+	if err := requirePhase(ctx, "streams update", phase, natsgrant.OperatorPhaseHeld); err != nil {
+		return Report{}, err
+	}
+	if failures := markerFailures("streams update", rows); len(failures) > 0 {
+		return Report{Failures: failures}, nil
+	}
+	return makeAndRaiseRefusing(ctx, conn, rows, func(streamset.Stream, streamset.Info) []streamset.Difference { return nil })
+}

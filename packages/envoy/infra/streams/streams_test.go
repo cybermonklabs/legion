@@ -22,8 +22,12 @@ import (
 
 func TestMain(m *testing.M) { testnats.Main(m) }
 
-// hubConfig is the authorization of a test hub: an admin, every connection with no credential,
-// and one user, subject, held to grant.
+// hubConfig is the configuration of a test hub: a file store limit above ENVOY_CI_REVISIONS'
+// reservation at three copies (testnats.LargeFileStoreLimit), since nats-server places no stream
+// whose byte limit a member's max_file_store lacks room for, and by default that is 75% of the
+// machine's free disk; and its authorization: an admin, every connection with no credential, and
+// one user, subject, held to grant. A cluster member's own `jetstream {}` comes before it, and this
+// block, the later, is the one the server takes.
 func hubConfig(grant natsgrant.Permissions) string {
 	quote := func(subjects []string) string {
 		quoted := make([]string, len(subjects))
@@ -32,14 +36,15 @@ func hubConfig(grant natsgrant.Permissions) string {
 		}
 		return strings.Join(quoted, ", ")
 	}
-	return fmt.Sprintf(`authorization {
+	return fmt.Sprintf(`jetstream { max_file_store: %d }
+authorization {
   users = [
     { user: "admin", password: "admin" },
     { user: "subject", password: "subject", permissions: { publish: { allow: [%s] }, subscribe: { allow: [%s] } } }
   ]
 }
 no_auth_user: "admin"
-`, quote(grant.Publish), quote(grant.Subscribe))
+`, int64(testnats.LargeFileStoreLimit), quote(grant.Publish), quote(grant.Subscribe))
 }
 
 // hub is a hub to run a command against: its URL, an admin connection that sets the scene and reads
@@ -63,7 +68,7 @@ func startHub(t *testing.T, n int, grant natsgrant.Permissions) *hub {
 		cluster = testnats.StartClusterConfig(t, n, hubConfig(grant))
 		url = cluster.URL()
 	} else {
-		_, url = testnats.StartConfig(t, "jetstream {}\n"+hubConfig(grant), []string{"-js"}, true)
+		_, url = testnats.StartConfig(t, hubConfig(grant), []string{"-js"}, true)
 	}
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)
@@ -97,11 +102,14 @@ func (h *hub) makeDeclared(t *testing.T, settings streamset.Settings) {
 	makeDeclaredOn(t, h.admin, h.js, settings)
 }
 
-// makeDeclaredOn makes every protected stream of the declared set under settings on admin. A copied
-// bucket (streamset.Stream.Copied) it creates directly, with admin's own KV create through js, as
-// the writer hold's bucket workflows do: no program of a deployment creates one, so
-// streamset.EnsureStreams, which opens it, is never what creates it. EnsureStreams then makes the
-// rest and opens the copied buckets as they are.
+// makeDeclaredOn makes every declared store under settings on admin but ENVOY_MEASURE, which each
+// test makes or leaves to update itself. A copied bucket (streamset.Stream.Copied) it creates
+// directly, with admin's own KV create through js, as the writer hold's bucket workflows do: no
+// program of a deployment creates one, so streamset.EnsureStreams, which opens it, is never what
+// creates it. EnsureStreams then makes the rest of the protected streams and opens the copied
+// buckets as they are, and each other row of topology.Declared, ENVOY_CI_REVISIONS and the
+// listener state bucket, which EnsureStreams leaves to the operator's update, is made with its
+// row's configuration.
 func makeDeclaredOn(t *testing.T, admin *natsgo.Conn, js natsgo.JetStreamContext, settings streamset.Settings) {
 	t.Helper()
 	for _, stream := range streamset.Declared(settings) {
@@ -113,6 +121,14 @@ func makeDeclaredOn(t *testing.T, admin *natsgo.Conn, js natsgo.JetStreamContext
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	require.NoError(t, streamset.EnsureStreams(ctx, admin, settings))
+	for _, stream := range streamset.Declared(settings) {
+		if stream.Protected || stream.Transient || stream.Name == streamset.MeasureStream {
+			continue
+		}
+		config := stream.Config
+		_, err := js.AddStream(&config)
+		require.NoError(t, err, "make %s", stream.Name)
+	}
 }
 
 // awaitReadable waits until the cluster can answer every read check sends: a meta leader that

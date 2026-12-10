@@ -206,21 +206,26 @@ func Check(ctx context.Context, conn *nats.Conn, settings streamset.Settings) Re
 	return report
 }
 
-// Update makes every protected stream of the declared set, and ENVOY_MEASURE, that is missing on
-// conn, with the build's configuration, and raises each that is there by today's reconcile rules
-// (streamset.Ensure): the notification stream's subjects only added, its limits only raised and
-// its envoy_stream_id kept; a bucket's copies raised and the session bucket's age set;
-// ENVOY_MEASURE's copies raised. A missing copied bucket (streamset.Stream.Copied) it does not
-// make: it reports it missing, naming `envoy-infra buckets create`, and goes on, since only that
-// command makes one, inside its own held workflows. It stops, naming the stream and the setting,
-// at the first stream with any other difference (streamset.Difference.Raise), which only a census
-// or a restore puts right. A missing stream is read from the account's stream names
-// (presentStreams). It runs as the operator inside a hold, whose grant holds those creates and
-// updates, and refuses to run unless phase reads the hold row held (ErrWrongPhase). No grant
-// outside a hold holds a stream create or update, ENVOY_MEASURE's included: a create or an update
-// carries a configuration of the caller's choosing, whose republish could write any subject, so
-// this is ENVOY_MEASURE's one maker. The barrier is not its. A row that sets
-// subject_delete_marker_ttl it refuses before it sends any store create or update (markerFailures).
+// Update makes every store of the declared set that is missing on conn, with the build's
+// configuration and the metadata its row declares (the topology stamps of a row of
+// topology.Declared), and raises each that is there (streamset.Ensure): its copies, and its byte,
+// message, per-subject message and age limits wherever the build's value raises them, on the
+// notification stream, the buckets and every other stream alike; the notification stream's
+// subjects only added and its envoy_stream_id kept; every other setting and metadata key of a
+// store kept. Before it sends any store create or update it reads every declared store that is
+// there and refuses, naming each store, the setting and both values, every limit the build's value
+// would lower, a limit of 0 or less being no limit, above every finite one, and every support flag
+// nats-server changes on no update (streamset.Lowerings): a refused run changes no store. A
+// missing copied bucket (streamset.Stream.Copied) it does not make: it reports it missing, naming
+// `envoy-infra buckets create`, and goes on, since only that command makes one, inside its own
+// held workflows. It stops, naming the stream and the setting, at the first stream with any other
+// difference (streamset.Difference), which only a census or a restore puts right. A missing stream
+// is read from the account's stream names (presentStreams). It runs as the operator inside a hold,
+// whose grant holds those creates and updates, and refuses to run unless phase reads the hold row
+// held (ErrWrongPhase). No grant outside a hold holds a stream create or update: a create or an
+// update carries a configuration of the caller's choosing, whose republish could write any
+// subject. The barrier is not its. A row that sets subject_delete_marker_ttl it refuses before it
+// sends any store create or update (markerFailures).
 func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, phase Phase) (Report, error) {
 	return update(ctx, conn, streamset.Declared(settings), phase)
 }
@@ -238,9 +243,15 @@ func update(ctx context.Context, conn *nats.Conn, declared []streamset.Stream, p
 	return makeAndRaise(ctx, conn, declared)
 }
 
-// makeAndRaise makes each protected row of declared, and ENVOY_MEASURE's, that is missing on conn
-// and raises each that is there, as Update says.
+// makeAndRaise makes each row of declared that is missing on conn and raises each that is there,
+// as Update says, after it refuses every lowering and immutable flag (streamset.Lowerings).
 func makeAndRaise(ctx context.Context, conn *nats.Conn, declared []streamset.Stream) (Report, error) {
+	return makeAndRaiseRefusing(ctx, conn, declared, streamset.Lowerings)
+}
+
+// makeAndRaiseRefusing is makeAndRaise with refused, the differences of a store that is there
+// which it refuses before it sends any store create or update.
+func makeAndRaiseRefusing(ctx context.Context, conn *nats.Conn, declared []streamset.Stream, refused func(streamset.Stream, streamset.Info) []streamset.Difference) (Report, error) {
 	js, err := conn.JetStream(nats.MaxWait(RequestWait))
 	if err != nil {
 		return Report{}, err
@@ -250,22 +261,35 @@ func makeAndRaise(ctx context.Context, conn *nats.Conn, declared []streamset.Str
 		return Report{Unknown: []string{unknown}}, nil
 	}
 	var report Report
+	deployed := make(map[string]streamset.Info, len(present))
 	for _, stream := range declared {
-		if stream.Transient || !(stream.Protected || stream.Name == streamset.MeasureStream) {
+		if stream.Transient || !present[stream.Name] {
 			continue
 		}
-		missing := !present[stream.Name]
-		if missing && stream.Copied {
+		info, unknown := presentInfo(ctx, conn, stream.Name)
+		if unknown != "" {
+			report.Unknown = append(report.Unknown, unknown)
+			return report, nil
+		}
+		deployed[stream.Name] = info
+		for _, difference := range refused(stream, info) {
+			report.Failures = append(report.Failures, Finding{Stream: stream.Name, What: refusal(difference)})
+		}
+	}
+	if len(report.Failures) > 0 {
+		return report, nil
+	}
+	for _, stream := range declared {
+		if stream.Transient {
+			continue
+		}
+		info, found := deployed[stream.Name]
+		if !found && stream.Copied {
 			report.Failures = append(report.Failures, missingFinding(stream))
 			continue
 		}
 		var raise []streamset.Difference
-		if !missing {
-			info, unknown := presentInfo(ctx, conn, stream.Name)
-			if unknown != "" {
-				report.Unknown = append(report.Unknown, unknown)
-				return report, nil
-			}
+		if found {
 			for _, difference := range streamset.Drift(stream, info) {
 				if !difference.Raise {
 					report.Failures = append(report.Failures, Finding{Stream: stream.Name, What: difference.String() + ": update stops here; a census or a restore puts it right"})
@@ -282,12 +306,22 @@ func makeAndRaise(ctx context.Context, conn *nats.Conn, declared []streamset.Str
 			return report, nil
 		}
 		what := "made"
-		if !missing {
+		if found {
 			what = "raised: " + differences(raise)
 		}
 		report.Changes = append(report.Changes, Finding{Stream: stream.Name, What: what})
 	}
 	return report, nil
+}
+
+// refusal is update's refusal of difference, a limit the build's value would lower or a support
+// flag nats-server changes on no update, naming the setting and both values.
+func refusal(difference streamset.Difference) string {
+	why := "a lower limit deletes the stored messages past it, and update lowers no limit"
+	if difference.Immutable {
+		why = "nats-server changes no such setting of an existing store, and update deletes and makes no store again"
+	}
+	return difference.String() + ": update stops here, before it sends any store create or update: " + why
 }
 
 // markerFailures are command's failures of each row of declared whose configuration sets

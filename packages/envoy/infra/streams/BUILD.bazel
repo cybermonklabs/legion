@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy/internal/streamset",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -32,6 +33,7 @@ go_test(
         "forcedorder_test.go",
         "markers_test.go",
         "streams_test.go",
+        "topology_update_test.go",
     ],
     embed = [":streams"],
     # envoy-infra-go's operator-made streams proof and forced-order steps run this package's tests
@@ -45,6 +47,7 @@ go_test(
         "//packages/envoy/legiontasks",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nuid//:nuid",

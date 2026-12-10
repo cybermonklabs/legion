@@ -42,7 +42,9 @@ type Census struct {
 //
 // The protected subjects are $KV.>, every KV bucket's, and the subjects of every protected stream
 // as its listed configuration holds them (ENVOY_NOTIFICATIONS' among them); the protected streams
-// are ENVOY_NOTIFICATIONS and every KV_ stream. The census refuses, naming the stream or consumer:
+// are ENVOY_NOTIFICATIONS, every KV_ and OBJ_ stream and every other store topology.Declared names
+// (isProtectedStream: ENVOY_CI_REVISIONS and ENVOY_MEASURE among them). The census refuses, naming
+// the stream or consumer:
 // a republish or subject transform whose destination is not a literal subject (a wildcard token,
 // a $<digits> token or a {{...}} function builds its output from the source subject's tokens, so
 // its spelling does not show what it writes) or is a literal one that overlaps a protected

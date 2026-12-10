@@ -201,7 +201,10 @@ func StartWith(t testing.TB, opts Options) *Stack {
 	}
 
 	keys := testnats.NewCalloutKeys(t)
-	cluster := testnats.StartClusterWithCallout(t, 3, keys)
+	// Each member's file store holds ENVOY_CI_REVISIONS' byte limit, which `streams update` makes
+	// at three copies: by default a member takes 75% of the machine's free disk, and nats-server
+	// places no stream on a member that lacks room for its byte limit.
+	cluster := testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, keys)
 	s := &Stack{Cluster: cluster, Keys: keys, Broker: broker, ProbeIssuer: issuer, t: t, tokens: tokens, probeKey: probeKey, probeToken: probe,
 		services: services, schema: schema}
 	// The auth service's hold view reads the broker's tables and shares the first broker process's

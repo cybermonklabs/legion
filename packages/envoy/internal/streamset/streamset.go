@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Settings are the deployment's settings a declared stream's configuration takes, which every
@@ -40,24 +41,25 @@ type Settings struct {
 func (s Settings) replicas() int { return max(s.Replicas, 1) }
 
 // MeasureStream is ENVOY_MEASURE (natsgrant.MeasureStream), a stream on subjects of its own,
-// envoy-measure.>, which no grant publishes on. The operator makes and raises it inside a hold
-// (envoy-infra streams update, Update), and no other client makes, changes or removes it: its
-// configuration would be the caller's choosing. It is the one stream that is not protected
-// (Protected: the writer hold does not hold it), and its copies are held to the deployment's count
-// like every other stream's (Drift).
+// envoy-measure.>, which no grant publishes on, declared by its row of topology.Declared. The
+// operator makes and raises it inside a hold (envoy-infra streams update, Update), and no other
+// client makes, changes or removes it: its configuration would be the caller's choosing. Its
+// copies are held to the deployment's count like every other stream's (Drift).
 const MeasureStream = natsgrant.MeasureStream
-
-// measureMaxBytes is MeasureStream's byte limit: it stores nothing, and an account may require one.
-const measureMaxBytes = 1 << 20
 
 // Stream is one declared stream.
 type Stream struct {
-	// Name is the stream's name: ENVOY_NOTIFICATIONS, KV_<bucket>, ENVOY_MEASURE or the hold's
-	// barrier.
+	// Name is the stream's name: ENVOY_NOTIFICATIONS, KV_<bucket>, a stream topology.Declared
+	// names (ENVOY_CI_REVISIONS, ENVOY_MEASURE) or the hold's barrier.
 	Name string
-	// Protected is every stream but MeasureStream: only the operator, under a hold, makes or
-	// changes one. It is not the list of streams the hold's preflight reads (HoldStreams), which
-	// leaves out the Legion task bucket and the hold's barrier.
+	// Protected is a stream EnsureStreams makes for a test's fixture or a dev stack:
+	// ENVOY_NOTIFICATIONS, every bucket of bus.ListenerBuckets, the webhook redelivery bucket and
+	// the Legion task bucket, which in a deployment only the operator, under a hold, makes or
+	// changes. The other rows of topology.Declared (ENVOY_CI_REVISIONS, the listener state bucket
+	// and MeasureStream) are not: the operator's update makes them as it makes every row (Update),
+	// and EnsureStreams leaves them, since a fixture's store need not hold ENVOY_CI_REVISIONS' byte
+	// limit. It is neither the list of streams the hold's preflight reads (HoldStreams) nor the
+	// writer hold's boundary, which covers every declared store.
 	Protected bool
 	// Transient is the writer hold's barrier (natsgrant.HoldBarrierStream), which the hold makes and
 	// removes: the census keeps it while it stands, and nothing else makes it or misses it.
@@ -77,25 +79,55 @@ type Stream struct {
 }
 
 // Declared is the declared set under s, in a fixed order: ENVOY_NOTIFICATIONS, each bucket of
-// bus.ListenerBuckets in its order, the webhook redelivery bucket, the Legion task bucket
-// (legiontasks.Bucket), MeasureStream and the hold's barrier. No private-projects stream is
-// declared: the privacy answer is Dispatch's, read through the broker, so a
-// KV_envoy_private_projects is undeclared like any other stream.
+// bus.ListenerBuckets in its order and the webhook redelivery bucket; then every row of
+// topology.Declared (tableRow), its buckets in the table's order (the listener state bucket and
+// the Legion task bucket) before its streams in the table's order (ENVOY_CI_REVISIONS and
+// MeasureStream); and the hold's barrier last. The rows outside the table are kept only while the
+// table names no store of their name. No private-projects stream is declared: the privacy answer
+// is Dispatch's, read through the broker, so a KV_envoy_private_projects is undeclared like any
+// other stream.
 func Declared(s Settings) []Stream {
-	notifications := bus.NotificationStreamConfig(s.replicas(), s.StreamMaxBytes)
-	streams := []Stream{{Name: bus.Stream, Protected: true, Config: notifications}}
-	copied := bus.CopiedBuckets()
-	for _, name := range slices.Concat(bus.ListenerBuckets(), []string{bus.WebhookRedeliveryBucket, legiontasks.Bucket}) {
-		bucket := BucketConfig(name, s)
-		streams = append(streams, Stream{Name: "KV_" + name, Protected: true, Copied: slices.Contains(copied, name), Bucket: bucket, Config: BucketStreamConfig(bucket)})
+	table := topology.Declared()
+	var streams []Stream
+	keep := func(stream Stream) {
+		if !slices.ContainsFunc(table, func(store topology.Store) bool { return store.Name() == stream.Name }) {
+			streams = append(streams, stream)
+		}
 	}
-	return append(streams,
-		Stream{Name: MeasureStream, Config: nats.StreamConfig{
-			Name: MeasureStream, Subjects: []string{"envoy-measure.>"}, Retention: nats.LimitsPolicy,
-			MaxBytes: measureMaxBytes, Storage: nats.FileStorage, Replicas: s.replicas(),
-		}},
-		Stream{Name: natsgrant.HoldBarrierStream, Protected: true, Transient: true},
-	)
+	keep(Stream{Name: bus.Stream, Protected: true, Config: bus.NotificationStreamConfig(s.replicas(), s.StreamMaxBytes)})
+	copied := bus.CopiedBuckets()
+	for _, name := range append(bus.ListenerBuckets(), bus.WebhookRedeliveryBucket) {
+		bucket := BucketConfig(name, s)
+		keep(Stream{Name: "KV_" + name, Protected: true, Copied: slices.Contains(copied, name), Bucket: bucket, Config: BucketStreamConfig(bucket)})
+	}
+	for _, store := range table {
+		if store.Bucket != nil {
+			streams = append(streams, tableRow(store, s))
+		}
+	}
+	for _, store := range table {
+		if store.Bucket == nil {
+			streams = append(streams, tableRow(store, s))
+		}
+	}
+	keep(Stream{Name: natsgrant.HoldBarrierStream, Protected: true, Transient: true})
+	return streams
+}
+
+// tableRow is store, a row of topology.Declared, as a declared stream under s: the row's
+// configuration, a bucket's as nats.go makes its stream (BucketStreamConfig), at the deployment's
+// copies in place of the table's, with the metadata the row declares (its topology stamps), which
+// a create carries. Of the table's rows only the Legion task bucket is Protected, as it was before
+// the table held it.
+func tableRow(store topology.Store, s Settings) Stream {
+	if store.Bucket != nil {
+		bucket := *store.Bucket
+		bucket.Replicas = s.replicas()
+		return Stream{Name: store.Name(), Protected: bucket.Bucket == legiontasks.Bucket, Bucket: &bucket, Config: BucketStreamConfig(&bucket)}
+	}
+	config := *store.Stream
+	config.Replicas = s.replicas()
+	return Stream{Name: store.Name(), Config: config}
 }
 
 // Find is the declared stream named name in streams, and false for an undeclared one.
@@ -126,23 +158,19 @@ func HoldStreams() []string {
 }
 
 // BucketConfig is the configuration the program that owns bucket opens it with under s, the one
-// the operator makes it with: a copied bucket's is the one it is created with
-// (bus.CopiedBucketConfig: the interest and role-claim buckets, the session registry, here at the
-// deployment's age, the known-session store and the CI state), and then the Legion agent registry
-// with one entry of history (internal/legionagents), the spent proofs (cmd/listener/brokerauth.go),
-// Dispatch's webhook redelivery state (internal/dispatch/redeliver, at
-// bus.WebhookRedeliveryRetention) and the Legion daemons' task bucket (legiontasks.Config). Every
-// one is on file at the deployment's copies. A bucket it does not know is nil.
+// the operator makes it with, for a bucket outside topology.Declared: a copied bucket's is the one
+// it is created with (bus.CopiedBucketConfig: the interest and role-claim buckets, the session
+// registry, here at the deployment's age, the known-session store and the CI state), and then the
+// Legion agent registry with one entry of history (internal/legionagents), the spent proofs
+// (cmd/listener/brokerauth.go) and Dispatch's webhook redelivery state
+// (internal/dispatch/redeliver, at bus.WebhookRedeliveryRetention). Every one is on file at the
+// deployment's copies. A bucket it does not know is nil.
 func BucketConfig(bucket string, s Settings) *nats.KeyValueConfig {
 	if copied, ok := bus.CopiedBucketConfig(bucket, s.replicas()); ok {
 		if bucket == bus.SessionBucket && s.SessionMaxAge > 0 {
 			copied.TTL = s.SessionMaxAge
 		}
 		return &copied
-	}
-	if bucket == legiontasks.Bucket {
-		tasks := legiontasks.Config(s.replicas())
-		return &tasks
 	}
 	cfg := &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: s.replicas()}
 	switch bucket {
@@ -314,150 +342,246 @@ func ServerWrites(info Info) []ServerWrite {
 }
 
 // Difference is one setting in which a deployed stream differs from the build's configuration.
+// One that is none of Raise, Lowering and Immutable stops the operator's update at its stream,
+// in Declared's order, naming it: only a census or a restore puts it right.
 type Difference struct {
 	// Setting is the setting's name in nats-server's stream configuration: num_replicas,
 	// subjects, sources, republish and the rest.
 	Setting string
 	// Want and Got are the build's value and the deployed one, as a person reads them.
 	Want, Got string
-	// Raise is a difference the operator's update makes good by today's reconcile rules
-	// (internal/bus/stream.go): copies below the deployment's count, a byte limit below its own,
-	// a subject the notification stream lacks, the session bucket's age, and the settings a start
-	// puts back on the notification stream (its age, duplicate window, discard, consumer cap and
-	// id). Every other difference stops the update, naming the stream.
+	// Raise is a difference the operator's update makes good: copies below the deployment's
+	// count; a byte, message, per-subject message or age limit the build's value raises, a finite
+	// one to a larger one or to none, on every kind of store (limitDrift); a subject the
+	// notification stream lacks, and the settings a start puts back on it (its duplicate window,
+	// discard, consumer cap and id).
 	Raise bool
+	// Lowering is a byte, message, per-subject message or age limit the build's value would lower
+	// (IsLowering): no limit to a finite one, or a finite one to a smaller one. The operator's
+	// update refuses every one, naming the store and both values, before it sends any store create
+	// or update (Lowerings).
+	Lowering bool
+	// Immutable is a support flag nats-server changes on no update of an existing stream: its
+	// storage, a seal, a per-message TTL or message schedules turned on, deny delete or deny purge
+	// turned off. The update refuses it as it refuses a Lowering, and never deletes and makes the
+	// stream again to change it.
+	Immutable bool
 }
 
 func (d Difference) String() string {
 	return fmt.Sprintf("%s is %s, want %s", d.Setting, d.Got, d.Want)
 }
 
+// IsLowering reports whether setting a limit from got, the deployed value, to want would lower
+// it, where a limit of 0 or less is no limit, above every finite one: no limit to a finite one,
+// or a finite one to a smaller one. A finite limit to a larger one, or to none, is a raise. It
+// reads a byte, message, per-subject message or age limit, and a replica count, which is never
+// below 1 on a stream; Drift reports no lowered copy count, since the update keeps a deployed
+// count above the deployment's.
+func IsLowering(want, got int64) bool {
+	return want > 0 && (got <= 0 || got > want)
+}
+
+// sameLimit reports whether want and got are the same limit, where every value of 0 or less is no
+// limit.
+func sameLimit(want, got int64) bool {
+	return want == got || (want <= 0 && got <= 0)
+}
+
+// limitText is a limit as a difference shows it, an age as a duration, with "(no limit)" after a
+// value of 0 or less.
+func limitText(limit int64, age bool) string {
+	text := fmt.Sprint(limit)
+	if age {
+		text = time.Duration(limit).String()
+	}
+	if limit <= 0 {
+		text += " (no limit)"
+	}
+	return text
+}
+
+// Lowerings are the differences of Drift(s, info) that no update may make, in Drift's order:
+// each Lowering and each Immutable flag. The operator's update reads every existing declared store
+// first and refuses them all before it sends any store create or update.
+func Lowerings(s Stream, info Info) []Difference {
+	return slices.DeleteFunc(Drift(s, info), func(d Difference) bool { return !d.Lowering && !d.Immutable })
+}
+
+// drift collects one stream's differences in the order Drift finds them.
+type drift []Difference
+
+func (d *drift) add(setting string, wantValue, gotValue any, raise, immutable bool) {
+	*d = append(*d, Difference{Setting: setting, Want: fmt.Sprint(wantValue), Got: fmt.Sprint(gotValue), Raise: raise, Immutable: immutable})
+}
+
+// stop adds a difference that stops the update at its stream.
+func (d *drift) stop(setting string, wantValue, gotValue any) {
+	d.add(setting, wantValue, gotValue, false, false)
+}
+
+// raise adds a difference the update makes good.
+func (d *drift) raise(setting string, wantValue, gotValue any) {
+	d.add(setting, wantValue, gotValue, true, false)
+}
+
+// immutable adds a support flag nats-server changes on no update.
+func (d *drift) immutable(setting string, wantValue, gotValue any) {
+	d.add(setting, wantValue, gotValue, false, true)
+}
+
 // Drift is every setting in which info, the deployed stream's info, differs from s, its
 // declared stream: the copies against the deployment's count (s.Config.Replicas), for every
 // stream; each setting through which the server writes with no client (ServerWrites: a source, a
-// mirror, a republish, a subject transform, a message schedule); a sealed stream and a per-message
-// TTL, which nats-server cannot turn off, as it cannot message schedules; the storage and
-// retention; and the settings the build fixes for its kind. A deployed setting above the build's
-// where the build only raises (copies, the notification stream's subjects, byte limit and consumer
-// cap) is no difference. A transient stream has no configuration to drift from.
+// mirror, a republish, a subject transform, a message schedule, subject delete markers); the
+// support flags nats-server changes on no update (Difference.Immutable); the retention; the byte,
+// message, per-subject message and age limits of every kind of store, each a raise or a Lowering
+// (limitDrift); and the settings the build fixes for its kind. Copies above the deployment's
+// count, and the notification stream's subjects and consumer cap above the build's, are no
+// difference. A transient stream has no configuration to drift from.
 func Drift(s Stream, info Info) []Difference {
 	if s.Transient {
 		return nil
 	}
 	got, want := info.Config, s.Config
-	var drift []Difference
-	add := func(setting string, raise bool, wantValue, gotValue any) {
-		drift = append(drift, Difference{Setting: setting, Want: fmt.Sprint(wantValue), Got: fmt.Sprint(gotValue), Raise: raise})
-	}
+	var d drift
 	if got.Replicas < want.Replicas {
-		add("num_replicas", true, want.Replicas, got.Replicas)
+		d.raise("num_replicas", want.Replicas, got.Replicas)
 	}
 	for _, write := range ServerWrites(info) {
 		// The value is the stream's own text, which a client holding its STREAM.UPDATE chose, so it
 		// is quoted wherever a report prints it; allow_msg_schedules holds only true, and
 		// subject_delete_marker_ttl a duration this package formats.
 		value := fmt.Sprintf("%q", write.Value)
-		if write.Setting == SettingMsgSchedules || write.Setting == SettingSubjectDeleteMarkerTTL {
+		switch write.Setting {
+		case SettingMsgSchedules:
+			// nats-server turns message schedules off on no update.
+			d.immutable(write.Setting, write.Off, write.Value)
+			continue
+		case SettingSubjectDeleteMarkerTTL:
 			value = write.Value
 		}
-		add(write.Setting, false, write.Off, value)
+		d.stop(write.Setting, write.Off, value)
 	}
 	if got.Sealed {
-		add("sealed", false, false, true)
+		d.immutable("sealed", false, true)
 	}
 	if got.AllowMsgTTL {
-		add("allow_msg_ttl", false, false, true)
+		d.immutable("allow_msg_ttl", false, true)
+	}
+	if got.DenyDelete && !want.DenyDelete {
+		d.immutable("deny_delete", false, true)
+	}
+	if got.DenyPurge && !want.DenyPurge {
+		d.immutable("deny_purge", false, true)
 	}
 	if got.Storage != want.Storage {
-		add("storage", false, want.Storage, got.Storage)
+		d.immutable("storage", want.Storage, got.Storage)
 	}
 	if got.Retention != want.Retention {
-		add("retention", false, want.Retention, got.Retention)
+		d.stop("retention", want.Retention, got.Retention)
 	}
+	limits, _ := limitDrift(s, got)
+	d = append(d, limits...)
 	switch {
 	case s.Name == bus.Stream:
-		drift = append(drift, notificationDrift(want, got)...)
+		d = append(d, notificationDrift(want, got)...)
 	case s.Bucket != nil:
-		drift = append(drift, bucketDrift(s, want, got)...)
+		d = append(d, bucketDrift(want, got)...)
 	default:
 		if !slices.Equal(got.Subjects, want.Subjects) {
-			add("subjects", false, want.Subjects, got.Subjects)
+			d.stop("subjects", want.Subjects, got.Subjects)
 		}
-		if got.MaxBytes != want.MaxBytes {
-			add("max_bytes", false, want.MaxBytes, got.MaxBytes)
+		if got.Discard != want.Discard {
+			d.stop("discard", want.Discard, got.Discard)
 		}
 	}
-	return drift
+	return d
 }
 
-// notificationDrift is what a start reconciles on the notification stream (ensureStreamWithConfig),
-// each a raise: a subject the build carries that the stream lacks, its age, duplicate window and
-// discard, a byte limit below the deployment's, a consumer cap below the build's, and a missing
-// stream id.
-func notificationDrift(want, got nats.StreamConfig) []Difference {
+// limitDrift is how got, a deployed configuration of s, differs from s's in its age, byte,
+// message and per-subject message limits, where 0 or less is no limit: each a Lowering where the
+// build's value lowers the deployed one (IsLowering) and a raise otherwise, on every kind of
+// store; and got with each raise set to the build's value. The notification stream's byte,
+// message and per-subject limits count only where the build sets one: a deployment with no
+// ENVOY_STREAM_MAX_BYTES keeps the byte limit its stream has (bus.ParseStreamMaxBytes).
+func limitDrift(s Stream, got nats.StreamConfig) ([]Difference, nats.StreamConfig) {
+	want, raised := s.Config, got
 	var drift []Difference
-	raise := func(setting string, wantValue, gotValue any) {
-		drift = append(drift, Difference{Setting: setting, Want: fmt.Sprint(wantValue), Got: fmt.Sprint(gotValue), Raise: true})
+	check := func(setting string, wantLimit, gotLimit int64, age bool, set func(*nats.StreamConfig)) {
+		if sameLimit(wantLimit, gotLimit) || (s.Name == bus.Stream && !age && wantLimit <= 0) {
+			return
+		}
+		difference := Difference{Setting: setting, Want: limitText(wantLimit, age), Got: limitText(gotLimit, age)}
+		if IsLowering(wantLimit, gotLimit) {
+			difference.Lowering = true
+		} else {
+			difference.Raise = true
+			set(&raised)
+		}
+		drift = append(drift, difference)
 	}
+	check("max_age", int64(want.MaxAge), int64(got.MaxAge), true, func(c *nats.StreamConfig) { c.MaxAge = want.MaxAge })
+	check("max_bytes", want.MaxBytes, got.MaxBytes, false, func(c *nats.StreamConfig) { c.MaxBytes = want.MaxBytes })
+	check("max_msgs", want.MaxMsgs, got.MaxMsgs, false, func(c *nats.StreamConfig) { c.MaxMsgs = want.MaxMsgs })
+	check("max_msgs_per_subject", want.MaxMsgsPerSubject, got.MaxMsgsPerSubject, false, func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = want.MaxMsgsPerSubject })
+	return drift, raised
+}
+
+// notificationDrift is what a start reconciles on the notification stream (ensureStreamWithConfig)
+// beside its limits, each a raise: a subject the build carries that the stream lacks, its
+// duplicate window and discard, a consumer cap below the build's, and a missing stream id.
+func notificationDrift(want, got nats.StreamConfig) []Difference {
+	var d drift
 	if missing := slices.DeleteFunc(slices.Clone(want.Subjects), func(subject string) bool { return slices.Contains(got.Subjects, subject) }); len(missing) > 0 {
-		raise("subjects", "also "+strings.Join(missing, ", "), got.Subjects)
-	}
-	if got.MaxAge != want.MaxAge {
-		raise("max_age", want.MaxAge, got.MaxAge)
+		d.raise("subjects", "also "+strings.Join(missing, ", "), got.Subjects)
 	}
 	if got.Duplicates != want.Duplicates {
-		raise("duplicate_window", want.Duplicates, got.Duplicates)
+		d.raise("duplicate_window", want.Duplicates, got.Duplicates)
 	}
 	if got.Discard != want.Discard {
-		raise("discard", want.Discard, got.Discard)
-	}
-	if want.MaxBytes > 0 && (got.MaxBytes <= 0 || got.MaxBytes < want.MaxBytes) {
-		raise("max_bytes", want.MaxBytes, got.MaxBytes)
+		d.raise("discard", want.Discard, got.Discard)
 	}
 	if want.MaxConsumers > 0 && got.MaxConsumers > 0 && got.MaxConsumers < want.MaxConsumers {
-		raise("max_consumers", want.MaxConsumers, got.MaxConsumers)
+		d.raise("max_consumers", want.MaxConsumers, got.MaxConsumers)
 	}
 	if got.Metadata[bus.StreamIDMetadataKey] == "" {
-		raise("metadata."+bus.StreamIDMetadataKey, "an id", "none")
+		d.raise("metadata."+bus.StreamIDMetadataKey, "an id", "none")
 	}
-	return drift
+	return d
 }
 
-// bucketDrift is how a bucket's stream differs from the one nats.go makes for its declared
-// configuration (BucketStreamConfig): its one subject, history, byte, size and message limits,
-// roll-ups, deletes, direct gets and discard, and its age, which the operator raises on the
-// session bucket alone, the one bucket whose age is a deployment setting (bus.SessionMaxAgeEnvVar).
-func bucketDrift(s Stream, want, got nats.StreamConfig) []Difference {
-	var drift []Difference
-	add := func(setting string, raise bool, wantValue, gotValue any) {
-		drift = append(drift, Difference{Setting: setting, Want: fmt.Sprint(wantValue), Got: fmt.Sprint(gotValue), Raise: raise})
-	}
+// bucketDrift is how a bucket's stream differs, beside its limits, from the one nats.go makes for
+// its declared configuration (BucketStreamConfig): its one subject, size limit, roll-ups, direct
+// gets, discard, and deletes or purges refused where the build refuses them, each a stop.
+func bucketDrift(want, got nats.StreamConfig) []Difference {
+	var d drift
 	if !slices.Equal(got.Subjects, want.Subjects) {
-		add("subjects", false, want.Subjects, got.Subjects)
+		d.stop("subjects", want.Subjects, got.Subjects)
 	}
-	if got.MaxAge != want.MaxAge {
-		add("max_age", s.Bucket.Bucket == bus.SessionBucket, want.MaxAge, got.MaxAge)
+	if !sameLimit(int64(want.MaxMsgSize), int64(got.MaxMsgSize)) {
+		d.stop("max_msg_size", want.MaxMsgSize, got.MaxMsgSize)
 	}
 	for _, field := range []struct {
 		setting   string
 		want, got any
 	}{
-		{"max_msgs_per_subject", want.MaxMsgsPerSubject, got.MaxMsgsPerSubject},
-		{"max_bytes", want.MaxBytes, got.MaxBytes},
-		{"max_msg_size", want.MaxMsgSize, got.MaxMsgSize},
-		{"max_msgs", want.MaxMsgs, got.MaxMsgs},
 		{"allow_rollup_hdrs", want.AllowRollup, got.AllowRollup},
-		{"deny_delete", want.DenyDelete, got.DenyDelete},
-		{"deny_purge", want.DenyPurge, got.DenyPurge},
 		{"allow_direct", want.AllowDirect, got.AllowDirect},
 		{"mirror_direct", want.MirrorDirect, got.MirrorDirect},
 		{"discard", want.Discard, got.Discard},
 	} {
 		if field.want != field.got {
-			add(field.setting, false, field.want, field.got)
+			d.stop(field.setting, field.want, field.got)
 		}
 	}
-	return drift
+	if want.DenyDelete && !got.DenyDelete {
+		d.stop("deny_delete", true, false)
+	}
+	if want.DenyPurge && !got.DenyPurge {
+		d.stop("deny_purge", true, false)
+	}
+	return d
 }
 
 // sourceNames are the names of sources, in their order, passing over an entry that holds none.
@@ -471,50 +595,66 @@ func sourceNames(sources []*nats.StreamSource) []string {
 	return names
 }
 
-// Ensure makes stream on conn, through js, with the build's configuration when the server has
-// none, or raises the one it has by a start's own rules: the notification stream by a start's
-// create and reconcile (bus.EnsureNotificationStream: subjects only added, limits only raised, its
-// id kept), a bucket by its program's own open (bus.EnsureKeyValue, which makes a missing one or
-// raises its copies) and, for the session bucket, its age (bus.SetKeyValueMaxAge), and
-// MeasureStream by a create when it is missing and a raise of its copies when it has fewer. A
-// copied bucket (Stream.Copied) it only opens and raises: bus.EnsureKeyValue makes none, but on a
-// connection a test fixture marked as its own (bus.CreateCopiedBucketsOn), and answers a missing
-// one bus.ErrBucketMissing, so the caller makes it first, as `envoy-infra buckets` does in a
-// deployment (bus.CreateCopiedBucket). conn must be a connection no client beside the auth service
-// owns (bus.StreamsOperatorMadeEnvVar), whose grant holds the creates and updates: the operator's
-// inside a hold (envoy-infra streams update), or a test's or a dev stack's own admin user. A
-// transient stream is the hold's own to make, and is refused.
+// Ensure makes stream on conn, through js, with the build's configuration, the metadata its row
+// declares among it, when the server has none, or raises the one it has: the notification stream
+// by a start's create and reconcile (bus.EnsureNotificationStream: subjects only added, its id
+// kept), a bucket by its program's own open (bus.EnsureKeyValue, which makes a missing one or
+// raises its copies), and a stream that is neither by a create when it is missing; then, for a
+// store it found, one update of its deployed configuration, every other setting and its metadata
+// kept, with each raise Drift finds in its copies and its age, byte, message and per-subject
+// message limits set to the build's value, on every kind of store (raise). It lowers no limit
+// itself, but the notification stream's legacy reconcile sets its age and raises an unlimited byte
+// limit to the deployment's: a caller that must not lower a store refuses Lowerings first, as the
+// operator's update does. A copied bucket (Stream.Copied) it only opens and raises:
+// bus.EnsureKeyValue makes none, but on a connection a test fixture marked as its own
+// (bus.CreateCopiedBucketsOn), and answers a missing one bus.ErrBucketMissing, so the caller makes
+// it first, as `envoy-infra buckets` does in a deployment (bus.CreateCopiedBucket). conn must be a
+// connection no client beside the auth service owns (bus.StreamsOperatorMadeEnvVar), whose grant
+// holds the creates and updates: the operator's inside a hold (envoy-infra streams update), or a
+// test's or a dev stack's own admin user. A transient stream is the hold's own to make, and is
+// refused.
 func Ensure(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, stream Stream) error {
 	switch {
 	case stream.Transient:
 		return fmt.Errorf("%s is the writer hold's to make", stream.Name)
 	case stream.Name == bus.Stream:
-		_, err := bus.EnsureNotificationStream(ctx, conn, js, stream.Config)
-		return err
-	case stream.Bucket == nil:
+		if _, err := bus.EnsureNotificationStream(ctx, conn, js, stream.Config); err != nil {
+			return err
+		}
+	case stream.Bucket != nil:
+		if _, err := bus.EnsureKeyValue(ctx, conn, js, stream.Bucket); err != nil {
+			return err
+		}
+	default:
 		info, err := js.StreamInfo(stream.Name, nats.Context(ctx))
 		if errors.Is(err, nats.ErrStreamNotFound) {
 			config := stream.Config
 			_, err = js.AddStream(&config, nats.Context(ctx))
 			return err
 		}
-		if err != nil || info.Config.Replicas >= stream.Config.Replicas {
+		if err != nil {
 			return err
 		}
-		raised := info.Config
-		raised.Replicas = stream.Config.Replicas
-		_, err = js.UpdateStream(&raised, nats.Context(ctx))
+		return raise(ctx, js, stream, info.Config)
+	}
+	info, err := js.StreamInfo(stream.Name, nats.Context(ctx))
+	if err != nil {
 		return err
 	}
-	if _, err := bus.EnsureKeyValue(ctx, conn, js, stream.Bucket); err != nil {
-		return err
+	return raise(ctx, js, stream, info.Config)
+}
+
+// raise sends one update of got, stream's deployed configuration, with its copies raised to the
+// deployment's count and each raise of its limits set (limitDrift), and nothing when it raises
+// nothing. It lowers nothing, and keeps every other setting and the metadata got holds.
+func raise(ctx context.Context, js nats.JetStreamContext, stream Stream, got nats.StreamConfig) error {
+	limits, raised := limitDrift(stream, got)
+	if got.Replicas >= stream.Config.Replicas && !slices.ContainsFunc(limits, func(d Difference) bool { return d.Raise }) {
+		return nil
 	}
-	if stream.Bucket.Bucket == bus.SessionBucket {
-		if _, err := bus.SetKeyValueMaxAge(ctx, conn, js, bus.SessionBucket, stream.Bucket.TTL); err != nil {
-			return err
-		}
-	}
-	return nil
+	raised.Replicas = max(got.Replicas, stream.Config.Replicas)
+	_, err := js.UpdateStream(&raised, nats.Context(ctx))
+	return err
 }
 
 // EnsureStreams makes or raises every protected stream of the declared set under settings on conn

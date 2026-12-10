@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // recordsStream is the stream of the bucket that records each listener session consumer's name
@@ -66,9 +67,12 @@ type ConsumerSet struct {
 // subject the build carries, acknowledged one at a time, delivering under nats.go's _INBOX or, for
 // an edge listener, its machine's inbox prefix (natsgrant.EdgeInboxPrefix); Dispatch's three
 // durables, in the shape its intakes build them on (bus.DispatchDeliveryConsumer,
-// bus.DispatchJobConsumer, bus.DispatchLegionStateConsumer); set's daemons'; and on each declared
-// bucket, its watchers' ordered consumers, delivering under _INBOX or any listener machine's edge
-// prefix.
+// bus.DispatchJobConsumer, bus.DispatchLegionStateConsumer); each consumer a row of
+// topology.Declared declares, in its row's shape on the row's backing stream, Dispatch's
+// dispatch-ci-revisions on ENVOY_CI_REVISIONS among them, which a census keeps under its own name
+// (fixed mode) or in a fresh form a selection record names (fresh mode); set's daemons'; and on
+// each declared bucket, its watchers' ordered consumers, delivering under _INBOX or any listener
+// machine's edge prefix.
 func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 	edges := make([]string, len(set.ListenerMachineIDs))
 	for index, machineID := range set.ListenerMachineIDs {
@@ -92,6 +96,15 @@ func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 			Stream: bus.Stream, Name: config.Durable, FilterSubjects: filterSubjects(config),
 			Push: true, DeliverGroup: config.DeliverGroup, AckPolicy: config.AckPolicy,
 		})
+	}
+	for _, store := range topology.Declared() {
+		for _, consumer := range store.Consumers {
+			config := consumer.Config
+			shapes = append(shapes, ConsumerShape{
+				Stream: store.Name(), Name: config.Durable, FilterSubjects: filterSubjects(config),
+				Push: config.DeliverSubject != "", DeliverGroup: config.DeliverGroup, AckPolicy: config.AckPolicy,
+			})
+		}
 	}
 	return append(shapes, set.Daemons...)
 }
