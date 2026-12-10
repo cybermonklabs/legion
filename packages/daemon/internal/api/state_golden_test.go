@@ -845,6 +845,24 @@ func TestOperatorClaimsGolden(t *testing.T) {
 	}})
 }
 
+// One page of the operator's list (contract entry 20261205113131 operator-claims-page): the
+// claims of the page in token order, the sweep's record, and `next`, the token of the page's last
+// claim, after which more claims follow. packages/contracts/src/legion-api.test.ts parses it and
+// holds its reader to `next`.
+func TestOperatorClaimsPageGolden(t *testing.T) {
+	golden(t, "operator-claims-page.json", OperatorClaims{Claims: []OperatorClaim{
+		{
+			Token:      "legion-legion-legion-208-architect",
+			Tree:       "LEGION-208",
+			Issue:      "LEGION-208",
+			Role:       claim.RoleArchitect,
+			Generation: 0,
+			State:      "queued",
+		},
+		operatorClaim(),
+	}, Next: string(operatorClaim().Token)})
+}
+
 // An issue the daemon has admitted but not yet given a worker still has to answer the plugin's
 // reader: `workers` is an object, never `null`.
 func TestIssueWithoutWorkersMarshalsAnEmptyObject(t *testing.T) {

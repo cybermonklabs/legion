@@ -172,8 +172,9 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // theirs: it takes `treeRuns` and the `gatedSteps` of an issue a step of which stands on a basis,
 // which no other band takes. Which band stands right below it is the build's order, a stamp and no
 // line of this file, so this text names none; what a caller below it is served of the other bands
-// is the walk above. Every caller from shapedAnswersContract up states its contract: podContracts
-// leaves out a claim at shapedAnswersContract or above, so a pod reading places no caller there.
+// is the walk above. Every caller from shapedAnswersContract up states its contract: for every
+// answer but the agent actions', podContractsFor leaves out a claim at shapedAnswersContract or
+// above, so a pod reading of the state places no caller there.
 const gateBasisContract = 20261125161152
 
 func init() {

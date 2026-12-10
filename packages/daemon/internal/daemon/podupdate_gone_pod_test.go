@@ -87,7 +87,7 @@ func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 	// machine writes the claim before it decides anything else.
 	rig.awaitClaim(claim.RoleImplementer, "its round over the pod that went to end at the sweep that read the claims recording another pod",
 		func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	stored, err := rig.sup.Claims(rig.ctx)
+	stored, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatalf("read the claims the store holds: %v", err)
 	}
@@ -393,7 +393,7 @@ func (r *podUpdateRig) driftingIssue(key, pod string) claim.Token {
 		Session: "ses_" + key, SessionFile: "/sessions/" + key + ".jsonl",
 		Locator: podUpdateLocator(token, key, pod),
 	})
-	stored, err := r.sup.Claims(r.ctx)
+	stored, err := r.sup.IssueClaims(r.ctx, key)
 	if err != nil {
 		r.t.Fatalf("read the claims of %s: %v", key, err)
 	}

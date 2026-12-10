@@ -703,7 +703,7 @@ const DaemonAPIFirstFloor = 293
 // `admission.trees`. That caller is the only one the key is left off for: a caller the daemon
 // cannot place in a pod — the operator's `legion state` — is served it, and so is a caller in a
 // pod whose claims record no contract at all, which the route can place in no band and serves
-// the state untouched (stateFor, podContracts). With `daemon.startedAt` and each claim's
+// the state untouched (stateFor, podContractsFor). With `daemon.startedAt` and each claim's
 // `updateRound` it is what says whether a wave is still running. `legion state` prints a
 // `wakes waiting:` line only when something waits.
 // This change adds no store migration. (This branch took 49, then 50, then 52, while main's
@@ -833,7 +833,7 @@ const DaemonAPIFirstFloor = 293
 // below 55 one with no gated steps, a caller below 53 one with no `wakesWaiting` and a caller
 // below 49 one with no memory group. That caller is the only one the key is left off for: a
 // caller in a pod whose claims record no contract at all is placed in no band and is served the
-// state untouched (stateFor, podContracts), and a state whose claims could not be read refuses
+// state untouched (stateFor, podContractsFor), and a state whose claims could not be read refuses
 // the whole request before the route cuts a body at all. 57 also brings the three numbers a
 // deployment moves a session's watch on its own tool calls with — LEGION_STALL_CALL_BOUND_MS,
 // LEGION_STALL_CALL_GRACE_MS and LEGION_STALL_STEP_MS — in the environment of every pane and of
@@ -1116,7 +1116,7 @@ const DaemonAPIFirstFloor = 293
 // `wakesWaiting`. That caller is the only one the key is left off for. A caller the daemon
 // cannot place in a pod — the operator's `legion state`, a tmux pane — is served the count, and
 // so is a caller in a pod whose claims record no contract at all, which the route can place in
-// no band and serves the state untouched (stateFor, podContracts). A pod whose claims could not
+// no band and serves the state untouched (stateFor, podContractsFor). A pod whose claims could not
 // be read is no case here: the claims are the state's own snapshot, so a read that fails refuses
 // the whole request before the route cuts the body.
 // The same change moves the wire's wake kinds. `plugin-task`, the update task the stale-plugin
@@ -3707,12 +3707,12 @@ const DaemonAPIFirstFloor = 293
 //
 //   - The state's one new key is one band, the row of `intakeGiveUpsContract` in shaping.go's
 //     `stateNarrowings` (`withoutIntakeGiveUps`): a caller that states a contract below 228, or
-//     that states none from a pod whose claims record one below 193 (`podContracts` counts no
-//     claim at `shapedAnswersContract` or above), is served the state without the key,
-//     with every band below it, which is why `packages/contracts/src/legion-api.ts` declares it
-//     optional, as it declares `wakesWaiting`. The key is left off by a flag rather than emptied
-//     (`State.intakeGiveUpsHidden`), as `wakesWaiting` and `claimsToRefresh` are, since a strict
-//     reader refuses it empty as surely as filled.
+//     that states none from a pod whose claims record one below 193 (`podContractsFor` counts no
+//     claim at `shapedAnswersContract` or above for the state), is served the state without the
+//     key, with every band below it, which is why `packages/contracts/src/legion-api.ts` declares
+//     it optional, as it declares `wakesWaiting`. The key is left off by a flag rather than
+//     emptied (`State.intakeGiveUpsHidden`), as `wakesWaiting` and `claimsToRefresh` are, since a
+//     strict reader refuses it empty as surely as filled.
 //   - The controller's two answers are two rows of answers.go's `Answers`, `AnswerIntakeReplay`
 //     and `AnswerIntakeDiscard`, each arrived with its route at 228, so no contract below records
 //     either, and each is the identity in `shapeAnswer`. The operator's two routes answer the
@@ -3981,11 +3981,11 @@ const DaemonAPIFirstFloor = 293
 // built before sjawhar/legion#2788 reads the state with a strict schema and would refuse the whole
 // body for a key it does not name, and one built after strips the key, so the band keeps the body
 // each contract's record describes. A caller from 193 up states its contract and is placed by it,
-// and a caller placed by its pod is below 193 (podContracts), so the band reaches both. 275's
-// records are 256's under its own number with the key paths of `dispatchCredential` on the
-// state's. No other answer a plugin parses moves: the release-names route, which gains a 502 and a
-// 503 for the broker's answer to the release of a claim's session names, answers the `legion`
-// command, which states no contract.
+// and a caller of the state placed by its pod is below 193 (podContractsFor), so the band reaches
+// both. 275's records are 256's under its own number with the key paths of `dispatchCredential` on
+// the state's. No other answer a plugin parses moves: the release-names route, which gains a 502
+// and a 503 for the broker's answer to the release of a claim's session names, answers the
+// `legion` command, which states no contract.
 //
 // The skew is why the number moves. An Oh My Pi from before `--session-id` refuses a flag it does
 // not know and exits, and a Dispatch client from before `DISPATCH_TOKEN_BROKER` reads a role with

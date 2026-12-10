@@ -128,7 +128,7 @@ func TestABootedDaemonReleasesAClaimWithNoWorkWhosePodWent(t *testing.T) {
 		record1 := rawRouteJSON(t, r, "/legion/v1/issues/"+issue1+"/record")
 		record2 := rawRouteJSON(t, r, "/legion/v1/issues/"+issue2+"/record")
 
-		storedClaims, err := r.st.Claims(r.ctx)
+		storedClaims, err := r.st.EveryClaimOfProject(r.ctx, r.project)
 		if err != nil {
 			t.Fatalf("read stored claims: %v", err)
 		}

@@ -108,10 +108,10 @@ const COMPILED_BUNDLE = "/$bunfs/";
 
 /**
  * The patterns `frameLocation` runs over a frame of a stack, text this module does not control:
- * a row of `timer-record.test.ts` holds each to a match linear in the text's length, as recheck's
- * automaton checker reads it.
+ * `tail` takes the frame's closing `:line` or `:line:column`, `fileUrlPath` finds the `///` that
+ * opens a `file:` URL's path, and `pathStart` the first `/` of any other path.
  */
-export const FRAME_PATTERNS = {
+const FRAME_PATTERNS = {
   tail: /:(\d+)(?::\d+)?\)?\s*$/,
   fileUrlPath: /^\/\/\/[^?]/,
   pathStart: /\/[^?]/,

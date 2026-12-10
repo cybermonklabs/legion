@@ -3,9 +3,10 @@ package supervise
 // A wake's place in the pacing's queues: the queue a paced wake of a claim waits in and the reason
 // it goes ahead there (WakeQueue, wakeReason), the place it takes there (placeFor), the moves a
 // message mark, a sign-off mark and a place the boot took earlier make it (markMessage,
-// markSignOff, takeEarlierPlace), and the binding of the machine's TimerWake to that place
-// (bindWake, placeTimer). Whether a launch waits for its place, runs at once or is held by the
-// pause is the wake gate's decision, in wake.go (reserveWake, wakeNow).
+// markSignOff, takeEarlierPlace), the position a suspension or stop keeps for the claim's next
+// launch (keepWakePlace), and the binding of the machine's TimerWake to that place (bindWake,
+// placeTimer). Whether a launch waits for its place, runs at once or is held by the pause is the
+// wake gate's decision, in wake.go (reserveWake, wakeNow).
 
 import (
 	"context"
@@ -59,6 +60,15 @@ func (w *wake) leave() {
 // it (markMessage, markSignOff), the release of a launch a pause held joins it (letOutHeldLaunch),
 // and the boot reads it for the places it takes (internal/daemon's placeRelaunches), so none of
 // them sorts a claim apart.
+//
+// The controller's or the operator's suspension or stop of a claim whose launch waits keeps that
+// launch's position in memory (keepWakePlace): its queue, its order among the pacing's joins, and
+// its original join time and turn. The claim's next launch takes the position back ahead of every
+// wake that joined that queue later (placeFor), in the first queue where the position was kept
+// there, even once the charged death that put it there is cleared, or where this rule names the
+// first now, including a standing sign-off mark. The line its let-out writes counts its wait and
+// turns from the original join, and a returned position counts in the bound the pacer keeps for a
+// first-queue wake (wakepace.Pacer).
 func WakeQueue(c *Claim) wakepace.Queue {
 	if wakeReason(c) != "" {
 		return wakepace.First
@@ -97,15 +107,21 @@ func wakeReason(c *Claim) WakeReason {
 }
 
 // placeFor is the place a paced launch of this claim waits in: carried, the place its caller took
-// for it (RequestSpawn.Place, RecordedDeath.Place), by the rule RequestSpawn.Place states, and
-// otherwise a place joined now at the back of the queue the claim's class names (WakeQueue). A
-// carried place that waits in the second queue while the claim's class is the first moves there
+// for it (RequestSpawn.Place, RecordedDeath.Place), by the rule RequestSpawn.Place states; else,
+// where a suspension or stop kept an unspent position for the claim's launch (Machine.keptPlace),
+// that position taken back (wakepace.KeptPlace.Rejoin), in the first queue where it was kept there
+// or where the claim's current reason names the first, and in the second otherwise. A position
+// spent before Rejoin joins afresh, as does a launch with no position. A carried place that waits
+// in the second queue while the claim's current reason names the first moves there
 // (wakepace.Place.Mark), as a mark moves a waiting wake (markMessage, markSignOff). A carried
 // place the pacer let out an interval or more before now is not run at once: the launch joins its
 // queue afresh, and the gate says so.
 func (m *Machine) placeFor(carried *wakepace.Place, now time.Time) *wakepace.Place {
 	queue := WakeQueue(&m.claim)
 	if carried == nil {
+		if kept := m.keptPlace; !kept.IsZero() {
+			return kept.Rejoin(queue)
+		}
 		return m.deps.WakePace.Pacer.Join(queue)
 	}
 	let, out := carried.Let()
@@ -355,4 +371,19 @@ func (m *Machine) moveWakeToFirst(line string, markedAt time.Time) {
 		return
 	}
 	m.log.Info(line, "kind", w.kind, "markedAt", markedAt, "wasDue", was, "due", w.place.Estimate())
+}
+
+// keepWakePlace keeps a waiting launch's position before letGo disarms its timer, for the claim's
+// next launch (Machine.keptPlace, placeFor), at a controller's or operator's suspension or stop
+// (keepsWakePlace). Only a wake that starts a process holds one (StartsProcess). Keep and a racing
+// turn are decided under the pacer's lock: a returned place let out first has spent its position,
+// and Keep answers nothing (wakepace.Place.Keep).
+func (m *Machine) keepWakePlace() {
+	w := m.wake
+	if w == nil || w.place == nil || !StartsProcess(w.kind) {
+		return
+	}
+	if kept, waiting := w.place.Keep(); waiting {
+		m.keptPlace = kept
+	}
 }

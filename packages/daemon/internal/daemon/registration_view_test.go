@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -428,20 +429,18 @@ func registrationPrivacyRig(t *testing.T) (*pauseDaemonRig, string) {
 	r.seed(r.root(issue, phase.Implementing), claims...)
 	old, newest := registrationEntry("agent-action-suspender-removal", 2)-1, api.DaemonAPIVersion()
 	phaseOld := registrationEntry("claim-start", 0) - 1
-	for i, pod := range []struct {
-		name      string
-		contracts []int
-	}{
-		{"source-old", []int{old}}, {"source-mixed", []int{old, newest}}, {"source-current", []int{newest}},
-		{"phase-old", []int{phaseOld}}, {"phase-mixed", []int{phaseOld, newest}},
-	} {
+	contracts := map[string][]int{
+		"source-old": {old}, "source-mixed": {old, newest}, "source-current": {newest},
+		"phase-old": {phaseOld}, "phase-mixed": {phaseOld, newest},
+	}
+	for i, pod := range registrationPrivacyPods {
 		key := r.issue(i + 10)
 		var callers []supervise.Claim
-		for j, contract := range pod.contracts {
+		for j, contract := range contracts[pod] {
 			role := []claim.Role{claim.RoleArchitect, claim.RoleReviewer}[j]
 			c := r.running(key, role, supervise.StateWorking)
 			c.PluginContract = contract
-			c.Locator.Sandbox.PodUID, c.Locator.Incarnation = pod.name, runtime.SandboxIncarnation(pod.name, 1)
+			c.Locator.Sandbox.PodUID, c.Locator.Incarnation = pod, runtime.SandboxIncarnation(pod, 1)
 			callers = append(callers, c)
 		}
 		r.seed(r.root(key, phase.Implementing), callers...)
@@ -457,19 +456,32 @@ func registrationPrivacyRig(t *testing.T) (*pauseDaemonRig, string) {
 	return r, issue
 }
 
+// registrationPrivacyPods is the pods registrationPrivacyRig seeds, in order: the pod at index i
+// runs the claims of issue r.issue(i + 10), the issue registrationCallerPod scripts it to name.
+var registrationPrivacyPods = []string{"source-old", "source-mixed", "source-current", "phase-old", "phase-mixed"}
+
 // This calls the runtime's optional capability, not an API route override. On the baseline the
 // missing adapter is another failed observation, rather than a reference to a new-only symbol.
+// The pod names the issue whose claims registrationPrivacyRig seeded in it, since the API reads a
+// pod's claims through the issue it names (api's claimsOfPod).
 func registrationCallerPod(t *testing.T, r *pauseDaemonRig, pod string) bool {
 	t.Helper()
 	if pod == "" {
 		return true
 	}
-	capability, ok := any(r.rt.Runtime).(interface{ ScriptPodAt(netip.Addr, string) })
+	capability, ok := any(r.rt.Runtime).(interface {
+		ScriptPodAt(netip.Addr, runtime.CallerPod)
+	})
 	if !ok {
 		t.Error("the fake runtime exposes no caller-pod lookup capability")
 		return false
 	}
-	capability.ScriptPodAt(netip.MustParseAddr("127.0.0.1"), pod)
+	i := slices.Index(registrationPrivacyPods, pod)
+	if i < 0 {
+		t.Errorf("%s is no pod registrationPrivacyRig seeds", pod)
+		return false
+	}
+	capability.ScriptPodAt(netip.MustParseAddr("127.0.0.1"), runtime.CallerPod{UID: pod, Issue: r.issue(i + 10)})
 	return true
 }
 
