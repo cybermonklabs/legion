@@ -5750,6 +5750,48 @@ done prove and then the reconcile over every store, trusting nothing the killed 
 The residual: on this path clients reach the restored and proven hub before its census, until a
 `streams-census` hold runs clean.
 
+**Restoring a snapshot of a watched stream.** A key-value watcher (`internal/kvwatch`) cannot
+always see a snapshot restore of the stream it watches.
+A restore on a standalone server can keep the snapshot's creation time (`Created`).
+A standalone server's stream also has no Raft group.
+So the restored stream can have the identity that the watcher's copy followed.
+The watcher's continuity check (`packages/envoy/docs/architecture.md`, "Listener API") then finds
+no change.
+Once writes take the restored stream's last sequence past the revision the copy is complete
+through, a reconnect or a self-health rebuild resumes that copy on the restored stream.
+The copy then keeps the values and keys that the restore took away.
+A fresh process holds no copy, and its start reads each bucket it watches in full.
+So a restore of a stream that a process watches follows these steps, in this order:
+
+1. Make the inventory of every process that watches a stream you restore.
+   Include each listener Deployment, the CI verify watch inside Dispatch's server, and each VM and
+   edge listener.
+
+2. Stop the controller or supervisor of each process in the inventory, so that nothing starts the
+   process again.
+
+3. Wait until every old process has exited.
+
+4. Restore the snapshot.
+
+5. Confirm the restored state while every process stays stopped.
+
+6. Start a fresh process for each entry of the inventory.
+
+7. Confirm that each replacement runs with a new process identity, such as a new pod or a new
+   process id.
+   Confirm that it logged its initial full read of each bucket it watches.
+   That is its first `<watcher> cache warm-up` line for the bucket, such as
+   `role claims cache warm-up`, with `outcome` `completed`.
+
+The restore is complete only when step 7 holds for every replacement.
+The deployment supplies the inventory and the stop and start controls, and this procedure names
+none of them.
+A held row, a rolling restart or `replaceUnderHold` alone does not prove this order.
+This procedure is for a snapshot restore only.
+It adds no stop to an ordinary NATS restart or upgrade, which keeps each stream, so the continuity
+check reads what changed.
+
 **The hold row and records a broker replica has seen.** Each broker replica keeps a floor of the
 hold row (`holdRowFloor`, a `signedrecord.Floor`, in `internal/cipher/api`): the highest verified
 gen it has served or written, with the digest of that row's signed lines and the latest time the

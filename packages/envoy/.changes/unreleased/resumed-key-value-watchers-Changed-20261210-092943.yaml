@@ -1,0 +1,30 @@
+kind: Changed
+body: |-
+  A listener's key-value watchers resume after a short NATS reconnect instead of reading each
+  bucket whole again. After a reconnect or a self-health rebuild, the interest, role claim, session
+  and known-session watchers, the CI store and Dispatch's CI verify watch read only what changed
+  after the revision their copy is complete through. They do so only when the bucket's stream
+  shows that nothing they need is gone, and otherwise read the bucket whole as before. A start
+  still reads every bucket in full, and the task relay still reads its bucket in full after every
+  outage. A restore of a watched stream from a snapshot needs every process that watches it
+  stopped before the restore and replaced after it (`packages/envoy/infra/README.md`, "Restoring a
+  snapshot of a watched stream").
+
+  The listener no longer reads every role claim from NATS each minute. It compares its copy with
+  the role bucket's metadata every 65 seconds and at once after a resumed read, and reads the
+  bucket whole only where the two differ or the copy stays 30 seconds behind. `/healthz`'s
+  `role_claim_repair` and its metrics keep their names and their 2-minute bound, and report when
+  the copy was last shown complete, by a whole read or by an equal comparison.
+
+  Each listener's role claim reaper now purges the role bucket's delete markers once they are 100
+  seconds old by the stream's server time, so `envoy_roles` no longer grows with every release.
+  The NATS auth service adds `$JS.API.STREAM.PURGE.KV_envoy_roles` to its answer for `listener`
+  and `webhook-listener` entries only, and no rendered grant changes. A listener whose grant lacks
+  the purge purges nothing and logs the refusal once.
+
+  A role release now reads its claim from the role bucket stream's leader. A replica that had not
+  applied the newest write could answer a release, which then left the claim standing for the
+  process that gave the role up.
+time: 2026-12-10T09:29:43Z
+custom:
+  Issue: resumed-key-value-watchers
