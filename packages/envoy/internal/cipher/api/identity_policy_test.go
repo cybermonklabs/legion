@@ -65,10 +65,10 @@ func fleetPolicy(t testing.TB, services map[string]string) *exchange.Set {
 }
 
 // kubernetesCaller is the kubernetes provider's API verifier of issuer's projected tokens at
-// audience, over issuer's key set keys: what the identity registry hands the API for a cluster.
-func kubernetesCaller(t testing.TB, issuer string, keys *idtoken.Keys, audience string) identity.CallerVerifier {
+// audience: what the identity registry hands the API for a cluster.
+func kubernetesCaller(t testing.TB, issuer, audience string) identity.CallerVerifier {
 	t.Helper()
-	provider, err := kubernetes.New(kubernetes.Config{Issuer: issuer, Keys: keys})
+	provider, err := kubernetes.New(kubernetes.Config{Issuers: []idtoken.NamedIssuer{{URL: issuer}}})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}

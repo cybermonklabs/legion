@@ -5,6 +5,7 @@ import {
   type ReactNode,
   type SetStateAction,
   useCallback,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -50,6 +51,7 @@ import {
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { isViewer } from "../refs/actor";
+import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { ownWords } from "../threads/quote-reply";
 import { stoppedNote } from "../writes/useKeyedWrite";
 import { answerAskInput } from "./answer-ask";
@@ -85,9 +87,10 @@ interface UseAskAnswerFormOptions {
   takeInitialChangeFocus?: () => boolean;
   /** Whether the form reads the ask's thread (`GET /api/v1/asks/{id}`), which the card's thread,
    *  its recipients and its edit history draw, and which tells the form the ask changed or
-   *  closed under the reader. Default `true`, as every card reads it; a caller that draws no
-   *  thread and sends no such read turns it off, and the form then draws from the ask it is
-   *  handed and the answers it records. */
+   *  closed under the reader. Default `true`. `AskCard` turns it on only while the card stands on
+   *  screen or near it (`useQueriesOnScreen`), and a card out of sight keeps the thread it holds; a
+   *  caller that draws no thread and sends no such read turns it off, and the form then draws
+   *  from the ask it is handed and the answers it records. */
   readThread?: boolean;
 }
 
@@ -361,7 +364,12 @@ export function useAskAnswerForm({
   // the ask reads that one write, through the read of the Inbox after an Inbox Send too
   // (`useInboxSendHold`).
   const inboxHold = useInboxSendHold(AskAnswerWritesContext, "answer", ask.id);
-  const viewer = useQuery(whoAmIQuery()).data?.login;
+  // A card far off the screen in a long list (`ReferenceReadsHeld`) reads who is signed in as the
+  // cache holds it, without following the read.
+  const viewer = useQuery({
+    ...whoAmIQuery(),
+    subscribed: !useContext(ReferenceReadsHeld),
+  }).data?.login;
   const [selected, setSelected] = useState<string[]>([]);
   const [otherSelected, setOtherSelected] = useState(false);
   const [questionChoice, setQuestionChoice] = useState(false);

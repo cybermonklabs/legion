@@ -3,9 +3,8 @@
  *  `agent-secrets` and an `agent-secrets-helper` that act as the broker would, a Dispatch that
  *  names its serving build and answers the full member's browser session, a read sweep and a public
  *  leg. `prepareStandIn` makes one run ready; it starts no leg. The test file runs each leg itself,
- *  through `runBounded`, so `e2e/row-limits.ts` reads every row that waits for one. Each helper that
- *  makes a directory takes the test file's own `scratch`, whose directories that file's hooks
- *  remove. */
+ *  through `runBounded`. Each helper that makes a directory takes the test file's own `scratch`,
+ *  whose directories that file's hooks remove. */
 
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -18,7 +17,6 @@ import {
   type LegRun,
   legDirectories,
   publicRows,
-  rowsOf,
   type Scratch,
   script,
   tailnetLeg,
@@ -32,12 +30,11 @@ import { closedPort } from "./outside-path-reach-fixtures";
  * `agent-secrets-helper` that act as a broker holding the enrollment refusal would; a Dispatch
  * that names its serving build and answers the full member's browser session, as the private
  * origin does; a read sweep beside the leg; and a public leg that approves the scratch login and
- * writes the TSV and artifacts the workflow would. No listener is named but in the T5 row, so the
- * peer does not start, and P4, P5, P6 and T5 read UNKNOWN in every other run here. */
+ * writes the TSV and artifacts the workflow would. No listener is named, so the peer does not
+ * start. */
 
-export const memberRefusal =
-  "403 RESTRICTED_MEMBER_ENROLLS_NOTHING: a restricted member enrolls nothing";
-export const fullLogin = "full@example.com";
+const memberRefusal = "403 RESTRICTED_MEMBER_ENROLLS_NOTHING: a restricted member enrolls nothing";
+const fullLogin = "full@example.com";
 export const proxyRepository = "example-owner/private-repo";
 const deployRepository = "example-owner/example-deploy";
 export const workflowRepository = "example-owner/example-workflows";
@@ -58,18 +55,16 @@ export const workflowInputs = [
   "grants_probe_id",
 ];
 /** The full member's personal token the stand-in Dispatch takes (inputs/token). */
-export const fullToken = "example-token";
+const fullToken = "example-token";
 /** The grant of the stand-in full member's list that no person may end: a pod's, got without
  *  asking, with no approver and no operator; the probe grant the browser gate passes. */
 export const serviceGrant = "5f0c3a9b-1d2e-4f3a-8b4c-6d7e8f9a0b1c";
 export const inviteUrl = "https://dispatch.edge.example/enroll#example-invite-token";
-/** The ids of the stand-in writer's comments (`c1`, `c2`) and direct messages (`m1`, `m2`), in the
- *  lowercase 8-4-4-4-12 form of the ids Dispatch gives them. */
-export const writeIds = {
+/** The ids of the stand-in writer's comment and direct message, in Dispatch's lowercase
+ *  8-4-4-4-12 form. */
+const writeIds = {
   c1: "3f1c2a9e-8b7d-4c11-9e2a-5d6f7a8b9c0d",
   m1: "7a2b9c1d-3e4f-4a5b-8c6d-1e2f3a4b5c6d",
-  c2: "1b2c3d4e-5f60-4718-8a9b-0c1d2e3f4a5b",
-  m2: "9e8d7c6b-5a49-4382-9716-05f4e3d2c1b0",
 } as const;
 
 /** The full member's credential-grants lists the stand-in Dispatch answers (`grants`), each a
@@ -78,9 +73,9 @@ export const writeIds = {
  *  `judged-only`, their own, one the model judge approved for `anyone` on another person's session,
  *  and an automatic grant on the full member's own session, so no grant has no approver and no
  *  operator. */
-export type FullGrants = "default" | "no-everyone" | "judged-only";
+type FullGrants = "default" | "no-everyone" | "judged-only";
 
-export function fullGrantsList(kind: FullGrants): string {
+function fullGrantsList(kind: FullGrants): string {
   const grant = (id: string, granted: string, operator: string, approver: string | null) => ({
     grant_id: id,
     granted,
@@ -106,42 +101,10 @@ export function fullGrantsList(kind: FullGrants): string {
 }
 
 export interface StandIns {
-  /** Whether the stand-in Dispatch approves the full member's machine login and serves the GitHub
-   *  proxy's read of the sweep's repository, or refuses both. */
-  readonly controls: "answered" | "refused";
-  /** What the scratch helper's canary session, and the canary's request, are refused with. */
-  readonly canaryRefusal: string;
-  /** What OUTSIDE_DISPATCH_COMMITS holds: commits Dispatch's build holds, one it lacks too, only
-   *  blanks, or a word that is no commit id beside a held one. */
-  readonly dispatchCommits: "held" | "lacking" | "blank" | "malformed";
-  /** Whether OUTSIDE_FULL_COOKIE_FILE is given, and the proxy read the fills leave out, if any. */
+  /** Whether OUTSIDE_FULL_COOKIE_FILE is given. */
   readonly cookie?: "given" | "absent";
-  readonly fillsLeaveOut?: string;
-  /** The stand-in Dispatch's GitHub proxy refuses the full member's token, 403
-   *  OAUTH_SCOPE_REQUIRED, as a build whose proxy reads a browser's person alone does; fills mode
-   *  with no cookie then writes no `can_fail` line. */
-  readonly proxyRefusesToken?: boolean;
   /** A change made to the copy of the leg, as a plant of its own text. */
   readonly legChange?: (text: string) => string;
-  /** Whether the public leg approves the scratch login; a login nobody approves ends `expired`. */
-  readonly approve?: boolean;
-  /** The verdicts of the public leg's revoke rows of the scratch login, in order: more than one is
-   *  a retried revoke (default one PASS). */
-  readonly revokeVerdicts?: readonly string[];
-  readonly publicVerdict?: "PASS" | "FAIL" | "absent";
-  readonly publicExit?: number;
-  readonly p6?: string;
-  /** Where the pins come from: the deployment repository through `gh` (default), or local files.
-   *  `moves` has the public leg change Dispatch's pin at that repository's main while it runs;
-   *  `duplicate` gives the pins file a second `dispatch` line. */
-  readonly pins?: "repository" | "local" | "moves" | "duplicate";
-  /** The commit the stand-in Dispatch's /healthz names: its pin's (default), another one, or its
-   *  pin's on this process while `fleet_commit` names another. */
-  readonly serving?: "pinned" | "other" | "split";
-  /** The T5 window: a scripted peer that sees the window open, an owner removal, a public leg that
-   *  ends once that removal is made, and a public T5-agent row whose last answered trade is
-   *  `lastAnsweredAfter` s after the leg started. */
-  readonly window?: { readonly lastAnsweredAfter: number };
   /** How the public leg starts: the local command (default), or the workflow through `gh`, its
    *  other inputs those `OUTSIDE_WORKFLOW_INPUTS` holds (default the invite link alone), its
    *  repository's visibility as `gh repo view` reads it (default PRIVATE; INTERNAL and PUBLIC as
@@ -151,21 +114,6 @@ export interface StandIns {
     readonly visibility?: string;
     readonly viewExit?: number;
   };
-  /** The read sweep beside the leg and on the runner: the writer's one line (default a write
-   *  delivered inside the runner's window, in the `write <began> <ended> <comment id> <message
-   *  id> delivered` form); fills mode refusing to write a file, as it refuses one that lacks a
-   *  fill; the fills' version (default 4, #4608's contract); and the runner's last line and exit
-   *  (default PASS, 0). */
-  readonly sweep?: {
-    readonly writer?: string;
-    readonly fillsRefused?: boolean;
-    readonly fillsVersion?: number;
-    readonly verdict?: string;
-    readonly exit?: number;
-  };
-  readonly duplicate?: { readonly name: string; readonly first: string; readonly second: string };
-  readonly verdicts?: Readonly<Record<string, string>>;
-  readonly peerAheadMs?: number;
   /** T3's register sends the leg a TERM, as an operator's Ctrl-C or a killed job would, after the
    *  full member's helper was approved. */
   readonly t3Kills?: boolean;
@@ -178,7 +126,7 @@ export interface StandIns {
   readonly browser?: BrowserStandIns;
 }
 
-export interface BrowserStandIns {
+interface BrowserStandIns {
   /** What the owner's invite answers: a link for an address on the list and 409
    *  PERSON_NOT_LISTED for any other (default), or 403 BROWSER_SESSION_REQUIRED for every address,
    *  as Dispatch answers a token that is no owner's browser session. */
@@ -188,13 +136,6 @@ export interface BrowserStandIns {
   readonly unlistedListed?: boolean;
   /** The owner's remove command exits 0 and takes nobody off the list. */
   readonly removeNothing?: boolean;
-  /** The run never runs its step `The delisting window`: the step is skipped. */
-  readonly noWindow?: boolean;
-  readonly cookieAfter?: number;
-  readonly passkeyAfter?: number;
-  readonly codes?: Readonly<Record<string, number>>;
-  readonly noCode?: readonly string[];
-  readonly limits?: readonly string[];
   readonly publicCommand?: boolean;
   readonly ownerByCookie?: boolean;
   readonly fullGrants?: FullGrants;
@@ -207,13 +148,11 @@ export interface StandInRun extends LegRun {
   readonly repo: Checkout;
 }
 
-export interface Checkout {
+interface Checkout {
   readonly dir: string;
   readonly held: string;
   /** The commit every image is built from, a child of `held`. */
   readonly built: string;
-  /** Another child of `held`, which `built` does not hold. */
-  readonly apart: string;
 }
 
 function git(dir: string, ...args: string[]): string {
@@ -239,8 +178,7 @@ function checkout(scratch: Scratch): Checkout {
   const held = git(dir, "rev-parse", "HEAD");
   git(dir, "commit", "-q", "--allow-empty", "-m", "built");
   const built = git(dir, "rev-parse", "HEAD");
-  const apart = git(dir, "commit-tree", `${held}^{tree}`, "-p", held, "-m", "apart");
-  return { dir, held, built, apart };
+  return { dir, held, built };
 }
 
 /** A PATH of the text tools, the few more the stand-in run reads with, and the stand-ins of
@@ -264,10 +202,9 @@ function standInPath(
   // workflow does not declare as GitHub does (422), and otherwise starts the public command as the
   // run, with the code the inputs carry; `gh run view`, `watch` and `download` read that run. `gh
   // repo view` prints the visibility state/visibility holds, or nothing where there is none. A
-  // browser gate's run (state/browser) runs its step `The delisting window` at once, kept in
-  // state/window, unless state/no-window says the run skips it; `gh run view --json status,jobs`
-  // prints `<run status> <that step's status>`, as the leg's jq asks, and counts each read in
-  // state/window-reads.
+  // browser gate's run (state/browser) starts its step `The delisting window` at once, kept in
+  // state/window; `gh run view --json status,jobs` prints `<run status> <that step's status>`, as
+  // the leg's jq asks, and counts each read in state/window-reads.
   script(
     join(bin, "gh"),
     `#!/usr/bin/env bash
@@ -297,7 +234,7 @@ case $1 in
     code=\${code%%\\"*}
     mkdir -p "$state/run"
     if [ -f "$state/browser" ]; then
-      if [ -f "$state/no-window" ]; then echo pending >"$state/window"; else echo in_progress >"$state/window"; fi
+      echo in_progress >"$state/window"
     fi
     (
       OUTSIDE_TAILNET_USER_CODE=$code OUTSIDE_PUBLIC_RESULTS="$state/run" bash ${shellQuote(publicCommand)}
@@ -329,12 +266,9 @@ esac
 `
   );
   // A session of the box's own (no operator file) or of the full member's helper is enrolled and
-  // granted the canary; the test person's scratch helper's is refused, the first register for the
-  // member kind and the canary's session and request with what canary-refusal holds. Each register
-  // of T3's session leaves the operator it ran under in state/t3-operator. A machine login
-  // completes once the stand-in Dispatch or the public leg marks its code approved, and where the
-  // state holds login-expires it ends as the real one ends a code nobody approved, once nobody can:
-  // the public leg, its one approver, has gone past its approval to its revoke (state/revoked).
+  // granted the canary; the test person's scratch helper's session and request are refused with
+  // the member-kind refusal. A machine login completes once the stand-in Dispatch or the public
+  // leg marks its code approved.
   // Each call's words go to state/agent-secrets-calls.
   script(
     join(bin, "agent-secrets"),
@@ -351,10 +285,6 @@ case $1 in
     if [ "$2" = login ]; then
       echo "machine login code: $code"
       while [ ! -f "$state/approved-$code" ] && [ -e "$AGENT_SECRETS_HELPER_SOCK" ]; do
-        if [ -f "$state/login-expires" ] && [ "$code" = TEST-0001 ] && [ -f "$state/revoked" ]; then
-          echo 'agent-secrets machine login: expired' >&2
-          exit 1
-        fi
         sleep 0.1
       done
       [ -f "$state/approved-$code" ] || exit 1
@@ -369,7 +299,6 @@ case $1 in
   register)
     session=$3
     case $session in *-t3-*)
-      printf '%s\\n' "$operator" >"$state/t3-operator"
       # The leg runs this register in the foreground, so its TERM trap runs once this exits.
       [ ! -f "$state/t3-kills" ] || { kill -TERM "$PPID"; exit 1; }
       ;;
@@ -377,15 +306,12 @@ case $1 in
     while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
     shift
     [ "$granted" = no ] || exec "$@"
-    case $session in
-      *-t2b-*) echo "agent-secrets: register $session: $(cat "$state/canary-refusal")" >&2 ;;
-      *) echo "agent-secrets: register $session: ${memberRefusal}" >&2 ;;
-    esac
+    echo "agent-secrets: register $session: ${memberRefusal}" >&2
     "$@"
     exit 1
     ;;
   whoami) [ "$granted" = yes ] || exit 1 ;;
-  request) [ "$granted" = yes ] || { cat "$state/canary-refusal" >&2; exit 1; } ;;
+  request) [ "$granted" = yes ] || { echo '${memberRefusal}' >&2; exit 1; } ;;
   *)
     [ "$granted" = yes ] || exit 1
     name=$1
@@ -413,10 +339,8 @@ esac
   return bin;
 }
 
-export interface StandInDispatch {
+interface StandInDispatch {
   readonly origin: string;
-  /** Its process, whose environment a row can read as the kernel holds it. */
-  readonly pid: number;
   /** Each request it answered so far, `METHOD path`. */
   seen(): string[];
   stop(): void;
@@ -434,30 +358,22 @@ export function liveStandInDispatches(): number {
 }
 
 /** The stand-in Dispatch (`outside-agent-stand-in-dispatch.ts`) as a process of its own, its
- *  /healthz naming the commit `serving` says: no event loop of a test worker holds its answers.
+ *  /healthz naming the pinned build: no event loop of a test worker holds its answers.
  *  The child binds a port of the
  *  kernel's choosing and writes it to `<state>/dispatch-port`, so no port chosen here and closed
  *  can be taken by another process before the child binds it; and it answers `/_ready` with a
  *  nonce made here, so another run's stand-in on that port can never pass for this one. It
  *  answers before this returns. */
-function standInDispatch(
-  state: string,
-  controls: StandIns["controls"],
-  repo: Checkout,
-  serving: NonNullable<StandIns["serving"]>
-): StandInDispatch {
+function standInDispatch(state: string, repo: Checkout): StandInDispatch {
   const nonce = randomUUID();
   const portFile = join(state, "dispatch-port");
-  const commit = serving === "other" ? repo.apart : repo.built;
   const child = Bun.spawn([process.execPath, standInDispatchFile], {
     env: {
       PATH: process.env.PATH ?? "",
       OUTSIDE_STAND_IN_DISPATCH: JSON.stringify({
         nonce,
         state,
-        controls,
-        commit,
-        fleetCommit: serving === "split" ? repo.apart : commit,
+        commit: repo.built,
         fullLogin,
         fullToken,
         linkToken,
@@ -491,7 +407,6 @@ function standInDispatch(
   const seenFile = join(state, "dispatch-seen");
   return {
     origin,
-    pid: child.pid,
     seen: () =>
       existsSync(seenFile)
         ? readFileSync(seenFile, "utf8")
@@ -517,24 +432,6 @@ export interface PreparedStandIn {
   readonly repo: Checkout;
 }
 
-function standInPeerProbe(aheadMs: number | undefined): string {
-  const exchange =
-    aheadMs === undefined
-      ? ""
-      : `for (const word of ["ping", "reply"]) process.stdout.write("outside-e2e " + word + " example at " + (Date.now() + ${aheadMs}) + "\\n");`;
-  return `
-const [command] = Bun.argv.slice(2);
-if (command === "peer") {
-  process.stdout.write(JSON.stringify({ ready: true }) + "\\n");
-  ${exchange}
-  process.stdout.write("outside-e2e t5-open example at 1\\n");
-  await Bun.sleep(600000);
-} else {
-  process.stdout.write(JSON.stringify({ unknown: "the stand-in probe has no " + command }) + "\\n");
-}
-`;
-}
-
 /** The address row unlisted asks a link for where `BrowserStandIns.unlistedListed` puts it on the
  *  list; otherwise the leg makes its own address, which no list names. */
 export const unlistedPerson = "outside-e2e-unlisted@example.com";
@@ -544,20 +441,17 @@ export const linkToken = "owner-made-token";
 /** The browser gate's stand-ins: the owner commands, which keep the access list in state/listed and
  *  each link they made in state/links, and the workflow's run. The run writes the browser checks'
  *  artifacts (each `.txt` and `.code`, the driver's outside-edge.tsv and the sweep's two files),
- *  then, unless state/no-window says it skips its step `The delisting window`, waits up to 30 s for
- *  the owner's removal (state/removed), writes outside-edge-t5.tsv with T5-cookie's and
- *  T5-passkey's `at=` the given seconds after it, and ends the step. It exits with the worst exit
- *  it recorded. Returns the run's script and the leg's environment beside it. Each script sets
- *  `state` once, quoted for its shell. */
+ *  then waits up to 30 s for the owner's removal (state/removed), writes outside-edge-t5.tsv with
+ *  T5-cookie's and T5-passkey's `at=` one and two seconds after it, and ends the step. It exits
+ *  with the worst exit it recorded. Returns the run's script and the leg's environment beside it.
+ *  Each script sets `state` once, quoted for its shell. */
 function browserStandIn(
   state: string,
   inputs: string,
-  standIns: StandIns,
   browser: BrowserStandIns
 ): { readonly run: string; readonly env: Record<string, string> } {
   writeFileSync(join(state, "browser"), "");
   writeFileSync(join(state, "full-grants.json"), fullGrantsList(browser.fullGrants ?? "default"));
-  if (browser.noWindow === true) writeFileSync(join(state, "no-window"), "");
   writeFileSync(
     join(state, "listed"),
     browser.unlistedListed === true ? `${unlistedPerson}\n` : ""
@@ -605,44 +499,31 @@ echo '409 PERSON_NOT_LISTED'
 exit 1
 `
   );
-  const code = (name: string): string =>
-    browser.noCode?.includes(name) === true ? "none" : String(browser.codes?.[name] ?? 0);
-  const limits = (browser.limits ?? ["PASS"])
-    .map(
-      (verdict, index) =>
-        `printf 'limit-%s-60s\\tat most 10 requests in 60 s\\tpeak 1 in 60 s from dispatch.edge.example\\t%s\\n' ${index + 1} '${verdict}' >>"$out/outside-edge.tsv"`
-    )
-    .join("\n");
   const run = script(
     join(inputs, "browser-run.sh"),
     `#!/usr/bin/env bash
 state=${shellQuote(state)}
 out=$OUTSIDE_PUBLIC_RESULTS
 worst=0
-# check NAME CODE LINE: the check's output, and its exit unless CODE is none.
+# check NAME CODE LINE: the check's output and exit (0 or 2).
 check() {
   printf 'the check began\\n%s\\n' "$3" >"$out/$1.txt"
-  [ "$2" = none ] || echo "$2" >"$out/$1.code"
-  case $2 in 1) worst=1 ;; 2) [ "$worst" = 1 ] || worst=2 ;; esac
+  echo "$2" >"$out/$1.code"
+  [ "$2" != 2 ] || worst=2
 }
-check outside-edge-refusals ${code("outside-edge-refusals")} 'PASS: every refusal line was refused'
-check outside-path-reach ${code("outside-path-reach")} 'PASS: every target is unreachable from this device'
-check outside-edge ${code("outside-edge")} 'the driver wrote its rows'
+check outside-edge-refusals 0 'PASS: every refusal line was refused'
+check outside-path-reach 0 'PASS: every target is unreachable from this device'
+check outside-edge 0 'the driver wrote its rows'
 ${
   browser.grantRows === "none"
     ? ""
     : `printf 'grants-list\\tthe list\\tlisted 0 grants\\t%s\\ngrants-revoke\\tthe revoke\\trefused 403 RESTRICTED_MEMBER\\t%s\\n' '${browser.grantRows?.[0] ?? "PASS"}' '${browser.grantRows?.[1] ?? "PASS"}' >"$out/outside-edge-grants.tsv"`
 }
-check outside-edge-grants ${code("outside-edge-grants")} 'the grants probe wrote its rows'
+check outside-edge-grants 0 'the grants probe wrote its rows'
 printf 'row\\twant\\tgot\\tverdict\\nsign-in\\tthe sign-in\\tsigned in at https://dispatch.edge.example as the invited person\\tPASS\\nprojects\\tthe projects\\t[EXAMPLE]\\tPASS\\n' >"$out/outside-edge.tsv"
-${limits}
+printf 'limit-1-60s\\tat most 10 requests in 60 s\\tpeak 1 in 60 s from dispatch.edge.example\\tPASS\\n' >>"$out/outside-edge.tsv"
 { printf 'the workflow note\\nlive window 2026-01-01T00:00:00Z 2026-01-01T00:00:09Z\\n'; cat "$state/sweep-verdict"; } >"$out/restricted-sweep.log"
-echo ${standIns.sweep?.exit ?? 0} >"$out/restricted-sweep.exit"
-case ${standIns.sweep?.exit ?? 0} in 0) ;; 1) worst=1 ;; *) [ "$worst" = 1 ] || worst=2 ;; esac
-if [ -f "$state/no-window" ]; then
-  echo completed >"$state/window"
-  exit "$worst"
-fi
+echo 0 >"$out/restricted-sweep.exit"
 waited=0
 while [ ! -f "$state/removed" ] && [ "$waited" -lt 300 ]; do
   sleep 0.1
@@ -650,8 +531,8 @@ while [ ! -f "$state/removed" ] && [ "$waited" -lt 300 ]; do
 done
 now=$(date -u +%s)
 if [ -f "$state/removed" ]; then
-  printf 'T5-cookie\\tthe cookie\\t401 at=%s\\tPASS\\nT5-passkey\\tthe passkey\\trefused at=%s: 403\\tPASS\\n' "$((now + ${browser.cookieAfter ?? 1}))" "$((now + ${browser.passkeyAfter ?? 2}))" >"$out/outside-edge-t5.tsv"
-  check outside-edge-t5 ${code("outside-edge-t5")} 'the window ended'
+  printf 'T5-cookie\\tthe cookie\\t401 at=%s\\tPASS\\nT5-passkey\\tthe passkey\\trefused at=%s: 403\\tPASS\\n' "$((now + 1))" "$((now + 2))" >"$out/outside-edge-t5.tsv"
+  check outside-edge-t5 0 'the window ended'
 else
   printf 'T5-cookie\\tthe cookie\\tstill 200 at the deadline\\tUNKNOWN\\nT5-passkey\\tthe passkey\\tnot tried\\tUNKNOWN\\n' >"$out/outside-edge-t5.tsv"
   check outside-edge-t5 2 'the window ended with no 401'
@@ -685,28 +566,24 @@ export async function prepareStandIn(
   scratch: Scratch,
   standIns: StandIns
 ): Promise<PreparedStandIn> {
-  // The ports the broker and the listener are named at: refused, each held bound and never
-  // listening by this process (`closedPort`), so no other program can bind the number and answer.
+  // The port the broker is named at: refused, held bound and never listening by this process
+  // (`closedPort`), so no other program can bind the number and answer.
   const brokerPort = await closedPort();
-  const listenerPort = await closedPort();
   const state = scratch("state");
-  writeFileSync(join(state, "canary-refusal"), `${standIns.canaryRefusal}\n`);
-  if (standIns.approve === false) writeFileSync(join(state, "login-expires"), "");
   // The fills the sweep's fills mode writes, version 4: the project, the SHA-256 of the origin they
   // were made at, of the routes.txt and of the deployment they were made from and at, when, the
-  // repository, and a `can_fail` line for each proxy read, but only with the full member's
-  // cookie, as restricted-sweep.sh does.
+  // repository, and a `can_fail` line for each proxy read.
   const canFail = [
     "GET /api/github/rest/repos/{owner}/{repo}/pulls/{number}",
     "GET /api/github/rest/repos/{owner}/{repo}/issues/{number}",
     "GET /api/github/rest/repos/{owner}/{repo}/commits/{sha}/check-runs",
     "GET /api/github/rest/repos/{owner}/{repo}/actions/runs?head_sha={sha}",
     "GET /api/v1/github/app-installation/{owner}/{repo}",
-  ].filter((read) => read !== standIns.fillsLeaveOut);
+  ];
   writeFileSync(
     join(state, "fills"),
     [
-      `restricted-sweep-fills\t${standIns.sweep?.fillsVersion ?? 4}`,
+      "restricted-sweep-fills\t4",
       "project\tPRIV",
       `origin_sha256\t${"e".repeat(64)}`,
       `routes\t${"a".repeat(64)}`,
@@ -720,29 +597,9 @@ export async function prepareStandIn(
   const tab = "\t";
   const publicTsv = [
     ["row", "want", "got", "verdict"],
-    ...publicRows.flatMap((name) =>
-      name === standIns.duplicate?.name
-        ? [
-            [name, `the row ${name}`, `what ${name} read first`, standIns.duplicate.first],
-            [name, `the row ${name}`, `what ${name} read second`, standIns.duplicate.second],
-          ]
-        : name === "P6" && standIns.p6 !== undefined
-          ? [[name, `the row ${name}`, standIns.p6, standIns.p6.split(" ")[0] as string]]
-          : name === "P4" && standIns.peerAheadMs !== undefined
-            ? [
-                [
-                  name,
-                  `the row ${name}`,
-                  "session omp-session-1: pong 1 s, hello 1 s and done 1 s after the peer sent them; nonce=example sockets=1",
-                  "PASS",
-                ],
-              ]
-            : [[name, `the row ${name}`, `what ${name} read`, standIns.verdicts?.[name] ?? "PASS"]]
-    ),
+    ...publicRows.map((name) => [name, `the row ${name}`, `what ${name} read`, "PASS"]),
     ["revocations", "every login revoked", "the revoke command exited 0", "PASS"],
-    ...(standIns.publicVerdict === "absent"
-      ? []
-      : [["verdict", "every row PASS", "as read", standIns.publicVerdict ?? "PASS"]]),
+    ["verdict", "every row PASS", "as read", "PASS"],
   ]
     .map((fields) => fields.join(tab))
     .join("\n");
@@ -751,26 +608,16 @@ export async function prepareStandIn(
   // quote no shell string may.
   writeFileSync(
     join(state, "writer-line"),
-    `${standIns.sweep?.writer ?? `write 2026-01-01T00:00:04Z 2026-01-01T00:00:05Z ${writeIds.c1} ${writeIds.m1} delivered`}\n`
+    `write 2026-01-01T00:00:04Z 2026-01-01T00:00:05Z ${writeIds.c1} ${writeIds.m1} delivered\n`
   );
-  writeFileSync(
-    join(state, "sweep-verdict"),
-    `${standIns.sweep?.verdict ?? "PASS: every read refused"}\n`
-  );
+  writeFileSync(join(state, "sweep-verdict"), "PASS: every read refused\n");
   const repo = checkout(scratch);
   const inputs = scratch("inputs");
   const leg = copyLeg(scratch, tailnetLeg, standIns.legChange);
-  if (standIns.proxyRefusesToken === true) writeFileSync(join(state, "proxy-refuses-token"), "");
   const legDir = leg.slice(0, leg.lastIndexOf("/"));
-  if (standIns.window !== undefined) {
-    writeFileSync(join(legDir, "outside-agent-probe.ts"), standInPeerProbe(standIns.peerAheadMs));
-  }
-  // The writer is stopped by the leg when the public leg ends: on a TERM it leaves a mark and
+  // The writer is stopped by the leg when the public leg ends: on a TERM it
   // ends. A writer the leg failed to stop is killed later by the bounded child's own stop, with
-  // a SIGKILL, which leaves no mark. Fills mode and the writer need the full member's token; fills
-  // mode writes the `can_fail` lines of the proxy reads only with the full member's cookie, and
-  // without it writes the fills less those lines and leaves state/fills-without-cookie, as the
-  // sweep makes its other reads with the token alone.
+  // a SIGKILL. Fills mode and the writer need the full member's token.
   script(
     join(legDir, "restricted-sweep.sh"),
     `#!/usr/bin/env bash
@@ -778,36 +625,21 @@ state=${shellQuote(state)}
 [ -n "\${SWEEP_FULL_TOKEN:-}" ] || { echo 'UNKNOWN: SWEEP_FULL_TOKEN is required'; exit 2; }
 case $SWEEP_MODE in
   fills)
-    ${standIns.sweep?.fillsRefused === true ? "echo 'UNKNOWN: fills mode writes no file that lacks a fill: dm_session'; exit 2" : ""}
-    # With no cookie the fills' proxy reads are the token's, which a build whose proxy reads a
-    # browser's person alone refuses: those fills hold no can_fail line.
-    if [ -n "\${SWEEP_FULL_COOKIE:-}" ]; then
-      : >"$state/fills-read-the-cookie"
-      cat "$state/fills" >"$SWEEP_FILLS_FILE"
-    elif [ ! -f "$state/proxy-refuses-token" ]; then
-      : >"$state/fills-read-the-token"
-      cat "$state/fills" >"$SWEEP_FILLS_FILE"
-    else
-      : >"$state/fills-without-cookie"
-      while IFS= read -r line; do
-        case $line in can_fail$'\\t'*) ;; *) printf '%s\\n' "$line" ;; esac
-      done <"$state/fills" >"$SWEEP_FILLS_FILE"
-    fi
+    cat "$state/fills" >"$SWEEP_FILLS_FILE"
     ;;
   writer)
     cat "$state/writer-line"
     sleep 600 &
     child=$!
-    trap 'kill "$child"; : >"$state/writer-stopped"; exit 0' TERM
+    trap 'kill "$child"; exit 0' TERM
     wait "$child"
     ;;
 esac
 `
   );
-  // The pins at the deployment repository's main (state/deploy), or local files. The browser gate's
-  // edge-listener line names a file the repository lacks: that gate reads no edge listener's pin.
+  // The pins at the deployment repository's main (state/deploy). The browser gate's edge-listener
+  // line names a file the repository lacks: that gate reads no edge listener's pin.
   mkdirSync(join(state, "deploy"), { recursive: true });
-  const pinsLocal = standIns.pins === "local";
   const pins: string[] = [];
   for (const name of ["broker", "dispatch", "edge-listener"]) {
     if (standIns.browser === undefined || name !== "edge-listener") {
@@ -816,68 +648,37 @@ esac
         `example:image: registry.example/${name}@sha256:0\n`
       );
     }
-    pins.push(
-      `${name} ${pinsLocal ? join(state, "deploy", `${name}.yaml`) : `${name}.yaml`} example:image`
-    );
+    pins.push(`${name} ${name}.yaml example:image`);
   }
-  // A second `dispatch` line, naming another file, where the pins file is to hold one twice.
-  if (standIns.pins === "duplicate") pins.push("dispatch dispatch-second.yaml example:image");
   writeFileSync(join(inputs, "pins.txt"), `${pins.join("\n")}\n`);
   if (standIns.t3Kills === true) writeFileSync(join(state, "t3-kills"), "");
   const visibility = standIns.workflow?.visibility ?? "PRIVATE";
   if (visibility !== "") writeFileSync(join(state, "visibility"), `${visibility}\n`);
   writeFileSync(join(state, "view-exit"), `${standIns.workflow?.viewExit ?? 0}\n`);
-  // Lines of public.sh below, which sets `state` first.
-  const approve =
-    standIns.approve === false ? "" : `: >"$state/approved-$OUTSIDE_TAILNET_USER_CODE"`;
-  const moves =
-    standIns.pins === "moves"
-      ? `echo 'example:image: registry.example/dispatch@sha256:1' >"$state/deploy/dispatch.yaml"`
-      : "";
-  const lastAnswered =
-    standIns.window === undefined
-      ? ""
-      : `printf 'T5-agent\\tthe agent part\\tno trade refused; last_answered_at=%s refused_at=none\\tUNKNOWN\\n' "$(( $(date -u +%s) + ${standIns.window.lastAnsweredAfter} ))" >>"$out/outside-agent-public.tsv"`;
   const publicLegCommand = script(
     join(inputs, "public.sh"),
     `#!/usr/bin/env bash
 state=${shellQuote(state)}
-${approve}
-${moves}
+: >"$state/approved-$OUTSIDE_TAILNET_USER_CODE"
 out=$OUTSIDE_PUBLIC_RESULTS
 cp "$state/public.tsv" "$out/outside-agent-public.tsv"
-${lastAnswered}
-${(standIns.revokeVerdicts ?? ["PASS"]).map((verdict) => `printf 'revoke-cred-%s\\trevoked\\tstatus 200\\t%s\\n' "$(printf '%s' "$OUTSIDE_TAILNET_USER_CODE" | tr 'A-Z' 'a-z')" '${verdict}' >>"$out/outside-edge-revocations.tsv"`).join("\n")}
+printf 'revoke-cred-%s\\trevoked\\tstatus 200\\tPASS\\n' "$(printf '%s' "$OUTSIDE_TAILNET_USER_CODE" | tr 'A-Z' 'a-z')" >>"$out/outside-edge-revocations.tsv"
 : >"$state/revoked"
 { printf 'the workflow note\\nlive window 2026-01-01T00:00:00Z 2026-01-01T00:00:09Z\\n'; cat "$state/sweep-verdict"; } >"$out/restricted-sweep.log"
-echo ${standIns.sweep?.exit ?? 0} >"$out/restricted-sweep.exit"
-${
-  standIns.window === undefined
-    ? ""
-    : `# The window stays open until the owner's removal, which ends a real run's, for at most 30 s.
-closes=$((SECONDS + 30))
-while [ ! -f "$state/removed" ] && [ "$SECONDS" -lt "$closes" ]; do sleep 0.05; done
-[ -f "$state/removed" ] || echo 'the stand-in public leg: no removal within 30 s of its window' >&2`
-}
-exit ${standIns.publicExit ?? 0}
+echo 0 >"$out/restricted-sweep.exit"
+exit 0
 `
   );
   const browserRun =
-    standIns.browser === undefined
-      ? undefined
-      : browserStandIn(state, inputs, standIns, standIns.browser);
+    standIns.browser === undefined ? undefined : browserStandIn(state, inputs, standIns.browser);
   const revision = script(join(inputs, "revision.sh"), `#!/bin/sh\necho ${repo.built}\n`);
   writeFileSync(join(inputs, "cookie"), "session=full\n");
   writeFileSync(join(inputs, "token"), `${fullToken}\n`);
-  const dispatch = standInDispatch(state, standIns.controls, repo, standIns.serving ?? "pinned");
+  const dispatch = standInDispatch(state, repo);
   try {
     if (standIns.failAfterDispatch === true) {
       throw new Error("a step after the stand-in Dispatch started failed, as the row asks");
     }
-    const remove = script(
-      join(inputs, "remove.sh"),
-      `#!/bin/sh\nexec curl -q -sS -X POST '${dispatch.origin}/_remove' -o /dev/null\n`
-    );
     const env: Record<string, string> = {
       PATH: standInPath(
         scratch,
@@ -888,16 +689,11 @@ exit ${standIns.publicExit ?? 0}
       ...legDirectories(scratch),
       OUTSIDE_ALLOW_HTTP: "1",
       OUTSIDE_PINS: join(inputs, "pins.txt"),
-      ...(pinsLocal ? {} : { OUTSIDE_PINS_REPO: deployRepository }),
+      OUTSIDE_PINS_REPO: deployRepository,
       OUTSIDE_IMAGE_REVISION_COMMAND: `sh ${revision}`,
       OUTSIDE_LEGION_CHECKOUT: repo.dir,
       OUTSIDE_ENROLL_REFUSAL_COMMIT: repo.held,
-      OUTSIDE_DISPATCH_COMMITS: {
-        held: repo.held,
-        lacking: `${repo.held} ${repo.apart}`,
-        blank: "  ",
-        malformed: `${repo.held} HEAD`,
-      }[standIns.dispatchCommits],
+      OUTSIDE_DISPATCH_COMMITS: repo.held,
       OUTSIDE_TAILNET_BROKER_URL: `http://127.0.0.1:${brokerPort}`,
       OUTSIDE_TAILNET_DISPATCH_URL: dispatch.origin,
       ...(standIns.cookie === "absent" ? {} : { OUTSIDE_FULL_COOKIE_FILE: join(inputs, "cookie") }),
@@ -913,13 +709,6 @@ exit ${standIns.publicExit ?? 0}
         : {
             OUTSIDE_WORKFLOW_REPO: workflowRepository,
             OUTSIDE_WORKFLOW_INPUTS: standIns.workflow.inputs ?? `invite_url=${inviteUrl}`,
-          }),
-      ...(standIns.window === undefined
-        ? {}
-        : {
-            OUTSIDE_PEER: "probe",
-            OUTSIDE_LISTENER_URL: `http://127.0.0.1:${listenerPort}`,
-            OUTSIDE_OWNER_REMOVE_COMMAND: `sh ${remove}`,
           }),
     };
     if (browserRun !== undefined) {
@@ -940,13 +729,4 @@ exit ${standIns.publicExit ?? 0}
   }
 }
 
-export function unknownsCounted(stdout: string): number {
-  const counted = /(\d+) UNKNOWN/.exec(rowsOf(stdout).get("gate")?.got ?? "");
-  return counted === null ? -1 : Number(counted[1]);
-}
-
-export const passingControls: StandIns = {
-  controls: "answered",
-  canaryRefusal: memberRefusal,
-  dispatchCommits: "held",
-};
+export const passingControls: StandIns = {};

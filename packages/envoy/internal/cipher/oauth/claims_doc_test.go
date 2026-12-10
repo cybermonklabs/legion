@@ -150,8 +150,9 @@ func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 	// the configured issuer's (audience, hasAudience), and the library, which is what resolves a
 	// token's key, is not in this call at all.
 	unread := idtoken.NewKeysAt("https://keys.example/unread")
+	cluster := []idtoken.NamedIssuer{{URL: claimsIssuer}}
 	pods, err := kubernetes.New(kubernetes.Config{
-		Issuer: claimsIssuer, Keys: unread, ExchangeAudience: claimsAudience,
+		Issuers: cluster, ExchangeIssuers: cluster, ExchangeAudience: claimsAudience,
 		Accounts: []kubernetes.AccountEntry{{Account: claimsPodAccount, Project: claimsProject, Person: claimsPerson}},
 		Reads:    []kubernetes.ReadEntry{{Account: claimsReadAccount, Service: claimsReadService, Session: claimsSessionName}},
 	})

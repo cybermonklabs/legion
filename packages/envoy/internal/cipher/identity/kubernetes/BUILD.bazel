@@ -4,6 +4,9 @@ go_library(
     name = "kubernetes",
     srcs = [
         "entries.go",
+        "issuer_reads.go",
+        "issuer_verifiers.go",
+        "issuers.go",
         "kubernetes.go",
         "pods.go",
         "principal.go",
@@ -20,6 +23,7 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/idtoken",
+        "//packages/envoy/internal/redact",
         "@com_github_go_jose_go_jose_v4//jwt",
     ],
 )
@@ -29,14 +33,18 @@ go_test(
     srcs = [
         "audiences_test.go",
         "contract_test.go",
+        "issuer_audience_test.go",
+        "issuer_lines_test.go",
+        "issuer_verifiers_test.go",
         "pods_test.go",
         "settings_test.go",
     ],
+    embed = [":kubernetes"],
     deps = [
-        ":kubernetes",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/identitytest",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc/idtoken",
         "//packages/envoy/internal/oidc/oidctest",
     ],

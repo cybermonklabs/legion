@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -365,8 +366,9 @@ const daemonTokenAccount = "system:serviceaccount:legion-system:legion-daemon-te
 // withTokenAccount lists daemonTokenAccount for legion-daemon and has svc's verifier answer a
 // token for it issued at issued and expiring at expires.
 func withTokenAccount(svc *Service, issued, expires time.Time) {
+	svc.Enroll.Issuers = []idtoken.NamedIssuer{{URL: "https://issuer.example"}}
 	svc.Enroll.Pod = fakeTokens{claims: identity.AccountClaims{Subject: daemonTokenAccount, IssuedAt: issued, Expiry: expires}}
-	svc.Enroll.ServiceLogins = map[string]string{daemonTokenAccount: "legion-daemon"}
+	svc.Enroll.ServiceLogins = map[string]enroll.ServiceLogin{daemonTokenAccount: {Service: "legion-daemon"}}
 }
 
 // TestATokenLoginsCredentialEnrollsOnlyPods pins that a credential a service's token login issued

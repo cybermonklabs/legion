@@ -1,11 +1,16 @@
-// Package idtoken verifies OIDC tokens against one issuer and one or more audiences — a
-// Kubernetes pod's projected service-account token, for the Dispatch server and
-// the Envoy listener — and signs a person in to Dispatch with the authorization
-// code flow against its sign-in issuer (CodeFlow).
+// Package idtoken verifies OIDC tokens — a Kubernetes pod's projected service-account
+// token among them — against one issuer and one or more audiences (Verifier,
+// LazyVerifier), as the Dispatch server and the Envoy listener do. An IssuerSet
+// reads the key sets of several named issuers, each in the background, and answers
+// each issuer's keys (IssuerSet.Key), which a Verifier of that issuer checks its
+// tokens against, as the secrets broker does for the clusters it trusts. It also
+// signs a person in to Dispatch with the authorization code flow against its
+// sign-in issuer (CodeFlow).
 package idtoken
 
 import (
 	"context"
+	"crypto"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -161,40 +166,43 @@ func NewOn(ctx context.Context, issuer, audience string, c clock.Clock) (*Verifi
 	return NewWithKeysOn(issuer, audience, keys, c), nil
 }
 
+// KeySource answers the public key a token naming kid and signed with alg is checked against. A
+// *Keys is one, reading the issuer's published set. So is one issuer of an IssuerSet read through
+// the set (IssuerSet.Key), whose error matches ErrIssuerUnavailable while that issuer cannot be
+// read.
+type KeySource interface {
+	Key(ctx context.Context, kid, alg string) (crypto.PublicKey, error)
+}
+
 // NewWithKeys returns a verifier for tokens issuer issued to audience, checking
 // every signature against keys. It exists so that one key cache serves a
-// process's whole use of an issuer: the broker reads the cluster issuer's set
-// both to verify account, pod and service-login tokens and, for the RFC 8693
+// process's whole use of an issuer: the broker reads Google's set both to
+// verify a listed caller's Google identity token and, for the RFC 8693
 // exchange, to hand the key itself to the OAuth provider (Keys), and building
 // both from one *Keys makes one discovery read at boot, keeps one set in
 // memory, and bounds the reads a token naming an unpublished key id prompts at
 // one per MinRefresh while reads succeed, and one per FailureSpacing while they
-// fail, across both of them.
-func NewWithKeys(issuer, audience string, keys *Keys) *Verifier {
+// fail, across both of them. Over one issuer of an IssuerSet read through the set
+// (IssuerSet.Key), it reads that issuer's discovery document and key set only as
+// the set reads them.
+func NewWithKeys(issuer, audience string, keys KeySource) *Verifier {
 	return NewWithKeysOn(issuer, audience, keys, nil)
 }
 
 // NewWithKeysOn is NewWithKeys judging a token's exp against c's present: nil is the real clock,
 // as NewWithKeys's, and a test's clocktest.Fake names the moment a token is judged at, so a row
 // moves it past a token's exp rather than waiting for the wall clock to pass it.
-func NewWithKeysOn(issuer, audience string, keys *Keys, c clock.Clock) *Verifier {
+func NewWithKeysOn(issuer, audience string, keys KeySource, c clock.Clock) *Verifier {
 	return newWithKeys(issuer, []string{audience}, keys, c)
 }
 
 // NewWithKeysFor is NewWithKeys for tokens issuer issued to any of audiences, all checked against
-// the one keys. The caller passes one or more audiences and none of them twice; config.Load holds
-// that for the broker's BROKER_K8S_OIDC_AUDIENCE. An empty list is refused with an error here,
-// where the verifier is built, since a verifier of no audience could take no token. The verifier
-// keeps no reference to audiences.
-//
-// A token is judged by the listed audience it carries, so a token fails for the reason it fails
-// at a verifier of that audience alone: Verify checks it with the go-oidc verifier of the first
-// listed audience its own aud names, or of the first listed audience when it names none
-// (verifierOf). An expired token of the second listed audience is thus ErrExpired, and a token of
-// an audience the list does not hold is ErrAudience, expired or not, as at a verifier of one
-// audience. Each token gets one signature check. An aud written into a forged token gains
-// nothing, because the verifier chosen checks aud again on the payload the signature covers.
-func NewWithKeysFor(issuer string, audiences []string, keys *Keys) (*Verifier, error) {
+// the one keys: a *Keys, or one issuer of an IssuerSet read through the set (IssuerSet.Key). The
+// caller passes one or more audiences and none of them twice; config.Load holds that for the
+// broker's BROKER_K8S_OIDC_AUDIENCE. An empty list is refused with an error here, where the
+// verifier is built, since a verifier of no audience could take no token. The verifier keeps no
+// reference to audiences.
+func NewWithKeysFor(issuer string, audiences []string, keys KeySource) (*Verifier, error) {
 	return NewWithKeysForOn(issuer, audiences, keys, nil)
 }
 
@@ -202,7 +210,7 @@ func NewWithKeysFor(issuer string, audiences []string, keys *Keys) (*Verifier, e
 // is NewWithKeys: nil is the real clock, as NewWithKeysFor's, and a test's clocktest.Fake names the
 // moment a token is judged at, so a row whose issuer stamps its tokens on that fake verifies them
 // on it too.
-func NewWithKeysForOn(issuer string, audiences []string, keys *Keys, c clock.Clock) (*Verifier, error) {
+func NewWithKeysForOn(issuer string, audiences []string, keys KeySource, c clock.Clock) (*Verifier, error) {
 	if len(audiences) == 0 {
 		return nil, errors.New("oidc: a verifier needs one or more audiences")
 	}
@@ -213,7 +221,15 @@ func NewWithKeysForOn(issuer string, audiences []string, keys *Keys, c clock.Clo
 // return, and the code flow's ID-token verifier (discoverCodeFlow), of audiences, which holds one
 // or more: one go-oidc verifier of each audience, in the order listed, all on keys, judging exp
 // against the verifier's now, as classify does.
-func newWithKeys(issuer string, audiences []string, keys *Keys, c clock.Clock) *Verifier {
+//
+// A token is judged by the listed audience it carries, so a token fails for the reason it fails
+// at a verifier of that audience alone: Verify checks it with the go-oidc verifier of the first
+// listed audience its own aud names, or of the first listed audience when it names none
+// (verifierOf). An expired token of the second listed audience is thus ErrExpired, and a token of
+// an audience the list does not hold is ErrAudience, expired or not, as at a verifier of one
+// audience. Each token gets one signature check. An aud written into a forged token gains
+// nothing, because the verifier chosen checks aud again on the payload the signature covers.
+func newWithKeys(issuer string, audiences []string, keys KeySource, c clock.Clock) *Verifier {
 	v := &Verifier{byAudience: make([]audienceVerifier, len(audiences)), issuer: issuer, clock: c}
 	set := keySet{keys: keys}
 	// SupportedSigningAlgs is set because gooidc.NewVerifier, unlike the verifier a discovered
@@ -241,8 +257,22 @@ func supportedSigningAlgs() []string {
 	return algs
 }
 
+// UnverifiedIssuer is raw's iss claim, read without verifying anything, from raw with every space
+// removed (stripSpaces) as Verify reads it. A raw that is not three dot-separated segments whose
+// middle one is a base64url claim set answers an empty iss and the reason. A caller that trusts
+// several issuers picks with it the one verifier a token is for, as LazyVerifier.Issues, the
+// broker's Kubernetes provider, its NATS audiences and natscallout's PlatformTokens do; no claim
+// anyone is admitted on comes from it.
+func UnverifiedIssuer(raw string) (string, error) {
+	claims, err := decodeUnverifiedClaims(stripSpaces(raw))
+	if err != nil {
+		return "", err
+	}
+	return claims.Issuer, nil
+}
+
 // Verify checks raw against the issuer's published keys, a listed audience
-// (NewWithKeysFor), and the token's expiry. Every error wraps exactly one of
+// (newWithKeys), and the token's expiry. Every error wraps exactly one of
 // ErrMalformed, ErrIssuer, ErrAudience, ErrExpired, ErrCancelled,
 // ErrIssuerUnavailable, and ErrSignature.
 func (v *Verifier) Verify(ctx context.Context, raw string) (Claims, error) {
@@ -335,6 +365,8 @@ func (v *Verifier) verifierOf(compact string) *gooidc.IDTokenVerifier {
 // the issuer's key set could not be read at all, as ErrIssuerUnavailable:
 // keySetErr is the key source's own error, which keyset.go carries past the %v
 // go-oidc formats it with, and an ErrKeySet in it means no verdict was reached.
+// A source that answers ErrIssuerUnavailable itself, an IssuerSet's issuer it
+// has not read or whose key set it cannot read, is answered with that error.
 // ErrNoKey is not that case and stays in the signature class, a token signed by
 // something the issuer never had.
 //
@@ -378,6 +410,8 @@ func (v *Verifier) classify(ctx context.Context, raw string, err, keySetErr erro
 		return fmt.Errorf("%w: %q, want one of %q", ErrAudience, []string(claims.Audience), listed)
 	case !v.skipExpiry && claims.Expiry != 0 && time.Unix(int64(claims.Expiry), 0).Before(v.now()):
 		return fmt.Errorf("%w at %s", ErrExpired, time.Unix(int64(claims.Expiry), 0).UTC().Format(time.RFC3339))
+	case errors.Is(keySetErr, ErrIssuerUnavailable):
+		return keySetErr
 	case errors.Is(keySetErr, ErrKeySet):
 		return fmt.Errorf("%w: %w", ErrIssuerUnavailable, keySetErr)
 	default:
