@@ -1,6 +1,7 @@
 package mergebotstore
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -103,9 +104,23 @@ func scanTreeCheck(row pgx.Row, now *time.Time) (mergebot.TreeCheck, error) {
 	return c, err
 }
 
+// Both work queues use the same database-time subject lifetime.
+// received_at uses the merge-group row's now() default.
+const treeCheckSubjectActiveSQL = `case when c.kind='head' then true else exists(
+ select 1 from merge_window_merge_groups g where g.repo=c.repo and g.head_sha=c.head_sha and g.destroyed_at is null
+ and coalesce(g.received_at,(select min(q.read_at) from merge_bot_queue_reads q where q.repo=c.repo
+ and q.groups @> jsonb_build_array(jsonb_build_object('group_sha',c.head_sha))))>clock_timestamp()-$3::bigint*interval '1 microsecond'
+ ) end`
+
+// UnfinishedTreeChecks rotates a bounded batch and omits subjects already retired.
 func (s *Store) UnfinishedTreeChecks(ctx context.Context, repo string, limit int) ([]mergebot.TreeCheck, time.Time, error) {
-	rows, err := s.pool.Query(ctx, `select clock_timestamp(),true,`+treeCheckColumns+`
- from merge_bot_tree_checks c where c.repo=$1 and c.state<>'done' order by c.intended_at,c.id limit $2`, repo, limit)
+	rows, err := s.pool.Query(ctx, `with picked as (
+ select repo,id from merge_bot_tree_checks where repo=$1 and reconcile_active and state<>'done'
+ order by reconciled_at nulls first,id limit $2 for update skip locked
+ ), touched as (
+ update merge_bot_tree_checks c set reconciled_at=clock_timestamp() from picked p where c.repo=p.repo and c.id=p.id returning c.*
+ )
+ select clock_timestamp(),`+treeCheckSubjectActiveSQL+`,`+treeCheckColumns+` from touched c`, repo, limit, mergebot.OutcomeReach.Microseconds())
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -141,11 +156,30 @@ func (s *Store) QueueReadHolding(ctx context.Context, repo, groupSHA string) (me
 	return reads[0], true, nil
 }
 
-// PassedStagingFor uses an indexed canonical ordered prefix, and returns both candidates.
-// An exact candidate at another tree must not hide a strict-prefix candidate.
-func (s *Store) PassedStagingFor(ctx context.Context, repo string, members []mergebot.Member) (exact, prefix mergebot.Staging, hasExact, hasPrefix bool, err error) {
+// PassedStagingFor returns the exact and applicable larger tested groups for one queue snapshot.
+// A prior queue stay or an older larger group cannot override the current final group.
+func (s *Store) PassedStagingFor(ctx context.Context, repo string, members []mergebot.Member, at time.Time) (exact, prefix mergebot.Staging, hasExact, hasPrefix bool, err error) {
 	if len(members) == 0 {
 		return
+	}
+	rows, err := s.pool.Query(ctx, `select read_at,groups from merge_bot_queue_reads where repo=$1 and read_at=$2`, repo, at)
+	reads, err := collectQueueReads(repo, rows, err)
+	if err != nil || len(reads) == 0 {
+		return exact, prefix, false, false, err
+	}
+	snapshot := reads[0]
+	var after *time.Time
+	for _, member := range members {
+		_, previousEnd, found, ambiguous, readErr := s.QueueEntryStart(ctx, repo, member.Number, member.Head, at)
+		if readErr != nil {
+			return exact, prefix, false, false, readErr
+		}
+		if !found || ambiguous {
+			return exact, prefix, false, false, nil
+		}
+		if previousEnd != nil && (after == nil || previousEnd.After(*after)) {
+			after = previousEnd
+		}
 	}
 	pairs := make([][2]any, len(members))
 	for i, m := range members {
@@ -161,7 +195,8 @@ func (s *Store) PassedStagingFor(ctx context.Context, repo string, members []mer
 		err = s.pool.QueryRow(ctx, `select s.repo,s.id,s.group_id,s.base_sha,s.members,s.sha,s.tree,s.commits,s.verdict,s.started_at,s.ended_at
    from merge_bot_staging_prefixes p join merge_bot_stagings s on s.repo=p.repo and s.id=p.staging
    where p.repo=$1 and p.prefix_key=$2::jsonb::text and p.is_whole=$3 and s.ended_at is not null and s.verdict in ('passed','lands')
-   order by s.ended_at desc,s.id desc limit 1`, repo, key, whole).Scan(&staging.Repo, &staging.ID, &staging.Group, &staging.BaseSHA, &entries, &staging.SHA, &staging.Tree, &staging.Commits, &staging.Verdict, &staging.StartedAt, &staging.EndedAt)
+   and ($4::timestamptz is null or s.ended_at>$4) and s.ended_at<=$5
+   order by s.ended_at desc,s.id desc limit 1`, repo, key, whole, after, at).Scan(&staging.Repo, &staging.ID, &staging.Group, &staging.BaseSHA, &entries, &staging.SHA, &staging.Tree, &staging.Commits, &staging.Verdict, &staging.StartedAt, &staging.EndedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = nil
 			continue
@@ -179,11 +214,52 @@ func (s *Store) PassedStagingFor(ctx context.Context, repo string, members []mer
 			prefix, hasPrefix = staging, true
 		}
 	}
+	if hasPrefix && hasExact && (prefix.EndedAt.Before(exact.EndedAt) ||
+		(prefix.EndedAt.Equal(exact.EndedAt) && bytes.Compare(prefix.ID[:], exact.ID[:]) < 0)) {
+		hasPrefix = false
+	}
+	if hasPrefix {
+		hasPrefix, err = s.stagingSuffixInSnapshot(ctx, repo, members, prefix, snapshot)
+	}
+	if !hasPrefix {
+		prefix = mergebot.Staging{}
+	}
 	return
 }
 
+func (s *Store) stagingSuffixInSnapshot(ctx context.Context, repo string, members []mergebot.Member, staging mergebot.Staging, snapshot mergebot.QueueRead) (bool, error) {
+	position, next := 0, len(members)
+	for _, group := range snapshot.Groups {
+		for _, entry := range group.Entries {
+			if entry.Number <= 0 || entry.Head == "" {
+				return false, nil
+			}
+			if position < len(members) {
+				if entry.Number != members[position].Number || entry.Head != members[position].Head {
+					return false, nil
+				}
+			} else if next < len(staging.Members) && entry.Number == staging.Members[next].Number && entry.Head == staging.Members[next].Head {
+				next++
+			}
+			position++
+		}
+	}
+	if position < len(members) || next != len(staging.Members) {
+		return false, nil
+	}
+	for _, member := range staging.Members[len(members):] {
+		start, _, found, ambiguous, err := s.QueueEntryStart(ctx, repo, member.Number, member.Head, snapshot.ReadAt)
+		if err != nil {
+			return false, err
+		}
+		if !found || ambiguous || !start.After(staging.EndedAt) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // TreeChecksToReconcile rotates an indexed batch, including done checks that can still matter.
-// received_at is database time: the merge-group insert uses the column's now() default.
 func (s *Store) TreeChecksToReconcile(ctx context.Context, repo string, limit int) ([]mergebot.TreeCheck, time.Time, error) {
 	rows, err := s.pool.Query(ctx, `with picked as (
  select repo,id from merge_bot_tree_checks where repo=$1 and reconcile_active
@@ -191,11 +267,7 @@ func (s *Store) TreeChecksToReconcile(ctx context.Context, repo string, limit in
  ), touched as (
  update merge_bot_tree_checks c set reconciled_at=clock_timestamp() from picked p where c.repo=p.repo and c.id=p.id returning c.*
  )
- select clock_timestamp(),case when c.kind='head' then true else exists(
- select 1 from merge_window_merge_groups g where g.repo=c.repo and g.head_sha=c.head_sha and g.destroyed_at is null
- and coalesce(g.received_at,(select min(q.read_at) from merge_bot_queue_reads q where q.repo=c.repo
- and q.groups @> jsonb_build_array(jsonb_build_object('group_sha',c.head_sha))))>clock_timestamp()-$3::bigint*interval '1 microsecond'
- ) end,`+treeCheckColumns+` from touched c`, repo, limit, mergebot.OutcomeReach.Microseconds())
+ select clock_timestamp(),`+treeCheckSubjectActiveSQL+`,`+treeCheckColumns+` from touched c`, repo, limit, mergebot.OutcomeReach.Microseconds())
 	if err != nil {
 		return nil, time.Time{}, err
 	}

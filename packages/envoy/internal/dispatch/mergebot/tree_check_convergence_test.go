@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -336,6 +337,227 @@ func TestMergeBotGroupCheckRecordedGroupTimeBoundsReconciliationWithoutAQueueRea
 			h.step()
 			if h.gh.checkRuns[502].Status != "in_progress" {
 				t.Fatal("group remained reconciled beyond its recorded lifetime")
+			}
+		})
+	}
+}
+
+type staleIntentReads struct {
+	mergebot.GitHubReads
+	started, release chan struct{}
+	first            bool
+}
+
+func (g *staleIntentReads) IntentRuns(ctx context.Context, repo, sha, intent string) ([]mergebot.StagingRun, error) {
+	if !g.first {
+		g.first = true
+		close(g.started)
+		<-g.release
+		return []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100}}, {GroupRun: mergebot.GroupRun{ID: 200}}}, nil
+	}
+	return g.GitHubReads.IntentRuns(ctx, repo, sha, intent)
+}
+
+func TestMergeBotGroupCheckStalePodCannotCancelStoredCanonicalRun(t *testing.T) {
+	t.Run("control_later_visible_earlier_run_is_extra", TestMergeBotGroupCheckDuplicateCIRunsNeverChangeTheCanonicalResult)
+	t.Run("stale_first_follow_loses_to_stored_binding", func(t *testing.T) {
+		h := newTreeHarness(t)
+		h.w.visible = false
+		h.group(treeQueue())
+		h.step()
+		h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 200}}}
+		h.gh.jobsByRun[200] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "cancelled"}}
+		barrier := &staleIntentReads{GitHubReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
+		stale := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, Store: h.st, GitHub: barrier, Writes: h.w}
+		done := make(chan struct{})
+		go func() { defer close(done); stale.TreeStepForTest(t.Context(), treeRepo) }()
+		<-barrier.started
+		h.step()
+		before := h.row()
+		close(barrier.release)
+		<-done
+		if before.CIRun != 200 {
+			t.Fatalf("control failed to bind run 200: %+v", before)
+		}
+		for _, id := range h.w.cancels {
+			if id == 200 {
+				t.Fatalf("stale pod cancelled stored canonical run 200: cancellations=%v after=%+v", h.w.cancels, h.row())
+			}
+		}
+		if after := h.row(); after.CIRun != 200 || after.Conclusion == "cancelled" {
+			t.Fatalf("stale pod changed the canonical result: %+v", after)
+		}
+	})
+}
+
+func TestMergeBotGroupCheckUnfinishedRowsCannotStarveCurrentGroups(t *testing.T) {
+	t.Run("control_current_group_passes", TestMergeBotGroupCheckPassesTheLastGroupAtTheTestedTree)
+	for _, subject := range []string{"gone_group", "live_group_missing_run", "moved_head"} {
+		t.Run(subject, func(t *testing.T) {
+			h := newTreeHarness(t)
+			for i := range 64 {
+				sha := fmt.Sprintf("old-%d", i)
+				kind, number := "merge_group", 0
+				if subject == "live_group_missing_run" {
+					h.exec(`insert into merge_window_merge_groups(repo,head_sha,head_ref,base_sha) values($1,$2,$3,'base')`, treeRepo, sha, groupRef)
+				}
+				if subject == "moved_head" {
+					kind, number = "head", i+1
+					h.gh.heads[number] = "new-head"
+				}
+				h.exec(`insert into merge_bot_tree_checks(repo,id,kind,number,head_sha,head_ref,base_sha,state,verdict,ci_run,check_run,intended_at)
+				 values($1,$2,$3,$4,$5,$6,'base','ci_running','runs_ci',$7,$8,now()-interval '2 days')`,
+					treeRepo, uuid.Must(uuid.NewV7()), kind, number, sha, groupRef, 7000+i, 9000+i)
+			}
+			h.staging(treeMembers(), "tree", "passed")
+			h.group(treeQueue())
+			for range 4 {
+				h.step()
+			}
+			var state mergebot.TreeCheckState
+			var verdict string
+			if err := h.pool.QueryRow(t.Context(), `select state,coalesce(verdict,'') from merge_bot_tree_checks where repo=$1 and kind='merge_group' and head_sha=$2`, treeRepo, groupCommit).Scan(&state, &verdict); err != nil {
+				t.Fatal(err)
+			}
+			if state != mergebot.TreeDone || verdict != "tested_tree" {
+				t.Fatalf("old unfinished subjects starved current group: state=%s verdict=%s posts=%d", state, verdict, len(h.w.posts))
+			}
+			var active int
+			if err := h.pool.QueryRow(t.Context(), `select count(*) from merge_bot_tree_checks where repo=$1 and head_sha like 'old-%' and reconcile_active`, treeRepo).Scan(&active); err != nil {
+				t.Fatal(err)
+			}
+			want := 0
+			if subject == "live_group_missing_run" {
+				want = 64
+			}
+			if active != want {
+				t.Fatalf("old active subjects=%d want=%d", active, want)
+			}
+		})
+	}
+}
+
+func TestMergeBotGroupCheckUnfinishedBatchRotates(t *testing.T) {
+	h := newTreeHarness(t)
+	for number := range 3 {
+		if _, err := h.st.StartTreeCheck(t.Context(), mergebot.TreeCheck{Repo: treeRepo, ID: uuid.Must(uuid.NewV7()), Kind: "head", Number: number + 1, HeadSHA: fmt.Sprint(number), State: mergebot.TreeCIRunning}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := map[uuid.UUID]bool{}
+	for range 3 {
+		rows, _, err := h.st.UnfinishedTreeChecks(t.Context(), treeRepo, 1)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("unfinished batch=%v error=%v", rows, err)
+		}
+		if seen[rows[0].ID] {
+			t.Fatalf("unfinished reader repeated %s before all rows were read", rows[0].ID)
+		}
+		seen[rows[0].ID] = true
+	}
+}
+
+func TestMergeBotGroupCheckHistoricalPrefixCannotOverrideCurrentQueueStay(t *testing.T) {
+	t.Run("control_differing_final_tree_runs_ci", TestMergeBotGroupCheckRunsCIForALastGroupWhoseTreeDiffersInOneFile)
+	for _, suffixQueued := range []bool{false, true} {
+		t.Run(fmt.Sprintf("older_larger_group_does_not_override_newer_final_group_suffix_%t", suffixQueued), func(t *testing.T) {
+			h := newTreeHarness(t)
+			suffix := mergebot.Member{Number: 9000, Head: "old-second-head"}
+			old := h.staging(append(treeMembers(), suffix), "old-large-tree", "passed")
+			h.exec(`update merge_bot_stagings set started_at=now()-interval '4 hours',ended_at=now()-interval '3 hours' where id=$1`, old)
+			h.staging(treeMembers(), "current-tested-tree", "passed")
+			h.gh.tree = "current-final-tree-differs"
+			if suffixQueued {
+				h.group(treeQueueWithSuffix(suffix))
+			} else {
+				h.group(treeQueue())
+			}
+			h.step()
+			h.assertVerdict("runs_ci", 1)
+		})
+	}
+	t.Run("reentered_unchanged_head_has_a_new_queue_stay", func(t *testing.T) {
+		h := newTreeHarness(t)
+		old := h.staging(append(treeMembers(), mergebot.Member{Number: 9000, Head: "old-second-head"}), "old-large-tree", "passed")
+		h.exec(`update merge_bot_stagings set started_at=now()-interval '4 hours',ended_at=now()-interval '3 hours' where id=$1`, old)
+		oldRead := fmt.Sprintf(`[{"group_sha":"old-stay","entries":[{"number":8338,"head":%q}]}]`, memberHead)
+		h.exec(`insert into merge_bot_queue_reads(repo,read_at,groups) values($1,now()-interval '2 hours',$2)`, treeRepo, oldRead)
+		h.exec(`insert into merge_bot_queue_reads(repo,read_at,groups) values($1,now()-interval '1 hour','[]')`, treeRepo)
+		h.gh.tree = "current-final-tree-differs"
+		h.group(treeQueueWithSuffix(mergebot.Member{Number: 9000, Head: "old-second-head"}))
+		h.step()
+		h.assertVerdict("runs_ci", 1)
+	})
+}
+
+func TestMergeBotGroupCheckCandidatesBelongToTheKnownMembershipSnapshot(t *testing.T) {
+	for _, scenario := range []string{"fresh_after_reentry", "ambiguous_stay", "after_snapshot"} {
+		t.Run(scenario, func(t *testing.T) {
+			h := newTreeHarness(t)
+			if scenario != "after_snapshot" {
+				oldRead := fmt.Sprintf(`[{"group_sha":"old-stay","entries":[{"number":8338,"head":%q}]}]`, memberHead)
+				h.exec(`insert into merge_bot_queue_reads(repo,read_at,groups) values($1,now()-interval '2 hours',$2)`, treeRepo, oldRead)
+				h.exec(`insert into merge_bot_queue_reads(repo,read_at,groups) values($1,now()-interval '1 hour','[]')`, treeRepo)
+			}
+			members := append(treeMembers(), mergebot.Member{Number: 9000, Head: "later-head"})
+			if scenario == "after_snapshot" {
+				members = treeMembers()
+			}
+			h.staging(members, "tree", "passed")
+			if scenario == "ambiguous_stay" {
+				h.exec(`insert into merge_bot_queue_reads(repo,read_at,groups) values($1,now()-interval '30 minutes','[{"entries":[{"position":1}]}]')`, treeRepo)
+			}
+			if scenario == "after_snapshot" {
+				h.group(treeQueue())
+			} else {
+				h.group(treeQueueWithSuffix(members[1]))
+			}
+			if scenario == "after_snapshot" {
+				h.exec(`update merge_bot_queue_reads set read_at=now()-interval '10 minutes'`)
+			}
+			h.step()
+			if scenario == "fresh_after_reentry" {
+				h.assertVerdict("earlier_part", 0)
+			} else {
+				h.assertVerdict("runs_ci", 1)
+			}
+		})
+	}
+}
+
+func TestMergeBotGroupCheckEarlierPartRequiresTheSuffixCurrentStay(t *testing.T) {
+	for _, scenario := range []string{"still_queued", "left", "different_head", "wrong_order", "unnamed", "queued_before_staging"} {
+		t.Run(scenario, func(t *testing.T) {
+			h := newTreeHarness(t)
+			b := mergebot.Member{Number: 9000, Head: "tested-b"}
+			c := mergebot.Member{Number: 9001, Head: "tested-c"}
+			if scenario == "queued_before_staging" {
+				oldRead := fmt.Sprintf(`[{"entries":[{"number":8338,"head":%q},{"number":9000,"head":"tested-b"}]}]`, memberHead)
+				h.exec(`insert into merge_bot_queue_reads(repo,read_at,groups) values($1,now()-interval '1 hour',$2)`, treeRepo, oldRead)
+			}
+			members := append(treeMembers(), b)
+			if scenario == "wrong_order" {
+				members = append(members, c)
+			}
+			h.staging(members, "larger-tree", "passed")
+			groups := treeQueueWithSuffix(b)
+			switch scenario {
+			case "left":
+				h.queue(groups)
+				groups = treeQueue()
+			case "different_head":
+				groups[1].Entries[0].Head = "moved-b"
+			case "wrong_order":
+				groups = treeQueueWithSuffix(c, b)
+			case "unnamed":
+				groups[1].Entries = []mergebot.QueueEntry{{Position: 2}}
+			}
+			h.group(groups)
+			h.step()
+			if scenario == "still_queued" {
+				h.assertVerdict("earlier_part", 0)
+			} else {
+				h.assertVerdict("runs_ci", 1)
 			}
 		})
 	}

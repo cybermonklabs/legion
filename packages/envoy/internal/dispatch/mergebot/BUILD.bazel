@@ -92,6 +92,7 @@ go_test(
         "staging_resume_test.go",
         "staging_test.go",
         "tells_issue_test.go",
+        "tree_check_budget_test.go",
         "tree_check_convergence_test.go",
         "tree_check_resume_test.go",
         "tree_check_test.go",

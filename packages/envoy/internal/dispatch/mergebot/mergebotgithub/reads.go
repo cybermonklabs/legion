@@ -271,6 +271,10 @@ func (r Reads) TreeCheckRuns(ctx context.Context, repo, head, name, externalID s
 		return nil, err
 	}
 	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
+	appID, _, err := r.client.AppIdentity(ctx)
+	if err != nil {
+		return nil, err
+	}
 	token, err := r.client.RepositoryToken(ctx, owner, repository)
 	if err != nil {
 		return nil, err
@@ -279,5 +283,5 @@ func (r Reads) TreeCheckRuns(ctx context.Context, repo, head, name, externalID s
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(runs, func(run githubapp.CheckRun) bool { return run.ExternalID != externalID }), nil
+	return slices.DeleteFunc(runs, func(run githubapp.CheckRun) bool { return run.AppID != appID || run.ExternalID != externalID }), nil
 }

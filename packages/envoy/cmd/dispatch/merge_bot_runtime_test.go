@@ -439,14 +439,6 @@ func runtimeTree(t *testing.T) {
 			}
 			groups := h.makeMergeGroups(name == "different" || name == "restart" || name == "duplicates")
 			h.assert("tree-fixture-is-tested", "c-tree", nil, s.Verdict == mergebot.StagingPassed, s.Verdict)
-			if name == "two-candidates" {
-				exact, prefix, hasExact, hasPrefix, err := mergebotstore.New(h.database.Pool).PassedStagingFor(t.Context(), runtimeRepo, s.Members[:2])
-				if err != nil {
-					t.Fatal(err)
-				}
-				groupTree := h.origin.Git(t, h.bare, "rev-parse", groups[1].Group+"^{tree}")
-				h.assert("exact-and-prefix-candidates-are-both-visible", "c-tree", []string{"exact-hides-prefix"}, hasExact && hasPrefix && exact.ID != prefix.ID && prefix.ID == s.ID && exact.Tree != groupTree, []mergebot.Staging{exact, prefix})
-			}
 			if name == "restart" {
 				h.mu.Lock()
 				h.accepted = make(chan struct{})
@@ -461,6 +453,24 @@ func runtimeTree(t *testing.T) {
 				})
 			}
 			h.publishMergeGroups(groups)
+			if name == "two-candidates" {
+				st := mergebotstore.New(h.database.Pool)
+				var snapshot mergebot.QueueRead
+				testwait.Until(t, "the merge group's membership snapshot", func() (bool, bool) {
+					read, found, err := st.QueueReadHolding(t.Context(), runtimeRepo, groups[1].Group)
+					if err != nil {
+						t.Fatal(err)
+					}
+					snapshot = read
+					return found, found
+				})
+				exact, prefix, hasExact, hasPrefix, err := st.PassedStagingFor(t.Context(), runtimeRepo, s.Members[:2], snapshot.ReadAt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				groupTree := h.origin.Git(t, h.bare, "rev-parse", groups[1].Group+"^{tree}")
+				h.assert("exact-and-prefix-candidates-are-both-visible", "c-tree", []string{"exact-hides-prefix"}, hasExact && hasPrefix && exact.ID != prefix.ID && prefix.ID == s.ID && exact.Tree != groupTree, []mergebot.Staging{exact, prefix})
+			}
 			if name == "restart" {
 				select {
 				case <-h.accepted:

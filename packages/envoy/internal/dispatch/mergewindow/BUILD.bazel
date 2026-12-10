@@ -4,6 +4,7 @@ go_library(
     name = "mergewindow",
     srcs = [
         "approvalcheck.go",
+        "check_write_budget.go",
         "checkrun.go",
         "evaluator.go",
         "evaluator_state.go",
