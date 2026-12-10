@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
@@ -208,8 +209,8 @@ type outcomes struct {
 // Postgres stopped refuses every client but the operator, and only while it is down. During a
 // storm of listener and session connections, the hold's Postgres goes away: every client that
 // connects while it is down is refused hold_unknown, the operator is admitted with released's
-// grant, its user expiring at most 10 minutes after the decision, and once Postgres answers again
-// every client is admitted from the first decision that reads it.
+// grant, its user expiring at most 10 minutes after the decision, and once the hold's own pool
+// reaches Postgres again every client is admitted.
 //
 // Run by hand, the control is a view that answers the last phase on an error: a listener is
 // admitted during the outage, and the test fails naming it.
@@ -218,17 +219,34 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	pool, direct, proxy, schema := proxiedHoldPool(t)
 	table := holdTable{pool: direct, signer: newHoldSigner(t)}
 	a := newSession(t, "ses_a", time.Hour)
-	read := func(ctx context.Context) (natshold.Reading, bool, error) { return natshold.Read(ctx, pool, schema) }
+	var phase atomic.Int32 // 0 before the outage, 1 during it, 2 after it, 3 while no phase is counted
+	// stamped is err as a per-phase record keeps it: its time, then its text.
+	stamped := func(err error) string { return time.Now().UTC().Format(time.RFC3339Nano) + " " + err.Error() }
+	// lastFailedRead is, for each of phases 0 to 2, the last error the view's read returned there,
+	// with its time: the cause of a hold_unknown refusal, which the refusal never carries. A read
+	// that starts in one phase and ends in another is kept for neither.
+	var lastFailedRead [3]atomic.Value
+	read := func(ctx context.Context) (natshold.Reading, bool, error) {
+		started := phase.Load()
+		reading, found, err := natshold.Read(ctx, pool, schema)
+		if ended := phase.Load(); err != nil && ended == started && ended <= 2 {
+			lastFailedRead[ended].Store(stamped(err))
+		}
+		return reading, found, err
+	}
 	r := newOperatorRigSigned(t, read, table.signer, a)
 	table.write(t, 1, natsgrant.OperatorPhaseReleased, "hold-1")
+	testwait.Eventually(t, "the hold's pool reaching Postgres before the storm", func() bool {
+		return holdPoolAnswers(pool, schema)
+	})
 
-	var phase atomic.Int32 // 0 before the outage, 1 during it, 2 after it
 	var before, during, after outcomes
 	// lastRefused is, for each phase, the last error a worker counted refused there, with its time.
 	var lastRefused [3]atomic.Value
 	refusal := func(phase int) string {
 		last, _ := lastRefused[phase].Load().(string)
-		return fmt.Sprintf("the last refusal: %q; the replica counted: %s", last, decisionCounts(t, r.registry))
+		failed, _ := lastFailedRead[phase].Load().(string)
+		return fmt.Sprintf("the last refusal: %q; the last failed read: %q; the replica counted: %s", last, failed, decisionCounts(t, r.registry))
 	}
 	stop := make(chan struct{})
 	var storm sync.WaitGroup
@@ -272,7 +290,7 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 					counted.admitted.Add(1)
 				} else {
 					counted.refused.Add(1)
-					lastRefused[ended].Store(time.Now().UTC().Format(time.RFC3339Nano) + " " + err.Error())
+					lastRefused[ended].Store(stamped(err))
 				}
 			}
 		}()
@@ -310,8 +328,10 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	require.Equal(t, "1", holdUnknownGauge(t, r.registry), "broker_nats_callout_hold_unknown during the outage")
 
 	proxy.Restore()
-	testwait.Eventually(t, "Postgres answering through the restored relay", func() bool {
-		return postgresAnswers(proxy.URL()) == nil
+	// The outage's end is marked by the hold's own pool, which the outage emptied, not by a
+	// connection of the test's own: the replica reads through that pool alone.
+	testwait.Eventually(t, "the hold's pool reaching Postgres through the restored relay", func() bool {
+		return holdPoolAnswers(pool, schema)
 	})
 	phase.Store(2)
 	testwait.Eventually(t, "connections admitted after the outage", func() bool {
@@ -332,6 +352,43 @@ func postgresAnswers(dsn string) error {
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
 	return conn.Ping(ctx)
+}
+
+// holdPoolAnswers reports whether pool, the hold's own, reaches Postgres, within a second: it
+// acquires every connection the pool may hold, keeping each while it takes the next so the pool
+// must open each one, pings each, releases them all, and then reads schema's hold row with
+// natshold.Read, the view's own read, which must find the row. The view's pool opens a connection
+// only when a read needs one, inside that read's natshold.ReadDeadline, so a connection of the
+// caller's own that reaches Postgres does not show that the pool does. Every connection it
+// acquired is released before it answers, so a false holds back no connection from the pool's
+// other readers.
+func holdPoolAnswers(pool *pgxpool.Pool, schema string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	size := pool.Config().MaxConns
+	conns := make([]*pgxpool.Conn, 0, size)
+	release := func() {
+		for _, conn := range conns {
+			conn.Release()
+		}
+		conns = nil
+	}
+	defer release()
+	for range size {
+		conn, err := pool.Acquire(ctx)
+		if err != nil {
+			return false
+		}
+		conns = append(conns, conn)
+	}
+	for _, conn := range conns {
+		if conn.Ping(ctx) != nil {
+			return false
+		}
+	}
+	release()
+	_, found, err := natshold.Read(ctx, pool, schema)
+	return err == nil && found
 }
 
 // connectSessionOnce connects to url as s with no reconnect, outside a test's goroutine.

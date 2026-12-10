@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -58,7 +59,7 @@ func TestTheAuthServiceGivesEachListenerTheRoleBucketPurge(t *testing.T) {
 			if kind == config.NATSEdgeListener {
 				scope = "ACME"
 			}
-			entries, err := config.ParseNATSServices(string(kind) + "/" + machine + "/" + scope + "=" + account)
+			entries, err := config.ParseNATSServices(string(kind)+"/"+machine+"/"+scope+"="+account, boot.Settings{})
 			require.NoError(t, err)
 			require.Len(t, entries, 1)
 			entry := entries[0]

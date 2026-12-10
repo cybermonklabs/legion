@@ -1004,7 +1004,7 @@ func TestANewEpochWriteKeepsItsSummaryWorkAcrossBeginRead(t *testing.T) {
 			defer letDeliver()
 			defer letBegin()
 			fake := standingFake()
-			store := openStore(t, conn, WithClock(stampsOn(fake)), WithWatch(
+			store := openStore(t, conn, WithClock(stampsOn(t, fake)), WithWatch(
 				kvwatch.WithStreamProbeInterval(0),
 				kvwatch.WithCacheWrapper(func(cache kvwatch.Cache) kvwatch.Cache {
 					gate.Cache = cache
