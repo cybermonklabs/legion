@@ -176,6 +176,8 @@ test("the compiled manifest creates task metadata at 16 but not plan_role or ci_
       schemaCreatable(withoutTheStaged(withoutTheGroup(schema)))
     );
   }
+  // Version 15 creates the decision group, whose first reader is version 12.
+  expect(schemaCreatable({ ...compiledBlockSchema, version: 15 })).toBe(12);
 
   // Task metadata sets R at 16. Without it, the decision group still sets R
   // at 12; removing that group exposes the previously created task attributes.

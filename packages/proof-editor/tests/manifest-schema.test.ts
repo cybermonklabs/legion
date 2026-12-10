@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
-import type { BlockSchema } from "../src/lib";
+import minutesAttributeValues from "../../contracts/fixtures/minutes-attribute-values.json";
+import type { BlockSchema, TypedBlockAttributes } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withMarksEditor } from "./marks-editor";
 import { pasteHtml, pastePlainText, withHTMLElementGlobal } from "./paste";
@@ -254,11 +255,7 @@ test("an HTML paste drops each element the editor cannot create yet and keeps it
 test("task size, skills and docs are created at 16 and unknown to a version-15 editor", async () => {
   expect(manifest.version).toBe(16);
   const reader = await createHeadlessProof({ blockSchema: manifest });
-  for (const [written, minutes] of [
-    ["45m", 45],
-    ["2h", 120],
-    ["1h30m", 90],
-  ] as const) {
+  for (const { written, minutes } of minutesAttributeValues.valid) {
     const doc = reader.parseMarkdown(
       `:::plan_task{#task size="${written}" skills="[&#x22;developing-ci&#x22;]" docs="[&#x22;README.md&#x22;]"}\nBody.\n:::`
     );
@@ -269,8 +266,12 @@ test("task size, skills and docs are created at 16 and unknown to a version-15 e
   }
   const plain = reader.parseMarkdown(":::plan_task{#task}\nBody.\n:::");
   expect(blockOfType(plain, "plan_task").attrs.size).toBeUndefined();
-  for (const size of ["-1m", "1.5h", "1d", "1h 30m"]) {
-    expect(() => reader.parseMarkdown(`:::plan_task{#task size="${size}"}\nBody.\n:::`)).toThrow();
+  for (const size of minutesAttributeValues.invalid) {
+    expect(() =>
+      reader.parseMarkdown(
+        `:::plan_task{#task size="${size.replaceAll("\n", "&#xA;")}"}\nBody.\n:::`
+      )
+    ).toThrow();
   }
   const older: BlockSchema = {
     ...manifest,
@@ -291,11 +292,12 @@ test("task size, skills and docs are created at 16 and unknown to a version-15 e
   await withMarksEditor(
     ":::plan_task{#task}\nBody.\n:::",
     ({ handle }) => {
-      for (const attributes of [
+      const unsupported: readonly TypedBlockAttributes[] = [
         { size: 45 },
         { skills: ["developing-ci"] },
         { docs: ["README.md"] },
-      ]) {
+      ];
+      for (const attributes of unsupported) {
         expect(() => handle.setBlockAttributes("task", attributes)).toThrow();
       }
     },

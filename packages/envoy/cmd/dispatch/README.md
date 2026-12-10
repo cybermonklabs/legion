@@ -2811,18 +2811,20 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A new element is readable one release before it is creatable, unless the page admission below gates it: `legion-envoy-v29.1.0` first declares `requirement`, `plan_task` and `check`, at manifest version 3, and this build gives them `since` 3 and `creatable_since` 3 (Generations and holds, below).
   A server-side write (an agent's edit, a settlement, an import) is bound by this build's manifest alone, so one can still add such an element during a roll; a build of this manifest at an earlier version then answers `409 DOC_NEWER_CONTENT` for that document (the release before the manifest: Generations and holds, below).
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
-  This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
-  This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-  Block schema version 16 reads and creates three optional `plan_task` values: `size`, written as `45m`, `2h` or `1h30m` and stored as whole minutes, and `skills` and `docs`, each a list of strings.
-  An omitted `size` stays absent; an empty list records no extra skills or documents.
-  Document socket admission prevents an older editor from writing attributes it cannot read during the rolling deployment.
-  This build reads and creates `decision`, `reading` and `ask`'s `shaped`, which version 12 reads and version 15 creates.
-  A build of version 12, 13 or 14 refuses a write that adds any of them to a document not already holding that element.
-  It accepts a write that adds one where the document already holds that element, and states none of its typed facts; the drain of `refs_decisions_forms_owed` indexes such a version with this build's pass, which states them (migration `20261126040100`, Database migrations, below).
-  This build reads the typed block `plan_role` from version 13 and creates it from version 17, so it refuses a write that adds `plan_role` to a document not already holding it.
-  It reads `check`'s `ci_repo` from version 14 and creates it from version 17, so it refuses a write that adds `ci_repo` to a document that does not already hold it.
-  Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, and manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16 (The type migrations of the block schema, below).
-  Version 16 creates the three task values and moves `plan_role` and `ci_repo` from being creatable at 16 to 17, because this release writes neither.
+
+  - This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
+    This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
+    Block schema version 16 reads and creates three optional `plan_task` values: `size`, written as `45m`, `2h` or `1h30m` and stored as whole minutes, and `skills` and `docs`, each a list of strings.
+    An omitted `size` stays absent; an empty list records no extra skills or documents.
+    Document socket admission prevents an older editor from writing attributes it cannot read during the rolling deployment.
+    This build reads and creates `decision`, `reading` and `ask`'s `shaped`, which version 12 reads and version 15 creates.
+    A build of version 12, 13 or 14 refuses a write that adds any of them to a document not already holding that element.
+    It accepts a write that adds one where the document already holds that element, and states none of its typed facts; the drain of `refs_decisions_forms_owed` indexes such a version with this build's pass, which states them (migration `20261126040100`, Database migrations, below).
+    This build reads the typed block `plan_role` from version 13 and creates it from version 17, so it refuses a write that adds `plan_role` to a document not already holding it.
+    It reads `check`'s `ci_repo` from version 14 and creates it from version 17, so it refuses a write that adds `ci_repo` to a document that does not already hold it.
+    Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, and manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16 (The type migrations of the block schema, below).
+    Version 16 creates the three task values and moves `plan_role` and `ci_repo` from being creatable at 16 to 17, because this release writes neither.
+
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;

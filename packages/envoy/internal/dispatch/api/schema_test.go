@@ -68,7 +68,9 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if ciCheck, declared := served.Types[4].Attributes.Lookup("ci_check"); !declared || ciCheck.Kind != pmdoc.BlockAttributeString {
 		t.Fatalf("check attribute ci_check = %+v (declared %v), want a string", ciCheck, declared)
 	}
-	// check's ci_repo remains reader-only while this release stages task metadata.
+	// check's ci_repo is read from version 14 and created from version 17: this build, at version
+	// 16, which creates plan_task's size, skills and docs, writes no ci_repo, so it reads a check
+	// that names its repository and refuses a write that adds one to a document that holds none.
 	if ciRepo, declared := served.Types[4].Attributes.Lookup("ci_repo"); !declared || ciRepo.Kind != pmdoc.BlockAttributeString || ciRepo.Since != 14 || ciRepo.CreatableSince != 17 {
 		t.Fatalf("check attribute ci_repo = %+v (declared %v), want a string read from version 14 and created from 17", ciRepo, declared)
 	}
@@ -94,7 +96,9 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if steps, declared := served.Types[3].Attributes.Lookup("steps"); !declared || steps.Kind != pmdoc.BlockAttributeString || steps.Since != 5 || steps.CreatableSince != 5 {
 		t.Fatalf("plan_task attribute steps = %+v (declared %v), want a string read and created from version 5", steps, declared)
 	}
-	// plan_role remains reader-only while this release stages task metadata.
+	// plan_role is read from version 13 and created from version 17: this build, at version 16,
+	// which creates plan_task's size, skills and docs, writes no plan_role, so it reads the block and
+	// refuses to create it.
 	role := served.Types[7]
 	if role.Content != "block+" || role.Since != 13 || role.CreatableSince != 17 {
 		t.Fatalf("plan_role = content %q since %d creatable_since %d, want block+ read from version 13 and created from 17", role.Content, role.Since, role.CreatableSince)

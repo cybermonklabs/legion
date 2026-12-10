@@ -1097,6 +1097,7 @@ func TestAnEnumAttributeWhoseChoicesANewerStoreAllAddsIsNotInstalled(t *testing.
 // Metadata is created by this release, not a later writer. A build of the
 // preceding manifest cannot read or write any of the three attributes.
 func TestPlanTaskSkillsAndDocsAreLists(t *testing.T) {
+	// Not parallel: it installs the process-wide manifest at version 15.
 	for _, row := range []struct {
 		name, value string
 	}{
@@ -1134,7 +1135,8 @@ func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 		t.Fatalf("metadata release is version %d, want 16", SchemaVersion())
 	}
 	const lists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;,&#x22;docs/testing.md&#x22;]\""
-	for written, minutes := range map[string]float64{"45m": 45, "2h": 120, "1h30m": 90, "0m": 0} {
+	for _, row := range minutesTestCorpus(t).Valid {
+		written, minutes := row.Written, row.Minutes
 		t.Run(written, func(t *testing.T) {
 			tree, err := Parse(":::plan_task{#task size=\"" + written + "\"" + lists + "}\nBody.\n:::\n")
 			if err != nil {
