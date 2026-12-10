@@ -8,12 +8,14 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A watcher given WithKeys reads and follows only the keys its pattern matches: its first read
 // delivers those the bucket holds and no other, a later put of another key never reaches the
 // cache, and the read names the stream it reads (Read.Stream), the bucket's creation time.
 func TestAWatcherWithKeysReadsAndFollowsOnlyThoseKeys(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	_, kv := bucket(t, uri)
 	for _, key := range []string{"watched.one", "other.one"} {
@@ -25,13 +27,13 @@ func TestAWatcherWithKeysReadsAndFollowsOnlyThoseKeys(t *testing.T) {
 	w := kvwatch.New("test cache", kv, into, kvwatch.WithKeys("watched.*"))
 	w.Start()
 	t.Cleanup(w.Stop)
-	if err := w.WaitComplete(testContext(t)); err != nil {
+	if err := w.WaitComplete(testwait.Context(t)); err != nil {
 		t.Fatalf("the first read did not complete: %v", err)
 	}
 	if !into.has("watched.one") || into.has("other.one") {
 		t.Fatalf("after the first read the cache holds watched.one %v and other.one %v, want only watched.one", into.has("watched.one"), into.has("other.one"))
 	}
-	state, err := kv.ReadStreamState(testContext(t))
+	state, err := kv.ReadStreamState(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("read the bucket's stream: %v", err)
 	}
@@ -62,7 +64,7 @@ func TestScanExistingRecordsHandsEveryRecordMarkersIncluded(t *testing.T) {
 	_, kv := bucket(t, uri)
 	lastSeq := func() uint64 {
 		t.Helper()
-		state, err := kv.ReadStreamState(testContext(t))
+		state, err := kv.ReadStreamState(testwait.Context(t))
 		if err != nil {
 			t.Fatalf("read the bucket's stream: %v", err)
 		}
@@ -88,10 +90,10 @@ func TestScanExistingRecordsHandsEveryRecordMarkersIncluded(t *testing.T) {
 	purged := lastSeq()
 
 	records := map[string]kvwatch.Entry{}
-	scan, err := kvwatch.ScanExistingRecords(testContext(t), kv, jetstream.AllKeys, "test records", kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
+	scan, err := kvwatch.ScanExistingRecords(testwait.Context(t), kv, jetstream.AllKeys, "test records", kvwatch.ScanIdleTimeout, nil, slog.Default(), func(entry kvwatch.Entry) error {
 		records[entry.Key] = entry
 		return nil
-	}, jetstream.MetaOnly())
+	}, kvwatch.ScanMetaOnly())
 	if err != nil {
 		t.Fatalf("the scan of every record: %v", err)
 	}
@@ -114,16 +116,16 @@ func TestScanExistingRecordsHandsEveryRecordMarkersIncluded(t *testing.T) {
 	}
 
 	var live []string
-	liveScan, err := kvwatch.ScanExistingKeys(testContext(t), kv, jetstream.AllKeys, "test keys", kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
+	liveScan, err := kvwatch.ScanExistingKeys(testwait.Context(t), kv, jetstream.AllKeys, "test keys", kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
 		live = append(live, entry.Key)
 		return nil
-	}, jetstream.MetaOnly())
+	}, kvwatch.ScanMetaOnly())
 	if err != nil || len(live) != 1 || live[0] != "put" || liveScan != scan {
 		t.Fatalf("the scan of the live keys handed %v and counted %+v (%v), want put alone and the same counts %+v", live, liveScan, err, scan)
 	}
 
 	stop := errors.New("the visit stops the scan")
-	if _, err := kvwatch.ScanExistingRecords(testContext(t), kv, jetstream.AllKeys, "test records", kvwatch.ScanIdleTimeout, slog.Default(), func(kvwatch.Entry) error {
+	if _, err := kvwatch.ScanExistingRecords(testwait.Context(t), kv, jetstream.AllKeys, "test records", kvwatch.ScanIdleTimeout, nil, slog.Default(), func(kvwatch.Entry) error {
 		return stop
 	}); !errors.Is(err, stop) {
 		t.Fatalf("a scan of every record whose visit failed returned %v, want the visit's error", err)

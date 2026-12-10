@@ -3,7 +3,6 @@ package store
 import (
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
@@ -16,6 +15,7 @@ import (
 // and the role copy's check, which reads the revision the copy holds of each role it compares and
 // of each entry a record or a release removes while it compares (checkRoleCopy).
 func TestEveryLocalResultOfACopyIsHeldToTheForgottenKeyRule(t *testing.T) {
+	t.Parallel()
 	const (
 		put   = kvwatchtest.PutProof
 		apply = kvwatchtest.ApplyProof
@@ -48,7 +48,7 @@ func TestEveryLocalResultOfACopyIsHeldToTheForgottenKeyRule(t *testing.T) {
 func forgottenRole(t *testing.T, reg *Registry, role string, deleted uint64) (epoch uint64, fences int) {
 	t.Helper()
 	_, epoch = reg.roleWatcher.Handle()
-	waitFor(t, 10*time.Second, func() bool {
+	waitFor(t, func() bool {
 		reg.holdersMu.RLock()
 		defer reg.holdersMu.RUnlock()
 		_, held := reg.roleHolders.Get(role)
@@ -64,10 +64,11 @@ func forgottenRole(t *testing.T, reg *Registry, role string, deleted uint64) (ep
 // setOwnRoleHolder: the copy is complete through a later record of the key, so the result is
 // Fenced, and the view names no holder and holds no fence for the role.
 func TestADelayedClaimResultBelowAForgottenMarkerDoesNotRestoreItsHolder(t *testing.T) {
+	t.Parallel()
 	const role, holder = "planner", "ses_delayed_claim"
 	rig := newRepairRig(t, nil)
-	claimed := putRoleClaim(t, rig.roles, role, holder)
-	waitFor(t, 10*time.Second, func() bool { return holderOf(rig.reg, role) == holder })
+	claimed := putRoleClaim(t, rig.roles, role, holder, rig.clock.Now)
+	waitFor(t, func() bool { return holderOf(rig.reg, role) == holder })
 	if err := rig.roles.Delete(role); err != nil {
 		t.Fatalf("delete the claim of %s: %v", role, err)
 	}
@@ -96,10 +97,11 @@ func TestADelayedClaimResultBelowAForgottenMarkerDoesNotRestoreItsHolder(t *test
 // key it forgot, it is Fenced, and the fence stays as it was. A claim written after it still
 // reaches the view.
 func TestADelayedReleaseResultBelowAForgottenMarkerSetsNoFence(t *testing.T) {
+	t.Parallel()
 	const role, holder, next = "reviewer", "ses_released", "ses_next_claim"
 	rig := newRepairRig(t, nil)
-	claimed := putRoleClaim(t, rig.roles, role, holder)
-	waitFor(t, 10*time.Second, func() bool { return holderOf(rig.reg, role) == holder })
+	claimed := putRoleClaim(t, rig.roles, role, holder, rig.clock.Now)
+	waitFor(t, func() bool { return holderOf(rig.reg, role) == holder })
 	if err := rig.roles.Delete(role); err != nil {
 		t.Fatalf("delete the claim of %s: %v", role, err)
 	}
@@ -113,6 +115,6 @@ func TestADelayedReleaseResultBelowAForgottenMarkerSetsNoFence(t *testing.T) {
 		t.Fatalf("after the release's delayed result the fence holds %d for %s and %d keys, want nothing for it and %d keys",
 			fence, role, after, fences)
 	}
-	putRoleClaim(t, rig.roles, role, next)
-	waitFor(t, 10*time.Second, func() bool { return holderOf(rig.reg, role) == next })
+	putRoleClaim(t, rig.roles, role, next, rig.clock.Now)
+	waitFor(t, func() bool { return holderOf(rig.reg, role) == next })
 }

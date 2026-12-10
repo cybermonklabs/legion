@@ -88,7 +88,7 @@ func markerRigOn(t *testing.T, rig *repairRig) *markerRig {
 	t.Helper()
 	logs := &logtest.Buffer{}
 	rig.reg.log = slog.New(slog.NewJSONHandler(logs, nil))
-	js, err := rig.conn.JetStream(natsgo.MaxWait(bus.RequestTimeout))
+	js, err := rig.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,6 +227,7 @@ func (k markerHistory) Watch(ctx context.Context, keys string, opts ...jetstream
 }
 
 func TestTheRoleReapersScanReturnsEachMarkerBesideEachLiveClaim(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	for i := range 3 {
 		rig.claim(fmt.Sprintf("claim_%d", i))
@@ -288,6 +289,7 @@ func TestTheRoleReapersScanReturnsEachMarkerBesideEachLiveClaim(t *testing.T) {
 }
 
 func TestARolePassPurgesEveryMarkerPastThePurgeAgeAndKeepsEveryClaim(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	rig.marker("below")
 	malformed, err := rig.roles.Put("malformed", []byte(`{}`))
@@ -310,6 +312,7 @@ func TestARolePassPurgesEveryMarkerPastThePurgeAgeAndKeepsEveryClaim(t *testing.
 }
 
 func TestTenThousandReleasedRolesLeaveNoMarkerPastThePurgeAge(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	for i := range 10_000 {
 		key := fmt.Sprintf("released_%05d", i)
@@ -329,6 +332,7 @@ func TestTenThousandReleasedRolesLeaveNoMarkerPastThePurgeAge(t *testing.T) {
 }
 
 func TestAClaimGrantedAfterTheMarkerSurvivesItsPurge(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	rig.claim("floor")
 	rig.marker("rewritten")
@@ -342,6 +346,7 @@ func TestAClaimGrantedAfterTheMarkerSurvivesItsPurge(t *testing.T) {
 }
 
 func TestAClaimThatReachesTheCopyBetweenTheScanAndThePurgeStays(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	rig.claim("floor")
 	rig.marker("rewritten")
@@ -362,6 +367,7 @@ func TestAClaimThatReachesTheCopyBetweenTheScanAndThePurgeStays(t *testing.T) {
 }
 
 func TestAPurgedMarkerLeavesNoFenceEntry(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	rig.claim("floor")
 	rig.marker("released")
@@ -393,6 +399,7 @@ func TestAPurgedMarkerLeavesNoFenceEntry(t *testing.T) {
 }
 
 func TestAPassPurgesTheMarkerOfTheLastReleaseWhenNothingIsWrittenAfterIt(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	rig.claim("last")
 	last := rig.marker("last")
@@ -406,8 +413,10 @@ func TestAPassPurgesTheMarkerOfTheLastReleaseWhenNothingIsWrittenAfterIt(t *test
 }
 
 func TestAPassWithNoLiveClaimPurgesEveryOldMarkerBelowTheFloorInOneRequest(t *testing.T) {
+	t.Parallel()
 	for _, young := range []bool{false, true} {
 		t.Run(fmt.Sprint(young), func(t *testing.T) {
+			t.Parallel()
 			rig := newMarkerRig(t)
 			rig.marker("old_a")
 			rig.marker("old_b")
@@ -430,6 +439,7 @@ func TestAPassWithNoLiveClaimPurgesEveryOldMarkerBelowTheFloorInOneRequest(t *te
 }
 
 func TestOldMarkersBelowARenewedClaimGoByTheFloorEveryPass(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	for pass := range 3 {
 		key := fmt.Sprintf("old_%d", pass)
@@ -447,6 +457,7 @@ func TestOldMarkersBelowARenewedClaimGoByTheFloorEveryPass(t *testing.T) {
 }
 
 func TestAYoungMarkerCapsTheFloorAndOldMarkersAboveItGoBySubject(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	rig.marker("below")
 	floor := rig.marker("young")
@@ -461,8 +472,10 @@ func TestAYoungMarkerCapsTheFloorAndOldMarkersAboveItGoBySubject(t *testing.T) {
 }
 
 func TestAFloorThatDidNotRunPurgesEveryOldMarkerBySubject(t *testing.T) {
+	t.Parallel()
 	for _, limit := range []int64{1, 2} {
 		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			t.Parallel()
 			rig := newMarkerRig(t)
 			if limit == 1 {
 				rig.claim("floor")
@@ -498,6 +511,7 @@ func TestAFloorThatDidNotRunPurgesEveryOldMarkerBySubject(t *testing.T) {
 		})
 	}
 	t.Run("the fresh history limit refuses the planned floor", func(t *testing.T) {
+		t.Parallel()
 		rig := newMarkerRig(t)
 		rig.marker("old")
 		rig.claim("live")
@@ -513,8 +527,10 @@ func TestAFloorThatDidNotRunPurgesEveryOldMarkerBySubject(t *testing.T) {
 }
 
 func TestAPurgeWithoutAnAnswerEndsTheBatch(t *testing.T) {
+	t.Parallel()
 	for _, failure := range []error{natsgo.ErrTimeout, context.DeadlineExceeded, errors.New("explicit purge error")} {
 		t.Run(failure.Error(), func(t *testing.T) {
+			t.Parallel()
 			rig := newMarkerRig(t)
 			rig.claim("floor")
 			rig.marker("a")
@@ -534,6 +550,7 @@ func TestAPurgeWithoutAnAnswerEndsTheBatch(t *testing.T) {
 }
 
 func TestAClaimWrittenAtTheFloorJustBeforeTheFloorPurgeStays(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	rig.marker("old")
 	read, records := rig.scan("old")
@@ -548,6 +565,7 @@ func TestAClaimWrittenAtTheFloorJustBeforeTheFloorPurgeStays(t *testing.T) {
 }
 
 func TestThePurgeKeepsWorkingWhenLiveClaimsAreNeverRewritten(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	first := rig.claim("never_renewed")
 	for pass := range 3 {
@@ -564,6 +582,7 @@ func TestThePurgeKeepsWorkingWhenLiveClaimsAreNeverRewritten(t *testing.T) {
 }
 
 func TestTheFirstPassPurgesTheBacklogBelowTheFloorInOneRequest(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	for i := range 5_000 {
 		rig.marker(fmt.Sprintf("backlog_%05d", i))
@@ -580,6 +599,7 @@ func TestTheFirstPassPurgesTheBacklogBelowTheFloorInOneRequest(t *testing.T) {
 }
 
 func TestALateClaimPlannedBeforeAReleaseStaysRefusedWhileTheMarkerIsYoungerThanThePurgeAge(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	planned, err := rig.reg.roles().GetLatest("released")
 	if !errors.Is(err, natsgo.ErrKeyNotFound) || planned.Revision != 0 {
@@ -604,6 +624,7 @@ func TestALateClaimPlannedBeforeAReleaseStaysRefusedWhileTheMarkerIsYoungerThanT
 }
 
 func TestARoleMarkersAgeIsTheServersTimeOfThePassMinusItsStoredTime(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	rig.reg.now = func() time.Time { return rig.server.Now().Add(-time.Hour) }
 	rig.marker("released")
@@ -615,6 +636,7 @@ func TestARoleMarkersAgeIsTheServersTimeOfThePassMinusItsStoredTime(t *testing.T
 	rig.collect(read, records, nil)
 	rig.wantKeys()
 	t.Run("each subject uses its fresh server time", func(t *testing.T) {
+		t.Parallel()
 		rig := newMarkerRig(t)
 		rig.claim("floor")
 		rig.marker("old")
@@ -630,6 +652,7 @@ func TestARoleMarkersAgeIsTheServersTimeOfThePassMinusItsStoredTime(t *testing.T
 	for _, live := range []bool{false, true} {
 		for _, timestamp := range []string{"missing", "backward leaves a covered marker young", "backward precedes markers", "valid"} {
 			t.Run(fmt.Sprintf("floor/live=%t/%s", live, timestamp), func(t *testing.T) {
+				t.Parallel()
 				rig := newMarkerRig(t)
 				rig.marker("old_a")
 				rig.marker("old_b")
@@ -697,6 +720,7 @@ func TestARoleMarkersAgeIsTheServersTimeOfThePassMinusItsStoredTime(t *testing.T
 }
 
 func TestARolePurgeSendsTheStreamPurgeSubjectItsGrantMustAllow(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	rig.claim("floor")
 	a := rig.marker("a")
@@ -707,7 +731,7 @@ func TestARolePurgeSendsTheStreamPurgeSubjectItsGrantMustAllow(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = requests.Unsubscribe() })
-	if err := rig.conn.Flush(); err != nil {
+	if err := rig.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	before := rig.streams.reads
@@ -752,6 +776,7 @@ func TestARolePurgeSendsTheStreamPurgeSubjectItsGrantMustAllow(t *testing.T) {
 }
 
 func TestAPurgeBatchStopsOnARaftGroupChangeWithTheSameCreatedTime(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	rig.claim("floor")
 	rig.marker("a")
@@ -768,6 +793,7 @@ func TestAPurgeBatchStopsOnARaftGroupChangeWithTheSameCreatedTime(t *testing.T) 
 }
 
 func TestABucketRecreatedDuringABatchEndsItBeforeTheNextPurge(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	rig.claim("floor")
 	rig.marker("a")
@@ -791,8 +817,10 @@ func TestABucketRecreatedDuringABatchEndsItBeforeTheNextPurge(t *testing.T) {
 }
 
 func TestASequenceRollbackDuringABatchEndsIt(t *testing.T) {
+	t.Parallel()
 	for _, field := range []string{"first", "last", "failed stream check"} {
 		t.Run(field, func(t *testing.T) {
+			t.Parallel()
 			rig := newMarkerRig(t)
 			rig.marker("below")
 			rig.claim("floor")
@@ -828,6 +856,7 @@ func TestASequenceRollbackDuringABatchEndsIt(t *testing.T) {
 }
 
 func TestARolePassChangesNoSettingOfTheBucket(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	rig.marker("old")
 	rig.claim("live")
@@ -847,6 +876,7 @@ func TestARolePassChangesNoSettingOfTheBucket(t *testing.T) {
 }
 
 func TestTheCollectorRunsOnTheReapersScanAndAddsNoRead(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	rig.marker("old")
 	rig.claim("live")
@@ -869,6 +899,7 @@ func TestTheCollectorRunsOnTheReapersScanAndAddsNoRead(t *testing.T) {
 }
 
 func TestALongPurgeBatchDoesNotDelayTheNextReap(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	rig.marker("old")
 	rig.claim("live")
@@ -905,6 +936,7 @@ func TestALongPurgeBatchDoesNotDelayTheNextReap(t *testing.T) {
 }
 
 func TestRoleReaperShutdownWaitsForItsPurgeBatch(t *testing.T) {
+	t.Parallel()
 	rig := newMarkerRig(t)
 	rig.marker("old")
 	rig.server.Advance(2 * roleMarkerPurgeAge)
@@ -936,6 +968,7 @@ func TestRoleReaperShutdownWaitsForItsPurgeBatch(t *testing.T) {
 	testwait.Receive(t, "shutdown after batch cleanup", done)
 	rig.wantKeys("old")
 	t.Run("cancellation between two subjects sends no next request", func(t *testing.T) {
+		t.Parallel()
 		rig := newMarkerRig(t)
 		rig.claim("floor")
 		rig.marker("a")

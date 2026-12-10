@@ -685,7 +685,7 @@ func (w *Watcher) createWatch(ctx, run context.Context, kv bus.KeyValue, s *setu
 		return watcher, nil
 	}
 	if err == nil {
-		(&subscription{watcher: watcher, cancel: cancelResumed}).retireWithin(run, abandonedDrain)
+		(&subscription{watcher: watcher, cancel: cancelResumed}).retireWithin(run, w.after)
 		err = resumed.Err()
 	}
 	cancelResumed()

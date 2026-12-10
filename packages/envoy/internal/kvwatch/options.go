@@ -94,9 +94,10 @@ type AfterFunc func(d time.Duration, f func()) Timer
 // a re-read that failed to start, none after a recreate a stream read found, or the re-read
 // backoff's wait in place of either: WithRereadBackoff), the wait before a scheduled read
 // (WithScheduledRead), the wait before the next stream probe, the missed change's wait
-// (WithMissedChangeRead), a resumed read's deadline, and a read's scan idle wait (the idle
-// timeout, ScanIdleTimeout by default and BackoffScanIdleTimeout with a re-read backoff, and what
-// remains of it when it is armed again: idleExpired) unless WithScanIdleAfterFunc arms that one.
+// (WithMissedChangeRead), a resumed read's deadline, a read's scan idle wait (the idle timeout,
+// ScanIdleTimeout by default and BackoffScanIdleTimeout with a re-read backoff, and what remains of
+// it when it is armed again: idleExpired) unless WithScanIdleAfterFunc arms that one, the bound on
+// draining a discarded watcher (bus.AbandonedWatcherDrain) and the bound of a WaitCaughtUp barrier.
 // The production waits are a minute and seconds, so a test hands in its own, keeps each callback
 // and fires it itself rather than sleeping for it.
 func WithAfterFunc(after AfterFunc) Option {
@@ -180,7 +181,7 @@ func WithResumeAge(age time.Duration) Option {
 
 // WithScanIdleTimeout sets how long a read's scan may deliver nothing before the read ends as timed
 // out, in place of ScanIdleTimeout: for a test whose watcher runs on the real clock and the real
-// AfterFunc, as a store's tests build theirs.
+// AfterFunc.
 func WithScanIdleTimeout(idle time.Duration) Option {
 	return func(w *Watcher) { w.scanIdle = idle }
 }

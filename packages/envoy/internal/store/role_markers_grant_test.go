@@ -22,6 +22,7 @@ func testAdmittedRolePurges(t *testing.T) {
 	t.Helper()
 	for _, kind := range []string{"listener", "webhook-listener"} {
 		t.Run("admitted "+kind, func(t *testing.T) {
+			t.Parallel()
 			account := "system:serviceaccount:example-ns:example-" + kind
 			issued := time.Now().Truncate(time.Second)
 			hub := testnatscallout.Start(t, kind+"/example-hub/*="+account,
@@ -51,6 +52,7 @@ func testAdmittedRolePurges(t *testing.T) {
 }
 
 func TestARolePurgeTheServerRefusesIsLoggedOnceAndTheListenerServesOn(t *testing.T) {
+	t.Parallel()
 	const subject = "$JS.API.STREAM.PURGE.KV_envoy_roles"
 	granted := startGrantedServer(t, []string{subject})
 	roles, err := granted.js.KeyValue(bus.RoleClaimBucket)

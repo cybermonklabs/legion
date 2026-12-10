@@ -10,6 +10,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"math"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -263,7 +264,7 @@ func rollbackSeenBySetup(t *testing.T) {
 	r.rollBack(t)
 	r.w.Disconnected()
 	r.observing()
-	if err := r.w.Rewatch(testContext(t), r.watched); err != nil {
+	if err := r.w.Rewatch(testwait.Context(t), r.watched); err != nil {
 		t.Fatalf("the reconnect hook's Rewatch after the cut: %v", err)
 	}
 	r.requireReplacement(t, "the Rewatch")
@@ -369,7 +370,7 @@ func rollbackSeenByWaitCaughtUp(t *testing.T) {
 	eventually(t, "the first read's completion", r.w.Following)
 	r.rollBack(t)
 	r.observing()
-	progress, err := r.w.WaitCaughtUp(testContext(t), heldBarrierBound)
+	progress, err := r.w.WaitCaughtUp(testwait.Context(t), 0)
 	if err != nil {
 		t.Fatalf("WaitCaughtUp after the cut: %v", err)
 	}
@@ -438,7 +439,7 @@ func newRollbackRigWith(t *testing.T, setup rollbackSetup, steps ...watchStep) *
 	}
 	// Two revisions of each key are kept, so K's record at restoredRevision is still in the stream
 	// once K is written again at cachedRevision, and the cut leaves it K's last.
-	kv, err := bus.EnsureKeyValue(testContext(t), r.admin, jetStream(t, r.admin), &natsgo.KeyValueConfig{Bucket: testBucketName, History: 2})
+	kv, err := bus.EnsureKeyValue(testwait.Context(t), r.admin, jetStream(t, r.admin), &natsgo.KeyValueConfig{Bucket: testBucketName, History: 2})
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}
@@ -455,7 +456,7 @@ func newRollbackRigWith(t *testing.T, setup rollbackSetup, steps ...watchStep) *
 			t.Fatalf("put %s as the bucket's record %d: revision %d, %v", key, revision, written, err)
 		}
 	}
-	watched, err := bus.OpenKeyValue(testContext(t), r.watched, jetStream(t, r.watched), testBucketName)
+	watched, err := bus.OpenKeyValue(testwait.Context(t), r.watched, jetStream(t, r.watched), testBucketName)
 	if err != nil {
 		t.Fatalf("open the bucket on the watcher's connection: %v", err)
 	}
@@ -507,7 +508,7 @@ func (r *rollbackRig) rollBack(t *testing.T) {
 		t.Fatalf("before the cut the stream reads %+v, %v: want its last sequence %d", info, err, cachedRevision)
 	}
 	r.epoch, r.created = r.w.Epoch(), info.Created
-	consumers := testConsumers(t, r.admin)
+	consumers := testConsumers(t, testwait.Context(t), r.kv)
 	if len(consumers) != 1 {
 		t.Fatalf("before the cut the stream's consumers are %v, want the watcher's one", consumers)
 	}
@@ -862,7 +863,7 @@ func startResumeRigOn(t *testing.T, server *testnats.Server, uri, watcherURI str
 		timers:  &pending{},
 		logs:    logs,
 	}
-	kv, err := bus.EnsureKeyValue(testContext(t), r.admin, jetStream(t, r.admin), &natsgo.KeyValueConfig{Bucket: testBucketName})
+	kv, err := bus.EnsureKeyValue(testwait.Context(t), r.admin, jetStream(t, r.admin), &natsgo.KeyValueConfig{Bucket: testBucketName})
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}
@@ -870,7 +871,7 @@ func startResumeRigOn(t *testing.T, server *testnats.Server, uri, watcherURI str
 	for _, key := range keys {
 		r.put(t, key, key)
 	}
-	handle, err := bus.OpenKeyValue(testContext(t), r.watched, jetStream(t, r.watched), testBucketName)
+	handle, err := bus.OpenKeyValue(testwait.Context(t), r.watched, jetStream(t, r.watched), testBucketName)
 	if err != nil {
 		t.Fatalf("open the bucket on the watcher's connection: %v", err)
 	}
@@ -949,7 +950,7 @@ func (r *resumeRig) outage(d time.Duration) {
 // afresh, and returns once the read it installs has completed.
 func (r *resumeRig) rewatch(t *testing.T) {
 	t.Helper()
-	if err := r.w.Rewatch(testContext(t), r.watched); err != nil {
+	if err := r.w.Rewatch(testwait.Context(t), r.watched); err != nil {
 		t.Fatalf("Rewatch: %v", err)
 	}
 	eventually(t, "the rewatch's read to complete", r.w.Following)
@@ -1307,7 +1308,7 @@ func followRequests(t *testing.T, conn *natsgo.Conn) *apiRequests {
 		}
 		t.Cleanup(func() { _ = sub.Unsubscribe() })
 	}
-	if err := conn.FlushWithContext(testContext(t)); err != nil {
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("follow the stream's requests: %v", err)
 	}
 	return a
@@ -1317,7 +1318,7 @@ func followRequests(t *testing.T, conn *natsgo.Conn) *apiRequests {
 // of the stream, and "create <deliver policy> <start sequence>" for a consumer create.
 func (a *apiRequests) take(t *testing.T) []string {
 	t.Helper()
-	if err := a.conn.FlushWithContext(testContext(t)); err != nil {
+	if err := a.conn.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("read the stream's requests: %v", err)
 	}
 	var taken []string
@@ -1445,7 +1446,7 @@ func TestARewatchReadsInFullWhenNoReadEverCompleted(t *testing.T) {
 func TestAResumePointBelongsToTheEpochItWasReadIn(t *testing.T) {
 	r := newResumeRig(t, []string{"old", "both"}, nil)
 	recreate(t, r.admin, "both", "fresh")
-	handle, err := bus.OpenKeyValue(testContext(t), r.watched, jetStream(t, r.watched), testBucketName)
+	handle, err := bus.OpenKeyValue(testwait.Context(t), r.watched, jetStream(t, r.watched), testBucketName)
 	if err != nil {
 		t.Fatalf("open the recreated bucket: %v", err)
 	}
@@ -1503,7 +1504,7 @@ func TestARewatchReadsInFullWhenTheStreamWentBack(t *testing.T) {
 	r.rollBack(t)
 	r.w.Disconnected()
 	r.observing()
-	if err := r.w.Rewatch(testContext(t), r.watched); err != nil {
+	if err := r.w.Rewatch(testwait.Context(t), r.watched); err != nil {
 		t.Fatalf("the reconnect hook's Rewatch after the cut: %v", err)
 	}
 	r.requireReplacement(t, "the Rewatch")
@@ -1917,7 +1918,7 @@ func TestARollbackStillForcesAFullReadAfterAnInterruptedReadAndTheSequenceCatche
 		}
 	}
 	r.creates.Take(t)
-	if err := r.w.Rewatch(testContext(t), r.watched); err != nil {
+	if err := r.w.Rewatch(testwait.Context(t), r.watched); err != nil {
 		t.Fatalf("the rewatch after the interrupted repair: %v", err)
 	}
 	eventually(t, "the rewatch's read to complete", r.w.Following)
@@ -2110,7 +2111,7 @@ func TestPreRollbackHandlesAreDroppedInTheNewEpoch(t *testing.T) {
 	eventually(t, "the first read's completion", r.w.Following)
 	r.rollBack(t)
 	r.observing()
-	progress, err := r.w.WaitCaughtUp(testContext(t), heldBarrierBound)
+	progress, err := r.w.WaitCaughtUp(testwait.Context(t), 0)
 	if err != nil || progress.CaughtUp {
 		t.Fatalf("WaitCaughtUp after the cut = %+v, %v; want no catch-up and the rollback taken", progress, err)
 	}
@@ -2380,7 +2381,7 @@ func TestWaitCaughtUpRejectsAnInvalidatedProofGeneration(t *testing.T) {
 	}
 	barriers := make(chan barrier, 1)
 	go func() {
-		progress, err := r.w.WaitCaughtUp(testContext(t), heldBarrierBound)
+		progress, err := r.w.WaitCaughtUp(testwait.Context(t), math.MaxInt64)
 		barriers <- barrier{progress, err}
 	}()
 	wait(t, answered, "the barrier's read of the stream to be answered")
@@ -2412,7 +2413,7 @@ func TestAStaleRollbackObservationCannotInvalidateANewerRepair(t *testing.T) {
 		t.Fatalf("Check after the cut: %v", err)
 	}
 	r.repair(t)
-	state, err := r.kv.ReadStreamState(testContext(t))
+	state, err := r.kv.ReadStreamState(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("read the restored stream: %v", err)
 	}
@@ -3237,7 +3238,7 @@ func TestAStableRaftGroupResumesAcrossALeaderChange(t *testing.T) {
 	}
 	creates := testnats.FollowConsumerCreates(t, conn, testStream)
 	w.Disconnected()
-	if err := w.Rewatch(testContext(t), conn); err != nil {
+	if err := w.Rewatch(testwait.Context(t), conn); err != nil {
 		t.Fatalf("the rewatch after the leader change: %v", err)
 	}
 	eventually(t, "the rewatch's read to complete", w.Following)
@@ -3258,11 +3259,11 @@ func TestWaitCaughtUpRejectsARaftGroupChange(t *testing.T) {
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
-	if progress, err := w.WaitCaughtUp(testContext(t), heldBarrierBound); err != nil || !progress.CaughtUp {
+	if progress, err := w.WaitCaughtUp(testwait.Context(t), math.MaxInt64); err != nil || !progress.CaughtUp {
 		t.Fatalf("WaitCaughtUp under the watcher's own stream = %+v, %v; want caught up", progress, err)
 	}
 	streams.set("restored-group")
-	if progress, err := w.WaitCaughtUp(testContext(t), heldBarrierBound); err != nil || progress.CaughtUp {
+	if progress, err := w.WaitCaughtUp(testwait.Context(t), 0); err != nil || progress.CaughtUp {
 		t.Fatalf("WaitCaughtUp under another Raft group = %+v, %v; want no catch-up proof", progress, err)
 	}
 }
@@ -3288,7 +3289,7 @@ func TestProbeAFailedFullReadSetupKeepsRollbackDetection(t *testing.T) {
 	r.rollBack(t)
 	r.w.Disconnected()
 	r.observing()
-	if err := r.w.Rewatch(testContext(t), r.watched); err != nil {
+	if err := r.w.Rewatch(testwait.Context(t), r.watched); err != nil {
 		t.Fatalf("the reconnect's Rewatch after the failed setup: %v", err)
 	}
 	r.requireReplacement(t, "the reconnect's Rewatch after the failed setup")
@@ -3308,7 +3309,7 @@ func TestAStaleNativeCheckCannotRejectAReplacement(t *testing.T) {
 	go func() { checked <- r.w.Check() }()
 	wait(t, answered, "the Check's read of the old stream to be answered")
 	recreate(t, r.admin, "fresh")
-	if err := r.w.Rewatch(testContext(t), r.watched); err != nil {
+	if err := r.w.Rewatch(testwait.Context(t), r.watched); err != nil {
 		t.Fatalf("the Rewatch after the recreate: %v", err)
 	}
 	eventually(t, "the replacement to follow the new stream", r.w.Following)
@@ -3336,7 +3337,7 @@ func TestACapturedBarrierRejectsDisconnectAndStop(t *testing.T) {
 			}
 			barrier := make(chan result, 1)
 			go func() {
-				progress, err := r.w.WaitCaughtUp(testContext(t), heldBarrierBound)
+				progress, err := r.w.WaitCaughtUp(testwait.Context(t), math.MaxInt64)
 				barrier <- result{progress, err}
 			}()
 			wait(t, answered, "the barrier's read of the stream to be answered")

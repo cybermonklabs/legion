@@ -420,7 +420,7 @@ func (r *Registry) roleReadCompleted(read kvwatch.Read) {
 // revision the copy is complete through, under the same identity, went back, which it hands the
 // watcher's one rollback transition (kvwatch.Watcher.ObserveRollback) and asks for nothing else.
 // Otherwise it scans every record of the bucket, markers included and values left out
-// (kvwatch.ScanExistingRecords, jetstream.MetaOnly), and takes the point again: one the watcher
+// (kvwatch.ScanExistingRecords, kvwatch.ScanMetaOnly), and takes the point again: one the watcher
 // moved past since the first changes nothing. It compares through the lower of the stream's last
 // sequence and the revision the copy is complete through (roleCopyDiffersLocked). Where they agree
 // it shows the copy complete: at its send when the copy was complete through the stream's last
@@ -468,12 +468,12 @@ func (r *Registry) checkRoleCopy(ctx context.Context, clk clock.Clock) (roleChec
 		return roleCheckAbandoned, nil
 	}
 	scanned := map[string]roleRecord{}
-	if _, err := kvwatch.ScanExistingRecords(ctx, kv, jetstream.AllKeys, roleCopyCheckName, kvwatch.ScanIdleTimeout, r.logger(), func(entry kvwatch.Entry) error {
+	if _, err := kvwatch.ScanExistingRecords(ctx, kv, jetstream.AllKeys, roleCopyCheckName, kvwatch.ScanIdleTimeout, clk, r.logger(), func(entry kvwatch.Entry) error {
 		if record, ok := scanned[entry.Key]; !ok || entry.Revision > record.revision {
 			scanned[entry.Key] = roleRecord{revision: entry.Revision, live: entry.Op == kvwatch.OpPut}
 		}
 		return nil
-	}, jetstream.MetaOnly()); err != nil {
+	}, kvwatch.ScanMetaOnly()); err != nil {
 		return roleCheckFailed, err
 	}
 	if r.roleCheck.scanned != nil {

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
@@ -163,31 +165,33 @@ const (
 // interest, session and CI caches read theirs, so readiness costs one pass over the bucket rather
 // than a round trip per stored claim. Each run starts from an empty result, so a claim an earlier
 // run read reaches the start only if this run reads it too. A claim whose key this build cannot
-// read gets a revision here; it still gets no grace, because the grace is read by
-// releaseReadExpiredRoleClaim, the only reader of these revisions, over a claim its caller has read
-// from the bucket, and no caller can read that one.
+// read gets a revision here where the scan's watch delivers it; it still gets no grace, because the
+// grace is read by releaseReadExpiredRoleClaim, the only reader of these revisions, over a claim its
+// caller has read from the bucket, and no caller can read that one. Where the watch left such a key
+// out, the scan cannot read it from the stream's leader, and the run fails.
 //
 // A snapshot short of the bucket is missing claims that are in it, and each one it misses is a
 // restored holder that loses its grace and is released a session TTL early, so an incomplete run
 // returns an error and no revisions. A run that delivers nothing for idle is one, and so is one
 // whose ctx ended, which is how scanRoleClaims ends a run, and one whose watch could not be made.
 // Every error it returns names the role claim scan (roleClaimScanName): kvwatch.ScanExistingKeys
-// puts that name at the head of each error of a watch it made, and returns the error of a watch it
-// could not make as nats.go gave it, which this names. Beside the revisions it returns what the
-// scan delivered (kvwatch.KeyScan), whose count of delete markers the log line of the run Open
-// keeps carries. handed, which only this package's tests set (roleScanSeams), is called after each
-// claim the run is handed with how many it has been handed so far.
-func roleRevisions(ctx context.Context, kv bus.KeyValue, idle time.Duration, log *slog.Logger, handed func(claims int)) (map[string]uint64, kvwatch.KeyScan, error) {
+// puts that name at the head of each error of its reads of the bucket's stream and of a watch it
+// made, and returns the error of a watch it could not make as nats.go gave it, which this names.
+// Beside the revisions it returns what the scan delivered (kvwatch.KeyScan), whose count of delete
+// markers the log line of the run Open keeps carries. The run's idle bound runs on idleClock, the
+// scan's (roleScanSeams.clock). handed, which only this package's tests set (roleScanSeams), is
+// called after each claim the run is handed with how many it has been handed so far.
+func roleRevisions(ctx context.Context, kv bus.KeyValue, idle time.Duration, idleClock clock.Clock, log *slog.Logger, handed func(claims int)) (map[string]uint64, kvwatch.KeyScan, error) {
 	revisions := map[string]uint64{}
 	claims := 0
-	scan, err := kvwatch.ScanExistingKeys(ctx, kv, jetstream.AllKeys, roleClaimScanName, idle, log, func(entry kvwatch.Entry) error {
+	scan, err := kvwatch.ScanExistingKeysOn(ctx, kv, jetstream.AllKeys, roleClaimScanName, idle, idleClock, log, func(entry kvwatch.Entry) error {
 		revisions[entry.Key] = entry.Revision
 		claims++
 		if handed != nil {
 			handed(claims)
 		}
 		return nil
-	}, jetstream.MetaOnly())
+	}, kvwatch.ScanMetaOnly())
 	if err != nil {
 		if !strings.HasPrefix(err.Error(), roleClaimScanName+": ") {
 			err = fmt.Errorf("%s: the bucket's watch could not be made: %w", roleClaimScanName, err)
@@ -205,6 +209,12 @@ const roleClaimScanName = "role claim scan"
 // unless this package's tests set them through Open's options (withRoleScanSeams, in
 // role_claim_scan_test.go). The listener and every other caller of Open set none.
 type roleScanSeams struct {
+	// clock is the clock the scan's three timers run on and its readings of the time are taken
+	// from: its deadline (roleClaimScanDeadline), its poll of the connection (roleClaimScanPoll,
+	// readConn) and the idle bound of each run (roleRevisions). nil is clock.Real(). A test hands a
+	// clocktest fake and moves it past each timer once the scan has armed it, so it reads the
+	// scan's bounds on the fake rather than wait them out.
+	clock clock.Clock
 	// watch wraps the role claim bucket's handle every run reads, so a test paces or stalls the
 	// runs' watches.
 	watch func(bus.KeyValue) bus.KeyValue
@@ -215,17 +225,11 @@ type roleScanSeams struct {
 	run func(n int, started time.Time)
 	// handed is called on a run's own goroutine after each claim the run is handed, with the run's
 	// number and how many claims it has been handed, so a test acts at a point of a run. A run the
-	// scan ended can still call it while its teardown finishes (roleClaimScan.run).
+	// scan ended can still call it until that run's own scan returns (roleClaimScan.run).
 	handed func(run, claims int)
 	// noticed is called on the scan's goroutine when the scan first takes run n, while it is in
 	// progress, for one the connection left its server or reconnected during.
 	noticed func(run int)
-	// deadline replaces roleClaimScanDeadline, for this package's own tests alone: the rows that
-	// hold what the deadline does wait it out on the real clock, so at 70 s the eight rows of
-	// TestARoleClaimScanThatNeverCompletesFailsTheStart took 145 s of an envoy-go-race leg. They
-	// set a fifth of it (scanDeadline, role_claim_scan_test.go) and prove the same bound: what the
-	// scan ends at is the deadline it was built with. The zero value keeps the production one.
-	deadline time.Duration
 }
 
 // The role claim scan's bounds (scanRoleClaims). roleClaimScanRuns is the most runs it makes.
@@ -304,19 +308,16 @@ func scanRoleClaims(conn *nats.Conn, kv bus.KeyValue, idle time.Duration, log *s
 	if seams.watch != nil {
 		kv = seams.watch(kv)
 	}
-	deadline := roleClaimScanDeadline
-	if seams.deadline > 0 {
-		deadline = seams.deadline
-	}
+	c := cmp.Or[clock.Clock](seams.clock, clock.Real())
 	// The notices are followed before the first reading, so no change between the two is missed.
 	changes, unfollow := followConn(conn)
 	defer unfollow()
 	stop := make(chan struct{})
 	defer close(stop)
-	scan := &roleClaimScan{kv: kv, idle: idle, log: log, seams: seams, bound: deadline, readings: readConn(conn, stop), changes: changes}
+	scan := &roleClaimScan{kv: kv, idle: idle, clock: c, log: log, seams: seams, readings: readConn(conn, c, stop), changes: changes}
 	before := <-scan.readings
-	scan.started = time.Now()
-	scan.deadline = scan.started.Add(deadline)
+	scan.started = c.Now()
+	scan.deadline = scan.started.Add(roleClaimScanDeadline)
 	for n := 1; ; n++ {
 		run, err := scan.run(n, before)
 		if err != nil {
@@ -350,7 +351,7 @@ func scanRoleClaims(conn *nats.Conn, kv bus.KeyValue, idle time.Duration, log *s
 			if before, err = scan.awaitConnected(n); err != nil {
 				return nil, err
 			}
-		} else if !time.Now().Before(scan.deadline) {
+		} else if !c.Now().Before(scan.deadline) {
 			return nil, scan.spannedPastDeadline(n)
 		}
 		attrs := []any{slog.Int("run", n), slog.String("reason", again)}
@@ -363,21 +364,20 @@ func scanRoleClaims(conn *nats.Conn, kv bus.KeyValue, idle time.Duration, log *s
 
 // roleClaimScan is one role claim scan across its runs (scanRoleClaims).
 type roleClaimScan struct {
-	kv    bus.KeyValue
-	idle  time.Duration
+	kv   bus.KeyValue
+	idle time.Duration
+	// clock is what the scan's timers run on and its readings of the time are taken from
+	// (roleScanSeams.clock): clock.Real() unless a test hands it a fake.
+	clock clock.Clock
 	log   *slog.Logger
 	seams roleScanSeams
 	// readings carries the readings of the connection readConn takes, one every roleClaimScanPoll.
 	readings <-chan connReading
 	// changes is what the connection's own notices of its status have said (followConn).
 	changes *connChanges
-	// started is the first run's start: the scan's one clock read for its bounds. bound is how
-	// long after it the deadline lies, roleClaimScanDeadline unless this package's tests replaced
-	// it (roleScanSeams.deadline), and what every error of the deadline names, so the error says
-	// the bound the scan held rather than one it did not.
+	// started is the first run's start: the scan's one clock read for its bounds.
 	started time.Time
-	bound   time.Duration
-	// deadline is bound after started.
+	// deadline is roleClaimScanDeadline after started.
 	deadline time.Time
 }
 
@@ -397,9 +397,10 @@ type roleClaimRun struct {
 // returns the start's error for it: a closed connection, which no run can read through; the
 // deadline, when the connection has already left its server or reconnected during the run; and
 // either of those after the deadline, as soon as a notice or a reading shows it. A run the scan ends
-// returns at once, and its watch's teardown finishes on the run's own goroutine (end). A run that
-// begins while the connection is not connected is taken for one a reconnect spans, since the
-// reconnect that ends that state can raise the count before the run starts.
+// returns at once: the run's own goroutine ends once its scan has returned, and the scan's
+// retirement stops the run's watch on a goroutine of its own (end). A run that begins while the
+// connection is not connected is taken for one a reconnect spans, since the reconnect that ends
+// that state can raise the count before the run starts.
 func (s *roleClaimScan) run(n int, before connReading) (roleClaimRun, error) {
 	if s.seams.run != nil {
 		s.seams.run(n, s.started)
@@ -413,17 +414,17 @@ func (s *roleClaimScan) run(n int, before connReading) (roleClaimRun, error) {
 	defer cancel()
 	ended := make(chan roleClaimRun, 1)
 	go func() {
-		revisions, scan, err := roleRevisions(ctx, s.kv, s.idle, s.log, handed)
+		revisions, scan, err := roleRevisions(ctx, s.kv, s.idle, s.clock, s.log, handed)
 		ended <- roleClaimRun{revisions: revisions, scan: scan, err: err}
 	}()
 	// end ends the run in progress with err, the start's error, and returns at once. Cancelling ctx
-	// ends the run's scan, which then stops its watch and drains it (kvwatch.ScanExistingKeys), and
-	// the stop unsubscribes through the connection, so it waits on the connection's lock, which
-	// nats.go holds through a reconnect's dial and handshake, each up to the connection's Timeout.
-	// The run's goroutine is left to that teardown and ends with it, handing its result to ended,
+	// ends the run's scan, which returns without waiting for its watch's stop: the scan's
+	// retirement stops and drains the watch on a goroutine of its own (kvwatch.ScanExistingKeys),
+	// and that stop unsubscribes through the connection, so it waits on the connection's lock,
+	// which nats.go holds through a reconnect's dial and handshake, each up to the connection's
+	// Timeout. The run's goroutine ends once its scan has returned, handing its result to ended,
 	// which holds one and which nothing reads any more, so the start fails when the scan says it
-	// does, not when a handshake lets the lock go, and the goroutine outlives it by no more than
-	// the attempt that holds the lock.
+	// does, not when a handshake lets the lock go.
 	end := func(err error) (roleClaimRun, error) {
 		cancel()
 		return roleClaimRun{}, err
@@ -432,7 +433,7 @@ func (s *roleClaimScan) run(n int, before connReading) (roleClaimRun, error) {
 	// spanned records that the connection left its server or reconnected during the run, and
 	// reports whether that came after the deadline.
 	spanned := func() bool {
-		reconnected = time.Now()
+		reconnected = s.clock.Now()
 		if s.seams.noticed != nil {
 			s.seams.noticed(n)
 		}
@@ -441,7 +442,7 @@ func (s *roleClaimScan) run(n int, before connReading) (roleClaimRun, error) {
 	if before.status != nats.CONNECTED {
 		spanned()
 	}
-	deadline := time.NewTimer(time.Until(s.deadline))
+	deadline := s.clock.NewTimer(s.deadline.Sub(s.clock.Now()))
 	defer deadline.Stop()
 	for {
 		select {
@@ -469,7 +470,7 @@ func (s *roleClaimScan) run(n int, before connReading) (roleClaimRun, error) {
 			if spanned() {
 				return end(s.lateReconnect(n))
 			}
-		case <-deadline.C:
+		case <-deadline.C():
 			if !reconnected.IsZero() {
 				return end(s.spannedPastDeadline(n))
 			}
@@ -483,18 +484,18 @@ func (s *roleClaimScan) run(n int, before connReading) (roleClaimRun, error) {
 // deadline while it waits, since a reading waits on the connection's lock, which nats.go holds
 // through a dial and a handshake; a notice that the connection closed ends the wait at once.
 func (s *roleClaimScan) after(n int, before connReading, run roleClaimRun) (roleClaimRun, error) {
-	endedAt := time.Now()
+	endedAt := s.clock.Now()
 	var deadline <-chan time.Time
 	if !run.reconnected.IsZero() {
-		timer := time.NewTimer(time.Until(s.deadline))
+		timer := s.clock.NewTimer(s.deadline.Sub(s.clock.Now()))
 		defer timer.Stop()
-		deadline = timer.C
+		deadline = timer.C()
 	}
 	for {
 		select {
 		case reading := <-s.readings:
 			if run.reconnected.IsZero() && reading.reconnects > before.reconnects {
-				run.reconnected = time.Now()
+				run.reconnected = s.clock.Now()
 			}
 			if reading.at.Before(endedAt) {
 				continue
@@ -515,8 +516,8 @@ func (s *roleClaimScan) after(n int, before connReading, run roleClaimRun) (role
 // that shows it connected again, which the next run starts from, until the deadline. A notice that
 // the connection closed ends the wait at once.
 func (s *roleClaimScan) awaitConnected(n int) (connReading, error) {
-	notConnected := fmt.Errorf("role claim scan: run %d ended while the NATS connection was not connected, and it was not connected again %s after the first run started: %w", n, s.bound, errRoleClaimScanDeadline)
-	deadline := time.NewTimer(time.Until(s.deadline))
+	notConnected := fmt.Errorf("role claim scan: run %d ended while the NATS connection was not connected, and it was not connected again %s after the first run started: %w", n, roleClaimScanDeadline, errRoleClaimScanDeadline)
+	deadline := s.clock.NewTimer(s.deadline.Sub(s.clock.Now()))
 	defer deadline.Stop()
 	for {
 		select {
@@ -524,7 +525,7 @@ func (s *roleClaimScan) awaitConnected(n int) (connReading, error) {
 			switch {
 			case reading.status == nats.CLOSED:
 				return connReading{}, roleClaimScanClosed(n, nil)
-			case !time.Now().Before(s.deadline):
+			case !s.clock.Now().Before(s.deadline):
 				return connReading{}, notConnected
 			case reading.status == nats.CONNECTED:
 				return reading, nil
@@ -533,7 +534,7 @@ func (s *roleClaimScan) awaitConnected(n int) (connReading, error) {
 			if _, closed := s.changes.read(); closed {
 				return connReading{}, roleClaimScanClosed(n, nil)
 			}
-		case <-deadline.C:
+		case <-deadline.C():
 			return connReading{}, notConnected
 		}
 	}
@@ -542,14 +543,14 @@ func (s *roleClaimScan) awaitConnected(n int) (connReading, error) {
 // spannedPastDeadline is the error of a start whose run n the connection left its server or
 // reconnected during, and whose deadline came before any run read the whole bucket.
 func (s *roleClaimScan) spannedPastDeadline(n int) error {
-	return fmt.Errorf("role claim scan: the NATS connection left its server or reconnected during run %d, and no run had read the whole bucket %s after the first run started: %w", n, s.bound, errRoleClaimScanDeadline)
+	return fmt.Errorf("role claim scan: the NATS connection left its server or reconnected during run %d, and no run had read the whole bucket %s after the first run started: %w", n, roleClaimScanDeadline, errRoleClaimScanDeadline)
 }
 
 // lateReconnect is the error of a start whose connection left its server or reconnected during run
 // n after the deadline: the scan ends that run at once if it is still in progress, and makes no run
 // after it.
 func (s *roleClaimScan) lateReconnect(n int) error {
-	return fmt.Errorf("role claim scan: the NATS connection left its server or reconnected during run %d, more than %s after the first run started, and no run may follow a reconnect past the deadline: %w", n, s.bound, errRoleClaimScanLateReconnect)
+	return fmt.Errorf("role claim scan: the NATS connection left its server or reconnected during run %d, more than %s after the first run started, and no run may follow a reconnect past the deadline: %w", n, roleClaimScanDeadline, errRoleClaimScanLateReconnect)
 }
 
 // roleClaimScanClosed is the error of a start whose connection closed during run n. runErr is the
@@ -562,26 +563,29 @@ func roleClaimScanClosed(n int, runErr error) error {
 }
 
 // connReading is one reading of the connection the role claim scan reads through: its status, then
-// its count of reconnects (nats.Conn.Stats), read in that order, and the time the reading began.
-// nats.go raises the count before it marks a reconnected connection connected, so a reading that
-// shows the connection connected shows every reconnect that completed before it.
+// its count of reconnects (nats.Conn.Stats), read in that order, and the time the reading began,
+// read on the scan's clock. nats.go raises the count before it marks a reconnected connection
+// connected, so a reading that shows the connection connected shows every reconnect that completed
+// before it.
 type connReading struct {
 	status     nats.Status
 	reconnects uint64
 	at         time.Time
 }
 
-// readConn reads conn every roleClaimScanPoll and hands each reading on, until stop closes. It
-// reads on a goroutine of its own because a reading waits on the connection's lock, which nats.go
-// holds through a reconnect's dial and handshake, each up to the connection's Timeout (5 s for a
-// bus client): read inline, a reading could hold the scan past its deadline. For the same reason no
-// reading comes while a handshake holds the lock, and the connection's own notices (followConn)
-// are what the scan notices a reconnect by then.
-func readConn(conn *nats.Conn, stop <-chan struct{}) <-chan connReading {
+// readConn reads conn every roleClaimScanPoll on c, the scan's clock, and hands each reading on,
+// until stop closes. It reads on a goroutine of its own because a reading waits on the
+// connection's lock, which nats.go holds through a reconnect's dial and handshake, each up to the
+// connection's Timeout (5 s for a bus client): read inline, a reading could hold the scan past its
+// deadline. For the same reason no reading comes while a handshake holds the lock, and the
+// connection's own notices (followConn) are what the scan notices a reconnect by then. The wait
+// for the next reading is a timer stopped when stop closes, so none is left armed on c after the
+// scan.
+func readConn(conn *nats.Conn, c clock.Clock, stop <-chan struct{}) <-chan connReading {
 	readings := make(chan connReading)
 	go func() {
 		for {
-			at := time.Now()
+			at := c.Now()
 			status := conn.Status()
 			reading := connReading{status: status, reconnects: conn.Stats().Reconnects, at: at}
 			select {
@@ -589,9 +593,11 @@ func readConn(conn *nats.Conn, stop <-chan struct{}) <-chan connReading {
 			case <-stop:
 				return
 			}
+			poll := c.NewTimer(roleClaimScanPoll)
 			select {
-			case <-time.After(roleClaimScanPoll):
+			case <-poll.C():
 			case <-stop:
+				poll.Stop()
 				return
 			}
 		}
@@ -661,9 +667,9 @@ type scannedRoleClaim struct {
 }
 
 // roleClaimsUntil lists every role claim the role bucket holds, sorted by role, from one scan of
-// its existing keys (kvwatch.ScanExistingKeys) with delete markers left out: nats.go's Keys runs
-// its legacy watcher (bus.KeyValue says why none may run). An empty bucket lists no claim. A scan
-// short of the bucket fails the caller rather than list part of it, where nats.go's Keys would
+// its existing keys (kvwatch.ScanExistingKeysOn), which hands over no delete marker: nats.go's Keys
+// runs its legacy watcher (bus.KeyValue says why none may run). An empty bucket lists no claim. A
+// scan short of the bucket fails the caller rather than list part of it, where nats.go's Keys would
 // hand over what had arrived when its watcher gave up, so a sweep never takes a partial list for
 // every claim.
 //
@@ -672,14 +678,20 @@ type scannedRoleClaim struct {
 // stored claim per pass against the bucket whose read load is what this reads one pass of instead.
 //
 // It refuses at the first key it is handed once ctx has ended, so a listing its caller walked
-// away from ends there. The scan must end on its own account, because it has a context of its
-// own (kvwatch.ScanExistingKeys builds one): one left running goes on holding an ordered
-// consumer and appending to a map nobody reads until the bucket's last key arrives or its idle
-// bound elapses (kvwatch.ScanIdleTimeout, 10 s), while the client's retry starts a second scan
+// away from ends there. The scan must end on its own account, because its context does not end
+// with ctx: it runs under context.WithoutCancel(ctx), which keeps ctx's values, a caller's
+// kvwatch.ScanStops among them, and drops its cancellation and its deadline. One left running goes
+// on holding an ordered consumer and appending to a map nobody reads until the bucket's last key
+// arrives or its idle bound elapses (kvwatch.ScanIdleTimeout, 10 s, on the registry's timer clock,
+// timerClock, which is clock.Real() in production), while the client's retry starts a second scan
 // of the whole bucket - against the bucket already too far behind to serve the claim view, which
-// is the only reason the deregistration's listing runs at all. The error a visit returns ends
-// the scan, and the scan then stops and drains its watcher (kvwatch.drainScan), so the listing
-// costs the bucket nothing past the answer its caller already has.
+// is the only reason the deregistration's listing runs at all. The error a visit returns ends the
+// scan, which returns while its retirement stops and drains its watcher on a goroutine of its own
+// (kvwatch.scanFirstDelivery, through drainScan). No claim is processed after the scan returns.
+// Retirement still discards updates while Stop runs and through the bounded tail after it.
+// A caller that must outlast that stop owns it through ctx (kvwatch.ScanStops), as the role claim
+// reaper's pass does (ReapRoleClaims). The request fallbacks, which answer under bus.Bounded, own
+// none and do not wait for it.
 //
 // The claims are collected into a map keyed by the stored key, the higher revision winning, and
 // only then sorted into a slice. The map is what makes a key delivered twice one claim: an ordered
@@ -694,7 +706,7 @@ type scannedRoleClaim struct {
 // claim's two strings and its two numbers - which at the fleet's ~5,000 claims is under about 1 MB.
 func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, error) {
 	claims := map[string]scannedRoleClaim{}
-	_, err := kvwatch.ScanExistingKeys(context.Background(), r.roles(), jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.logger(), func(entry kvwatch.Entry) error {
+	_, err := kvwatch.ScanExistingKeysOn(context.WithoutCancel(ctx), r.roles(), jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.timerClock(), r.logger(), func(entry kvwatch.Entry) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -705,7 +717,7 @@ func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, err
 		claim.Revision = entry.Revision
 		claims[entry.Key] = scannedRoleClaim{Role: entry.Key, Claim: claim, Err: decodeErr}
 		return nil
-	}, jetstream.IgnoreDeletes())
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -738,7 +750,7 @@ func (r *Registry) roleRecordsUntil(ctx context.Context, kv bus.KeyValue) (roleR
 		op     kvwatch.Op
 	}
 	records := map[string]record{}
-	_, err := kvwatch.ScanExistingRecords(ctx, kv, jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.logger(), func(entry kvwatch.Entry) error {
+	_, err := kvwatch.ScanExistingRecords(ctx, kv, jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.timerClock(), r.logger(), func(entry kvwatch.Entry) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
