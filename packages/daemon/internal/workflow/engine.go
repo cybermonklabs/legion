@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -248,9 +249,10 @@ type Config struct {
 // Engine interprets the table of each issue's walk (Walk: Table, or the table of its plan's line)
 // and writes only records and outbox rows through the supplied Store.
 type Engine struct {
-	store record.Store
-	cfg   Config
-	log   *slog.Logger
+	store      record.Store
+	cfg        Config
+	log        *slog.Logger
+	claimRoles []claim.Role
 	// droppedSettlements is the identities of the checks settlements whose drop checks has logged,
 	// the last intake.DroppedSettlementsKept of them (logDroppedSettlement). It is marked once a
 	// fact's transaction commits, and facts commit on each consumer's goroutine and the API's, so
@@ -291,7 +293,8 @@ func New(store record.Store, cfg Config, log *slog.Logger) *Engine {
 		log = slog.Default()
 	}
 	cfg.SlotRule = cfg.SlotRule.OrMain()
-	return &Engine{store: store, cfg: cfg, log: log, droppedSettlements: intake.NewRecentKeys[intake.SettlementIdentity](intake.DroppedSettlementsKept)}
+	return &Engine{store: store, cfg: cfg, log: log, claimRoles: pods.ClaimRolesOf(cfg.Deployment),
+		droppedSettlements: intake.NewRecentKeys[intake.SettlementIdentity](intake.DroppedSettlementsKept)}
 }
 
 func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
@@ -4041,11 +4044,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 					return err
 				}
 			}
-			if implemented || lastPassed {
-				task, _ := s.plan.TaskOf(w.Task)
-				if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, w.Task, head, task.JoinedInputs); err != nil {
-					return err
-				}
+			task, _ := s.plan.TaskOf(w.Task)
+			if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, w.Task, head, task.JoinedInputs); err != nil {
+				return err
 			}
 			if s.plan, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
 				return err

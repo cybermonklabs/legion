@@ -124,6 +124,7 @@ go_library(
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/pods",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/reviewround",

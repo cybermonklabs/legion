@@ -145,6 +145,58 @@ func TestOldWaitNewsAndTimeCannotCancelAReplacement(t *testing.T) {
 	}
 }
 
+// An update ask reaches a waiting worker under the key the daemon publishes it with
+// (record.UpdateAskKey, the outbox's updateAsk), and the listener's role arbiter forwards it to the
+// holder under that key behind its own prefix (envoy.role.forward.). The worker's news report names
+// either form, and the route answers that it was the claim's own update ask without applying news:
+// the declared wait stays open on its stored run and in the owed answer. The forwarded key of
+// another claim, the role's second agent on the issue, is no update ask of this claim: the report
+// takes the ordinary news path, which ends the wait and answers no update ask.
+func TestOnlyTheClaimsOwnUpdateAskKeyLeavesItsDeclaredWaitStanding(t *testing.T) {
+	h, _, worker := newWaitWorker(t)
+	wait := declareWorkerWait(t, worker, "the remote check")
+	other, err := claim.AgentToken(testProject, worker.issue, "implementer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	news := func(key string) WaitNewsResponse {
+		t.Helper()
+		response := h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+			ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WaitID: wait.ID, DeliveryKey: key,
+		}, nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("news under %q = %d: %s", key, response.Code, response.Body)
+		}
+		var answer WaitNewsResponse
+		decodeInto(t, response, &answer)
+		return answer
+	}
+
+	own := record.UpdateAskKey(worker.token, 71)
+	for _, key := range []string{own, "envoy.role.forward." + own} {
+		if answer := news(key); !answer.UpdateAsk || answer.Ended {
+			t.Fatalf("the claim's own update ask under %q = %+v, want it answered as an update ask with the wait not ended", key, answer)
+		}
+		if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.ID != wait.ID || run.Wait.EndedAt != nil || run.Wait.EndCause != "" {
+			t.Fatalf("the claim's own update ask under %q ended its stored wait: %+v", key, run.Wait)
+		}
+		if got := worker.owed(t).Wait; got == nil || got.ID != wait.ID {
+			t.Fatalf("the claim's own update ask under %q took the wait out of the owed answer: %+v", key, got)
+		}
+	}
+
+	if answer := news("envoy.role.forward." + record.UpdateAskKey(other, 71)); answer.UpdateAsk || !answer.Ended {
+		t.Fatalf("another claim's update-ask key = %+v, want ordinary news that ends the wait", answer)
+	}
+	if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.ID != wait.ID || run.Wait.EndedAt == nil ||
+		run.Wait.EndCause != "news reached the session" {
+		t.Fatalf("another claim's update-ask key left the stored wait %+v, want it ended by news", run.Wait)
+	}
+	if got := worker.owed(t).Wait; got != nil {
+		t.Fatalf("the owed answer still names the wait %+v after ordinary news ended it", got)
+	}
+}
+
 func TestRunEndCancelsItsWaitWithoutChangingTheOriginalRunReference(t *testing.T) {
 	h, engine, worker := newWaitWorker(t)
 	wait := declareWorkerWait(t, worker, "the result")

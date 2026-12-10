@@ -200,9 +200,12 @@ type Store interface {
 	// remain on a Sandbox-owned volume until its cleanup reaps it.
 	Claims(ctx context.Context) ([]supervise.Claim, error)
 	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
-	// in), with the role of its first step: every step of the issue's generation but the owner's,
-	// whose agent holds no name on the issue. An issue with no plan rows, and one of another
-	// project's record, have none.
+	// in), with its own role: the role its stored claim records once that claim exists, else the
+	// role of its first step in the plan in force by task and place, so a plan edit that removes a
+	// claimed agent's first place does not move its App. Every step of the issue's generation counts
+	// but the owner's, whose agent holds no name on the issue. A name that is a role of the runtime
+	// keeps that role's own slot whether or not it is answered here (agentSlots). An issue with no
+	// plan rows, and one of another project's record, have none.
 	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
 }
 

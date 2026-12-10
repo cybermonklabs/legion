@@ -97,15 +97,13 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 	}
 	if stored.TaskAttestations {
 		current, ready := stored.JoinInputs(fact.Task)
-		if !ready {
-			// An input went back to its implementer before this join's end was applied. The step
-			// never started, so it joins again with its whole kept start, a person's re-admission
-			// included, and the new attempt's row waits until every input has passed again.
-			return intake.Result{}, e.requeueJoin(ctx, tx, *issue, stored, joined)
-		}
-		if fact.Head == "" || !maps.Equal(current, fact.SourceHeads) {
-			// This operation read a source that changed before its fact acquired the lock.
-			// A new attempt joins the current passed SHAs; the old result starts nobody.
+		// The join runs again with a new attempt (requeueJoin) for either of two reasons. An input
+		// went back to its implementer before this join's end was applied (!ready): the step never
+		// started, so it joins again with its whole kept start, a person's re-admission included,
+		// and the new attempt's row waits until every input has passed again. Or this operation
+		// read a source that changed before its fact acquired the lock: the new attempt joins the
+		// current passed SHAs, and the old result starts nobody.
+		if !ready || fact.Head == "" || !maps.Equal(current, fact.SourceHeads) {
 			return intake.Result{}, e.requeueJoin(ctx, tx, *issue, stored, joined)
 		}
 		for id, head := range fact.Inputs {

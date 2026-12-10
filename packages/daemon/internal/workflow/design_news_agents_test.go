@@ -308,8 +308,16 @@ func TestAGateMoveTellsASharedKeyedClaimOnce(t *testing.T) {
 	})
 }
 
-// A newly registered key shared by two roles keeps both steps' news on its one stored claim.
-// The tester's own unused claim must not receive or overwrite that shared session's record.
+// One key on two roles runs each of its steps on the claim of that step's role, and the entry of
+// each keeps its worker's design news on the record of that claim's name, for that claim's
+// session. The owner's plan `implementer:a tester:a reviewer` names key a implementer, the role of
+// its first step, and the tree's gate stands approved at version 3. The implementer's entry writes
+// the record implementer for the session of the implementer's claim; the implementer's completion
+// starts the tester on the tester's claim, whose entry writes the record tester for that claim's
+// session, from the implementer's before it, and leaves the implementer's record to the
+// implementer's own session. The fault: both entries name key a's name implementer, so the
+// tester's finds the record implementer held by another session and writes it again for the
+// tester's, and the tester has no record of its own.
 func TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -336,19 +344,12 @@ func TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim(t *testing.T
 
 	records := holderRecords(t, pool, key, key)
 	took3 := map[record.DesignStep]int{record.DesignStepSpec: 3}
-	if got, held := records["implementer"]; !held || got.Session != "ses-implementer" || !reflect.DeepEqual(got.Versions, took3) {
-		t.Fatalf("the shared key's record = %+v (held %t), want ses-implementer at %v", got, held, took3)
-	}
-	if got, held := records["tester"]; held {
-		t.Fatalf("the unused tester claim acquired a news record %+v", got)
-	}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		run, found, err := record.NewStore().RunOfClaim(t.Context(), tx, key, gen, agentClaim(t, key, "implementer"))
-		if err == nil && (!found || run.Role != claim.RoleTester || run.Ref.Place() != stepPlace(2).StepPlace("a")) {
-			t.Fatalf("the shared key works %+v (found %t), want the stored tester run at a/2", run, found)
+	for _, c := range claims {
+		if got, held := records[claim.Agent(c.role)]; !held || got.Session != c.session || !reflect.DeepEqual(got.Versions, took3) {
+			t.Fatalf("the record %s after the tester's entry = %+v (held %t), want its own for the session %s at %v; the holder records are %+v",
+				c.role, got, held, c.session, took3, records)
 		}
-		return err
-	})
+	}
 }
 
 // The entry of a step on a claim whose session is another agent's writes the step's agent's record

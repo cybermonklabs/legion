@@ -461,8 +461,8 @@ func startedFrom(lines string) (tasks []string, joined bool) {
 		opening, closing string
 		joined           bool
 	}{
-		{" This task starts from the joined work of tasks ", ", which are done.", true},
-		{" This task starts from the work of task ", ", which is done.", false},
+		{" This task starts from the joined work of tasks ", ".", true},
+		{" This task starts from the work of task ", ".", false},
 	} {
 		_, rest, ok := strings.Cut(lines, form.opening)
 		if !ok {
@@ -476,12 +476,12 @@ func startedFrom(lines string) (tasks []string, joined bool) {
 }
 
 // The agent of the first step of a task that needs other tasks is told which tasks those are and
-// that its task starts from their work, which is done. Of the plan of exampleTextPlan,
+// that its task starts from their work. Of the plan of exampleTextPlan,
 // d's first step names a and c, in the order d's block names them, and the joined work of the two;
-// e's and c's first steps each name their one need, and that task's work alone. The sentence
-// stands right after the task's steps. d's second step names no task, nor does the first step of a
-// or of b, which need nothing. The first step of a plan of one task names no task either: its
-// lines are its task, its step and its steps, with Legion's retro and merge, and nothing after.
+// e's and c's first steps each name their one need, and that task's work alone. d's second step
+// names no task, nor does the first step of a or of b, which need nothing. The first step of a plan
+// of one task names no task either: its lines are its task, its step and its steps, with Legion's
+// retro and merge, and nothing after.
 //
 // The fault it catches is the agent of a first step told nothing of the tasks whose work its task
 // starts from, which then reads its working copy as the issue's work alone (its control:
@@ -508,10 +508,6 @@ func TestTheFirstStepOfATaskWithNeedsNamesThem(t *testing.T) {
 				tc.place, tc.task, named, joined, tc.named, tc.joined, lines)
 		}
 	}
-	hasPrefix(t, "first step of d", stepText(t, stored, "d", 1),
-		" Task: d. Step 1 of 2: implementer:cd. Steps: 1 implementer:cd, 2 reviewer:r. This task starts from the joined work of tasks a, c, which are done.")
-	hasPrefix(t, "first step of e", stepText(t, stored, "e", 1),
-		" Task: e. Step 1 of 1: tester. Steps: 1 tester then Legion's retro and merge. This task starts from the work of task d, which is done.")
 
 	one := wordsPlan(t, map[string]string{"a": "implementer reviewer"}, textTask{id: "a"})
 	if lines, want := stepText(t, one, "a", 1), " Task: a. Step 1 of 2: implementer. Steps: 1 implementer, 2 reviewer then Legion's retro and merge."; lines != want {

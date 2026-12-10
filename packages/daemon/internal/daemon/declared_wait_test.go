@@ -80,6 +80,79 @@ func TestADeclaredWaitCancelsOlderBackstopsBeforeTheNextRelease(t *testing.T) {
 	}
 }
 
+// The idle release reads a declared wait through FillIdleClaims, not only FillIdleClaimsAt.
+// The child keeps its own open run while its root closes and lingers, so judging the child as its
+// own root would retain a wait that ended. A fresh session cannot keep the old session's wait.
+func TestTheIdleViewJudgesADeclaredWaitOnItsIssueTreeAndSession(t *testing.T) {
+	t.Parallel()
+	r := newPauseRig(t)
+	root := podIssueRecord()
+	root.Key, root.Tree = "LEGION-207", "LEGION-207"
+	putOutboxIssue(t, r.pool, r.pauses.records, root)
+	child := podIssueRecord()
+	child.Tree, child.Parent = root.Key, &root.Key
+	putOutboxIssue(t, r.pool, r.pauses.records, child)
+	c := r.claim(claim.RoleImplementer, supervise.StateIdle)
+	c.Tree = root.Key
+	var run record.Run
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var found bool
+		var err error
+		run, found, err = r.pauses.records.RunOfClaim(ctx, tx, pauseIssue, 1, c.Token)
+		if err == nil && !found {
+			t.Fatal("the fixture has no stored implementer run")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c.GivenEntry, c.ServedEntry = run.Entry.Entry, run.Entry.Entry
+	r.putClaim(c)
+	at := time.Now().UTC()
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.pauses.records.PutRunWait(ctx, tx, run.Ref, c.Token, record.RunWait{
+			ID: "idle-wait", WaitingOn: "the check result", Session: c.Session, TakenEntry: run.Entry.Entry,
+			DeclaredAt: at, WakeAt: at.Add(time.Hour),
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	decision, read := r.idleDecisionWithPastDueReminder(c)
+	if !read.WaitStanding {
+		t.Fatalf("the idle view lost the standing wait on %v under root %s: %+v", run.Ref, root.Key, read)
+	}
+	if !decision.Release {
+		t.Fatalf("the standing wait left the pod held by %s, want released despite the past-due reminder", decision.Hold)
+	}
+
+	if _, err := r.pool.Exec(r.ctx, `update issues set phase = 'done', status = 'done',
+		linger_until = now() + interval '1 hour' where key = $1`, root.Key); err != nil {
+		t.Fatal(err)
+	}
+	if _, read := r.idleDecisionWithPastDueReminder(c); read.WaitStanding {
+		t.Fatalf("the idle view retained the child's wait after root %s closed and lingered", root.Key)
+	}
+	if _, err := r.pool.Exec(r.ctx, `update issues set phase = 'implementing', status = 'in_progress',
+		linger_until = null where key = $1`, root.Key); err != nil {
+		t.Fatal(err)
+	}
+	if _, read := r.idleDecisionWithPastDueReminder(c); !read.WaitStanding {
+		t.Fatal("the idle view lost the unchanged wait after its root returned")
+	}
+
+	c.Session = "fresh-implementer-session"
+	r.putClaim(c)
+	decision, read = r.idleDecisionWithPastDueReminder(c)
+	if read.WaitStanding {
+		t.Fatal("the idle view retained a wait declared by the replaced session")
+	}
+	if decision.Hold != workflow.IdleHoldReminder {
+		t.Fatalf("the fresh session's pod is held by %s, want %s: the old session's wait no longer suppresses its reminder",
+			decision.Hold, workflow.IdleHoldReminder)
+	}
+}
+
 // mergeWindow is the hold a merger of these cases waits on: a hold it cannot move, named in its
 // declaration's text alone. Nothing of the daemon's records it, so the issue and its task stand
 // unheld in merging, and the merger owes its merge throughout.

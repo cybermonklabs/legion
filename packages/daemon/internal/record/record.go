@@ -1286,14 +1286,14 @@ func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.Answere
 //
 // A step has two names of the agent that works it, which PlaceAgents gives from one plan step, so
 // the two never name two steps. Agent is the plan's name of that agent (PlaceAgent), under which a
-// keyed agent is one agent across the tasks of its key. RunsAsAgent is the name of the agent whose
-// claim a start runs the step on (PlaceAgents' claimAgent): the step's stored name
-// where it is a name of the step's own role, a numbered name among them, and the role's own name
-// otherwise. The owner's step and a step whose row holds no name name none; the latter starts on
-// its role's own claim. A reader that goes from a claim to its step reads neither name but the
-// claim's run (Store.RunOfClaim), since a run names the claim it runs on. Busy-agent readers check
-// both the logical agent and the actual claim — workflow's waitForAgent, agentBusyIn and handOn,
-// and the agent waiters (Store.AgentWaiters).
+// keyed agent is one agent across the tasks of its key. RunsAsAgent names the pre-run claim
+// (PlaceAgents' claimAgent): an own-role step keeps its stored name unless that exact name is
+// reserved for another configured role. A cross-role step or reserved-name collision uses the
+// step role's canonical claim instead (PlanStep.OfAnotherRole). Owner and unnamed migrated steps
+// name no agent; StepRunClaim supplies their role claim. A reader that goes from
+// a claim to its step reads neither name but the claim's run (Store.RunOfClaim), since a run names
+// the claim it runs on. Busy-agent readers check both the logical agent and the actual claim —
+// workflow's waitForAgent, agentBusyIn and handOn, and the agent waiters (Store.AgentWaiters).
 // The design news is kept under RunsAsAgent (DesignTold.Agent), so it follows the claim and its
 // session: the holder of an agent's news (PhaseHolder, NewsClaims.HoldsRecord), the records
 // OwedNews weighs (newsRecords), the opening a gate's move settles (workflow's tellGateMoved and
@@ -1406,8 +1406,8 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 	if row.Kind == PlaceRetro && row.Role == "" {
 		return step
 	}
-	step.Agent, step.RunsAsAgent = PlaceAgents(PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent)},
-		row.Role != "" && row.Kind != PlaceMerge, step.Role)
+	step.Agent, step.RunsAsAgent = PlaceAgents(PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent),
+		OfAnotherRole: row.OfAnotherRole}, row.Role != "" && row.Kind != PlaceMerge, step.Role)
 	return step
 }
 
@@ -1423,20 +1423,15 @@ func PlaceAgent(step PlanStep, planned bool, role claim.Role) claim.Agent {
 	return claim.Agent(role)
 }
 
-// PlaceAgents is the two names of the agent that works a place of a task: agent, the plan's name
-// of it (PlaceAgent), and claimAgent, the name of the claim a start runs the place on, under which
-// the record of what that agent took of the design is kept (DesignTold.Agent). For a planned step
-// claimAgent is the stored name where it is the step's role's own name or a numbered name of it
-// (claim.AgentOfRole), else the role's own name: the same rule for Legion's own roles and roles
-// the deployment defines. A keyed agent keeps the name of its first step's role (NameAgents), so
-// its step of another role starts on that role's own claim. The owner's step and a planned step
-// whose row holds no name give both names none; StepRunClaim supplies their canonical role claim,
-// while their news record stays empty. Every place no plan step works gives both the name of role.
-// The claim a start runs a planned step on is built from claimAgent (StepRunClaim), so the claim
-// and the record never name two agents. After the start, the run's claim identifies its worker.
+// PlaceAgents returns the logical agent name and the claim name selected before a run starts.
+// Own-role steps keep the stored name, regardless of spelling. Cross-role steps and retained
+// names reserved for another configured role use the step role's own claim (PlanStep.OfAnotherRole).
+// Owner and unnamed migrated steps return two empty names; StepRunClaim supplies their role
+// claim. A place without a plan step returns the canonical role name twice.
+// Design news uses the selected claim name. After a start, readers use the stored run's claim.
 func PlaceAgents(step PlanStep, planned bool, role claim.Role) (agent, claimAgent claim.Agent) {
 	agent = PlaceAgent(step, planned, role)
-	if !planned || agent == "" || claim.AgentOfRole(agent, claim.Role(step.Role)) {
+	if !planned || agent == "" || !step.OfAnotherRole {
 		return agent, agent
 	}
 	return agent, claim.RoleAgentName(claim.Role(step.Role))
@@ -5324,15 +5319,14 @@ func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
 // request of another of its tasks finishes no merging. Those are the facts the idle release's
 // reminder hold reads beside each claim (workflow's IdleRelease, through PhaseOwed), and the ones
 // a backstop's writer reads of the one claim it would arm a backstop for (internal/daemon's
-// getsBackstop). It reads them through tx, the caller's own transaction, in three statements
-// whatever the number of claims: the issue's phases rows, its entry runs, and the row of the pull
-// request of its task that merges alone, read with the tasks of its plan
-// (Store.MergePullRequestRow), since it writes nothing back and reads none of what that pull
-// request remembers of its settled heads, as the completion route's position reads them (api's
-// handoffPosition); and a fourth, the issue's open runs (Store.OpenRuns), only where a merge forward
-// of that pull request is owed, the one case whose hold names the worker of a run. The store's idle
-// view calls it through the reader the daemon hands it (store.IdleRecords), since that package
-// cannot import this one.
+// getsBackstop). It reads them through tx, the caller's own transaction: the issue's phases rows,
+// its entry runs (Store.EntryRuns), its open runs (Store.OpenRuns), the rows of its tasks' pull
+// requests (Store.TaskPullRequestRows), and the row of the pull request of its task that merges
+// alone, read with the tasks of its plan (Store.MergePullRequestRow). Whether a declared wait
+// stands (WaitStanding) it judges with WaitEndCause on the issue's complete record (Store.Issue),
+// read once and only when a run declares an open wait. The pod view carries neither the issue's
+// tree nor its status, which that rule reads. The store's idle view calls this through the reader
+// the daemon supplies (store.IdleRecords), since that package cannot import this one.
 func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, key string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
 	issue := IssueStanding(key, standing)
 	issue.Generation = generation
@@ -5341,9 +5335,9 @@ func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, key string, gen
 
 // FillIdleClaimsAt is FillIdleClaims for a caller that holds the issue's running steps already
 // (issue's Key and Running, which MergeForwardHolds reads) and the phase at it stands at, the copy
-// the workflow's one writer keeps, rather than a read of its pod: a backstop's writer, which reads
-// the issue's record or its running steps in its own transaction (internal/daemon's getsBackstop).
-// It reads nothing of issue's Phase or Hold.
+// the workflow's one writer keeps, rather than a read of its pod: a backstop's writer
+// (internal/daemon's getsBackstop). It reads nothing of issue's Phase or Hold. Declared waits are
+// judged on the issue's own record, read through tx, not on a partial issue built from its pod.
 func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, at phase.Phase, claims []pods.IdleClaim) error {
 	rows, err := store.Phases(ctx, tx, issue.Key)
 	if err != nil {
@@ -5365,6 +5359,9 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 	if err != nil {
 		return err
 	}
+	merged := MergedInMerging(merge, at)
+	var waitIssue *Issue
+	waitIssueRead := false
 	for i := range claims {
 		var run Run
 		found := false
@@ -5388,11 +5385,20 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 			}
 		}
 		if found && run.Wait != nil && run.Wait.EndedAt == nil {
-			cause, err := WaitEndCause(ctx, store, tx, issue, run)
-			if err != nil {
-				return err
+			if !waitIssueRead {
+				waitIssue, err = store.Issue(ctx, tx, issue.Key)
+				if err != nil {
+					return err
+				}
+				waitIssueRead = true
 			}
-			claims[i].WaitStanding = cause == ""
+			if waitIssue != nil {
+				cause, err := WaitEndCause(ctx, store, tx, *waitIssue, run)
+				if err != nil {
+					return err
+				}
+				claims[i].WaitStanding = cause == ""
+			}
 		}
 		heldAt, pr := at, merge
 		if claims[i].Role == claim.RoleArchitect {
@@ -5413,7 +5419,7 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 			}
 		}
 		claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, entries, heldAt, claims[i].Role)
-		claims[i].MergedInMerging = MergedInMerging(merge, at)
+		claims[i].MergedInMerging = merged
 	}
 	return nil
 }

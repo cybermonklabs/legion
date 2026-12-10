@@ -239,19 +239,19 @@ func movesTheTesterStep(t *testing.T, h *harness) claim.Token {
 	return later
 }
 
-// runsReadTwice is the record a spawn reads the step's claim from, which answers the role's
-// open run twice, to the route's read and to the judgment under the machine's lock
+// runsReadTwice is the record a spawn reads the step's claim from, which answers the issue's
+// open runs twice, to the route's read and to the judgment under the machine's lock
 // (supervise.Standing), and fails every read after them.
 type runsReadTwice struct {
 	record.Store
 	reads *int
 }
 
-func (p runsReadTwice) OpenRunOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (record.Run, bool, error) {
+func (p runsReadTwice) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]record.Run, error) {
 	if *p.reads++; *p.reads > 2 {
-		return record.Run{}, false, errors.New("the record did not answer")
+		return nil, errors.New("the record did not answer")
 	}
-	return p.Store.OpenRunOfRole(ctx, tx, issue, role)
+	return p.Store.OpenRuns(ctx, tx, issues)
 }
 
 // An operator's spawn of (LEGION-209, tester) acts on the claim that works the tester's step, and

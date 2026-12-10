@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -478,6 +479,7 @@ func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) error {
+	ctx = pods.WithClaimRoles(ctx, pods.ClaimRolesOf(cfg.Deployment()))
 	if log == nil {
 		log = slog.Default()
 	}
@@ -2764,8 +2766,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		p.fleetAlerts(alerts)
 	}
 
-	supervising, cancel := context.WithCancel(context.Background())
-	draining, endDrain := context.WithCancel(context.Background())
+	background := pods.WithClaimRoles(context.Background(), pods.ClaimRolesOf(cfg.Deployment()))
+	supervising, cancel := context.WithCancel(background)
+	draining, endDrain := context.WithCancel(background)
 	tokens := api.NewBootTokens(st)
 	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
@@ -2875,7 +2878,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			pauses.service.Paused, pauses.stopped, pauses.wakeLetOut, pauses.wakeQueued
 		pauses.supervisor = sup
 	}
-	stopping, beginStop := context.WithCancel(context.Background())
+	stopping, beginStop := context.WithCancel(background)
 	// The part the state route reads is newSupervision's, which the state fixtures build theirs
 	// with too; the rest is what runs the claims.
 	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
@@ -3911,6 +3914,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		OperatorToken:      p.operatorToken,
 		Controller:         st,
 		Steps:              cfg.Gates.Steps(),
+		Deployment:         cfg.Deployment(),
 		WatchedWorkflows:   cfg.Projects[cfg.Project].WatchedWorkflows,
 		ControllerLaunched: keeper != nil,
 		PluginRelaunchable: p.pluginRelaunchable,

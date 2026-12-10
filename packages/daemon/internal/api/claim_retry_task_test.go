@@ -321,11 +321,13 @@ func heldTasksOfOneRole(t *testing.T, aRuns bool) (*harness, *factRecorder, clai
 // Where task a runs and task b alone is held, the operator's retry of a's retired agent restarts
 // a's phase (intake.RestartPhase) and leaves b held, rather than retrying b.
 //
-// The fault it catches is a held task chosen by the claim's role alone (its control: the filter of
-// the held tasks of a role in api's claimstart.go, `task.Role == role`, without the claim's agent,
-// under which two tasks held at one role make the retry name no task, which the workflow refuses
-// TASK_REQUIRED, and a retry of running task a's agent while b alone is held names b, whose step
-// another agent works, which the workflow refuses PHASE_NOT_RESTARTED).
+// The fault it catches is a held task chosen by the claim's role alone (its control: dropping the
+// claim's own open run from heldTaskOfClaim in api's claimstart.go, the read of
+// record.Store.RunOfClaim, so its one-held-task-of-the-role fallback decides; seedHeldChild starts
+// a run on each task's step, so that lookup decides every case here. Two tasks held at one role
+// then make the retry name no task, which the workflow refuses TASK_REQUIRED, and a retry of
+// running task a's agent while b alone is held names b, whose step another claim works, which the
+// workflow's stepMovedRefusal refuses PHASE_NOT_RESTARTED).
 func TestARetryOfAClaimRetriesTheHeldTaskOfItsOwnAgent(t *testing.T) {
 	operatorRetry := func(_ *testing.T, h *harness, token claim.Token) *httptest.ResponseRecorder {
 		return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
@@ -391,9 +393,11 @@ func TestARetryOfAClaimRetriesTheHeldTaskOfItsOwnAgent(t *testing.T) {
 	}
 }
 
-// Without a running-step projection, the retry fallback still matches both role and claim agent.
-// Its control is removing the task.Agent comparison in heldTaskOfClaim: a sole held sibling
-// would then be selected for the other claim, and two held tasks would match neither claim.
+// The held task of a claim is read from the claim's own open run (record.Store.RunOfClaim), which
+// the fixture keeps on each seeded task, never from the issue's running-step projection, which is
+// cleared here and which record.HeldTasks does not read. Its control is dropping that run lookup
+// from heldTaskOfClaim so the one-held-task-of-the-role fallback decides: the running task's claim
+// then selects its sole held sibling, and two held tasks match neither claim.
 func TestAHeldTaskLookupWithoutARunningStepMatchesTheClaimsAgent(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

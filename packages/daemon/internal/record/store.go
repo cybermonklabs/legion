@@ -188,7 +188,7 @@ var observedStepRoleColumn = `case when issues.phase = '` + string(phase.Step) +
 var issueByKeySQL = "select " + issueColumns + " from issues where key = $1"
 
 func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
-	issue, err := scanIssue(tx.QueryRow(ctx, issueByKeySQL, key))
+	issue, err := scanIssue(ctx, tx.QueryRow(ctx, issueByKeySQL, key))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -307,7 +307,7 @@ func queryIssues(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]I
 	defer rows.Close()
 	issues := []Issue{}
 	for rows.Next() {
-		issue, err := scanIssue(rows)
+		issue, err := scanIssue(ctx, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -336,7 +336,7 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 	defer rows.Close()
 	issues := []Issue{}
 	for rows.Next() {
-		issue, err := scanIssue(rows)
+		issue, err := scanIssue(ctx, rows)
 		if err != nil {
 			return nil, fmt.Errorf("read a slotted issue of project %s: %w", project, err)
 		}
@@ -772,7 +772,7 @@ func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string)
 // The run's stored role and branch decide which worker and pull request the read concerns.
 // StandingOfTask applies the issue's own waits to the task after the rows are decoded.
 var handedOffSQL = "select issue.*, " + planTaskColumns +
-	", run.kind, run.place, run.starts, f.handoff_commit, steps.positions, steps.roles, steps.types, steps.keys, steps.agents" +
+	", run.kind, run.place, run.starts, f.handoff_commit, steps.positions, steps.roles, steps.types, steps.keys, steps.agents, steps.of_another_role" +
 	" from (select " + issueColumns + " from issues where project = $1 and github_repo <> '') issue" +
 	" join plan_tasks on plan_tasks.issue = issue.key and plan_tasks.generation = issue.generation" +
 	" join lateral (select r.kind, r.place, r.starts, r.role, r.branch, r.started_at from step_starts r" +
@@ -807,7 +807,7 @@ func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, 
 		var commit string
 		after := append(taskScan.targets(), &ref.kind, &ref.place, &ref.starts, &commit)
 		after = append(after, stepsScan.targets()...)
-		issue, err := scanIssue(scanThen{row: rows, after: after})
+		issue, err := scanIssue(ctx, scanThen{row: rows, after: after})
 		if err != nil {
 			return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 		}
@@ -817,7 +817,7 @@ func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, 
 		}
 		// Only step places reach this read, so the task's retro/merge policy cannot change its
 		// standing here. Use the same task-standing rule as the workflow and completion route.
-		steps := stepsScan.steps(task.Issue, task.Generation, task.Task)
+		steps := stepsScan.steps(ctx, task.Issue, task.Generation, task.Task)
 		if at, _ := StandingOfTask(*issue, task, Line(steps, false)); at != phase.Implementing {
 			continue
 		}
@@ -950,7 +950,7 @@ func (s *Postgres) TreeLifecycles(ctx context.Context, tx pgx.Tx, project string
 	return treelifecycle.ReadMany(ctx, tx, project, trees)
 }
 
-func scanIssue(row scanner) (*Issue, error) {
+func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	var issue Issue
 	var phaseValue string
 	var generation int64
@@ -1115,7 +1115,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	issue.ObservedStepRole = claim.Role(observedStepRole)
 	// Decode running steps only where the stored standing names a step.
 	if standsAtStep(PlacedAt(issue)) {
-		rows, planned, err := pods.DecodeRunning(running)
+		rows, planned, err := pods.DecodeRunning(ctx, running)
 		if err != nil {
 			return nil, fmt.Errorf("issue %s: %w", issue.Key, err)
 		}
@@ -1156,7 +1156,7 @@ func readStepRows(ctx context.Context, tx pgx.Tx, query, what string, issue Issu
 	if err := tx.QueryRow(ctx, query, issue.Key, int64(issue.Generation)).Scan(&raw); err != nil {
 		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
 	}
-	rows, planned, err := pods.DecodeRunning(raw)
+	rows, planned, err := pods.DecodeRunning(ctx, raw)
 	if err != nil {
 		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
 	}
@@ -1224,7 +1224,7 @@ func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (m
 		if err := rows.Scan(&key, &raw); err != nil {
 			return nil, fmt.Errorf("read the task acts of %s: %w", project, err)
 		}
-		steps, _, err := pods.DecodeRunning(raw)
+		steps, _, err := pods.DecodeRunning(ctx, raw)
 		if err != nil {
 			return nil, fmt.Errorf("decode the task acts of %s: %w", key, err)
 		}
@@ -6493,7 +6493,7 @@ func (s *Postgres) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Is
 	defer rows.Close()
 	issues := []Issue{}
 	for rows.Next() {
-		issue, err := scanIssue(rows)
+		issue, err := scanIssue(ctx, rows)
 		if err != nil {
 			return nil, fmt.Errorf("list the issues of %s: %w", tree, err)
 		}

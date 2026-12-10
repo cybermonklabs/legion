@@ -101,9 +101,9 @@ func TestAnUpgradedLegacyRunsCapAndHooksKeepTheirCounts(t *testing.T) {
 
 // twoTasksAtReview is the plan of tasks a and b, each `implementer reviewer` with agents of its own,
 // named on its plan steps (seedTasks; a: implementer-2 and reviewer-2, b: implementer-3 and
-// reviewer-3), both running at their review, and c, needing both, waiting. Each name of a and b is
-// a numbered name of its step's role (claim.AgentOfRole), so each step of a and b starts on a claim
-// of its own (record.StepRunClaim), and neither task's start waits for the other's agent.
+// reviewer-3), both running at their review, and c, needing both, waiting. Each step of a and b is
+// of its agent's own role, so it starts on the claim of its own agent's name (record.StepRunClaim),
+// and neither task's start waits for the other's agent.
 func twoTasksAtReview() []planTask {
 	return []planTask{
 		{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},

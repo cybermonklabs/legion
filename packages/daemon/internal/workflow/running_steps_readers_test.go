@@ -77,7 +77,7 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 //   - the silence repair names each step's worker its unprompted worker (unpromptedPhaseWorker,
 //     which phaseWorkerRecord's guard shares);
 //   - the stranded-claim report names each step's failed claim (Stranded);
-//   - a promotion brings back each step's role (PromotedOwners);
+//   - a promotion brings back each step's worker (OpenStepWorkers);
 //   - the idle release keeps each step's claim under its phase reminder (idlePhaseOpen).
 //
 // An issue of one task reaches its one role on each path, since the steps of an issue of one
@@ -262,8 +262,39 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 	})
 
 	t.Run("a promotion", func(t *testing.T) {
-		if got := PromotedOwners(stored); !slices.Equal(got, reached) {
-			t.Fatalf("the promotion's owners of %s = %v, want %v", key, got, reached)
+		seedRun(t, pool, key, stored.Generation, "a", 1, wakeTokenOf(t, key, claim.RoleImplementer), true)
+		seedRun(t, pool, key, stored.Generation, "b", 2, wakeTokenOf(t, key, claim.RoleReviewer), true)
+		var owners []OpenStepWorker
+		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+			ctx, records := t.Context(), record.NewStore()
+			plans, err := records.PlansOf(ctx, tx, []string{key})
+			if err != nil {
+				return err
+			}
+			rows, err := records.PhasesOf(ctx, tx, []string{key})
+			if err != nil {
+				return err
+			}
+			runs, err := records.OpenRuns(ctx, tx, []string{key})
+			if err != nil {
+				return err
+			}
+			owners, err = OpenStepWorkers(stored, plans[key], rows[key], runs)
+			return err
+		}); err != nil {
+			t.Fatalf("read the promotion's workers of %s: %v", key, err)
+		}
+		var got []claim.Role
+		var gotClaims, wantClaims []claim.Token
+		for _, owner := range owners {
+			got = append(got, owner.Step.Role)
+			gotClaims = append(gotClaims, owner.Token)
+		}
+		for _, role := range reached {
+			wantClaims = append(wantClaims, wakeTokenOf(t, key, role))
+		}
+		if !slices.Equal(got, reached) || !slices.Equal(gotClaims, wantClaims) {
+			t.Fatalf("the promotion's workers of %s = %v on %v, want %v on %v", key, got, gotClaims, reached, wantClaims)
 		}
 	})
 
