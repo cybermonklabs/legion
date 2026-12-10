@@ -1048,6 +1048,7 @@ func (c *Claim) endSignOffMark() {
 func (m *Machine) EndSignOffMark(ctx context.Context, row int64) error {
 	m.mu.Lock()
 	defer m.unlock()
+	m.section = "EndSignOffMark"
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
@@ -3872,14 +3873,14 @@ func (m *Machine) stoppingProcess() func() {
 // locked section that can change the wake, the credit, the intent or the claim's process, or write
 // the claim, ends in unlock, and a section that takes mu without it reads the claim or counts
 // goroutines and changes none of them. The sections that defer it are Handle, which every event
-// and every timer of this package comes through, ReleaseUncertainLaunch, markRound
+// and every timer of this package comes through, EndSignOffMark, ReleaseUncertainLaunch, markRound
 // (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven, RetireStoppedTask, RetireLookTask,
 // ReleaseNames, ReadProcess, ReviewHeadHolds, Retree, ForgetLaunchFailures, TakeReadmission and
 // the refresh gate's reclaimCredit; each but Handle names itself as it takes mu (Machine.section),
 // so a wake it drops names it as the cause (decisionCause). The sections that take mu without it
-// are Claim, OnDurableState, OnTurnEdge, Wait, compaction and the two goroutine tails in
-// delivery.go and secrets.go. It is that rule a section added later has to keep, rather than this
-// list of the sections there are now.
+// are Claim, OnDurableState, OnTurnEdge, Wait, compaction and the three goroutine tails in
+// delivery.go, reviewhead.go and secrets.go. It is that rule a section added later has to keep,
+// rather than this list of the sections there are now.
 func (m *Machine) unlock() {
 	if m.refusal != nil {
 		m.settleRefusal(m.worker())

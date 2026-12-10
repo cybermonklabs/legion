@@ -3611,9 +3611,11 @@ func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, fac
 		return record.PassedCap
 	}
 	capped := facts.Rule.CapCounted(held)
-	verdict := signals.Decide(signals.Off, gate.kind, gate.snapshot, capped, a.cap)
+	var verdict signals.Verdict
 	if gate.mode(facts.Rule) != signals.Off {
 		verdict = facts.Rule.SignalsLet(gate.kind, gate.snapshot, capped, a.cap)
+	} else {
+		verdict = signals.Decide(signals.Off, gate.kind, gate.snapshot, capped, a.cap)
 	}
 	switch verdict {
 	case signals.Starts:
