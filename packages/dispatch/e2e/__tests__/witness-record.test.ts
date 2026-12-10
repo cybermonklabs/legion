@@ -261,7 +261,13 @@ function dragged(seed: DocumentJSON): DocumentJSON {
     const paragraph = { content: intro.content, type: "paragraph" };
     return { ...row, content: [{ content: [paragraph], type: "table_cell" }, ...cells] };
   });
-  return { ...seed, content: [{ ...intro, content: [] }, { ...grid, content: rows }] };
+  return {
+    ...seed,
+    content: [
+      { ...intro, content: [] },
+      { ...grid, content: rows },
+    ],
+  };
 }
 
 test("a drag's record names its table-shape change in its producer entry, apart from the judgement", async () => {
