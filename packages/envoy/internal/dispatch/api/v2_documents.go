@@ -282,8 +282,14 @@ func newArtifactV2(artifact model.Artifact, head artifactHead) artifactV2 {
 // texts of every document of the rows at once (documentTexts).
 func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts []model.Artifact, heads map[string]artifactHead, include artifactV2Include) ([]artifactV2, error) {
 	rows := make([]artifactV2, len(artifacts))
-	// documents is the index of each row whose text include=text reads, in order.
-	var documents []int
+	// textRows is the index of each row whose text include=text reads, in order, and ids the id
+	// of each of those rows.
+	var textRows []int
+	var ids []string
+	if include.text {
+		textRows = make([]int, 0, len(artifacts))
+		ids = make([]string, 0, len(artifacts))
+	}
 	for index := range artifacts {
 		row := &rows[index]
 		*row = newArtifactV2(artifacts[index], heads[artifacts[index].ID])
@@ -292,7 +298,8 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 		}
 		switch {
 		case include.text:
-			documents = append(documents, index)
+			textRows = append(textRows, index)
+			ids = append(ids, row.ID)
 		case include.blocks:
 			blocks, err := s.documentBlocks(ctx, row.ID)
 			if err != nil {
@@ -300,23 +307,16 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 			}
 			// A document with no stored state has no blocks, which the member answers as the
 			// empty list, as include=text,blocks does.
-			if blocks == nil {
-				blocks = []model.ArtifactBlock{}
-			}
-			row.Blocks = &blocks
+			row.Blocks = textBlocks(blocks)
 		}
 	}
-	if len(documents) > 0 {
-		ids := make([]string, len(documents))
-		for position, index := range documents {
-			ids[position] = rows[index].ID
-		}
+	if len(textRows) > 0 {
 		// kept for one release: stored-ask-state
 		texts, err := s.documentTexts(ctx, ids, include.blocks, !readsAsks(r))
 		if err != nil {
 			return nil, err
 		}
-		for position, index := range documents {
+		for position, index := range textRows {
 			row, text := &rows[index], &texts[position]
 			row.Markdown, row.Token, row.Version, row.Unsettled, row.Blocks = &text.Markdown, &text.Token, text.Version, &text.Unsettled, text.Blocks
 			row.Asks = text.Asks

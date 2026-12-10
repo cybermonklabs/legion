@@ -23,10 +23,9 @@ type listedInclude struct {
 // stamps of the documents no room holds in one batch, then each document's block references, its
 // blocks' embedding states and its version in a second. Each row it answers is, byte for byte, the
 // row GET /api/v2/artifacts/{id} answers for the same document with the same include= and
-// Dispatch-Asks header, which reads its one document a statement at a time through documentText,
-// as every row of a list was read before a page's documents were read at once; and the row's text,
-// its token, version, unsettled, asks and blocks are what GET /api/v1/artifacts/{id}/text answers,
-// which reads through documentText too.
+// Dispatch-Asks header, which reads its one document a statement at a time through documentText;
+// and the row's text, its token, version, unsettled, asks and blocks are what
+// GET /api/v1/artifacts/{id}/text answers, which reads through documentText too.
 //
 // The documents hold what each batched statement reads: blocks, a comment anchored to a paragraph
 // and an ask anchored to a table's cell, an ask block, windows whose vectors are embedded, windows

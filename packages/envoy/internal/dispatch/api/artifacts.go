@@ -1440,14 +1440,18 @@ func answeredText(text docs.AskedText, blocks *[]model.ArtifactBlock, version *i
 }
 
 // documentTexts is documentText of each document artifactIDs names, in their order, as
-// artifactRowsV2 reads a page's documents: on the present, the reads each document's text makes
-// are sent for all of the documents at once rather than one document after another, so a page
-// waits for two round trips in place of up to four a document. The document service reads in one
-// batch the stored state of each document no room of this process holds (docs.TextsWithAsks, or
-// docs.KeptTexts where kept), and describedTexts sends in a second each document's block
-// references and embedding states where withBlocks, and the version named beside its text: each
-// the statement documentText sends, so each answer is documentText's. Its error is the one
-// documentText meets first, reading the documents in turn.
+// artifactRowsV2 reads a page's documents. On the present, four of the reads a document's text
+// makes are sent for all of the documents at once rather than one document after another: the
+// document service reads in one batch the stamp of each document that no transaction's fork and
+// no room of this process holds (docs.TextsWithAsks, or docs.KeptTexts where kept), and
+// describedTexts sends in a second each document's block references and its blocks' embedding
+// states where withBlocks, and the version named beside its text, each by the statement
+// documentText sends, so each answer is documentText's. Those reads wait for two round trips in
+// place of up to four a document. The document service's other reads stay one document after
+// another: a room-held document's stored head (readStoredHead) and, without blocks, its stored
+// version text (storedText); the history load of a document the read cache does not hold at its
+// stamp (coldReadAt, LoadDocument); and the asks of a document with an ask block (textAsks). Its
+// error is the one documentText meets first, reading the documents in turn.
 //
 // At a cut, and for one document, documentText reads each document itself: at a cut no room is
 // read (artifactTextAtTheCut), and one document - the row of GET /api/v2/artifacts/{id} - keeps the
@@ -1498,24 +1502,29 @@ func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts
 	if len(texts) == 0 {
 		return nil, nil
 	}
-	references := make([]map[string]model.BlockReferences, len(texts))
-	embedding := make([]map[string]string, len(texts))
-	versions := make([]*int, len(texts))
-	unsettled := make([]bool, len(texts))
+	// textRead is what the batch reads of one document: its block references and its blocks'
+	// embedding states where withBlocks, and the version named beside its text.
+	type textRead struct {
+		references map[string]model.BlockReferences
+		embedding  map[string]string
+		version    *int
+		unsettled  bool
+	}
+	reads := make([]textRead, len(texts))
 	batch := &pgx.Batch{}
 	for index, artifactID := range artifactIDs {
 		if withBlocks {
 			batch.Queue(blockReferencesStatement, artifactID).Query(func(rows pgx.Rows) error {
 				var err error
-				references[index], err = scanBlockReferences(rows)
+				reads[index].references, err = scanBlockReferences(rows)
 				return err
 			})
-			refs.QueueBlockEmbeddingStates(batch, refs.DocumentWindowKind, artifactID, &embedding[index])
+			refs.QueueBlockEmbeddingStates(batch, refs.DocumentWindowKind, artifactID, &reads[index].embedding)
 		}
 		// kept for one release: stored-ask-state
 		batch.Queue(versionOfTextStatement, artifactID, texts[index].Kept).QueryRow(func(row pgx.Row) error {
 			var err error
-			versions[index], unsettled[index], err = scanVersionOfText(row)
+			reads[index].version, reads[index].unsettled, err = scanVersionOfText(row)
 			return err
 		})
 	}
@@ -1524,12 +1533,13 @@ func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts
 	}
 	answers := make([]artifactText, len(texts))
 	for index, text := range texts {
+		read := &reads[index]
 		var blocks *[]model.ArtifactBlock
 		if withBlocks {
-			describeBlocksFrom(text.Blocks, references[index], embedding[index])
+			describeBlocksFrom(text.Blocks, read.references, read.embedding)
 			blocks = textBlocks(text.Blocks)
 		}
-		answers[index] = answeredText(text, blocks, versions[index], unsettled[index])
+		answers[index] = answeredText(text, blocks, read.version, read.unsettled)
 	}
 	return answers, nil
 }
