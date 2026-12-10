@@ -346,38 +346,42 @@ for (const block of OTHER_BLOCKS) {
 
 /**
  * A line break with nothing of its paragraph after it does what Enter does there, since CommonMark
- * reads a hard break at the end of a paragraph as no break: in a paragraph a new paragraph, and in
- * a list item a new item. Each run reads the text blocks, the list items and the Markdown the
- * editor writes, with no authorship spans.
+ * reads a hard break at the end of a paragraph as no break: in a paragraph a new paragraph, in a
+ * list item a new item, and on an empty last item or an empty paragraph of a quote the end of the
+ * list or the quote, as the keymap's Enter lifts that block. Each run reads the text blocks, the
+ * list items and quotes, and the Markdown the editor writes, with no authorship spans.
  */
-for (const [name, seed] of [
-  ["at the end of a paragraph", "Alpha\n\nOther"],
-  ["at the end of a list item", "- Alpha\n- Other"],
+for (const [name, seed, words] of [
+  ["at the end of a paragraph", "Alpha\n\nOther", "Zed\n"],
+  ["at the end of a list item", "- Alpha\n- Other", "Zed\n"],
+  ["at the end of the last list item, twice", "- Alpha", "Zed\n\n"],
+  ["at the end of a quote, twice", "> Alpha", "Zed\n\n"],
+  ["at the end of an ordered list, three times", "1. Alpha", "Zed\n\n\n"],
 ] as const) {
-  test(`"Zed\\n" put in as one inserted text ${name} gives the document the keys Zed and Enter give`, async () => {
+  test(`${JSON.stringify(words)} put in as one inserted text ${name} gives the document the keys Zed and Enter give`, async () => {
     const read = async (put: (editor: MarksEditor) => void) => {
       let read: unknown;
       await withMarksEditor(seed, (editor) => {
         const { handle, view } = editor;
         placeCaret(view, afterAlpha(view.state.doc));
         put(editor);
-        let items = 0;
+        const containers: string[] = [];
         view.state.doc.descendants((node) => {
-          if (node.type.name === "list_item") items += 1;
+          if (node.isBlock && !node.isTextblock) containers.push(node.type.name);
         });
         const markdown = handle
           .getMarkdown()
           .replace(/<span data-proof="authored"[^>]*>|<\/span>/g, "");
-        read = { blocks: blocks(view.state.doc), items, markdown };
+        read = { blocks: blocks(view.state.doc), containers, markdown };
       });
       return read;
     };
     const keys = await read(({ press, view }) => {
       typeText(view, "Zed");
-      press("Enter");
+      for (const _ of words.slice(3)) press("Enter");
     });
     const whole = await read(({ view }) => {
-      expect(insertText(view, "Zed\n").defaultPrevented).toBe(true);
+      expect(insertText(view, words).defaultPrevented).toBe(true);
     });
     expect(whole).toEqual(keys);
   });

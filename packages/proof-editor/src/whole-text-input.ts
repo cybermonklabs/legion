@@ -1,5 +1,5 @@
 import { customInputRulesKey } from "@milkdown/kit/prose";
-import { splitBlock } from "@milkdown/kit/prose/commands";
+import { baseKeymap, chainCommands } from "@milkdown/kit/prose/commands";
 import { Mark, type Node } from "@milkdown/kit/prose/model";
 import { splitListItem } from "@milkdown/kit/prose/schema-list";
 import {
@@ -58,17 +58,21 @@ const LINE_BREAK = /\r\n|\r|\n/;
 /**
  * Enter at `pos`, a position in a text block of `tr`'s document, as the editor's own Enter there
  * makes it: in a block whose parent is a list item, `splitListItem`, which `./list-tab.ts` runs for
- * Enter there; elsewhere `splitBlock`, the base keymap's Enter in a text block, which splits a
- * heading into two headings and starts a paragraph after a block's end. Appends its steps to `tr`
- * and answers the caret after it, or null where it declines.
+ * Enter there, and where it declines, as on an empty last item, the keymap's Enter after it; elsewhere
+ * that Enter, the base keymap's (`baseKeymap.Enter`, which Milkdown installs unchanged). The base
+ * Enter lifts an empty block out of its list item or quote (`liftEmptyBlock`) and otherwise splits
+ * the block, so a heading split in its middle stays two headings and a block's end starts a
+ * paragraph. Appends its steps to `tr` and answers the caret after it, or null where it declines.
  */
 function enterAt(tr: Transaction, pos: number): number | null {
   const state = EditorState.create({ doc: tr.doc, selection: TextSelection.create(tr.doc, pos) });
   const $pos = state.selection.$from;
   const itemType = state.schema.nodes.list_item;
   const inItem = itemType !== undefined && $pos.depth > 0 && $pos.node(-1).type === itemType;
+  const enter = inItem
+    ? chainCommands(splitListItem(itemType), baseKeymap.Enter)
+    : baseKeymap.Enter;
   let made: Transaction | null = null;
-  const enter = inItem ? splitListItem(itemType) : splitBlock;
   if (!enter(state, (entered) => (made = entered)) || made === null) return null;
   const { steps, selection } = made as Transaction;
   for (const step of steps) tr.step(step);
