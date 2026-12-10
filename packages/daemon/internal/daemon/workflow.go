@@ -387,15 +387,15 @@ type workflowRuntime struct {
 	// and then their tasks (compareTaskReads), which is what makes a second completion of the same
 	// task, while the first is still queued, one read rather than two.
 	handedOff *wakeSet[taskRead]
-	// mergeStates is each issue a fact owes a read of GitHub's merge state (queueMergeState, the
-	// engine's Config.ReadMergeState: a review with unresolved GitHub state or a head move on an
+	// mergeStates is each pull request a fact owes a read of GitHub's merge state (queueMergeStateOf,
+	// the engine's Config.ReadMergeState: a review with unresolved GitHub state or a head move on an
 	// active issue), each the start read
 	// found GitHub still computing (readIssuesAtStart), and each a second read of a conflicting head
 	// left reading no answer (queueMergeStateFollow), that readMergeStates has not started a ladder
 	// for yet; mergeStateQueued is what each of them asked for, the pull request its ladder hands
 	// to the reads of its base, as the read that handed it over held it, or nil for a climb
-	// (queueMergeStateFollow); and mergeStateRunning each issue whose ladder is still climbing
-	// (mergeStateRun), which is why a second fact of an issue already being read starts no second
+	// (queueMergeStateFollow); and mergeStateRunning each pull request whose ladder is still climbing
+	// (mergeStateRun), which is why a second fact of a pull request already being read starts no second
 	// ladder. mergeStateRetry is how long a ladder waits between reads of a state GitHub answers
 	// `unknown` for, the unit the reads after a ladder wait in, and how long the outbox's
 	// merge-queue read and second conflict read wait before they read again (mergeStateWait, which
@@ -406,22 +406,22 @@ type workflowRuntime struct {
 	// baseReads is each base of a repository whose owed pull requests the daemon reads in batches
 	// (merge_state_batches.go's baseRead): a push to that base owes them a read (queueBaseMergeStates,
 	// the engine's Config.ReadBaseMergeStates), or a ladder handed it a head GitHub still answers
-	// `unknown` for (followOnBase). baseReadOf is the base each owed issue is read under,
+	// `unknown` for (followOnBase). baseReadOf is the base each owed pull request is read under,
 	// baseWake the bases readBaseMergeStates has not started a batch ladder for yet, and baseAsks
 	// the number of the last request put in any batch (putLocked, baseOwed.asked): one count for
 	// the runtime, so a batch made again for a base whose last batch ended reuses no number a climb
-	// or a read still holds. All of it is guarded by mergeStateMu, so a request moves an issue
+	// or a read still holds. All of it is guarded by mergeStateMu, so a request moves a pull request
 	// between a ladder of its own and its base's batch under one lock. baseChunk is how many pull
 	// requests one query of a batch asks for, baseReadChunk when zero, which a test shortens.
-	mergeStates       *wakeSet[string]
+	mergeStates       *wakeSet[pullRead]
 	mergeStateMu      sync.Mutex
-	mergeStateQueued  map[string]*record.PullRequest
-	mergeStateRunning map[string]*mergeStateRun
+	mergeStateQueued  map[pullRead]*record.PullRequest
+	mergeStateRunning map[pullRead]*mergeStateRun
 	mergeStateRetry   time.Duration
 	mergeStateClock   legionclock.Clock
 	baseWake          *wakeSet[string]
 	baseReads         map[string]*baseRead
-	baseReadOf        map[string]string
+	baseReadOf        map[pullRead]string
 	baseAsks          uint64
 	baseChunk         int
 	// gates is each installation's GraphQL queries, by the implement App's scope for the owner
@@ -893,8 +893,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1),
-		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newWakeSet[string](),
-		mergeStateRunning: map[string]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
+		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newMergeStateSet(),
+		mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
 		rates:           rates, receipts: receipts, ownsTransport: ownsTransport,
@@ -931,7 +931,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		return nil, err
 	}
 	engineCfg.Repositories, engineCfg.NoteUnread = w, w.noteUnread
-	engineCfg.ReadMergeState, engineCfg.HearRepository = w.queueMergeState, w.hearRecorded
+	engineCfg.ReadMergeState, engineCfg.HearRepository, engineCfg.LinksTaken = w.queueMergeStateOf, w.hearRecorded, w.linksTaken
 	engineCfg.FollowIssue = w.requestFollowOf
 	engineCfg.ReadBaseMergeStates = w.queueBaseMergeStates
 	engineCfg.StepAgent = w.stepAgent
@@ -1041,7 +1041,10 @@ func (w *workflowRuntime) useRankWake() {
 // together, so a boot that fails after this leaves its marked row, which it stamps as it returns
 // (stampRecordedBoot), and the next boot resets nothing over rows this release wrote since; and
 // run takes over the id written here (takeBoot) rather than recording a second row. A boot that
-// cannot write it fails, as the publications after it do.
+// cannot write it fails, as the publications after it do. From here the engine holds every merge
+// in merging, every close of an issue in verifying and the opening of its production checks until
+// this boot's fact is applied (workflow.Engine.AwaitBoot), since that fact is applied beside the
+// consumers and every fact of the boot comes after this.
 func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store) error {
 	var reset record.GateReset
 	startedAt := time.Now().UTC()
@@ -1054,6 +1057,7 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store) error
 		return err
 	}
 	w.bootRecord, w.bootStore = id, st
+	w.engine.AwaitBoot(w.bootFact(id))
 	if reset.EarlierBoot != 0 {
 		w.log.Info("legion workflow boot found that an earlier release, or this release without the workflow, booted since this release's last boot with it, and put the project's design gates in version mode",
 			"earlierBoot", reset.EarlierBoot, "boot", id, "rowsReset", reset.Rows, "gateSeeds", reset.Seeds)
@@ -1790,6 +1794,15 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		w.conn.Store(nil)
 		return natsauth.WithLastError(err, conn)
 	}
+	// The decoder's index of the pull requests the issues link is loaded before the consumers run,
+	// so no event of a linked pull request on a branch other than legion/<KEY> is decoded as
+	// nobody's while the index is empty (decision 17); the links the boot reads from Dispatch
+	// change it on commit afterwards (linksTaken).
+	if err := w.loadLinksAtBoot(ctx); err != nil {
+		conn.Close()
+		w.conn.Store(nil)
+		return err
+	}
 	if servesNone {
 		w.log.Info("workflow: no live record of the project names a repository, so the daemon serves no repository until an issue names one",
 			"project", cfg.Project)
@@ -2187,7 +2200,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 				return err
 			}
 			if root != nil {
-				if start, err = workflow.ArchitectStartOf(ctx, tx, w.records, w.gatedSteps, *root); err != nil {
+				if start, err = workflow.ArchitectStartOf(ctx, tx, w.records, w.renames(), w.gatedSteps, *root); err != nil {
 					return err
 				}
 			}
@@ -2887,6 +2900,8 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
 	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
+	w.outbox.readLinkedPullRequest, w.outbox.linkHead = w.readLinkedPullRequest, w.setLinkHead
+	w.outbox.openPullRequestsOn, w.outbox.heardSpelling = w.openPullRequestsOn, w.heardSpelling
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
 	w.outbox.prepareHandover = w.prepareHandover
@@ -3139,13 +3154,33 @@ func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.D
 
 // booted tells the workflow of this boot (intake.DaemonBooted), once every stored claim has its
 // machine and the terminal facts are replayed: it starts, through the outbox's start, every claim
-// that owns its issue's current phase and that the daemon or its own exit suspended.
+// that owns its issue's current phase and that the daemon or its own exit suspended. The fact
+// carries what the boot read of the pull requests each running issue links (readLinksAtBoot), which
+// the workflow applies before it sweeps (dispatch://INFRA-5910 decision 9): the read is made once
+// the boot's other stages are done and before the fact is applied, and a boot that retries reads
+// again.
 func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
-	fact := intake.DaemonBooted{Boot: bootID}
-	if _, err := intake.ApplyFact(ctx, w.pool, "daemon", fmt.Sprintf("boot:%s:%d", w.dispatchProject, bootID), fact, w.handlers...); err != nil {
+	fact := intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)}
+	source, eventID := w.bootFact(bootID)
+	if _, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...); err != nil {
 		return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
 	}
+	if fact.Links != nil {
+		// The pull requests the boot read are recorded now, and the decoder's index holds their links
+		// (linksTaken), so each takes the head branch and the repository GitHub showed.
+		for _, read := range fact.Links.Reads {
+			if read.Branch != "" {
+				w.setLinkHead(read.Repo, read.Number, read.BaseRepo, read.Branch)
+			}
+		}
+	}
 	return nil
+}
+
+// bootFact is the source and the event id the fact of boot bootID is applied under (booted), the
+// fact the engine's merges wait for from recordBoot on.
+func (w *workflowRuntime) bootFact(bootID int64) (source, eventID string) {
+	return "daemon", fmt.Sprintf("boot:%s:%d", w.dispatchProject, bootID)
 }
 
 // repairOwnersAcceptances applies the repair of the acceptances a release before this one left
