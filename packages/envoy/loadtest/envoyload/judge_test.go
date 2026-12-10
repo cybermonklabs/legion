@@ -1225,6 +1225,16 @@ func TestTheJudgeReadsEndedManagerJobRecords(t *testing.T) {
 	if err := VerifyManagerJobRecord(complete, run, endOf(run, complete)); err != nil {
 		t.Errorf("the end record of the Job's own run is refused: %v", err)
 	}
+	workerEnd := endOf(run, complete)
+	workerEnd.Job.UID = "worker-cluster-uid-1"
+	if err := VerifyManagerJobRecord(complete, run, workerEnd); err != nil {
+		t.Errorf("an end record with a distinct worker-cluster Job UID is refused: %v", err)
+	}
+	emptyUIDEnd := endOf(run, complete)
+	emptyUIDEnd.Job.UID = ""
+	if err := VerifyManagerJobRecord(complete, run, emptyUIDEnd); err == nil {
+		t.Error("an end record with an empty Job UID is accepted")
+	}
 	if err := VerifyManagerJobRecord(complete, "", endOf("another-run-1", complete)); err == nil {
 		t.Error("a final record of another run is accepted")
 	}

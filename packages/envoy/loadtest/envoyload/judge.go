@@ -338,8 +338,10 @@ func ParseManagerJobRecord(data []byte) (ManagerJobRecord, error) {
 }
 
 // VerifyManagerJobRecord refuses a Job record that cannot establish its run's ended attempt: one
-// still active, one of a run other than expectedRunID (where given), and one whose run, name,
-// UID or namespace is not the end record's (where rec is given).
+// still active, one of a run other than expectedRunID (where given), and one whose run, name or
+// namespace is not the end record's (where rec is given). Under MultiKueue the manager Job and its
+// worker-cluster mirror share namespace, name and RUN_ID while each cluster assigns its own UID, so
+// the end record's Job UID must be present rather than equal to the manager's UID.
 func VerifyManagerJobRecord(job ManagerJobRecord, expectedRunID string, rec *EndRecord) error {
 	var errs []error
 	switch {
@@ -355,9 +357,9 @@ func VerifyManagerJobRecord(job ManagerJobRecord, expectedRunID string, rec *End
 		if rec.RunID != job.RunID {
 			errs = append(errs, fmt.Errorf("the end record is of run %s, but Job %s is of run %s", rec.RunID, job.Name, job.RunID))
 		}
-		if rec.Job.Name != job.Name || rec.Job.UID != job.UID || rec.Job.Namespace != job.Namespace {
-			errs = append(errs, fmt.Errorf("the end record names Job %s/%s (uid %s), not the Job record's %s/%s (uid %s)",
-				rec.Job.Namespace, rec.Job.Name, rec.Job.UID, job.Namespace, job.Name, job.UID))
+		if rec.Job.Name != job.Name || rec.Job.Namespace != job.Namespace || rec.Job.UID == "" {
+			errs = append(errs, fmt.Errorf("the end record names Job %s/%s (uid %s), not the Job record's %s/%s",
+				rec.Job.Namespace, rec.Job.Name, rec.Job.UID, job.Namespace, job.Name))
 		}
 	}
 	return errors.Join(errs...)
