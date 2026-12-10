@@ -530,7 +530,9 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
     const askBackItem = page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]');
     await expect(askBackItem).toHaveAttribute("aria-disabled", "true");
     await expect(askBackItem).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
-    await askBackItem.click();
+    // Playwright treats aria-disabled as disabled; force the pointer press to exercise the
+    // focusable refused item and prove that its handler sends nothing.
+    await askBackItem.click({ force: true });
     await page.keyboard.press("Escape");
     // Nothing being sent cannot be awaited: half a second is the window either press would have
     // reached the server in, and every write this row makes lands well inside it.
