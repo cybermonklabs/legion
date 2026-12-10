@@ -11,6 +11,7 @@ body: |-
   Database cost reports read a successful drop of a name with no current established lifetime in the job, on its established server, as `0–1 (bound: a successful drop of a name with no lifetime in the job)`, and each count or sum that holds it as its labelled range; a gap in the same sum still reads as a gap.
   A successful drop leaves no absent name behind, so a later drop of the same name with no recorded create between reads the bound again; only a drop after a create refused at the verified `55006` site counts 0.
   Corpus comparisons require complete current records and admit a reviewed historical capture only by its exact stored-byte identity.
+  Database cost reports read a binary with no request evidence as 0 requests, and a drop span tied to a named fake as work on no server with no request and no failed outcome, only where an entry of the source-bound `.github/scripts/database_cost_no_server.json` binds it by hash at the run's pin, and they name that entry.
 time: 2026-12-08T18:00:00Z
 custom:
   Issue: pr7215

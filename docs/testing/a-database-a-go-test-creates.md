@@ -309,6 +309,15 @@ Each statement outcome is read independently of a helper's later failure.
 A failed create or drop counts zero only where its SQLSTATE and source location (`pg_file`, `pg_line`, `pg_routine`) exactly match an established pre-checkpoint site in `.github/scripts/database_cost_pg_sites.json`, on an accepted recorded or explicitly mapped build.
 The verified `dbcommands.c` source blob is `5eb6caffe6d1aaadc60ce0efb40eb41d50df2302` for the supported PostgreSQL packages 18.6-1.pgdg12+2 and 18.7-1.pgdg13+5.
 Unknown outcomes, locations, builds or strategies remain labelled gaps that refuse measurement credit.
+A source-bound table beside it, `.github/scripts/database_cost_no_server.json`, reviewed with it, gives two more exact readings.
+First, a binary with no request evidence reads 0 requests when its entry shows three things at the run's pin: its test binary links no `testdbcost`; its test files hold no connection call (no `Connect`, `sql.Open`, pgx or pool call, and no call into a linked package beyond constants and types); and no `init` in a module package it links opens a connection.
+The entry binds each of its test files by SHA-256 and gives the reason in words, and other binaries' requests name the entry beside that 0.
+Second, a drop span reads as work on no server, with no request and no failed outcome, when its entry shows two things.
+The first is that the span is tied to a named fake: by its own `writes` diagnostic naming a fake `Execer` type, at a pin whose recorder writes it, or by a real (not a `synctest` bubble's virtual) time inside a named test's run window in the binary's go test events while no other test of the binary ran.
+The second is that the type is declared in a `_test.go` file and makes no network call.
+The entry binds the type's body and the body of each test that uses it by hash, and each statement of the span reads the server `no server: database_cost_no_server.json <entry>`.
+An entry whose bound hash differs at the run's pin gives nothing, and every case it does not name stays a gap.
+So a helper's statements to a fake admin leave every server's request count only where an entry, reviewed beside the refusal table, binds the fake and each test that uses it at the run's pin ([the note](../../.github/ci-notes/ci-database-cost.md#statement-outcomes-and-phase-domains)).
 Other binaries' request figures are finite L–U bounds over union windows, not their overlapping-binary count.
 The first phase covers API race leg 3 alone; the seed phase uses seed-operation unions, and the migration phase includes complete tests with attributed setup and cleanup.
 Work outside a phase has its own table and remains in the complete package record.

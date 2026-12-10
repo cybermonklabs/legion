@@ -285,6 +285,26 @@ The exact 18.7 package source supports all 44 sites, but only the three listed r
 The unverified 18.7 bookworm package and the later snapshot remain excluded.
 Every unknown build, location, outcome or strategy remains a labelled gap.
 
+The source-bound no-server table is `.github/scripts/database_cost_no_server.json`, reviewed with the refusal table.
+It gives two more exact readings, each only at a pin its entry names and only where every hash it binds holds there.
+First, a binary with no request evidence reads 0 requests when its entry shows three things at the run's pin: its test binary links no `testdbcost`; its test files hold no connection call (no `Connect`, `sql.Open`, pgx or pool call, and no call into a linked package beyond constants and types); and no `init` in a module package it links opens a connection.
+The entry binds each of its test files by SHA-256 and gives the reason in words.
+Those files must be the package's every `_test.go` file, so an added test file gives nothing too.
+The binary still needs its wrapper observation and must have recorded no span.
+Other binaries' requests on each of its servers then read `<requests>, with row <id> at 0 (exact: database_cost_no_server.json <entry>, no server)` (`.github/scripts/database_cost.py#no_server_binary`).
+Second, a drop span reads as work on no server, with no request and no failed outcome, when its entry shows two things.
+The first is that the span is tied to a named fake: by its own `writes` diagnostic naming a fake `Execer` type, at a pin whose recorder writes it, or by a real (not a `synctest` bubble's virtual) time inside a named test's run window in the binary's go test events while no other test of the binary ran.
+The second is that the type is declared in a `_test.go` file and makes no network call.
+The entry binds the type's body and the body of each test that uses it by hash (`.github/scripts/database_cost.py#fake_holds`).
+Every declaration of the package's test files that names the type is bound, and one of them is a test that constructs it; a type that no test constructs gives nothing.
+An entry ties by `writes` only where it binds the recorder's code that writes the diagnostic, and by `window` with a test running from its run event to its result, paused or not.
+A span that names its server, or a statement of which names a PostgreSQL source file that a verified site names, is tied by no entry and reads under the rules above.
+Each statement of a tied span reads the server `no server: database_cost_no_server.json <entry>` and 0 requests, and moves no lifetime (`.github/scripts/database_cost.py#no_server_spans`); its seconds stay drop seconds.
+The run's pin is its jobs' `head_sha`, and the bound files are read through `--repo` as the run's other source is: the pin's Git object where the reader pins one, else the tree at `--repo`.
+An entry whose bound hash differs at the run's pin gives nothing, and every case it does not name stays a gap.
+The entries are the T1 pins' alone, `b78cebbc` before and `181946b2` after: the `fixtureenv` binary, and the fakes `statementOutcomeAdmin` and `heldDropAdmin`, each tied by its `writes` diagnostic.
+The head of #7215 holds neither fake, so no entry names it.
+
 Other binaries' logical requests use finite L–U bounds on each server and union window.
 An operation wholly inside contributes to both bounds; one that straddles an edge contributes only to U.
 Each statement counts once across the union, and equal bounds are labelled exact.

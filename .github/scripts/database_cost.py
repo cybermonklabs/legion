@@ -157,6 +157,31 @@ or explicitly mapped pinned image, SQLSTATE, file, routine and ereport START lin
 database_cost_pg_sites.json. Missing outcomes, unknown strategies, builds or locations are gaps.
 Historical successful envelopes remain readable; historical failed envelopes establish no zero.
 
+A source-bound table beside it, database_cost_no_server.json, reviewed with it, gives two more
+exact readings. First, a binary with no request evidence reads 0 requests when its entry shows
+three things at the run's pin: its test binary links no testdbcost; its test files hold no
+connection call (no Connect, sql.Open, pgx or pool call, and no call into a linked package beyond
+constants and types); and no init in a module package it links opens a connection. The entry binds
+each of its test files by SHA-256 (they must be the package's every _test.go file) and gives the
+reason in words. Such a binary still needs its wrapper observation and must have recorded no span;
+it then adds 0 to other binaries' requests on every server, which name it: `<requests>, with row
+<id> at 0 (exact: database_cost_no_server.json <entry>, no server)`. Second, a drop span reads as
+work on no server, with no request and no failed outcome, when its entry shows two things. The
+first is that the span is tied to a named fake: by its own `writes` diagnostic naming a fake
+Execer type, at a pin whose recorder writes it (tie `writes`, the recorder's code bound too), or by
+a real (not a synctest bubble's virtual) time inside a named test's run window in the binary's go
+test events while no other test of the binary ran (tie `window`; a test runs from its run event to
+its result, paused or not). The second is that the type is declared in a _test.go file and makes
+no network call. The entry binds the type's body and the body of each test that uses it by hash:
+every declaration of the package's test files that names the type is bound, and one of them is a
+test that constructs it. Each statement of such a span reads the server `no server:
+database_cost_no_server.json <entry>` and 0 requests and moves no lifetime; its seconds stay drop
+seconds. A span that names its server, or a statement of which names a PostgreSQL source file that
+a verified site names, is tied by no entry. The run's pin is its jobs' head_sha, one the entry
+names, and the bound files are read through --repo as the run's other source is: the pin's Git
+object where the reader pins one (a Bazel run), else the tree at --repo. An entry whose bound hash
+differs at the run's pin gives nothing, and every case it does not name stays a gap.
+
 Explicit span servers, unique own-server windows, or a single established service identify
 the server. Ambiguity never selects the first service or a lifetime on another server.
 Other binaries' requests are finite L–U: operations wholly inside the union window contribute
@@ -392,7 +417,7 @@ Exit 2 is a usage error (a --users-head that is no commit among them), an unread
 users.txt line with no rule, runs of a cut, or of kept, that do not name one main tip among them,
 or whose measured job is no measurement or lacks evidence, or whose execution ran no binary), or
 a gh call that failed outright, with the reason on stderr. Standard library
-only, and gh.
+only, gh, and git for a pinned run's source.
 """
 
 import argparse
@@ -405,6 +430,7 @@ import os
 import posixpath
 import re
 import shlex
+import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ElementTree
@@ -857,6 +883,8 @@ class Repo:
         self._db_vars = None
         self._pinned: dict[str, "Repo"] = {}
         self.source_head: str | None = None
+        # Whether each entry of NO_SERVER_FILE holds at a pin, by (pin, entry id): bound reads it once.
+        self.bound_entries: dict[tuple[str, str], bool] = {}
 
 
     def pinned(self, head: str | None) -> "Repo":
@@ -2458,6 +2486,272 @@ def operation_gap(operation: dict, reason: str) -> str:
             f"{operation['kind']} statement {operation['index']}: {reason}")
 
 
+# ---------------------------------------------------------------- the source-bound no-server table
+
+# database_cost_no_server.json, reviewed with database_cost_pg_sites.json, gives two exact readings of
+# work that reached no server (K3 of the plan). Each entry names the pins it holds at and binds its
+# source by SHA-256, read at the run's pin through --repo (pin_source). An entry whose pin the run is
+# not, or whose bound hash differs there, gives nothing, and every case no entry names stays a gap.
+NO_SERVER_FILE = "database_cost_no_server.json"
+NO_SERVER = json.loads(Path(__file__).with_name(NO_SERVER_FILE).read_text(encoding="utf-8"))
+# The server of each statement of a span that a fake_spans entry ties to its fake: the entry's id
+# follows it.
+NO_SERVER_PREFIX = f"no server: {NO_SERVER_FILE} "
+# The PostgreSQL source files the verified sites name: a statement whose refusal names one came from a
+# server, so no entry ties its span to a fake.
+PG_SITE_FILES = frozenset(row[3] for row in PG_SITES["sites"])
+# A top-level func declaration (Type.Method for a method) or type declaration of a gofmt'd Go file.
+GO_DECLARATION = re.compile(r"(?m)^(?:func[ \t]+(?:\([ \t]*(?:\w+[ \t]+)?\*?[ \t]*(\w+)(?:\[[^\]\n]*\])?[ \t]*\)"
+                            r"[ \t]*)?(\w+)|type[ \t]+(\w+))")
+
+
+def pin_source(repo: Repo, head: str, rel: str) -> bytes | None:
+    """The bytes of rel at the run's pin, read through --repo as the reader reads the run's source: the
+    pin's Git object in the checkout a Bazel run's source is pinned from (Repo.pinned), else the tree at
+    --repo, which the reader reads as a pre-Bazel run's source. None where it holds no such file."""
+    if repo.source_head is not None:
+        if repo.source_head != head:
+            return None
+        done = subprocess.run(["git", "-C", str(repo.origin_root), "cat-file", "blob", f"{head}:{rel}"],
+                              capture_output=True)
+        return done.stdout if done.returncode == 0 else None
+    try:
+        return (repo.root / rel).read_bytes()
+    except OSError:
+        return None
+
+
+def pin_test_files(repo: Repo, head: str, directory: str) -> list[str] | None:
+    """Every _test.go file of directory at the run's pin, read as pin_source reads a file, or None where
+    the pin is not read there."""
+    if repo.source_head is not None:
+        if repo.source_head != head:
+            return None
+        done = subprocess.run(["git", "-C", str(repo.origin_root), "ls-tree", "-z", "--full-name", head, "--",
+                               f"{directory}/"], capture_output=True)
+        if done.returncode:
+            return None
+        names = [path.decode("utf-8", "replace") for meta, _, path in
+                 (record.partition(b"\t") for record in done.stdout.split(b"\0")) if meta.split()[1:2] == [b"blob"]]
+    else:
+        try:
+            names = [f"{directory}/{entry.name}" for entry in (repo.root / directory).iterdir() if entry.is_file()]
+        except OSError:
+            return None
+    return sorted(name for name in names if name.endswith("_test.go"))
+
+
+def go_code(text: str) -> str:
+    """Go source with each comment and each string and rune literal blanked, its newlines kept, so that
+    no brace or name inside one counts."""
+    out, index = list(text), 0
+    while index < len(text):
+        if text.startswith("//", index):
+            end = text.find("\n", index)
+        elif text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            end = end + 2 if end >= 0 else -1
+        elif text[index] in "\"'":
+            end = index + 1
+            while end < len(text) and text[end] not in (text[index], "\n"):
+                end += 2 if text[end] == "\\" else 1
+            end += 1
+        elif text[index] == "`":
+            end = text.find("`", index + 1)
+            end = end + 1 if end >= 0 else -1
+        else:
+            index += 1
+            continue
+        end = len(text) if end < 0 else min(end, len(text))
+        for blank in range(index, end):
+            if out[blank] != "\n":
+                out[blank] = " "
+        index = end
+    return "".join(out)
+
+
+def go_declarations(code: str) -> dict[str, tuple[int, int] | None]:
+    """Each top-level func and type declaration of Go code that go_code blanked, by name (Type.Method for
+    a method): its span, from the start of its line to its closing brace, or to the end of its line
+    where its top level holds no brace. A name declared twice, or one with no end, maps to None."""
+    found: dict[str, tuple[int, int] | None] = {}
+    for match in GO_DECLARATION.finditer(code):
+        name = match[3] or (f"{match[1]}.{match[2]}" if match[1] else match[2])
+        depth = braces = 0
+        end = None
+        for index in range(match.end(), len(code)):
+            char = code[index]
+            if char in "([":
+                depth += 1
+            elif char in ")]":
+                depth -= 1
+            elif depth == 0 and char == "{":
+                braces += 1
+            elif depth == 0 and char == "}":
+                braces -= 1
+                if braces == 0:
+                    end = index + 1
+                    break
+            elif depth == 0 and braces == 0 and char == "\n":
+                end = index
+                break
+        found[name] = None if name in found or end is None else (match.start(), end)
+    return found
+
+
+def bound_bodies(repo: Repo, head: str, group: dict[str, dict[str, str]]) -> dict[str, tuple[str, list]] | None:
+    """A group of bound declarations ({file: {name: SHA-256 of its body}}) at the run's pin: each file's
+    blanked code (go_code) and the span and name of each declaration, or None where a file or a
+    declaration is not there or a body's SHA-256 differs. A body is a declaration's text as
+    go_declarations spans it, in UTF-8."""
+    out = {}
+    for rel, bodies in group.items():
+        data = pin_source(repo, head, rel)
+        try:
+            text = data.decode("utf-8") if data is not None else None
+        except UnicodeDecodeError:
+            text = None
+        if text is None:
+            return None
+        code = go_code(text)
+        found = go_declarations(code)
+        spans = []
+        for name, digest in bodies.items():
+            where = found.get(name)
+            if where is None or hashlib.sha256(text[where[0]:where[1]].encode("utf-8")).hexdigest() != digest:
+                return None
+            spans.append((where[0], where[1], name))
+        out[rel] = (code, spans)
+    return out
+
+
+def binary_holds(repo: Repo, head: str, entry: dict) -> bool:
+    """Whether a `binaries` entry's test files are the package's every _test.go file at the pin, each
+    of the SHA-256 the entry binds, so an added, removed or changed test file gives nothing."""
+    files = pin_test_files(repo, head, entry["package"])
+    return files == sorted(entry["test_files"]) and all(
+        (data := pin_source(repo, head, rel)) is not None and hashlib.sha256(data).hexdigest() == digest
+        for rel, digest in entry["test_files"].items())
+
+
+def fake_holds(repo: Repo, head: str, entry: dict) -> bool:
+    """Whether a `fake_spans` entry holds at the pin: each body it binds (the fake type's declaration,
+    its methods and what they reach in `fake`; each declaration of the package's test files that
+    names the type in `users`; and, for a tie by `writes`, the recorder that writes that diagnostic)
+    has its SHA-256 there; the type is declared in one _test.go file of the package; every other
+    mention of it in the package's test files lies in a bound user, so every test that uses it is
+    bound; each user names it; and a bound test constructs it (a composite literal of it)."""
+    name = entry["type"].rpartition(".")[2]
+    word, literal = re.compile(rf"\b{re.escape(name)}\b"), re.compile(rf"\b{re.escape(name)}[ \t]*\{{")
+    files = pin_test_files(repo, head, entry["package"])
+    fake, users = bound_bodies(repo, head, entry["fake"]), bound_bodies(repo, head, entry["users"])
+    if (files is None or fake is None or users is None or entry["type"] not in entry["writes"]
+            or entry["tie"] not in ("writes", "window")
+            or (entry["tie"] == "writes" and bound_bodies(repo, head, entry["recorder"]) is None)
+            or not set(fake) | set(users) <= set(files)
+            or len([declared for _, spans in fake.values() for *_, declared in spans if declared == name]) != 1):
+        return False
+    constructed = False
+    for code, spans in users.values():
+        for start, end, user in spans:
+            if not word.search(code, start, end):
+                return False
+            constructed = constructed or (user.startswith("Test") and "." not in user
+                                          and literal.search(code, start, end) is not None)
+    if not constructed:
+        return False
+    for rel in files:
+        code, held = None, []
+        for group in (fake, users):
+            if rel in group:
+                code = group[rel][0]
+                held += [(start, end) for start, end, _ in group[rel][1]]
+        if code is None:
+            data = pin_source(repo, head, rel)
+            try:
+                code = go_code(data.decode("utf-8")) if data is not None else None
+            except UnicodeDecodeError:
+                code = None
+            if code is None:
+                return False
+        if any(not any(start <= found.start() and found.end() <= end for start, end in held)
+               for found in word.finditer(code)):
+            return False
+    return True
+
+
+def bound(repo: Repo, head: object, entry: dict, holds) -> bool:
+    """Whether the entry gives its reading at the run's pin (head): a pin it names, at which holds finds
+    every hash it binds, read once for each pin."""
+    if not isinstance(head, str) or head not in entry["pins"]:
+        return False
+    key = (head, entry["id"])
+    if key not in repo.bound_entries:
+        repo.bound_entries[key] = holds(repo, head, entry)
+    return repo.bound_entries[key]
+
+
+def no_server_binary(execution: Execution) -> str | None:
+    """K3's first reading: the id of the `binaries` entry that reads this binary, which has no request
+    evidence, as 0 requests on every server, or None. The entry shows at the run's pin (its jobs'
+    head_sha) that its test binary links no testdbcost, that its test files hold no connection call
+    and that no init of a module package it links opens a connection, and binds each of its test
+    files. The binary still needs its wrapper observation (a row with its postgres list), and one
+    that recorded any span is no binary with no request evidence."""
+    row = execution.row
+    if execution.spans or not row or not isinstance(row.get("postgres"), list):
+        return None
+    repo = execution.job.plan.repo
+    return next((entry["id"] for entry in NO_SERVER["binaries"]
+                 if execution.package == repo.import_path(entry["package"])
+                 and bound(repo, execution.job.head_sha, entry, binary_holds)), None)
+
+
+def alone_in_test(execution: Execution, span: dict, name: str) -> bool:
+    """Whether the span lies, by its real time, inside the one run of test name in the binary's go test
+    events (from its run event to its result), while no other test of the binary ran. A synctest
+    bubble's virtual time lies inside no such run."""
+    test = execution.tests.get(name)
+    a, b = span["start"], span_end(span)
+    if (not test or sum(test["occurrences"].values()) != 1 or not number(test["start"]) or not number(test["end"])
+            or not test["start"] <= a <= b <= test["end"] or top_test(span.get("test") or "") not in ("", name)):
+        return False
+    return not any(top_test(other) != name and number(entry["start"]) and entry["start"] < b
+                   and a < (entry["end"] if number(entry["end"]) else math.inf)
+                   for other, entry in execution.tests.items())
+
+
+def no_server_spans(execution: Execution) -> dict[int, str]:
+    """K3's second reading: each drop span of the execution that a `fake_spans` entry ties to a named
+    fake at the run's pin, by its index, with the entry's id, so that it reads as work on no server,
+    with no request and no failed outcome. An entry of tie `writes` ties a span whose own `writes`
+    diagnostic is the entry's, naming the fake Execer type, where the pin's recorder that writes it is
+    bound; one of tie `window` ties a span alone_in_test puts in the run of a test the entry binds,
+    whose `writes`, where it has one, is the entry's. A span that names its server, or a statement of
+    which names a PostgreSQL source file a verified site names, came from a server, and no entry ties
+    it."""
+    repo, head = execution.job.plan.repo, execution.job.head_sha
+    entries = [entry for entry in NO_SERVER["fake_spans"]
+               if execution.package == repo.import_path(entry["package"]) and bound(repo, head, entry, fake_holds)]
+    tied: dict[int, str] = {}
+    for span in execution.spans if entries else ():
+        attrs = span.get("attrs") or {}
+        statements = attrs.get("statements")
+        if (span.get("kind") != "drop" or attrs.get("server") or any(
+                isinstance(entry, dict) and entry.get("pg_file") in PG_SITE_FILES
+                for entry in (statements if isinstance(statements, list) else ()))):
+            continue
+        writes = attrs.get("writes")
+        for entry in entries:
+            if ((entry["tie"] == "writes" and writes == entry["writes"])
+                    or (entry["tie"] == "window" and writes in (None, entry["writes"]) and any(
+                        alone_in_test(execution, span, user) for users in entry["users"].values() for user in users
+                        if user.startswith("Test") and "." not in user))):
+                tied[span["_index"]] = entry["id"]
+                break
+    return tied
+
+
 # Why a request figure is a finite L–U and no point, in the order its label names them. dropdb's one
 # return before its RequestCheckpoint is IF EXISTS of a database that does not exist, so a successful
 # drop of a name with no current established lifetime in the job requested 0 or 1. PostgreSQL records
@@ -2527,6 +2821,7 @@ def compute_job_lifetimes(executions: list[Execution]) -> None:
     events = []
     for execution in executions:
         servers = server_of_spans(execution)
+        servers.update({index: NO_SERVER_PREFIX + entry for index, entry in no_server_spans(execution).items()})
         execution.operations = statement_operations(execution, servers)
         execution.operation_hull = ((min(op["start"] for op in execution.operations), max(op["end"] for op in execution.operations))
                                     if execution.operations else None)
@@ -2554,6 +2849,11 @@ def compute_job_lifetimes(executions: list[Execution]) -> None:
                 lifetimes[new] = True
             else:
                 lifetimes.pop(new, None)
+            continue
+        if server.startswith(NO_SERVER_PREFIX):
+            # K3's second reading: a statement to a named fake reached no server, so it requests nothing,
+            # its outcome is no server's, and it moves no lifetime.
+            operation["requests"] = 0
             continue
         name = attrs.get("db")
         key = (server_instance(server), name)
@@ -3118,13 +3418,14 @@ def other_requests(execution: Execution, key: str, windows: list[tuple[float, fl
                    excluded: set[Execution] | None = None, users: Users | None = None) -> str:
     if not windows:
         return "not read: no binary window"
-    operations = []
+    operations, zeros = [], []
     excluded = {execution} if excluded is None else excluded
     for other in others:
         if other in excluded:
             continue
         # A missing span file is unknown work unless a complete, head-matched R1 population
-        # establishes this peer as a non-user. Its wrapper observation is still required.
+        # establishes this peer as a non-user, or an entry of NO_SERVER_FILE reads it as 0 at the
+        # run's pin (no_server_binary). Its wrapper observation is still required.
         window = binary_window(other)
         if not window or any(intersects(a, b, windows) for a, b in window):
             full_context = users is not None and bool(users.full_populations)
@@ -3132,14 +3433,18 @@ def other_requests(execution: Execution, key: str, windows: list[tuple[float, fl
                 return f"not read: {other.label} has no wrapper server observation"
             if not other.span_file and not (users is not None and users.known_nonuser(other)):
                 if full_context or not other.row or other.row.get("postgres") != []:
-                    return f"not read: {other.label} has no request evidence"
+                    entry = no_server_binary(other)
+                    if entry is None:
+                        return f"not read: {other.label} has no request evidence"
+                    zeros.append(f", with {other.label} at 0 (exact: {NO_SERVER_FILE} {entry}, no server)")
         hull = other.operation_hull
         if hull is None or not any(hull[0] <= b and a <= hull[1] for a, b in windows):
             continue
         for operation in other.operations:
             if same_server(operation["server"], key) or operation["server"].startswith("not read"):
                 operations.append(operation)
-    return requests_in(operations, windows)
+    requests = requests_in(operations, windows)
+    return requests if requests.startswith("not read") else requests + "".join(zeros)
 
 
 def overlap_count(key: str, windows: list[tuple[float, float]], peers: list[Execution],
