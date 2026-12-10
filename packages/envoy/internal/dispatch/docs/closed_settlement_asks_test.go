@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -500,7 +499,6 @@ func newClosedAskServiceOnFake(t *testing.T) (*Service, string, *clocktest.Fake)
 	fake := clocktest.New(time.Now())
 	deps := testServiceDeps(database)
 	deps.Clock, deps.Settle = fake, time.Hour
-	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := newTestServiceWith(t, deps)
 	return service, artifactID, fake
 }

@@ -227,15 +227,15 @@ func newGatedServiceInstanceTo(t *testing.T, database *store.Store, logger *slog
 // them where the default logger points as each is written, and a nil clock is the real clock. It
 // shuts down through docstest.Shutdown as newTestServiceInstanceOnClock does.
 // Its cleanup's Shutdown fails the test on a drain cut short, so the drain ends where the test
-// gives up (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at production's
-// ShutdownDrainBudget, a span on the wall clock that a loaded machine can outlast.
+// gives up, the drain deadline newSeamService sets (Deps.ShutdownDrainDeadline,
+// testwait.GiveUpAt), not at production's ShutdownDrainBudget, a span on the wall clock that a
+// loaded machine can outlast.
 func newGatedServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *gatedAppends) {
 	t.Helper()
 	gated := newGatedAppends(database, logger)
 	deps := testServiceDeps(database)
 	deps.Persistence = gated
 	deps.Settle, deps.Logger, deps.Clock = stagedAhead, logger, serviceClock
-	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := newSeamService(t, deps)
 	// Registered after the shutdown, so it runs first: a test that fails with the gate held does
 	// not leave the shutdown waiting on an append that never comes.

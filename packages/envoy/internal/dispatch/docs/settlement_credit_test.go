@@ -847,12 +847,12 @@ func newTestServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.
 // (Deps.Logger) and running on serviceClock (Deps.Clock): a nil logger writes them where the
 // default logger points as each is written, and a nil clock is the real clock. Every bound and
 // timer that runs on the service's clock runs on serviceClock. Its shutdown drain ends at the
-// test's give-up on the wall clock, and docstest.Shutdown bounds the entire shutdown join.
+// test's give-up on the wall clock (newSeamService), and docstest.Shutdown bounds the entire
+// shutdown join.
 func newTestServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *httptest.Server) {
 	t.Helper()
 	deps := testServiceDeps(database)
 	deps.Settle, deps.Logger, deps.Clock = stagedAhead, logger, serviceClock
-	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := newSeamService(t, deps)
 	return service, newTestServer(t, service)
 }

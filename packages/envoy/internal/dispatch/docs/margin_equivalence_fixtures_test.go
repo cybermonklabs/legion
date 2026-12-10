@@ -20,12 +20,10 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The people of the flows: alice wrote every seeded comment, carol makes every flow's write, and
@@ -496,7 +494,6 @@ func newEquivalenceSide(t *testing.T, name string, margin bool, write marginWrit
 	database := storetest.Open(t)
 	deps := testServiceDeps(database)
 	deps.Settle = stagedAhead
-	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := newSeamService(t, deps)
 	// The set-up and run subtests share the flow's slot (inParallel). Hold the warmed room across
 	// them for the package's CI deadlines; a cold flow still loads no room until its run.

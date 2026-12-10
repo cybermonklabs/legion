@@ -16,9 +16,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -384,7 +384,7 @@ func TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	alignLatestVersionWithUpdates(t, service, artifactID)
 
 	var stampedFirst atomic.Bool
@@ -553,7 +553,17 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 			artifactID := createDocument(t, database, "# First")
 			deps := testServiceDeps(database)
 			deps.Clock = drainClock
-			service := newTestServiceWith(t, deps)
+			// Built with New and a shutdown of its own, not newTestServiceWith: the Shutdown
+			// row's drain is production's, ShutdownDrainBudget on drainClock, which the row moves
+			// past the budget, and newSeamService gives a drain deadline left zero the test's
+			// give-up.
+			service := New(deps)
+			service.SetFormGate(formKept)
+			testcleanup.Add(t, func() {
+				if err := docstest.Shutdown(t, context.Background(), service); err != nil {
+					t.Errorf("shutdown document service: %v", err)
+				}
+			})
 			holdRoomsResident(t, service)
 			// On failure let an armed drain expire before the service cleanup runs.
 			testcleanup.Add(t, func() {

@@ -18,7 +18,6 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -2206,7 +2205,7 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 	// failingBrowserAppendStore fails nothing here; it is the hook that runs just before the
 	// backfill's append, inside the transaction that holds the document's advisory lock.
 	appends := &failingBrowserAppendStore{VersionedStore: NewPgVersioned(database)}
-	service := newSeamService(t, Deps{Store: database, Persistence: appends, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	service := newSeamService(t, Deps{Store: database, Persistence: appends, Events: events.NewBroker(), Settle: stagedAhead})
 	alignLatestVersionWithUpdates(t, service, artifactID)
 
 	var read int64

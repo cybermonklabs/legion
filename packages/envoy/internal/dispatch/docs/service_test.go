@@ -108,12 +108,12 @@ func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger
 // (Deps.Logger) and running on serviceClock (Deps.Clock): a nil logger writes them where the
 // default logger points as each is written, and a nil clock is the real clock. Every bound and
 // timer that runs on the service's clock runs on serviceClock. Its shutdown drain ends at the
-// test's give-up on the wall clock, and docstest.Shutdown bounds the entire shutdown join.
+// test's give-up on the wall clock (newSeamService), and docstest.Shutdown bounds the entire
+// shutdown join.
 func newTestServiceOnDatabaseOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) *Service {
 	t.Helper()
 	deps := testServiceDeps(database)
 	deps.Logger, deps.Clock = logger, serviceClock
-	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	return newTestServiceWith(t, deps)
 }
 
@@ -423,7 +423,7 @@ func TestSettlementStampingBlockIDsWritesNoVersion(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 
 	settleCurrentGeneration(t, service, artifactID)
 
@@ -452,7 +452,7 @@ func TestSettlementRepairThatRendersTheSameMarkdownRecordsNoContentChange(t *tes
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "snake_case here")
 	seedUnidentifiedProofDocument(t, database, artifactID, "snake_case here")
-	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	alignLatestVersionWithUpdates(t, service, artifactID)
 
 	settleCurrentGeneration(t, service, artifactID)
@@ -4470,7 +4470,7 @@ func TestSettleStampsPersistedLegacyProofDocument(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 
 	service.settleRoom(artifactID, 0)
 
@@ -4501,11 +4501,10 @@ func TestSettleCapturesOnlyItsOwnIdentityUpdate(t *testing.T) {
 	}
 	captured := make(chan []byte, 1)
 	service := newSeamService(t, Deps{
-		Store:                 database,
-		Persistence:           captureAppendUpdateTxStore{VersionedStore: NewPgVersioned(database), captured: captured},
-		Events:                events.NewBroker(),
-		Settle:                stagedAhead,
-		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
+		Store:       database,
+		Persistence: captureAppendUpdateTxStore{VersionedStore: NewPgVersioned(database), captured: captured},
+		Events:      events.NewBroker(),
+		Settle:      stagedAhead,
 	})
 
 	var injected atomic.Bool
@@ -4583,7 +4582,7 @@ func TestSettleStampsLegacyChangeInExactlyOneVersion(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
 	waitForPersistedProofText(t, database, artifactID, "after\n")
@@ -4613,7 +4612,7 @@ func TestSettleDiscardsIdentityUpdateWhenVersionTransactionFails(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	if _, err := database.Pool.Exec(context.Background(), `
 		create function dispatch_test_reject_identity_settlement() returns trigger language plpgsql as $$
 		begin
@@ -4689,11 +4688,10 @@ func TestFailedSettlementDoesNotDiscardSuccessorRoomUpdate(t *testing.T) {
 		release:        release,
 	}
 	service := newSeamService(t, Deps{
-		Store:                 database,
-		Persistence:           persistence,
-		Events:                events.NewBroker(),
-		Settle:                stagedAhead,
-		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
+		Store:       database,
+		Persistence: persistence,
+		Events:      events.NewBroker(),
+		Settle:      stagedAhead,
 	})
 	testcleanup.Add(t, func() {
 		if persistence.released.CompareAndSwap(false, true) {
@@ -4748,7 +4746,7 @@ func TestBackfillStampsClosedIssueDocument(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 		t.Fatalf("close document issue: %v", err)
 	}
@@ -4776,7 +4774,7 @@ func TestAClosedIssuesDocumentReadsItsBlocksWithoutFailingItsRoom(t *testing.T) 
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	seedServiceText(t, service, artifactID, "before")
 	liveTree(t, service, artifactID)
 	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
@@ -4801,7 +4799,7 @@ func TestBackfillDoesNotBypassClosedIssueForConcurrentApplyOps(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 		t.Fatalf("close document issue: %v", err)
 	}
@@ -4854,7 +4852,7 @@ func TestBackfillReportsStoppingDocumentAsSkipped(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	service.stopping.Store(true)
 
 	reports, err := service.BackfillBlockIDs(context.Background())
@@ -4883,9 +4881,8 @@ func TestBackfillReportsDocumentPersistenceFailure(t *testing.T) {
 			VersionedStore: NewPgVersioned(database),
 			err:            errors.New("persist identity update"),
 		},
-		Events:                events.NewBroker(),
-		Settle:                stagedAhead,
-		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
+		Events: events.NewBroker(),
+		Settle: stagedAhead,
 	})
 
 	reports, err := service.BackfillBlockIDs(context.Background())
@@ -4908,7 +4905,7 @@ func TestSettleWritesArtifactOwnedEventForUnlinkedDocument(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createProjectDocument(t, database, "before")
 	broker := events.NewBroker()
-	service := newSeamService(t, Deps{Store: database, Events: broker, Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	service := newSeamService(t, Deps{Store: database, Events: broker, Settle: stagedAhead})
 	seedServiceText(t, service, artifactID, "before")
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
 	settleCurrentGeneration(t, service, artifactID)
@@ -4933,7 +4930,7 @@ func TestUnlinkedDocumentIsAlwaysOpen(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createProjectDocument(t, database, "before")
-	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead, ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t))})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	seedServiceText(t, service, artifactID, "before")
 	open, err := service.issueOpen(context.Background(), service.queryFrom(context.Background()), artifactID)
 	if err != nil {
@@ -5958,7 +5955,6 @@ func newSettlementLockService(t *testing.T, serviceClock clock.Clock) (*Service,
 	deps.Persistence = NewPgVersioned(database)
 	deps.Settle = stagedAhead
 	deps.Clock = serviceClock
-	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	return newTestServiceWith(t, deps), artifactID, recorder
 }
 

@@ -19,7 +19,6 @@ import (
 	"github.com/reearth/ygo/persistence"
 	ygsync "github.com/reearth/ygo/sync"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -495,13 +494,12 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 	releaseCh := make(chan struct{})
 	held := &blockingFirstAppendStore{VersionedStore: NewPgVersioned(database), entered: enteredCh, release: releaseCh}
 	service = newSeamService(t, Deps{
-		Store:                 database,
-		Persistence:           held,
-		Events:                events.NewBroker(),
-		Identity:              headerIdentity(database),
-		Origins:               testOrigins,
-		Settle:                stagedAhead,
-		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
+		Store:       database,
+		Persistence: held,
+		Events:      events.NewBroker(),
+		Identity:    headerIdentity(database),
+		Origins:     testOrigins,
+		Settle:      stagedAhead,
 	})
 	release = func() {
 		if held.released.CompareAndSwap(false, true) {

@@ -226,23 +226,22 @@ func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
 // newRoomReleaseServiceWith is newRoomReleaseService with a room cap of roomCap (Deps.MaxLiveRooms;
 // zero is maxLiveRooms). ygo's idle sweeper reads the window (Deps.RoomIdleTimeout) when the first
 // room starts it, and New sets it before any. Its cleanup's Shutdown fails the test on a drain cut
-// short, so the drain ends where the test gives up (Deps.ShutdownDrainDeadline,
-// testwait.GiveUpAt), not at production's ShutdownDrainBudget, a span on the wall clock that a
-// loaded machine can outlast.
+// short, so the drain ends where the test gives up, the drain deadline newSeamService sets
+// (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at production's ShutdownDrainBudget, a span
+// on the wall clock that a loaded machine can outlast.
 // Its timers run on serviceClock; nil keeps the real clock.
 func newRoomReleaseServiceWith(t *testing.T, roomCap int, serviceClock clock.Clock) (*Service, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
 	service := newSeamService(t, Deps{
-		Store:                 database,
-		Clock:                 serviceClock,
-		Events:                events.NewBroker(),
-		Identity:              identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
-		Origins:               testOrigins,
-		Settle:                stagedAhead,
-		MaxLiveRooms:          roomCap,
-		RoomIdleTimeout:       heldRoomIdleTimeout,
-		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
+		Store:           database,
+		Clock:           serviceClock,
+		Events:          events.NewBroker(),
+		Identity:        identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
+		Origins:         testOrigins,
+		Settle:          stagedAhead,
+		MaxLiveRooms:    roomCap,
+		RoomIdleTimeout: heldRoomIdleTimeout,
 	})
 	return service, database
 }

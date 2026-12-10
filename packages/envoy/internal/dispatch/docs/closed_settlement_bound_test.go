@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -171,11 +170,11 @@ func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T)
 // delay, on a database holding project CORE, whose issues the seed creates (seedOwedDocuments).
 // Its cleanup's Shutdown waits for each resident room's durable appends and settles each that
 // still owes one, the failing documents among them, and a durable append the drain cuts short
-// fails the shutdown, and with it the test. So the drain ends where the test gives up
-// (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at production's ShutdownDrainBudget, a
-// span on the wall clock that a loaded machine can outlast; and the cleanup waits for Shutdown
-// through the shared wait (docstest.Shutdown), so a shutdown that never returns fails the test by
-// name rather than holding the test binary to its timeout.
+// fails the shutdown, and with it the test. So the drain ends where the test gives up, the drain
+// deadline newSeamService sets (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at
+// production's ShutdownDrainBudget, a span on the wall clock that a loaded machine can outlast;
+// and the cleanup waits for Shutdown through the shared wait (docstest.Shutdown), so a shutdown
+// that never returns fails the test by name rather than holding the test binary to its timeout.
 func boundedResumptionService(t *testing.T) (*store.Store, *Service) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -185,12 +184,11 @@ func boundedResumptionService(t *testing.T) (*store.Store, *Service) {
 		t.Fatalf("seed project CORE: %v", err)
 	}
 	service := newSeamService(t, Deps{
-		Store:                 database,
-		Events:                events.NewBroker(),
-		Origins:               testOrigins,
-		Settle:                stagedAhead,
-		TestHooks:             true,
-		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
+		Store:     database,
+		Events:    events.NewBroker(),
+		Origins:   testOrigins,
+		Settle:    stagedAhead,
+		TestHooks: true,
 	})
 	return database, service
 }

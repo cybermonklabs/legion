@@ -28,10 +28,16 @@ import (
 // the package's later rows lean on it.
 
 // newSeamService builds a document service from deps and registers its shutdown at test end.
-// The cleanup leaves the service's drain budget intact and fails by name if Shutdown does not
-// return within the shared test wait (docstest.Shutdown).
+// A drain deadline deps leaves zero becomes the test's give-up (Deps.ShutdownDrainDeadline,
+// testwait.GiveUpAt), so the cleanup's Shutdown drains until the test gives up rather than for
+// production's ShutdownDrainBudget, a span on the wall clock that a loaded machine can outlast; a
+// row that reads production's drain builds with New and a cleanup of its own. The cleanup fails
+// by name if Shutdown does not return within the shared test wait (docstest.Shutdown).
 func newSeamService(t *testing.T, deps Deps) *Service {
 	t.Helper()
+	if deps.ShutdownDrainDeadline.IsZero() {
+		deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
+	}
 	service := New(deps)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
@@ -136,10 +142,17 @@ func TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
 // A socket write deadline left zero hands ygo production's write bound, peerWriteTimeout, and a
 // close-frame deadline left zero hands it zero, its own bound; no end hands each the longest span a
 // duration holds. Shutdown's drain keeps the deadline it was given, zero for ShutdownDrainBudget.
+// The service given no deadline is built with New, since newSeamService gives a drain deadline left
+// zero the test's give-up.
 func TestADeadlineSeamLeftZeroIsMainsBound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	production := newSeamService(t, testServiceDeps(database))
+	production := New(testServiceDeps(database))
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), production); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
 	if production.srv.PeerWriteTimeout != peerWriteTimeout || production.srv.CloseFrameTimeout != 0 || !production.shutdownDrain.IsZero() {
 		t.Fatalf("a service given no deadline hands ygo a write bound of %v and a close-frame bound of %v and drains under %q, want production's: peerWriteTimeout, %v, for the write and zero for the others",
 			production.srv.PeerWriteTimeout, production.srv.CloseFrameTimeout, production.shutdownDrain, peerWriteTimeout)

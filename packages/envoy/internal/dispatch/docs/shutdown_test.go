@@ -124,7 +124,7 @@ func TestShutdownJoinsTheSettlementItsLastBrowserLeavingStarted(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	drainClock := clocktest.New(time.Now())
-	service := newShutdownTestServiceOn(t, database, nil, drainClock, nil)
+	service := newShutdownTestServiceWithBudget(t, database, nil, drainClock)
 	pause := pauseRepairCommits(service)
 	testcleanup.Add(t, pause.let)
 	seedServiceText(t, service, artifactID, "before")
@@ -201,7 +201,7 @@ func TestShutdownJoinsATimersSettlementUnderWay(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	drainClock := clocktest.New(time.Now())
-	service := newShutdownTestServiceOn(t, database, nil, drainClock, nil)
+	service := newShutdownTestServiceWithBudget(t, database, nil, drainClock)
 	hold := holdSettlementsPastTheirTransaction(service)
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)
@@ -397,7 +397,7 @@ func TestShutdownSettlesEveryOtherRoomWhileOneRoomsQueuedAppendIsHeld(t *testing
 	held := createIssueDocument(t, database, 2, "held")
 	appends := &heldStore{VersionedStore: NewPgVersioned(database), room: held, entered: make(chan struct{}), release: make(chan struct{})}
 	drainClock := clocktest.New(time.Now())
-	service := newShutdownTestServiceOn(t, database, appends, drainClock, nil)
+	service := newShutdownTestServiceWithBudget(t, database, appends, drainClock)
 	// Registered after the service, so it runs before the service's own shutdown: a row that
 	// fails while the held room's append is held lets it go, rather than leave that Shutdown's
 	// drain waiting on it under a budget that only the test's moves of drainClock end.
@@ -486,7 +486,7 @@ func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testi
 	}
 	appends := &burstStore{VersionedStore: persist, room: artifactID, gates: []*burstGate{first, second}}
 	drainClock := clocktest.New(time.Now())
-	service := newShutdownTestServiceOn(t, database, appends, drainClock, nil)
+	service := newShutdownTestServiceWithBudget(t, database, appends, drainClock)
 	// Each start of a settlement of the room once Shutdown has scanned it notes whether the second
 	// append had committed by then; the room's settlement before the burst starts before the scan.
 	service.beforeSettleStart = func(room string) {
@@ -596,7 +596,7 @@ func TestShutdownReturnsNilForARenderStillRunningPastItsDrainBudget(t *testing.T
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	drainClock := clocktest.New(time.Now())
-	service := newShutdownTestServiceOn(t, database, nil, drainClock, nil)
+	service := newShutdownTestServiceWithBudget(t, database, nil, drainClock)
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
@@ -705,24 +705,38 @@ func newShutdownTestService(t *testing.T, database *store.Store, appends Version
 	return newShutdownTestServiceOn(t, database, appends, nil, nil)
 }
 
-// newShutdownTestServiceOn is newShutdownTestService on serviceClock (Deps.Clock), which
-// Shutdown's drain budget runs on, the real clock when nil, and writing its lines to logger
-// (Deps.Logger), or where the default logger points when nil.
+// newShutdownTestServiceOn is newShutdownTestService on serviceClock (Deps.Clock), the real clock
+// when nil, writing its lines to logger (Deps.Logger), or where the default logger points when
+// nil. Its drain ends at the test's give-up (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), on
+// the wall clock whatever serviceClock is: a row that reads production's drain budget builds with
+// newShutdownTestServiceWithBudget.
 func newShutdownTestServiceOn(t *testing.T, database *store.Store, appends VersionedStore, serviceClock clock.Clock, logger *slog.Logger) *Service {
 	t.Helper()
-	deps := Deps{
+	return newShutdownTestServiceDraining(t, database, appends, serviceClock, logger, clock.DeadlineAt(testwait.GiveUpAt(t)))
+}
+
+// newShutdownTestServiceWithBudget is newShutdownTestService on drainClock with production's drain:
+// Deps.ShutdownDrainDeadline left zero, so Shutdown measures ShutdownDrainBudget on drainClock and
+// arms it there, and the budget ends only as the test moves drainClock past it. It is for a row
+// that reads that budget armed on its clock or moves the clock past it.
+func newShutdownTestServiceWithBudget(t *testing.T, database *store.Store, appends VersionedStore, drainClock *clocktest.Fake) *Service {
+	t.Helper()
+	return newShutdownTestServiceDraining(t, database, appends, drainClock, nil, clock.Deadline{})
+}
+
+// newShutdownTestServiceDraining is the service newShutdownTestServiceOn and
+// newShutdownTestServiceWithBudget build, its drain ending at drain (Deps.ShutdownDrainDeadline,
+// whose zero value is production's ShutdownDrainBudget on serviceClock).
+func newShutdownTestServiceDraining(t *testing.T, database *store.Store, appends VersionedStore, serviceClock clock.Clock, logger *slog.Logger, drain clock.Deadline) *Service {
+	t.Helper()
+	service := New(Deps{
 		Store: database, Persistence: appends, Events: events.NewBroker(),
-		Identity: identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
-		Settle:   stagedAhead,
-		Clock:    serviceClock,
-		Logger:   logger,
-	}
-	// Budget-expiration tests pass a fake and drive the production drain themselves. A service
-	// left on the real clock drains until the test's give-up instead of a product timeout.
-	if serviceClock == nil {
-		deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
-	}
-	service := New(deps)
+		Identity:              identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
+		Settle:                stagedAhead,
+		Clock:                 serviceClock,
+		Logger:                logger,
+		ShutdownDrainDeadline: drain,
+	})
 	// A test that already called Shutdown runs this one a second time; it logs its own
 	// "left to resume" line but does no second settlement attempt (settleRoomWithin's
 	// s.stopping guard returns it almost instantly), so it is a harmless no-op, not a race.

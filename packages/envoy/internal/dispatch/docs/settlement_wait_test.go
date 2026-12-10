@@ -58,7 +58,7 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	}
 	appends := &heldStore{VersionedStore: persist, room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
 	serviceClock := clocktest.Held()
-	service := newShutdownTestServiceOn(t, database, appends, serviceClock, nil)
+	service := newShutdownTestServiceWithBudget(t, database, appends, serviceClock)
 	// Registered after the service, so it runs before its shutdown: a row that fails while the
 	// room's append is held lets it go rather than leave that shutdown waiting on it.
 	testcleanup.Add(t, appends.let)
@@ -141,14 +141,13 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 // costs is the question: one lock statement with a bounded wait, not a try-lock every millisecond.
 // The bound is Postgres's lock_timeout, read off the statements the settlement sends: the lock
 // statement goes out in a pipeline that first sets lock_timeout to 100 ms, so the database ends
-// the wait. The service runs on a held fake clock: Shutdown's drain budget runs on Deps.Clock,
-// which only the test moves and this test never moves, so the budget never ends the settlement.
-// A Shutdown that waits out its budget after the lock gives up returns only when the test's
-// context ends, at the shared wait's give-up, and the test then fails, through docstest.Shutdown's
-// give-up or through Shutdown's error. One faulty Shutdown still passes, since catching it needs a
-// verdict on elapsed wall-clock time, which this repository's tests do not hold: one that, after
-// the lock gives up, pauses on a clock other than Deps.Clock (a wall-clock sleep or timer) and
-// still returns before the give-up.
+// the wait. The service runs on a held fake clock, and its drain ends at the test's give-up
+// (newShutdownTestServiceOn), so nothing before the give-up ends the settlement. A Shutdown that
+// waits out its drain after the lock gives up returns only at the shared wait's give-up, and the
+// test then fails, through docstest.Shutdown's give-up or through Shutdown's error. One faulty
+// Shutdown still passes, since catching it needs a verdict on elapsed wall-clock time, which this
+// repository's tests do not hold: one that, after the lock gives up, pauses on a clock other than
+// Deps.Clock (a wall-clock sleep or timer) and still returns before the give-up.
 func TestShutdownsSettlementLockWaitIsOneStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
