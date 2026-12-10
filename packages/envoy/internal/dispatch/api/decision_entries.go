@@ -87,11 +87,11 @@ type decisionEntry struct {
 	Declined     bool                 `json:"declined"`
 	DeclinedNote *string              `json:"declined_note"`
 
-	Uncertainty       *string          `json:"uncertainty"`
-	UncertaintyReason *string          `json:"uncertainty_reason"`
-	DecidedBy         *decisionDecider `json:"decided_by"`
-	KeptBy            *string          `json:"kept_by"`
-	KeptTextSum       *string          `json:"kept_text_sum"`
+	Uncertainty       *string                `json:"uncertainty"`
+	UncertaintyReason *string                `json:"uncertainty_reason"`
+	DecidedBy         *model.DecisionDecider `json:"decided_by"`
+	KeptBy            *string                `json:"kept_by"`
+	KeptTextSum       *string                `json:"kept_text_sum"`
 
 	Replaced       bool                 `json:"replaced"`
 	Kept           *model.DecisionKeep  `json:"kept"`
@@ -112,15 +112,6 @@ type decisionEntry struct {
 type decisionEntryNode struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
-}
-
-// decisionDecider is an entry's decided_by: the node its decided_by tuple reaches, named as
-// decisionEntryNode names a node, and for a session the title it stamped, empty and left out of
-// the answer for a person and for a session that never stamped one.
-type decisionDecider struct {
-	Kind  string `json:"kind"`
-	ID    string `json:"id"`
-	Title string `json:"title,omitempty"`
 }
 
 // decisionEntryDocument is the document whose block shows an entry: its id and dispatch://
@@ -548,7 +539,7 @@ func (entry *decisionEntry) readFacts(encoded []byte) error {
 		}
 		switch fact.Kind {
 		case graphstore.TupleDecidedBy:
-			entry.DecidedBy = &decisionDecider{Kind: fact.ToKind, ID: value}
+			entry.DecidedBy = &model.DecisionDecider{Kind: fact.ToKind, ID: value}
 		case refs.ValueUncertainty:
 			switch value {
 			case "low", "medium", "high":

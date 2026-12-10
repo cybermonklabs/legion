@@ -28,16 +28,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// treeBuildSender uses the named build's real HTTP process and saves both sides of every request,
-// including writes and refusals. Its answers also enter the named-build manifest.
-func treeBuildSender(t *testing.T, run *namedBuildRun, role buildRole, trees bool, users ...string) apitest.TreeSend {
+// treeBuildSender is treeBuildSenderAs as the harness's person, dispatchTestLogin.
+func treeBuildSender(t *testing.T, run *namedBuildRun, role buildRole, trees bool) apitest.TreeSend {
+	t.Helper()
+	return treeBuildSenderAs(t, run, role, trees, dispatchTestLogin)
+}
+
+// treeBuildSenderAs sends as login, a person, through the named build's real HTTP process and
+// saves both sides of every request, including writes and refusals. Its answers also enter the
+// named-build manifest.
+//
+// It is bound to the process role runs when it is made, not to whichever runs later:
+// namedBuildRun.start replaces build.process with a process scoped to the subtest that started
+// it, which stops when that subtest ends. TestNodeReadTree's send is made before legacy-views,
+// legacy-kind and query-errors start head again under a test page cap, and legacy-paging and the
+// rows after it go on sending through it to the first head process, which still runs.
+func treeBuildSenderAs(t *testing.T, run *namedBuildRun, role buildRole, trees bool, login string) apitest.TreeSend {
 	t.Helper()
 	build := run.build(t, role)
 	process := build.process
-	login := dispatchTestLogin
-	if len(users) != 0 {
-		login = users[0]
-	}
 	return func(method, path string, body any, session string) apitest.TreeAnswer {
 		input := ""
 		header := asUser(login)

@@ -185,7 +185,7 @@ func (p *treePagePlanner) prepareMany(indexes []int) {
 		}
 		context := p.walk.contexts[target]
 		p.contexts[target] = &context
-		if context.Document != nil || context.Decision != nil || context.Ask != nil || context.Result != nil {
+		if treeWholeContext(&context) {
 			registerTreeNodeText(trees, &context, p.walk.sources[target])
 		} else {
 			built.textIn(treeTextMode(context.Kind), &context.TextTree, context.Text)
@@ -207,6 +207,14 @@ func (p *treePagePlanner) prepareMany(indexes []int) {
 	}
 	trees.resolve()
 	built.resolve()
+}
+
+// treeWholeContext reports whether context is a whole node kept as context (retainTreeContext): a
+// requirement a check serves or a shaping decision or ask, which carries a tree node's payload -
+// its place in a document, its decision, its ask or its result - and draws its text as the walk's
+// node would. A parent or a relation's far end carries none of them, and draws its words alone.
+func treeWholeContext(context *model.IssueTreeNode) bool {
+	return context.Document != nil || context.Decision != nil || context.Ask != nil || context.Result != nil
 }
 
 func (p *treePagePlanner) prepare(index, batch int) error {

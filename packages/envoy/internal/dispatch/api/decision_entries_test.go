@@ -347,7 +347,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	decidedBy := requireDecidedByNode(t, database, "the agent's decision", choices.address("d1"), graphstore.KindSession, decidingSession)
 	if !strings.Contains(d1.Text, viewD1Words) || d1.Kind != "agent" || d1.Uncertainty == nil || *d1.Uncertainty != "low" ||
 		d1.UncertaintyReason == nil || *d1.UncertaintyReason != viewD1Reason || d1.DecidedBy == nil ||
-		*d1.DecidedBy != (decisionDecider{Kind: decidedBy.ToKind, ID: decidedBy.ToID}) {
+		*d1.DecidedBy != (model.DecisionDecider{Kind: decidedBy.ToKind, ID: decidedBy.ToID}) {
 		t.Errorf("the agent's decision's entry = %s, want its words %q, uncertainty low, the reason %q and the author %s:%s",
 			asJSON(t, d1), viewD1Words, viewD1Reason, decidedBy.ToKind, decidedBy.ToID)
 	}

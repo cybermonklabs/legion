@@ -159,6 +159,10 @@ func TestNodeReadCoverage(t *testing.T) {
 			}
 			keepTreeFixture(t, builds, "legacy-count-"+state+"-fixture", f)
 			var current legacyCoverageResults
+			wantGaps := []string{}
+			if state == "no-check" {
+				wantGaps = []string{"r1 has no check"}
+			}
 			for _, path := range []string{"/api/v1/issues/" + f.Issue + "/coverage", "/api/v1/issues/" + f.Issue + "/results"} {
 				old := apitest.TreeRequire(t, baseline, http.MethodGet, path, nil, "", 200)
 				now := apitest.TreeRequire(t, head, http.MethodGet, path, nil, "", 200)
@@ -180,10 +184,6 @@ func TestNodeReadCoverage(t *testing.T) {
 					if len(coverage.Requirements) != 1 || coverage.Requirements[0].BlockID != "r1" || coverage.Requirements[0].Checks != f.Checks {
 						t.Errorf("C01 independent legacy coverage count: %+v, want %d", coverage, f.Checks)
 					}
-					wantGaps := []string{}
-					if state == "no-check" {
-						wantGaps = []string{"r1 has no check"}
-					}
 					if !slices.Equal(coverage.Gaps, wantGaps) {
 						t.Errorf("C01 independent coverage gaps: got %v, want %v", coverage.Gaps, wantGaps)
 					}
@@ -204,7 +204,7 @@ func TestNodeReadCoverage(t *testing.T) {
 			for _, node := range read.Nodes {
 				if node.ID == f.VerificationKey+"#c1" && f.Verification != "" {
 					check := current.Checks[0]
-					if node.Check == nil || node.Check.TextSHA256 != check.SHA256 || node.Check.ChangedVersion != check.Version || !reflect.DeepEqual(node.Check.ComparedWith, check.ComparedWith) || node.Check.ComparedNothing != check.ComparedNothing || !reflect.DeepEqual(node.Check.PassStands, check.PassStands) || !reflect.DeepEqual(node.Check.CI, check.CI) {
+					if !reflect.DeepEqual(node.Check, apitest.TreeCheckOf(check)) {
 						t.Errorf("C01 complete tree check answer differs from the legacy reader: %+v versus %+v", node.Check, check)
 					}
 				}
@@ -213,10 +213,6 @@ func TestNodeReadCoverage(t *testing.T) {
 						t.Errorf("C03 tree retains every result/provenance/retraction field: %+v versus %+v", node.Result, current.Checks[0].Results[0])
 					}
 				}
-			}
-			wantApprovalGaps := []string{}
-			if state == "no-check" {
-				wantApprovalGaps = []string{"r1 has no check"}
 			}
 			for _, req := range []struct {
 				name   string
@@ -233,12 +229,13 @@ func TestNodeReadCoverage(t *testing.T) {
 				if err := json.Unmarshal(requested.Body, &approval); err != nil {
 					t.Fatal(err)
 				}
-				if approval.CoverageUnread || !slices.Equal(approval.Coverage, wantApprovalGaps) {
-					t.Errorf("C01 %s approval coverage: got unread=%v gaps=%v, want false and %v", req.name, approval.CoverageUnread, approval.Coverage, wantApprovalGaps)
+				if approval.CoverageUnread || !slices.Equal(approval.Coverage, wantGaps) {
+					t.Errorf("C01 %s approval coverage: got unread=%v gaps=%v, want false and %v", req.name, approval.CoverageUnread, approval.Coverage, wantGaps)
 				}
 			}
 			for _, role := range []buildRole{baselineBuild, headBuild} {
-				process := builds.build(t, role).process
+				build := builds.build(t, role)
+				process := build.process
 				for _, command := range []string{"read", "results"} {
 					out := runCurrentCLI(t, process, t.TempDir(), command, "--issue", f.Issue)
 					keepTreeFixture(t, builds, "legacy-count-"+state+"-"+role.name+"-cli-"+command, struct {
@@ -247,7 +244,7 @@ func TestNodeReadCoverage(t *testing.T) {
 						Args           []string
 						Exit           int
 						Stdout, Stderr string
-					}{builds.build(t, role).Commit, process.port, []string{command, "--issue", f.Issue}, out.code, out.stdout, out.stderr})
+					}{build.Commit, process.port, []string{command, "--issue", f.Issue}, out.code, out.stdout, out.stderr})
 					if out.code != 0 {
 						t.Fatalf("C01 real CLI %s against %s: %s", command, role.name, out)
 					}

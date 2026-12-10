@@ -1,11 +1,15 @@
 package apitest
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -59,7 +63,7 @@ func CheckTreeViews(t testing.TB, f TreeViewFixture, send TreeSend) {
 				t.Errorf("T04 declined is not an answered question: %+v", node)
 			}
 		case f.Titled:
-			if node.Decision == nil || node.Decision.DecidedBy == nil || *node.Decision.DecidedBy != (model.IssueTreeDecider{Kind: "session", ID: "tree-titled", Title: "The stamped tree title"}) {
+			if node.Decision == nil || node.Decision.DecidedBy == nil || *node.Decision.DecidedBy != (model.DecisionDecider{Kind: "session", ID: "tree-titled", Title: "The stamped tree title"}) {
 				t.Errorf("T04 actual stamped decider title: %+v", node.Decision)
 			}
 		case f.Untitled:
@@ -117,21 +121,11 @@ func CheckTreeKinds(t testing.TB, f TreeViewFixture, send TreeSend) {
 	if whole.View != "" {
 		t.Error("T03 no view keeps the whole walk")
 	}
+	resultChecks := map[string]string{f.Result: f.VerificationKey + "#c1", f.ChildResult: f.ChildVerificationKey + "#cx"}
 	for _, row := range cases {
 		read := TreeJSON(t, send(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?"+row.query, nil, ""))
 		TreeSelection(t, read, "tree", row.members, row.contexts)
-		for _, node := range read.Nodes {
-			if node.Kind != "result" {
-				continue
-			}
-			parent := f.VerificationKey + "#c1"
-			if node.ID == f.ChildResult {
-				parent = f.ChildVerificationKey + "#cx"
-			}
-			if node.Result == nil || node.Result.ID != node.ID || node.Parent == nil || node.Parent.Kind != "block" || node.Parent.ID != parent {
-				t.Errorf("T03 kind=result keeps each real result under its check: %+v, want parent %s", node, parent)
-			}
-		}
+		CheckTreeResultsUnderChecks(t, read, resultChecks)
 	}
 	left := send(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?kind=check&kind=result", nil, "")
 	right := send(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?kind=result&kind=check&kind=result", nil, "")
@@ -168,8 +162,134 @@ func CheckTreeQueryError(t testing.TB, send TreeSend, issue string, row TreeQuer
 	if err := json.Unmarshal(answer.Body, &refusal); err != nil {
 		t.Fatalf("T07 %s refusal JSON: %v: %s", row.Name, err, answer.Body)
 	}
-	if answer.Status != 400 || refusal.Code != "INVALID_QUERY" || !strings.Contains(refusal.Error, row.Parameter) {
+	if answer.Status != 400 || refusal.Code != "INVALID_QUERY" || !treeRefusalNames(refusal.Error, row.Parameter) {
 		t.Errorf("T07 %s: got %d %s, want INVALID_QUERY naming %s", row.Name, answer.Status, answer.Body, row.Parameter)
+	}
+}
+
+// treeRefusalNames reports whether a refusal's message names parameter: its first word, the text
+// before its first space, is exactly parameter or parameter followed by "'s". A whole word is
+// compared, so v never matches a message that opens with view, nor view one that opens with v.
+func treeRefusalNames(message, parameter string) bool {
+	word, _, _ := strings.Cut(message, " ")
+	return word == parameter || word == parameter+"'s"
+}
+
+// CheckTreeResultsUnderChecks fails unless every result node of read is its complete result
+// standing under the check block parents names for it, by result id. A result parents does not
+// name fails too.
+func CheckTreeResultsUnderChecks(t testing.TB, read model.IssueTreeRead, parents map[string]string) {
+	t.Helper()
+	for _, node := range read.Nodes {
+		if node.Kind != "result" {
+			continue
+		}
+		parent, named := parents[node.ID]
+		if !named || node.Result == nil || node.Result.ID != node.ID || node.Parent == nil || node.Parent.Kind != "block" || node.Parent.ID != parent {
+			t.Errorf("T03 kind=result keeps each real result under its check: %+v, want parent %s", node, parent)
+		}
+	}
+}
+
+// TreeKindCursor is the cursor the first page of f's issue answers under kind=check&kind=result,
+// read through send at a page cap the selected checks and results do not fit in.
+func TreeKindCursor(t testing.TB, f TreeViewFixture, send TreeSend) string {
+	t.Helper()
+	first := TreeJSON(t, send(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?kind=check&kind=result", nil, ""))
+	if first.Cursor == nil {
+		t.Fatal("the kind=check&kind=result fixture must require a continuation")
+	}
+	return *first.Cursor
+}
+
+// TreeKindCursorError is the row name's refusal of cursor, a TreeKindCursor, sent back beside the
+// filter it was answered for: one sent by another reader, to another issue, or once its source
+// changed.
+func TreeKindCursorError(name, cursor string) TreeQueryError {
+	return TreeQueryError{Name: name, Query: url.Values{"kind": {"check", "result"}, "cursor": {cursor}}.Encode(), Parameter: "cursor"}
+}
+
+// TreeCursorQueryErrors are the refusals of cursor, a TreeKindCursor of f's issue, sent back
+// beside another kind filter, beside a view, and beside another comment window.
+func TreeCursorQueryErrors(f TreeViewFixture, cursor string) []TreeQueryError {
+	return []TreeQueryError{
+		{Name: "wrong-filter", Query: url.Values{"kind": {"ask"}, "cursor": {cursor}}.Encode(), Parameter: "cursor"},
+		{Name: "wrong-view", Query: url.Values{"view": {"spec"}, "cursor": {cursor}}.Encode(), Parameter: "cursor"},
+		{Name: "wrong-comment-window", Query: url.Values{"kind": {"check", "result"}, "cursor": {cursor}, "comments_before": {TreePagePosition(time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC), f.OnRequirement)}}.Encode(), Parameter: "cursor"},
+	}
+}
+
+// CheckTreeKindCursor fails unless cursor, a TreeKindCursor, names the block its next page starts
+// at apart from the sorted filter it was answered for.
+func CheckTreeKindCursor(t testing.TB, cursor string) {
+	t.Helper()
+	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var held struct {
+		Kind  string   `json:"k"`
+		Kinds []string `json:"kinds"`
+	}
+	if err := json.Unmarshal(raw, &held); err != nil {
+		t.Fatal(err)
+	}
+	if held.Kind != "block" || !slices.Equal(held.Kinds, []string{"check", "result"}) {
+		t.Errorf("the cursor must keep its continuation node's kind apart from its canonical filter: %s", raw)
+	}
+}
+
+// CheckTreeChangedSourceCursor rewords f's own check through send and fails unless cursor, a
+// TreeKindCursor read before, is then refused naming cursor.
+func CheckTreeChangedSourceCursor(t testing.TB, f TreeViewFixture, send TreeSend, cursor string) {
+	t.Helper()
+	TreeRequire(t, send, http.MethodPost, "/api/v1/artifacts/"+f.Verification+"/edits", map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Own check.", "with": "Own check changed."}}}, "", 200)
+	CheckTreeQueryError(t, send, f.Issue, TreeKindCursorError("changed-source", cursor))
+}
+
+// CheckTreeEquivalentKindCursors reads f's issue through send under kind=check&kind=result at a
+// page cap of capNodes: the reordered, repeated filter answers the same next page from the same
+// cursor, and the pages hold exactly the selected checks and results and their context.
+func CheckTreeEquivalentKindCursors(t testing.TB, f TreeViewFixture, send TreeSend, capNodes int) {
+	t.Helper()
+	cursor := TreeKindCursor(t, f, send)
+	left := send(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?"+url.Values{"kind": {"check", "result"}, "cursor": {cursor}}.Encode(), nil, "")
+	right := send(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?"+url.Values{"kind": {"result", "check", "result"}, "cursor": {cursor}}.Encode(), nil, "")
+	if left.Status != 200 || right.Status != 200 || !bytes.Equal(left.Body, right.Body) {
+		t.Errorf("equivalent canonical kind filters must share continuation cursors: %d %s / %d %s", left.Status, left.Body, right.Status, right.Body)
+	}
+	pages := TreeViewPages(t, send, f.Issue, url.Values{"kind": {"check", "result"}}, capNodes)
+	TreeSelection(t, TreeJoinPages(pages), "tree",
+		[]string{"block:" + f.VerificationKey + "#c1", "result:" + f.Result, "block:" + f.ChildVerificationKey + "#cx", "result:" + f.ChildResult},
+		[]string{"issue:" + f.Issue, "issue:" + f.Child, "block:" + f.SpecKey + "#r1", "block:" + f.SpecKey + "#r2", "comment:" + f.OnRequirement, "comment:" + f.OnCheck})
+}
+
+// TreeVerificationPages reads f's Verification view through send in pages of at most capNodes
+// nodes, which must take more than one page, and checks the compulsory unserved requirement and
+// the check and result payloads of the pages joined. It answers the pages and their join.
+func TreeVerificationPages(t testing.TB, f TreeViewFixture, send TreeSend, capNodes int) ([]model.IssueTreeRead, model.IssueTreeRead) {
+	t.Helper()
+	pages := TreeViewPages(t, send, f.Issue, url.Values{"view": {"verification"}}, capNodes)
+	read := TreeJoinPages(pages)
+	if len(pages) < 2 {
+		t.Fatal("the Verification view fixture must span more than one bounded page")
+	}
+	if err := TreeUnservedRequirementError(read, f.SpecKey+"#unserved"); err != nil {
+		t.Error(err)
+	}
+	TreeCheckViewPayloads(t, f, send, read)
+	return pages, read
+}
+
+// CheckTreeUnservedControl is the omission control of TreeUnservedRequirementError: read without
+// f's unserved requirement must fail that assertion by its name.
+func CheckTreeUnservedControl(t testing.TB, f TreeViewFixture, read model.IssueTreeRead) {
+	t.Helper()
+	fault := read
+	fault.Nodes = slices.DeleteFunc(slices.Clone(read.Nodes), func(node model.IssueTreeNode) bool { return node.ID == f.SpecKey+"#unserved" })
+	err := TreeUnservedRequirementError(fault, f.SpecKey+"#unserved")
+	if err == nil || !strings.Contains(err.Error(), "T03 compulsory unserved requirement") {
+		t.Fatalf("the drop-unserved-requirement control must fail its named assertion, got %v", err)
 	}
 }
 

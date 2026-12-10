@@ -3,8 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -16,7 +14,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
+
+// setTreePageNodes sets the test server's tree page cap to nodes until t ends, and then puts back
+// the cap it held (testcleanup.Add), so an assertion that stops t leaks no cap into later tests.
+func setTreePageNodes(t *testing.T, served *server, nodes int) {
+	t.Helper()
+	held := served.deps.TreePageNodes
+	served.deps.TreePageNodes = nodes
+	testcleanup.Add(t, func() { served.deps.TreePageNodes = held })
+}
 
 func TestTreeViewsKeepEveryRequiredContext(t *testing.T) {
 	t.Parallel()
@@ -30,16 +38,8 @@ func TestTreeViewsKeepEveryRequiredContext(t *testing.T) {
 		apitest.CheckTreeKindIdentitiesAndThreads(t, database.Pool, send, f.Project)
 	})
 	t.Run("first-reference-pages", func(t *testing.T) {
-		served.deps.TreePageNodes = 5
-		pages := apitest.TreeViewPages(t, send, f.Issue, url.Values{"view": {"verification"}}, 5)
-		read := apitest.TreeJoinPages(pages)
-		if len(pages) < 2 {
-			t.Fatal("fixture must exercise selected-context pagination")
-		}
-		if err := apitest.TreeUnservedRequirementError(read, f.SpecKey+"#unserved"); err != nil {
-			t.Error(err)
-		}
-		apitest.TreeCheckViewPayloads(t, f, send, read)
+		setTreePageNodes(t, served, 5)
+		pages, _ := apitest.TreeVerificationPages(t, f, send, 5)
 		seen := map[string]bool{}
 		for _, page := range pages {
 			for _, node := range page.Nodes {
@@ -51,7 +51,6 @@ func TestTreeViewsKeepEveryRequiredContext(t *testing.T) {
 				}
 			}
 		}
-		served.deps.TreePageNodes = 0
 	})
 	t.Run("non-role-descendant-document-reuses-results", func(t *testing.T) {
 		id := apitest.TreeUploadedDocument(t, send, f.Child, "other-evidence.md", checkServing("outside", "dispatch://"+f.Issue+"/spec#b-r1"))
@@ -119,6 +118,51 @@ func TestTreeViewsKeepEveryRequiredContext(t *testing.T) {
 		child := apitest.TreeJSON(t, send(http.MethodGet, "/api/v1/issues/"+f.Child+"/tree?view=spec", nil, ""))
 		apitest.TreeSelection(t, child, "query", []string{"block:" + f.ChildSpecKey + "#child-memo"}, []string{"issue:" + f.Child})
 	})
+	t.Run("hidden-text-stays-cut-on-evidence-reread", func(t *testing.T) {
+		// A visible check serves a requirement alice may not see, so the evidence read asks the
+		// spec for that requirement again. The other requirement she may not see, held by the same
+		// visible callout, must stay cut out of every text the read answers.
+		const other = "Other hidden words."
+		created := apitest.TreeRequire(t, send, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": f.Project, "title": "Hidden blocks stay cut", "force": true,
+			"spec": "::::callout{#holder}\nVisible holder words.\n\n:::requirement{#served}\nServed hidden words.\n:::\n\n" +
+				":::requirement{#other}\n" + other + "\n:::\n::::\n",
+		}, "", http.StatusCreated)
+		issue, spec := apitest.TreeCreatedIssue(t, created)
+		specKey := apitest.TreeRefKey(t, database.Pool, spec)
+		apitest.TreeUploadedDocument(t, send, issue, "verification.md", checkServing("serving", "dispatch://"+issue+"/spec#b-served"))
+		// Visibility is a node fact that no legacy document route can write.
+		hidden, err := database.Pool.Exec(context.Background(), `update graph_nodes set visibility = 'author', made_by = '{"kind":"user","id":"bob"}' where kind = 'block' and id = any($1)`,
+			[]string{specKey + "#served", specKey + "#other"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hidden.RowsAffected() != 2 {
+			t.Fatalf("hide both nested requirements from alice: %d rows, want 2", hidden.RowsAffected())
+		}
+		target := "/api/v1/issues/" + issue + "/tree?view=spec"
+		drawn := treesRequest(t, handler, target, true)
+		for name, read := range map[string]model.IssueTreeRead{
+			"plain":      apitest.TreeJSON(t, send(http.MethodGet, target, nil, "")),
+			"with trees": apitest.TreeJSON(t, apitest.TreeAnswer{Status: drawn.Code, Body: drawn.Body.Bytes()}),
+		} {
+			holder := false
+			for _, node := range read.Nodes {
+				if node.ID == specKey+"#holder" && strings.Contains(node.Text, "Visible holder words.") {
+					holder = true
+				}
+				if strings.Contains(node.Text, other) {
+					t.Errorf("T06 %s read: a hidden block's words came back in the text of %s: %q", name, node.ID, node.Text)
+				}
+				if bytes.Contains(node.TextTree, []byte(other)) {
+					t.Errorf("T06 %s read: a hidden block's words came back in the text tree of %s: %s", name, node.ID, node.TextTree)
+				}
+			}
+			if !holder {
+				t.Errorf("T06 %s read: the visible callout holding both hidden requirements must be answered with its own words: %+v", name, read.Nodes)
+			}
+		}
+	})
 }
 
 func TestVerificationViewIncludesUnservedRequirements(t *testing.T) {
@@ -126,13 +170,13 @@ func TestVerificationViewIncludesUnservedRequirements(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	send := treeTestSender(t, handler)
 	f := apitest.SeedTreeViewFixture(t, database.Pool, send, "UNSERVED")
-	served.deps.TreePageNodes = 5
+	setTreePageNodes(t, served, 5)
 	read := apitest.TreeJoinPages(apitest.TreeViewPages(t, send, f.Issue, url.Values{"view": {"verification"}}, 5))
 	if err := apitest.TreeUnservedRequirementError(read, f.SpecKey+"#unserved"); err != nil {
 		t.Fatal(err)
 	}
 	t.Run("zero-check-requirements-page-as-context", func(t *testing.T) {
-		served.deps.TreePageNodes = 1
+		setTreePageNodes(t, served, 1)
 		pages := apitest.TreeViewPages(t, send, f.Zero, url.Values{"view": {"verification"}}, 1)
 		if len(pages) != 3 {
 			t.Fatalf("T03 zero-check view is three pageable entries, got %d pages", len(pages))
@@ -152,18 +196,11 @@ func TestVerificationViewIncludesUnservedRequirements(t *testing.T) {
 		}
 	})
 	t.Run("control-drop-unserved-requirement", func(t *testing.T) {
-		fault := read
-		fault.Nodes = slices.DeleteFunc(slices.Clone(read.Nodes), func(node model.IssueTreeNode) bool { return node.ID == f.SpecKey+"#unserved" })
-		err := apitest.TreeUnservedRequirementError(fault, f.SpecKey+"#unserved")
-		if err == nil || !strings.Contains(err.Error(), "T03 compulsory unserved requirement") {
-			t.Fatalf("omission control must fail the independent named assertion, got %v", err)
-		}
+		apitest.CheckTreeUnservedControl(t, f, read)
 	})
 	t.Run("legacy-proposed-check-exclusion", func(t *testing.T) {
 		// CheckTreeDescendantScope reads each verification view as one page, so it runs at the route's default page size.
-		pageNodes := served.deps.TreePageNodes
-		served.deps.TreePageNodes = 0
-		t.Cleanup(func() { served.deps.TreePageNodes = pageNodes })
+		setTreePageNodes(t, served, 0)
 		apitest.CheckTreeDescendantScope(t, database.Pool, send, f.Project)
 	})
 }
@@ -180,20 +217,8 @@ func TestTreeKindFilterUsesOneWalk(t *testing.T) {
 		apitest.CheckTreeKindIdentitiesAndThreads(t, database.Pool, send, f.Project)
 	})
 	t.Run("equivalent-cursors-and-pages", func(t *testing.T) {
-		served.deps.TreePageNodes = 5
-		first := apitest.TreeJSON(t, send(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?kind=check&kind=result", nil, ""))
-		if first.Cursor == nil {
-			t.Fatal("kind fixture needs a continuation")
-		}
-		left := send(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?"+url.Values{"kind": {"check", "result"}, "cursor": {*first.Cursor}}.Encode(), nil, "")
-		right := send(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?"+url.Values{"kind": {"result", "check", "result"}, "cursor": {*first.Cursor}}.Encode(), nil, "")
-		if left.Status != 200 || right.Status != 200 || !bytes.Equal(left.Body, right.Body) {
-			t.Errorf("canonical OR filters must share a cursor: %d %s / %d %s", left.Status, left.Body, right.Status, right.Body)
-		}
-		pages := apitest.TreeViewPages(t, send, f.Issue, url.Values{"kind": {"check", "result"}}, 5)
-		apitest.TreeSelection(t, apitest.TreeJoinPages(pages), "tree", []string{"block:" + f.VerificationKey + "#c1", "result:" + f.Result, "block:" + f.ChildVerificationKey + "#cx", "result:" + f.ChildResult},
-			[]string{"issue:" + f.Issue, "issue:" + f.Child, "block:" + f.SpecKey + "#r1", "block:" + f.SpecKey + "#r2", "comment:" + f.OnRequirement, "comment:" + f.OnCheck})
-		served.deps.TreePageNodes = 0
+		setTreePageNodes(t, served, 5)
+		apitest.CheckTreeEquivalentKindCursors(t, f, send, 5)
 	})
 	t.Run("no-per-kind-or-per-node-database-walk", func(t *testing.T) {
 		measure := func(query string) int {
@@ -279,16 +304,8 @@ func TestTreeQueryKeysAreValidated(t *testing.T) {
 		t.Run(row.Name, func(t *testing.T) { apitest.CheckTreeQueryError(t, send, f.Issue, row) })
 	}
 	served.deps.TreePageNodes = 5
-	first := apitest.TreeJSON(t, send(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?kind=check&kind=result", nil, ""))
-	if first.Cursor == nil {
-		t.Fatal("cursor query fixtures require a continuation")
-	}
-	cursor := *first.Cursor
-	for _, row := range []apitest.TreeQueryError{
-		{Name: "wrong-filter", Query: url.Values{"kind": {"ask"}, "cursor": {cursor}}.Encode(), Parameter: "cursor"},
-		{Name: "wrong-view", Query: url.Values{"view": {"spec"}, "cursor": {cursor}}.Encode(), Parameter: "cursor"},
-		{Name: "wrong-comment-window", Query: url.Values{"kind": {"check", "result"}, "cursor": {cursor}, "comments_before": {apitest.TreePagePosition(time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC), f.OnRequirement)}}.Encode(), Parameter: "cursor"},
-	} {
+	cursor := apitest.TreeKindCursor(t, f, send)
+	for _, row := range apitest.TreeCursorQueryErrors(f, cursor) {
 		t.Run(row.Name, func(t *testing.T) { apitest.CheckTreeQueryError(t, send, f.Issue, row) })
 	}
 	t.Run("wrong-reader", func(t *testing.T) {
@@ -299,26 +316,12 @@ func TestTreeQueryKeysAreValidated(t *testing.T) {
 		}
 	})
 	t.Run("wrong-issue", func(t *testing.T) {
-		apitest.CheckTreeQueryError(t, send, f.Zero, apitest.TreeQueryError{Name: "wrong-issue", Query: url.Values{"kind": {"check", "result"}, "cursor": {cursor}}.Encode(), Parameter: "cursor"})
+		apitest.CheckTreeQueryError(t, send, f.Zero, apitest.TreeKindCursorError("wrong-issue", cursor))
 	})
 	t.Run("cursor-node-kind-is-not-filter", func(t *testing.T) {
-		raw, err := base64.RawURLEncoding.DecodeString(cursor)
-		var held struct {
-			Kind  string   `json:"k"`
-			Kinds []string `json:"kinds"`
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(raw, &held); err != nil {
-			t.Fatal(err)
-		}
-		if held.Kind != "block" || !slices.Equal(held.Kinds, []string{"check", "result"}) {
-			t.Errorf("continuation node kind and canonical filter must be separate: %s", raw)
-		}
+		apitest.CheckTreeKindCursor(t, cursor)
 	})
 	t.Run("changed-selected-source", func(t *testing.T) {
-		apitest.TreeRequire(t, send, http.MethodPost, "/api/v1/artifacts/"+f.Verification+"/edits", map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Own check.", "with": "Own check changed."}}}, "", 200)
-		apitest.CheckTreeQueryError(t, send, f.Issue, apitest.TreeQueryError{Name: "changed-source", Query: url.Values{"kind": {"check", "result"}, "cursor": {cursor}}.Encode(), Parameter: "cursor"})
+		apitest.CheckTreeChangedSourceCursor(t, f, send, cursor)
 	})
 }

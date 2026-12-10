@@ -183,11 +183,11 @@ func SeedTreeViewFixture(t testing.TB, database Database, send TreeSend, project
 	return f
 }
 
-// TreeSelection checks exact selected preorder and the complete independent context set. It also
-// rejects duplicate identities and tuples whose detached context has not arrived with the page.
+// TreeSelection checks exact selected preorder and the complete independent context set
+// (CheckTreeContexts). It also rejects duplicate identities and a node of any other role.
 func TreeSelection(t testing.TB, read model.IssueTreeRead, role string, members, contexts []string) {
 	t.Helper()
-	var selected, carried []string
+	var selected []string
 	seen := map[string]bool{}
 	for _, node := range read.Nodes {
 		id := node.Kind + ":" + node.ID
@@ -199,7 +199,6 @@ func TreeSelection(t testing.TB, read model.IssueTreeRead, role string, members,
 		case role:
 			selected = append(selected, id)
 		case "context":
-			carried = append(carried, id)
 		default:
 			t.Errorf("selection returned unexpected role %s on %s", node.Role, id)
 		}
@@ -207,9 +206,16 @@ func TreeSelection(t testing.TB, read model.IssueTreeRead, role string, members,
 	if !slices.Equal(selected, members) {
 		t.Errorf("T03 exact selected preorder: got %v, want %v", selected, members)
 	}
-	slices.Sort(carried)
-	if want := slices.Sorted(slices.Values(contexts)); !slices.Equal(carried, want) {
-		t.Errorf("T03 exact required context: got %v, want %v", carried, want)
+	CheckTreeContexts(t, contexts, read)
+}
+
+// TreeCheckOf is the tree's check payload the results reader's check answers: its words' digest
+// and version, its comparison, its standing pass and its CI.
+func TreeCheckOf(check model.CheckBlock) *model.IssueTreeCheck {
+	return &model.IssueTreeCheck{
+		TextSHA256: check.SHA256, ChangedVersion: check.Version,
+		ComparedWith: check.ComparedWith, ComparedNothing: check.ComparedNothing,
+		PassStands: check.PassStands, CI: check.CI,
 	}
 }
 
@@ -247,7 +253,7 @@ func TreeCheckViewPayloads(t testing.TB, f TreeViewFixture, send TreeSend, read 
 				key = f.ChildVerificationKey
 			}
 			node := byID[key+"#"+check.BlockID]
-			if node.Check == nil || node.Check.TextSHA256 != check.SHA256 || node.Check.ChangedVersion != check.Version || !reflect.DeepEqual(node.Check.ComparedWith, check.ComparedWith) || node.Check.ComparedNothing != check.ComparedNothing || !reflect.DeepEqual(node.Check.PassStands, check.PassStands) || !reflect.DeepEqual(node.Check.CI, check.CI) {
+			if !reflect.DeepEqual(node.Check, TreeCheckOf(check)) {
 				t.Errorf("C01 unchanged legacy check/comparison answer: %s got %+v, want %+v", node.ID, node.Check, check)
 			}
 			for _, result := range check.Results {

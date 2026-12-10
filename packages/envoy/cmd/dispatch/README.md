@@ -11495,7 +11495,7 @@ The node-bound cases use a two-node test cap and a node that brings two context 
 `legacy-views`, `legacy-kind` and `query-errors` exercise the view/filter contract through real processes and share independent source-fixture assertions with the four focused API tests.
 The view rows include zero-check requirement paging and a `drop-unserved-requirement` omission control of the named compulsory-context assertion.
 The kind rows cover one ask UUID, selected-text human threads, deduplicated filters and equivalent-filter cursors.
-Select native rows with Go subtest expressions, such as `-run '^TestNodeReadTree$/^(legacy-views|legacy-kind|query-errors)$'`; this harness has no `--only` parser.
+Select native rows with Go subtest expressions, such as `-run '^TestNodeReadTree$/^(legacy-views|legacy-kind|query-errors)$'`.
 `TestNodeReadCoverage/legacy-count` compares baseline/head coverage and results with the tree and real CLI answers for no-check, no-result, failed, retracted, older and current-pass cases.
 It retains the wire word `older` and includes independent stale-pass and placement-derived-count assertion controls.
 This is the legacy/count subset, not a claim that node-mode, approval-digest, deferred-version or placement coverage is complete.

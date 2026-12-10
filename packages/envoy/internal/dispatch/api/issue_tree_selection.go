@@ -12,27 +12,42 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-const treeResultKind = "result"
+const (
+	treeResultKind  = "result"
+	treeFindingKind = "finding"
+	treeProseKind   = "prose"
+)
 
 func validTreeView(view string) bool {
-	return view == "" || view == "spec" || view == "verification" || view == "decisions"
+	return view == "" || view == treeViewSpec || view == treeViewVerification || view == treeViewDecisions
 }
 
-var treeSupertagKinds = []string{
+// treeSelectableKinds are the kinds a kind filter tells apart beside the schema's typed blocks, in
+// the order a refusal lists them after those (treeKinds).
+var treeSelectableKinds = []string{
 	graphstore.KindComment, graphstore.KindMessage, graphstore.KindIssue,
 	graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint, treeResultKind,
+	treeFindingKind, treeProseKind,
 }
 
+// treeStandingKinds are the kinds of treeSelectableKinds a standing node is selected as
+// (selectsKind): a constraint, a lens, a risk and a finding of a lens.
+var treeStandingKinds = []string{graphstore.KindConstraint, graphstore.KindLens, graphstore.KindRisk, treeFindingKind}
+
 func treeKinds() []string {
-	return slices.Concat(pmdoc.TypedBlockNames(), treeSupertagKinds, []string{"finding", "prose"})
+	return slices.Concat(pmdoc.TypedBlockNames(), treeSelectableKinds)
 }
 
 // Schema types come from the installed manifest, not a second list of producer kinds.
 func validTreeKind(kind string) bool {
-	if kind == "" || kind == refs.BlockNodeKind {
-		return false
-	}
-	return pmdoc.IsTypedBlock(kind) || slices.Contains(treeSupertagKinds, kind) || kind == "finding" || kind == "prose"
+	return kind != "" && kind != refs.BlockNodeKind && (pmdoc.IsTypedBlock(kind) || slices.Contains(treeSelectableKinds, kind))
+}
+
+// selectsStanding reports whether q's kinds select a standing node (treeStandingKinds). No other
+// read keeps one of readTreeStanding's candidates: no view selects one, and nothing but a
+// standing node stands under one. A kind filter comes with no view.
+func (q *treeQuery) selectsStanding() bool {
+	return slices.ContainsFunc(q.kinds, func(kind string) bool { return slices.Contains(treeStandingKinds, kind) })
 }
 
 func (q *treeQuery) selectQuery(values url.Values) error {
@@ -71,12 +86,12 @@ func (q *treeQuery) selectQuery(values url.Values) error {
 func (b *issueTreeBuilder) selectsKind(target refs.Target, candidate *issueTreeCandidate) bool {
 	kind := candidate.node.Supertag
 	if _, _, finding := graphstore.ParseFindingID(target.ID); finding {
-		kind = "finding"
+		kind = treeFindingKind
 	} else if target.Kind == refs.BlockNodeKind {
 		if kind == graphstore.KindAsk {
 			return false // Only the ask UUID is a selectable ask identity.
 		} else if !pmdoc.IsTypedBlock(kind) {
-			kind = "prose"
+			kind = treeProseKind
 		}
 	} else {
 		kind = target.Kind
@@ -106,17 +121,17 @@ func (b *issueTreeBuilder) selectTree() error {
 		own := candidate.node.Issue == ""
 		selected := false
 		switch q.view {
-		case "spec":
+		case treeViewSpec:
 			selected = own && (target.Kind == refs.BlockNodeKind && candidate.sibling.class == treeClassMemo || b.evidence.requirements[target])
 			if b.evidence.specContext[target] {
 				kept[target] = treeRoleContext
 			}
-		case "verification":
-			selected = own && (b.evidence.checks[target] || b.evidence.results[target] != (refs.Target{}))
-			if b.evidence.requirements[target] || b.evidence.served[target] || b.evidence.foreignChecks[target] || !own && b.evidence.results[target] != (refs.Target{}) {
+		case treeViewVerification:
+			selected = own && (b.evidence.checks[target] || b.evidence.results[target])
+			if b.evidence.requirements[target] || b.evidence.served[target] || b.evidence.foreignChecks[target] || !own && b.evidence.results[target] {
 				kept[target] = treeRoleContext
 			}
-		case "decisions":
+		case treeViewDecisions:
 			selected = own && b.evidence.decisions[target]
 		default:
 			selected = b.selectsKind(target, candidate)
@@ -132,7 +147,7 @@ func (b *issueTreeBuilder) selectTree() error {
 	// Unselected visible ancestors retain their positions in the same preorder. A context
 	// imported by a relation does not import its own parent or relation context.
 	for target, role := range kept {
-		if role == treeRoleContext && !b.evidence.requirements[target] && !b.evidence.foreignChecks[target] && b.evidence.results[target] == (refs.Target{}) {
+		if role == treeRoleContext && !b.evidence.placed(target) {
 			continue
 		}
 		parent := b.nodes[target].parent
@@ -173,7 +188,7 @@ func (b *issueTreeBuilder) selectTree() error {
 			}
 		}
 	}
-	if q.view == "spec" || q.view == "verification" {
+	if q.view == treeViewSpec || q.view == treeViewVerification {
 		if err := b.keepTreeShapers(kept); err != nil {
 			return fmt.Errorf("read shaping context: %w", err)
 		}

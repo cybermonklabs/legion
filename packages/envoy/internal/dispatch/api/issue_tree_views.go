@@ -3,9 +3,11 @@ package api
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -16,11 +18,13 @@ import (
 
 // These sets classify candidates; they are not another traversal or a second source of coverage.
 // Counts and result verdicts are the current legacy readers' answers, not inferred from placement.
+// ancestors is the requested issue's ancestor chain up to its first issue the reader may not see,
+// read for every view but Decisions, which selects the issue's own entries alone.
 type treeEvidence struct {
 	requirements  map[refs.Target]bool
 	checks        map[refs.Target]bool
 	foreignChecks map[refs.Target]bool
-	results       map[refs.Target]refs.Target
+	results       map[refs.Target]bool
 	served        map[refs.Target]bool
 	specContext   map[refs.Target]bool
 	decisions     map[refs.Target]bool
@@ -29,13 +33,21 @@ type treeEvidence struct {
 	checkServes   map[refs.Target][]refs.Target
 	names         map[refs.Target][]refs.Target
 	counts        map[[2]string]int
+	ancestors     []string
+}
+
+// placed reports whether target is a compulsory walk entry: an own requirement, a foreign check or
+// a result. One kept as context keeps its visible parents in the selection (selectTree) and names
+// its parent where the walk holds it (walk); other context stands detached.
+func (e *treeEvidence) placed(target refs.Target) bool {
+	return e.requirements[target] || e.foreignChecks[target] || e.results[target]
 }
 
 func (b *issueTreeBuilder) readTreeEvidence() error {
 	b.evidence.requirements = map[refs.Target]bool{}
 	b.evidence.checks = map[refs.Target]bool{}
 	b.evidence.foreignChecks = map[refs.Target]bool{}
-	b.evidence.results = map[refs.Target]refs.Target{}
+	b.evidence.results = map[refs.Target]bool{}
 	b.evidence.served = map[refs.Target]bool{}
 	b.evidence.specContext = map[refs.Target]bool{}
 	b.evidence.owners = map[refs.Target]string{}
@@ -43,9 +55,6 @@ func (b *issueTreeBuilder) readTreeEvidence() error {
 	b.evidence.checkServes = map[refs.Target][]refs.Target{}
 	b.evidence.names = map[refs.Target][]refs.Target{}
 	b.evidence.counts = map[[2]string]int{}
-	for target := range b.nodes {
-		b.evidence.owners[target] = b.key
-	}
 	coverage, err := b.treeCoverage(b.key)
 	if err != nil {
 		return err
@@ -58,6 +67,34 @@ func (b *issueTreeBuilder) readTreeEvidence() error {
 			requirements = append(requirements, target.ID)
 		}
 	}
+	if b.selection.view != treeViewDecisions {
+		if err := b.readTreeAncestors(); err != nil {
+			return err
+		}
+	}
+	if err := b.readTreeChecks(b.key, nil); err != nil {
+		return err
+	}
+	if err := b.readTreeOwnChecks(); err != nil {
+		return err
+	}
+	// Every node descendant evidence adds names its owner (Issue), so it is never an own member:
+	// only the Verification view, as context, and a kind read keep one.
+	if b.selection.view == treeViewVerification || len(b.selection.kinds) != 0 {
+		if err := b.readTreeDescendants(requirements); err != nil {
+			return err
+		}
+	}
+	if b.selection.selectsStanding() {
+		if err := b.readTreeStanding(); err != nil {
+			return err
+		}
+	}
+	return b.fillTreeRequirementCounts()
+}
+
+// readTreeAncestors reads the requested issue's ancestors (treeEvidence.ancestors).
+func (b *issueTreeBuilder) readTreeAncestors() error {
 	ancestors, err := refs.IssueAncestors(b.ctx, b.s.deps.Store.Pool, b.key)
 	if err != nil {
 		return err
@@ -78,12 +115,13 @@ func (b *issueTreeBuilder) readTreeEvidence() error {
 			break
 		}
 	}
-	if err := b.readTreeChecks(b.key, nil, ancestors); err != nil {
-		return err
-	}
-	if err := b.readTreeOwnChecks(ancestors); err != nil {
-		return err
-	}
+	b.evidence.ancestors = ancestors
+	return nil
+}
+
+// readTreeDescendants enters the visible child issues and, for each descendant whose checks serve
+// one of requirements, those checks with their answers and results.
+func (b *issueTreeBuilder) readTreeDescendants(requirements []string) error {
 	descendants, err := refs.IssueDescendants(b.ctx, b.s.deps.Store.Pool, b.who, b.key)
 	if err != nil {
 		return err
@@ -91,10 +129,12 @@ func (b *issueTreeBuilder) readTreeEvidence() error {
 	if err := b.readTreeChildren(descendants); err != nil {
 		return err
 	}
+	if len(requirements) == 0 || len(descendants) == 0 {
+		return nil
+	}
 	// Start from the same live requirements and block_refs relation as issueCoverage. This
 	// finds relevant owners once, rather than probing a database for each requirement/check.
-	if len(requirements) != 0 && len(descendants) != 0 {
-		rows, err := b.s.deps.Store.Pool.Query(b.ctx, `
+	rows, err := b.s.deps.Store.Pool.Query(b.ctx, `
 			select distinct a.issue_key, s.node_id
 			from document_blocks t
 			join block_refs r on r.to_kind = 'block' and r.to_id = t.node_id and r.kind = 'serves'
@@ -103,53 +143,46 @@ func (b *issueTreeBuilder) readTreeEvidence() error {
 			where t.node_id = any($1) and t.type = 'requirement'
 			  and s.type = 'check' and a.issue_key = any($2)
 			  and `+refs.VisibleKind(refs.BlockNodeKind, "s.node_id", "$3")+`
-			  and not coalesce((
-			      select true from graph_nodes serving
-			      where serving.kind = '`+refs.StoredKindOf(refs.BlockNodeKind)+`' and serving.id = s.node_id
-			        and serving.state = '`+graphstore.StateProposed+`'
-			        and `+refs.VisibleKindRow(refs.BlockNodeKind, "serving", "$3")+`), false)
+			  and `+notProposedServingSQL("$3")+`
 			order by a.issue_key, s.node_id`, requirements, descendants, refs.VisibilityArg(b.who))
-		if err != nil {
-			return err
-		}
-		byIssue := map[string]map[refs.Target]bool{}
-		var blocks []refs.Target
-		for rows.Next() {
-			var owner, id string
-			if err := rows.Scan(&owner, &id); err != nil {
-				rows.Close()
-				return err
-			}
-			target := refs.Target{Kind: refs.BlockNodeKind, ID: id}
-			if byIssue[owner] == nil {
-				byIssue[owner] = map[refs.Target]bool{}
-			}
-			byIssue[owner][target] = true
-			blocks = append(blocks, target)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return err
-		}
-		if err := b.loadTreeBlocks(blocks); err != nil {
-			return err
-		}
-		for _, key := range descendants {
-			if selected := byIssue[key]; len(selected) != 0 {
-				if err := b.readTreeChecks(key, selected, nil); err != nil {
-					return err
-				}
-				if err := b.readTreeSelectedDocuments(key, selected, nil); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	if err := b.readTreeStanding(); err != nil {
+	if err != nil {
 		return err
 	}
-	return b.fillTreeRequirementCounts()
+	type serving struct {
+		owner  string
+		target refs.Target
+	}
+	servings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (serving, error) {
+		one := serving{target: refs.Target{Kind: refs.BlockNodeKind}}
+		err := row.Scan(&one.owner, &one.target.ID)
+		return one, err
+	})
+	if err != nil {
+		return err
+	}
+	byIssue := map[string]map[refs.Target]bool{}
+	blocks := make([]refs.Target, len(servings))
+	for index, one := range servings {
+		if byIssue[one.owner] == nil {
+			byIssue[one.owner] = map[refs.Target]bool{}
+		}
+		byIssue[one.owner][one.target] = true
+		blocks[index] = one.target
+	}
+	if err := b.loadTreeBlocks(blocks); err != nil {
+		return err
+	}
+	for _, key := range descendants {
+		if selected := byIssue[key]; len(selected) != 0 {
+			if err := b.readTreeChecks(key, selected); err != nil {
+				return err
+			}
+			if err := b.readTreeSelectedDocuments(key, selected); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (b *issueTreeBuilder) treeCoverage(key string) (model.IssueCoverage, error) {
@@ -187,15 +220,15 @@ func (b *issueTreeBuilder) fillTreeRequirementCounts() error {
 	return nil
 }
 
-func (b *issueTreeBuilder) readTreeChecks(key string, selected map[refs.Target]bool, ancestors []string) error {
+func (b *issueTreeBuilder) readTreeChecks(key string, selected map[refs.Target]bool) error {
 	answer, _, err := b.s.readIssueChecks(b.ctx, key, noCommitNamed, nil)
 	if err != nil {
 		return fmt.Errorf("read check answers of %s: %w", key, err)
 	}
-	return b.addTreeCheckAnswers(key, answer, selected, ancestors)
+	return b.addTreeCheckAnswers(key, answer, selected)
 }
 
-func (b *issueTreeBuilder) addTreeCheckAnswers(key string, answer issueCheckResults, selected map[refs.Target]bool, ancestors []string) error {
+func (b *issueTreeBuilder) addTreeCheckAnswers(key string, answer issueCheckResults, selected map[refs.Target]bool) error {
 	answerCompatibilityCurrency(answer.Checks, noCommitNamed)
 	var wanted []refs.Target
 	for _, check := range answer.Checks {
@@ -213,15 +246,13 @@ func (b *issueTreeBuilder) addTreeCheckAnswers(key string, answer issueCheckResu
 			ComparedWith: check.ComparedWith, ComparedNothing: check.ComparedNothing,
 			PassStands: check.PassStands, CI: check.CI,
 		}
-		candidate.node.Role = ""
 		b.evidence.checks[target] = true
 		if key != b.key {
 			b.evidence.foreignChecks[target] = true
-			candidate.node.Role = treeRoleContext
 		}
 		for _, pointer := range check.Serves {
 			served, ok := text.CanonicalBlockRef(pointer)
-			if !ok || served.Pin != 0 || served.Item != "" || served.IssueKey != b.key && !slices.Contains(ancestors, served.IssueKey) && key == b.key {
+			if !ok || served.Pin != 0 || served.Item != "" || key == b.key && served.IssueKey != b.key && !slices.Contains(b.evidence.ancestors, served.IssueKey) {
 				continue
 			}
 			requirement := refs.Target{Kind: refs.BlockNodeKind, ID: text.TargetID(served)}
@@ -238,9 +269,9 @@ func (b *issueTreeBuilder) addTreeCheckAnswers(key string, answer issueCheckResu
 			if b.nodes[identity] != nil {
 				continue
 			}
-			role, owner := "", ""
+			owner := ""
 			if key != b.key {
-				role, owner = treeRoleContext, key
+				owner = key
 			}
 			authors := []model.Actor{}
 			if result.Actor.ID != "" {
@@ -248,19 +279,18 @@ func (b *issueTreeBuilder) addTreeCheckAnswers(key string, answer issueCheckResu
 			}
 			b.nodes[identity] = &issueTreeCandidate{
 				node: model.IssueTreeNode{Kind: treeResultKind, ID: result.ID, Supertag: treeResultKind,
-					Role: role, Author: authors, State: graphstore.StateLive, Visibility: candidate.node.Visibility,
+					Author: authors, State: graphstore.StateLive, Visibility: candidate.node.Visibility,
 					MadeAt: &result.CreatedAt, Attributes: map[string]string{}, Text: result.Observed,
 					Result: &result, Issue: owner, ReadOnly: owner != ""},
 				parent: target, sibling: treeSibling{class: treeClassBlock, band: candidate.sibling.band, position: index},
 			}
-			b.evidence.results[identity] = target
-			b.evidence.owners[identity] = key
+			b.evidence.results[identity] = true
 		}
 	}
 	return b.loadTreeBlocks(wanted)
 }
 
-func (b *issueTreeBuilder) readTreeOwnChecks(ancestors []string) error {
+func (b *issueTreeBuilder) readTreeOwnChecks() error {
 	rows, err := b.s.deps.Store.Pool.Query(b.ctx, `select d.node_id from document_blocks d
 		join artifacts a on a.id = d.artifact_id
 		where a.issue_key = $1 and d.type = 'check' and `+refs.VisibleKind(refs.BlockNodeKind, "d.node_id", "$2")+`
@@ -281,13 +311,13 @@ func (b *issueTreeBuilder) readTreeOwnChecks(ancestors []string) error {
 	if err := b.loadTreeBlocks(targets); err != nil {
 		return err
 	}
-	return b.readTreeSelectedDocuments(b.key, selected, ancestors)
+	return b.readTreeSelectedDocuments(b.key, selected)
 }
 
 // A legacy coverage edge can name a check outside the Verification role. The document helper
 // is the existing results reader's body, with the actual owner and visible artifact, not a
 // latest-verdict approximation or a new result-recording permission.
-func (b *issueTreeBuilder) readTreeSelectedDocuments(key string, selected map[refs.Target]bool, ancestors []string) error {
+func (b *issueTreeBuilder) readTreeSelectedDocuments(key string, selected map[refs.Target]bool) error {
 	documents := map[string]model.Artifact{}
 	for target := range selected {
 		candidate := b.nodes[target]
@@ -309,63 +339,54 @@ func (b *issueTreeBuilder) readTreeSelectedDocuments(key string, selected map[re
 		if err != nil {
 			return err
 		}
-		if err := b.addTreeCheckAnswers(key, answer, selected, ancestors); err != nil {
+		if err := b.addTreeCheckAnswers(key, answer, selected); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// loadTreeBlocks opens the named legacy documents once apiece and retains named blocks and their
+// loadTreeBlocks opens the legacy documents that hold targets and retains each named block and its
 // typed ancestors. It uses the same parser, visibility facts and footnote sources as the own walk.
+// A target the tree holds, one it took out as hidden (above) and one an earlier call asked for
+// (tried) is not asked for again, so each block address is asked of its document at most once.
 // It does not read a room, query record, historical render or mutation path.
 func (b *issueTreeBuilder) loadTreeBlocks(targets []refs.Target) error {
-	var documents []string
-	named := map[[2]string]bool{}
-	wanted := map[string]bool{}
+	wanted := map[string][]string{}
 	for _, target := range targets {
-		if target.Kind != refs.BlockNodeKind || b.nodes[target] != nil {
+		if target.Kind != refs.BlockNodeKind || b.nodes[target] != nil || b.tried[target] {
 			continue
 		}
-		document, _, ok := strings.Cut(target.ID, "#")
-		if ok {
-			documents = append(documents, document)
-			wanted[target.ID] = true
+		if _, hidden := b.above[target]; hidden {
+			continue
+		}
+		if document, block, ok := strings.Cut(target.ID, "#"); ok {
+			b.tried[target] = true
+			wanted[document] = append(wanted[document], block)
 		}
 	}
-	if len(documents) == 0 {
+	if len(wanted) == 0 {
 		return nil
 	}
-	slices.Sort(documents)
-	documents = slices.Compact(documents)
 	rows, err := b.s.deps.Store.Pool.Query(b.ctx, `select a.id::text, a.ref_key, a.slug, a.issue_key
 		from artifacts a where a.ref_key = any($1) and a.kind = 'doc'
-		and `+refs.VisibleKind(graphstore.KindArtifact, "a.ref_key", "$2")+` order by a.ref_key`, documents, refs.VisibilityArg(b.who))
+		and `+refs.VisibleKind(graphstore.KindArtifact, "a.ref_key", "$2")+` order by a.ref_key`, slices.Sorted(maps.Keys(wanted)), refs.VisibilityArg(b.who))
 	if err != nil {
 		return err
 	}
-	var artifacts []model.Artifact
-	for rows.Next() {
-		var artifact model.Artifact
-		artifact.Kind = "doc"
-		if err := rows.Scan(&artifact.ID, &artifact.RefKey, &artifact.Slug, &artifact.IssueKey); err != nil {
-			rows.Close()
-			return err
-		}
-		artifacts = append(artifacts, artifact)
-	}
-	err = rows.Err()
-	rows.Close()
+	artifacts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Artifact, error) {
+		artifact := model.Artifact{Kind: "doc"}
+		err := row.Scan(&artifact.ID, &artifact.RefKey, &artifact.Slug, &artifact.IssueKey)
+		return artifact, err
+	})
 	if err != nil {
 		return err
 	}
+	named := map[[2]string]bool{}
 	for _, artifact := range artifacts {
 		b.refKeys[artifact.ID] = artifact.RefKey
-		for id := range wanted {
-			document, block, _ := strings.Cut(id, "#")
-			if document == artifact.RefKey {
-				named[[2]string{artifact.ID, block}] = true
-			}
+		for _, block := range wanted[artifact.RefKey] {
+			named[[2]string{artifact.ID, block}] = true
 		}
 		blocks, _, err := b.readDocument(artifact, treeNoBand, false, named, nil)
 		if err != nil {
@@ -374,15 +395,15 @@ func (b *issueTreeBuilder) loadTreeBlocks(targets []refs.Target) error {
 		if err := b.resolveBlocks(blocks); err != nil {
 			return err
 		}
+		owner := deref(artifact.IssueKey)
+		if owner == b.key {
+			continue
+		}
 		for _, id := range blocks {
 			target := refs.Target{Kind: refs.BlockNodeKind, ID: id}
 			if candidate := b.nodes[target]; candidate != nil {
-				candidate.node.Role = treeRoleContext
-				owner := deref(artifact.IssueKey)
 				b.evidence.owners[target] = owner
-				if owner != b.key {
-					candidate.node.Issue, candidate.node.ReadOnly = owner, true
-				}
+				candidate.node.Issue, candidate.node.ReadOnly = owner, true
 			}
 		}
 	}
@@ -397,32 +418,42 @@ func (b *issueTreeBuilder) readTreeChildren(descendants []string) error {
 	if err != nil {
 		return err
 	}
-	var targets []refs.Target
-	for rows.Next() {
-		var key, title, parent string
-		if err := rows.Scan(&key, &title, &parent); err != nil {
-			rows.Close()
-			return err
-		}
-		target := refs.Target{Kind: graphstore.KindIssue, ID: key}
-		b.nodes[target] = &issueTreeCandidate{node: model.IssueTreeNode{Kind: target.Kind, ID: key, Supertag: target.Kind,
-			Text: title, Issue: key, ReadOnly: true, Attributes: map[string]string{}}, parent: refs.Target{Kind: graphstore.KindIssue, ID: parent},
-			sibling: treeSibling{class: treeClassBlock, band: treeNoBand}}
-		targets = append(targets, target)
-	}
-	err = rows.Err()
-	rows.Close()
+	type child struct{ key, title, parent string }
+	children, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (child, error) {
+		var one child
+		err := row.Scan(&one.key, &one.title, &one.parent)
+		return one, err
+	})
 	if err != nil {
 		return err
+	}
+	targets := make([]refs.Target, len(children))
+	for index, one := range children {
+		target := refs.Target{Kind: graphstore.KindIssue, ID: one.key}
+		b.nodes[target] = &issueTreeCandidate{node: model.IssueTreeNode{Kind: target.Kind, ID: one.key, Supertag: target.Kind,
+			Text: one.title, Issue: one.key, ReadOnly: true, Attributes: map[string]string{}}, parent: refs.Target{Kind: graphstore.KindIssue, ID: one.parent},
+			sibling: treeSibling{class: treeClassBlock, band: treeNoBand}}
+		targets[index] = target
 	}
 	return b.resolveItems(targets)
 }
 
+// treeStoredStandingKinds is each standing kind as graph_nodes keys it (refs.StoredKindOf), which
+// readTreeStanding filters n.kind by, so its read probes the store's primary key.
+var treeStoredStandingKinds = func() []string {
+	standing := refs.StandingKinds()
+	stored := make([]string, len(standing))
+	for index, kind := range standing {
+		stored[index] = refs.StoredKindOf(kind)
+	}
+	return stored
+}()
+
 func (b *issueTreeBuilder) readTreeStanding() error {
 	rows, err := b.s.deps.Store.Pool.Query(b.ctx, `select `+graphstore.AddressKindSQL("n.kind", "n.id")+`, n.id from graph_nodes n
-		where `+graphstore.AddressKindSQL("n.kind", "n.id")+` = any($1)
+		where n.kind = any($4) and `+graphstore.AddressKindSQL("n.kind", "n.id")+` = any($1)
 		and `+refs.StandingIssueSQL("n.kind", "n.id")+` = $2
-		and `+refs.VisibleNode("n.kind", "n.id", "$3")+` order by n.kind, n.id`, refs.StandingKinds(), b.key, refs.VisibilityArg(b.who))
+		and `+refs.VisibleNode("n.kind", "n.id", "$3")+` order by n.kind, n.id`, refs.StandingKinds(), b.key, refs.VisibilityArg(b.who), treeStoredStandingKinds)
 	if err != nil {
 		return err
 	}
@@ -449,10 +480,8 @@ func (b *issueTreeBuilder) readTreeStanding() error {
 		}
 		node := treeContextNode(target, entry)
 		node.BlockID = entry.Node.BlockID
-		node.Role = ""
 		b.nodes[target] = &issueTreeCandidate{node: node, parent: parent,
 			sibling: treeSibling{class: treeClassBlock, band: treeNoBand}}
-		b.evidence.owners[target] = b.key
 	}
 	return nil
 }
@@ -519,27 +548,24 @@ func (b *issueTreeBuilder) loadTreeDecisionContext(targets []refs.Target) error 
 			owners[owner] = true
 		}
 		if target.Kind == graphstore.KindAsk && b.nodes[target] == nil {
-			asks = append(asks, target.ID)
 			askTargets = append(askTargets, target)
+			// Only an id the uuid column holds, written as the column prints it, names an ask.
+			if parsed, err := uuid.Parse(target.ID); err == nil && parsed.String() == target.ID {
+				asks = append(asks, target.ID)
+			}
 		}
 	}
 	if len(asks) != 0 {
-		rows, err := b.s.deps.Store.Pool.Query(b.ctx, `select id::text, issue_key from asks where id::text = any($1)`, asks)
+		rows, err := b.s.deps.Store.Pool.Query(b.ctx, `select issue_key from asks where id = any($1::uuid[])`, asks)
 		if err != nil {
 			return err
 		}
-		for rows.Next() {
-			var id, owner string
-			if err := rows.Scan(&id, &owner); err != nil {
-				rows.Close()
-				return err
-			}
-			owners[owner] = true
-		}
-		err = rows.Err()
-		rows.Close()
+		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
 			return err
+		}
+		for _, key := range keys {
+			owners[key] = true
 		}
 	}
 	resolvedAsks, err := refs.ExcerptedNodes(b.ctx, b.s.deps.Store.Pool, b.who, askTargets, b.s.deps.Origins)
@@ -556,10 +582,7 @@ func (b *issueTreeBuilder) loadTreeDecisionContext(targets []refs.Target) error 
 		if err != nil {
 			return err
 		}
-		byNode := map[refs.Target]model.Decision{}
-		for _, decision := range decisions {
-			byNode[refs.Target{Kind: decision.NodeKind, ID: decision.NodeID}] = decision
-		}
+		byNode := treeDecisionsByNode(decisions)
 		for _, entry := range entries {
 			target := refs.Target{Kind: entry.Node.Kind, ID: entry.Node.ID}
 			if !wanted[target] {
@@ -570,7 +593,9 @@ func (b *issueTreeBuilder) loadTreeDecisionContext(targets []refs.Target) error 
 				if found, held := resolvedAsks[target]; held {
 					candidate = &issueTreeCandidate{node: treeContextNode(target, found), parent: b.issue,
 						sibling: treeSibling{class: treeClassConversation, band: treeNoBand}}
-					candidate.node.Issue, candidate.node.ReadOnly = owner, owner != b.key
+					if owner != b.key {
+						candidate.node.Issue, candidate.node.ReadOnly = owner, true
+					}
 					b.nodes[target] = candidate
 				}
 			}
@@ -581,8 +606,7 @@ func (b *issueTreeBuilder) loadTreeDecisionContext(targets []refs.Target) error 
 				candidate.node.Text, candidate.node.Ask = deref(entry.Question), treeAskOf(entry)
 			}
 			if decision, held := byNode[target]; held {
-				candidate.node.Decision = &model.IssueTreeDecision{Decision: decision,
-					Uncertainty: entry.Uncertainty, UncertaintyReason: entry.UncertaintyReason, DecidedBy: treeDeciderOf(entry)}
+				candidate.node.Decision = treeDecisionOf(entry, decision)
 				candidate.node.Text = entry.Text
 			}
 		}

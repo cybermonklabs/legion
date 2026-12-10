@@ -99,25 +99,9 @@ type TreeFixture struct {
 func SeedTreeFixture(t testing.TB, database Database, send TreeSend) TreeFixture {
 	t.Helper()
 	ctx := context.Background()
-	request := func(method, path string, body any, session string, status int) TreeAnswer {
-		a := send(method, path, body, session)
-		if a.Status != status {
-			t.Fatalf("fixture %s %s: status %d, want %d: %s", method, path, a.Status, status, a.Body)
-		}
-		return a
-	}
-	decodeID := func(a TreeAnswer) string {
-		var row struct {
-			ID string `json:"id"`
-		}
-		if err := json.Unmarshal(a.Body, &row); err != nil || row.ID == "" {
-			t.Fatalf("fixture write has no id: %v: %s", err, a.Body)
-		}
-		return row.ID
-	}
-	request(http.MethodPost, "/api/v1/projects", map[string]any{"key": "RUONE", "name": "Tree sources"}, "", http.StatusCreated)
+	TreeRequire(t, send, http.MethodPost, "/api/v1/projects", map[string]any{"key": "RUONE", "name": "Tree sources"}, "", http.StatusCreated)
 	spec := ":::callout{#memo}\nRead the existing sources.\n:::\n\n:::requirement{#r1}\nKeep the whole answer.\n:::\n\n::::decision{#d1 uncertainty=\"low\"}\nUse the source readers.\n\n:::reading{#g1}\nThe reader preserves identities.\n:::\n::::\n"
-	a := request(http.MethodPost, "/api/v1/issues", map[string]any{"project": "RUONE", "title": "An unswitched tree", "spec": spec, "force": true}, "", http.StatusCreated)
+	a := TreeRequire(t, send, http.MethodPost, "/api/v1/issues", map[string]any{"project": "RUONE", "title": "An unswitched tree", "spec": spec, "force": true}, "", http.StatusCreated)
 	key, document := TreeCreatedIssue(t, a)
 	f := TreeFixture{Issue: key, Spec: document, Placement: map[string]int64{}}
 	f.SpecKey = TreeRefKey(t, database, f.Spec)
@@ -131,12 +115,12 @@ func SeedTreeFixture(t testing.TB, database Database, send TreeSend) TreeFixture
 	f.Notes, _ = upload("notes.md", "Notes one.\n\nNotes two.\n")
 	f.Documents = model.IssueTreeDocuments{Spec: &f.Spec, Verification: &f.Verification, Plan: &f.Plan}
 	ask := func(question string) string {
-		return decodeID(request(http.MethodPost, "/api/v1/issues/"+f.Issue+"/asks", map[string]any{"question": question, "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}}, "", http.StatusCreated))
+		return TreeWriteID(t, TreeRequire(t, send, http.MethodPost, "/api/v1/issues/"+f.Issue+"/asks", map[string]any{"question": question, "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}}, "", http.StatusCreated))
 	}
 	f.Answered, f.Declined = ask("Keep the source?"), ask("Change its words?")
-	request(http.MethodPost, "/api/v1/asks/"+f.Answered+"/answer", map[string]any{"selected": []string{"Yes"}, "text": "Keep it whole.", "expected_edited_at": nil}, "", http.StatusOK)
-	request(http.MethodPost, "/api/v1/asks/"+f.Declined+"/decline", map[string]any{"note": "No change is needed."}, "", http.StatusOK)
-	approval := request(http.MethodPost, "/api/v1/artifacts/"+f.Spec+"/approval-requests", map[string]any{}, "tree-agent", http.StatusCreated)
+	TreeRequire(t, send, http.MethodPost, "/api/v1/asks/"+f.Answered+"/answer", map[string]any{"selected": []string{"Yes"}, "text": "Keep it whole.", "expected_edited_at": nil}, "", http.StatusOK)
+	TreeRequire(t, send, http.MethodPost, "/api/v1/asks/"+f.Declined+"/decline", map[string]any{"note": "No change is needed."}, "", http.StatusOK)
+	approval := TreeRequire(t, send, http.MethodPost, "/api/v1/artifacts/"+f.Spec+"/approval-requests", map[string]any{}, "tree-agent", http.StatusCreated)
 	var opened struct {
 		Ask struct {
 			ID string `json:"id"`
@@ -157,7 +141,7 @@ func SeedTreeFixture(t testing.TB, database Database, send TreeSend) TreeFixture
 		if block != "" {
 			input["in_reply_to_block"] = block
 		}
-		return decodeID(request(http.MethodPost, "/api/v1/issues/"+f.Issue+"/messages", input, session, http.StatusCreated))
+		return TreeWriteID(t, TreeRequire(t, send, http.MethodPost, "/api/v1/issues/"+f.Issue+"/messages", input, session, http.StatusCreated))
 	}
 	// Each write stamps its row's created_at as it runs, and each request waits for the answer to
 	// the one before it, so the order of these writes defines the expected sibling order
@@ -185,7 +169,7 @@ func SeedTreeFixture(t testing.TB, database Database, send TreeSend) TreeFixture
 	f.AskReply = comment("A reply in the question's thread.", map[string]any{"reply_to": f.AskComment})
 	// An agent's note on the Verification document's returned text, in a thread no person wrote
 	// in: context, which imports nothing, not even the document its loader places it under.
-	f.TextComment = decodeID(request(http.MethodPost, "/api/v1/issues/"+f.Issue+"/comments", map[string]any{
+	f.TextComment = TreeWriteID(t, TreeRequire(t, send, http.MethodPost, "/api/v1/issues/"+f.Issue+"/comments", map[string]any{
 		"body": "An agent note on returned text.", "anchor": map[string]any{"artifact": f.Verification, "quote": "Read the tree."},
 	}, "tree-agent", http.StatusCreated))
 	root := func(kind, id string) TreeExpected {
@@ -268,14 +252,14 @@ func SeedTreeFixture(t testing.TB, database Database, send TreeSend) TreeFixture
 		{f.Verification, verifyKey, "verification-md", []string{"same"}},
 		{f.Plan, planKey, "plan-md", []string{"same"}},
 	} {
-		text := request(http.MethodGet, "/api/v1/artifacts/"+doc.id+"/text", nil, "", http.StatusOK)
+		text := TreeRequire(t, send, http.MethodGet, "/api/v1/artifacts/"+doc.id+"/text", nil, "", http.StatusOK)
 		var source struct {
 			Markdown string `json:"markdown"`
 		}
 		if err := json.Unmarshal(text.Body, &source); err != nil {
 			t.Fatal(err)
 		}
-		listed := request(http.MethodGet, "/api/v1/artifacts/"+doc.id+"/blocks", nil, "", http.StatusOK)
+		listed := TreeRequire(t, send, http.MethodGet, "/api/v1/artifacts/"+doc.id+"/blocks", nil, "", http.StatusOK)
 		var blocks []model.ArtifactBlock
 		if err := json.Unmarshal(listed.Body, &blocks); err != nil {
 			t.Fatal(err)
@@ -298,7 +282,7 @@ func SeedTreeFixture(t testing.TB, database Database, send TreeSend) TreeFixture
 	}
 	// A decision's own text excludes the readings it contains. The old Decisions endpoint is
 	// the independent source of that representation, not the new tree being checked.
-	decisions := request(http.MethodGet, "/api/v1/issues/"+f.Issue+"/decisions", nil, "", http.StatusOK)
+	decisions := TreeRequire(t, send, http.MethodGet, "/api/v1/issues/"+f.Issue+"/decisions", nil, "", http.StatusOK)
 	var existing struct {
 		Entries []struct {
 			Node struct {

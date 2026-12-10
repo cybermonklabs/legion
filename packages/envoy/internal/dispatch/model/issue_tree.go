@@ -142,14 +142,16 @@ type IssueTreeNode struct {
 // decision node. A declined ask and an approval request carry no decision.
 type IssueTreeDecision struct {
 	Decision
-	Uncertainty       *string           `json:"uncertainty"`
-	UncertaintyReason *string           `json:"uncertainty_reason"`
-	DecidedBy         *IssueTreeDecider `json:"decided_by"`
+	Uncertainty       *string          `json:"uncertainty"`
+	UncertaintyReason *string          `json:"uncertainty_reason"`
+	DecidedBy         *DecisionDecider `json:"decided_by"`
 }
 
-// IssueTreeDecider names the Decisions reader's decider. Title is absent unless that session
-// actually stamped a title on something it wrote.
-type IssueTreeDecider struct {
+// DecisionDecider is a decision's decided_by: the node its decided_by tuple reaches, named by its
+// store kind and id, and for a session the title it stamped, empty and left out of the answer for
+// a person and for a session that never stamped one. The Decisions read answers it on each entry
+// and the tree read on each decision payload.
+type DecisionDecider struct {
 	Kind  string `json:"kind"`
 	ID    string `json:"id"`
 	Title string `json:"title,omitempty"`

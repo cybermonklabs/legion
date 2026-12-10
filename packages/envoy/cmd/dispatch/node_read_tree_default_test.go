@@ -126,20 +126,7 @@ func TestNodeReadTreeDefaultMatchesRU1(t *testing.T) {
 		ownCheck := apitest.TreeRefKey(t, conn, f.Verification) + "#same"
 		apitest.TreeSelection(t, read, "tree", []string{"result:" + ownResult.ID, "result:" + childResult.ID},
 			[]string{"issue:" + f.Issue, "block:" + ownCheck, "issue:" + child, "block:" + childCheck, "comment:" + f.TextComment})
-		for _, node := range read.Nodes {
-			parent := ""
-			switch node.ID {
-			case ownResult.ID:
-				parent = ownCheck
-			case childResult.ID:
-				parent = childCheck
-			default:
-				continue
-			}
-			if node.Result == nil || node.Result.ID != node.ID || node.Parent == nil || node.Parent.Kind != "block" || node.Parent.ID != parent {
-				t.Errorf("T03 kind=result keeps each real result under its check: %+v, want parent %s", node, parent)
-			}
-		}
+		apitest.CheckTreeResultsUnderChecks(t, read, map[string]string{ownResult.ID: ownCheck, childResult.ID: childCheck})
 	})
 	t.Run("kind-constraint-keeps-standing-candidate", func(t *testing.T) {
 		read := apitest.TreeJSON(t, head(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?kind=constraint", nil, ""))

@@ -98,7 +98,8 @@ func typedBlock(name string) (BlockTypeSchema, bool) {
 	return typ, ok
 }
 
-func typedBlockNames() []string {
+// TypedBlockNames is every typed block name declared by the installed schema, sorted.
+func TypedBlockNames() []string {
 	types := active.Load().schema.Types
 	names := make([]string, 0, len(types))
 	for _, typ := range types {
@@ -106,11 +107,6 @@ func typedBlockNames() []string {
 	}
 	sort.Strings(names)
 	return names
-}
-
-// TypedBlockNames is every typed block name declared by the installed schema, sorted.
-func TypedBlockNames() []string {
-	return typedBlockNames()
 }
 
 func validateBlockSchema(value BlockSchema) error {

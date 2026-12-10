@@ -428,12 +428,19 @@ var servingBlockCountsQuery = `
 	join artifacts a on a.id = r.artifact_id
 	where t.artifact_id = $1::uuid and t.block_id = any($2) and t.type = 'requirement'
 	  and r.kind = 'serves' and a.issue_key = any($3) and s.type in ('check', 'plan_task')
-	  and not coalesce((
+	  and ` + notProposedServingSQL("$4") + `
+	group by t.block_id, s.type`
+
+// notProposedServingSQL is the condition that the serving block s, a document_blocks row, is not
+// proposed for the reader bound at param: a proposed check or plan task serves no requirement.
+// servingBlockCountsQuery counts by it, and the issue tree's descendant evidence finds owners by it.
+func notProposedServingSQL(param string) string {
+	return `not coalesce((
 	      select true from graph_nodes serving
 	      where serving.kind = '` + refs.StoredKindOf(refs.BlockNodeKind) + `' and serving.id = s.node_id
 	        and serving.state = '` + graphstore.StateProposed + `'
-	        and ` + refs.VisibleKindRow(refs.BlockNodeKind, "serving", "$4") + `), false)
-	group by t.block_id, s.type`
+	        and ` + refs.VisibleKindRow(refs.BlockNodeKind, "serving", param) + `), false)`
+}
 
 // approvalCoverage is the coverage an approval request's answer carries for the document id
 // names, read for who, the requester, and whether that coverage could not be read. The gaps are
