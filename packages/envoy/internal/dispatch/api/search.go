@@ -507,11 +507,25 @@ var searchFusedSQL = fmt.Sprintf(`fused as (
 // expression read the item's whole table as the request role. Joined on the column, the condition
 // is uuid_eq over a value already computed, which is leakproof, and the item's primary key serves
 // it.
+//
+// windowItemKey is windowItemUUID as a scalar sub-select of its own, which the ask and message
+// arms compare their item's primary key with in the lateral probe of the item. The sub-select
+// reads no column of the probed table, so PostgreSQL runs it as an InitPlan of the probe and
+// compares the key with the parameter it answers: uuid_eq over a value already computed, which is
+// leakproof, so the primary key serves the probe under row security, as windowItemRow's column
+// does. The probe's one reference to the window stays e.id, whose statistics the planner reads,
+// so it prices the probe of each window the arm reads as the probe of a key of its own. Behind
+// windowItemRow's `offset 0` the probe's key is a subquery's output, which carries no statistics:
+// the planner put a Memoize over the probe of a large project's 5,000 message windows, which missed
+// on every one, priced the probes as nearly free, and sorted every window of the project over
+// embeddings_kind_project in place of walking the arm's HNSW index
+// (TestMeaningMessageArmUsesItsKindIndexForALargeProject).
 var (
 	windowOwnerUUID = store.CanonicalUUID(`split_part(e.id, '#', 1)`)
 	windowItemUUID  = store.CanonicalUUID(`split_part(split_part(e.id, '#', 1), '/', 2)`)
 	windowOwnerRow  = `cross join lateral (select ` + windowOwnerUUID + ` as uuid offset 0) window_owner`
 	windowItemRow   = `cross join lateral (select ` + windowItemUUID + ` as uuid offset 0) window_item`
+	windowItemKey   = `(select ` + windowItemUUID + `)`
 )
 
 // searchPageAndTailSQL is the "page the fused ranking, then stitch back the snippet" tail shared
@@ -1525,9 +1539,12 @@ func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 // project scope, date window and kinds so the fused result observes the same filters.
 // Window-owner joins inside the candidate limit probe a primary key through a lateral LIMIT 1.
 // Inlining q can otherwise make the planner compare every owner with every window, repeatedly
-// parsing the UUID in the join filter. The probe compares the key with the window's item column
-// (windowOwnerRow, windowItemRow), so the key's index still serves it under row security. The key
-// is unique, so this changes no rows; owner filters still run before the candidate limit.
+// parsing the UUID in the join filter. The probe compares the key with the window's item computed
+// apart from the probed table's condition (windowOwnerRow, windowItemRow, windowItemKey), so the
+// key's index still serves it under row security; the ask and message arms, whose walks have
+// HNSW indexes of their own kinds, take windowItemKey, which leaves the planner the statistics of
+// the window's id. The key is unique, so this changes no rows; owner filters still run before the
+// candidate limit.
 func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
 	issue := searchMeaningIssueArm(scope, window, seen)
 	document := `meaning_document_candidates as (
@@ -1554,8 +1571,7 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    `+windowItemRow+`
-    join lateral (select * from asks k where k.id = window_item.uuid limit 1) k on true
+    join lateral (select * from asks k where k.id = `+windowItemKey+` limit 1) k on true
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = `+askDocumentID+`
     left join projects p on p.key = a.project_key, q
@@ -1567,8 +1583,7 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
   select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    `+windowItemRow+`
-    join lateral (select * from messages m where m.id = window_item.uuid limit 1) m on true
+    join lateral (select * from messages m where m.id = `+windowItemKey+` limit 1) m on true
     join issues i on i.key = m.issue_key, q
    where e.kind = 'message_block' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
      and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
