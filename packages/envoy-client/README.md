@@ -41,16 +41,19 @@ Claude Code and Codex keep the ledger in `stale-asks.json` in the directory the 
 the four files whose rows take far longer than the rest once they set no guard of their own
 (`dispatch-askgate.test.ts`, `askgate-record.test.ts`, `broker-credential-signins.test.ts` and
 `dispatch-write-outcomes.test.ts`); the first runs every other file. A wait of
-`@legion/test-fixtures/wait` (`until`, `settled`, `span`) ends before the guard of the command
-that runs it, with a failure that names what it waited for, and it cannot read a row's own number.
+`@legion/test-fixtures/wait` (`until`, `settled`, `span`) ends before its declared guard, with a
+failure that names what it waited for; the command supplies that guard by default.
+For a shared wait in a row that keeps a guard of its own (`test`'s third argument), declare that
+same value with `useRowGuard` (`@legion/test-fixtures/deadline`), so the wait ends before that
+guard instead.
 A wait on Bun's fake clock (`turnsUntil`) gives up after 30 s of real time unless its row says
 otherwise, so each guard is longer than that, and the first is 45000 ms rather than twice its
 slowest row. `package.json`'s `"//"` note gives the readings each guard was sized on, and names the
 rows that keep a guard of their own: those of the files the envoy-session-stall job runs with a
 bare `bun test <file>`, a row whose `turnsUntil` waits together outlast the command's guard, the
 files whose `setDefaultTimeout(HANG_GUARD_MS)` sets Bun's kill for a bare run, and the rows that
-keep the guard they had before #4437 and hold no shared wait. No row's own guard is shorter than
-a shared wait inside it. Each says why beside its number.
+keep the guard they had before #4437, declaring it with `useRowGuard` when they use a shared wait.
+No row's own guard is shorter than a shared wait inside it. Each says why beside its number.
 
 Bun reads the guard from the command line alone. `bunfig.toml` has no `[test] timeout` key, a
 preload that calls `jest.setTimeout` governs the first test file of a run only, and
@@ -424,26 +427,29 @@ answers its URL and the agent bearer token it minted for the run. Among the test
 write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's
 `--mention`, `src/__tests__/result-role.live.test.ts` proves that the CLI sends no role, that a
 recorded result stores the role its session holds on the issue and not a role the request names,
-and what the CLI prints of it, and `src/__tests__/typed-block-insert.live.test.ts` proves that
+and what the CLI prints of it, `src/__tests__/typed-block-insert.live.test.ts` proves that
 `dispatch doc-edit`'s insert anchored on a paragraph of a requirement lands inside that
-requirement; each is the real CLI writing to that server, the server's record and the client's
-sentence together. They share `test/dispatch-cli-live.ts` (also imported by relative path, not a
-package export), which holds the real CLI's `docEdit`, `docEditOps` (one edit of the operations a
-row names) and `read`, `runAs` (one run of the CLI as the session a row names, with its exit status
-and both streams), `holdRoles` (an issue's role holders, published as the Legion daemon publishes
-them), the person's and the machine's writes, and the issue and document a row writes about; each
-file keeps the constants and the sentences that are its own. The CLI each row runs is this
-checkout's entry `bin/dispatch.ts`, or the built `dispatch` whose absolute path
-`DISPATCH_CLI_ENTRY` names, such as another tree's build for a negative control. A test that uses
-this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it needs `DISPATCH_TEST_DATABASE_URL`
-and `go` on `PATH`; with the variable set it fails rather than skips. So, to run them here:
+requirement, and `src/__tests__/retired-document-read.live.test.ts` proves the reads of a retired
+document (Retired documents, below); each is the real CLI reading from or writing to that server,
+the server's record and the client's sentence together. They share `test/dispatch-cli-live.ts`
+(also imported by relative path, not a package export), which holds the real CLI's `docEdit`,
+`docEditOps` (one edit of the operations a row names) and `read`, `runAs` (one run of the CLI as
+the session a row names, with its exit status and both streams), `holdRoles` (an issue's role
+holders, published as the Legion daemon publishes them), the person's and the machine's writes,
+and the issue and document a row writes about; each file keeps the constants and the sentences
+that are its own. The CLI each row runs is this checkout's entry `bin/dispatch.ts`, or the built
+`dispatch` whose absolute path `DISPATCH_CLI_ENTRY` names, such as another tree's build for a
+negative control. A test that uses this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it
+needs `DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`; with the variable set it fails rather than
+skips. So, to run them here:
 
 ```sh
 cd packages/envoy-client
 LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   bun test src/__tests__/design-gate-advice.live.test.ts \
   src/__tests__/moved-approval-advice.live.test.ts src/__tests__/comment-mention.live.test.ts \
-  src/__tests__/result-role.live.test.ts src/__tests__/typed-block-insert.live.test.ts
+  src/__tests__/result-role.live.test.ts src/__tests__/typed-block-insert.live.test.ts \
+  src/__tests__/retired-document-read.live.test.ts
 ```
 
 CI runs each in `ci.yaml`'s `envoy-session-stall` job, which is the one lane of this package with
@@ -559,8 +565,9 @@ once, and the caller decides whether to wait `retryAfterSeconds` and send the me
 `isBusUnanswered` tells the listener's bus-outage answer apart: an `EnvoyApiError` with status
 503 whose `error` begins with `BUS_UNANSWERED_PREFIX` (`@legion/contracts`), `envoy: the message
 bus did not answer`. Part of the request can have landed before it: an unsubscribe gets it after
-the record was written, when only the update of the consumer's filter met a NATS reconnect. A
-`subscribe` or an `unsubscribe` an attempt of which got that answer fails with it, also where its
+the record was written, when only the update of the consumer's filter met a NATS reconnect or
+lost its request with its NATS connection.
+A `subscribe` or an `unsubscribe` an attempt of which got that answer fails with it, also where its
 retry got no answer or a 5xx that names no reason: a registration is told as one that is not
 recorded for certain, and a removal is warned as one that may already have landed. A refusal on
 the retry is still the refusal: a 4xx, and a 5xx that names a reason, such as a registration's
@@ -2280,6 +2287,7 @@ Child environments carry fixture credentials and no inherited Dispatch, Envoy or
 `body_base64` preserves the whole body, including binary bytes.
 The headers include `Dispatch-As-Of` and `Dispatch-As-Of-Absent` exactly as returned.
 `reads` indexes the named before-conversion, present and historical route answers.
+The issue route is read both as it is and with `referenced_by_count=none`, the form `DispatchClient.getIssue` sends.
 `runs` holds the base build's actual `dispatch.js` invocations, exit statuses, signal, both streams as base64 and HTTP exchanges.
 Its `picture_lines` are extracted from actual CLI stdout.
 The picture calls come from versioned artifact addresses in an ask's question, not from `readPictures`.
@@ -2300,6 +2308,51 @@ An uncaptured request receives no invented HTTP answer, is recorded in `failures
 For a live replay during capture, set `KIND_AT_CUT_REPLAY_BUNDLE=<retained-dispatch.js>` on the producer capture command.
 That run writes the extra bundle's real responses and outputs to `retained-reader.json` beside `capture.json`.
 Keep these replay reports and server logs in build storage rather than installing them as response fixtures.
+
+### Retired documents
+
+Dispatch retires a document (the pre-mortem conversion, the decisions step): it keeps its row,
+its versions and its address, takes no new text in it, and names it in
+no list of its issue's or its project's documents. A read command, one that `reads` in the
+command table (`read`, `doc-read` and the other five that take `--as-of`), still finds a document
+it names that way (`resolveArtifact`'s `retired`, `src/dispatch-commands/document-targets.ts`):
+`--artifact <slug>`, `--artifact <whole id>`, a `dispatch://…/artifact/<slug>` reference with or
+without `@v<N>`, an ask or a comment named through such a reference, and a block of one read at a
+cut.
+For issue documents, bare references resolved from the list and canonical references with a listed slug need no extra request.
+A canonical reference that falls back to a listed id or filename first probes the slug route.
+The resolution order stays the same: a bare reference is an id, a slug, then a filename, and a canonical reference is a slug first.
+Two more reads fill that order in for a retired document. A whole id,
+exactly as Dispatch writes one, that no listed document carries is asked of
+`GET /api/v1/artifacts/{id}` before a listed slug, and counts only for a document of the owner the
+call names, so another issue's document is never read under this one; no shorter id is ever sent
+there, since that route reads one as a prefix of any document's id. A slug is asked of
+`GET /api/v1/issues/{key}/artifacts/{slug}`: for a `dispatch://` reference before a listed id, and
+for a bare reference only once nothing listed answers to it, so a listed document's filename still
+wins over a retired document's slug. A project's document is read through
+`GET /api/v1/projects/{key}/artifacts/{slug}`, and a whole id that neither that route nor the
+project's list answers is read through `GET /api/v1/artifacts/{id}`, counting only for a document
+no issue owns whose project is the one named.
+
+Dispatch says a document is retired in a response header, `Dispatch-Document-Retired: ?1`
+(`DISPATCH_DOCUMENT_RETIRED_HEADER` in `@legion/contracts`), on its read of that one document at
+the read's cut, never in the body that a client of an earlier release reads strictly.
+`DispatchClient.getArtifact`, `getIssueArtifact` and `getProjectArtifact` answer the artifact
+alone and tell a `DocumentRead`'s `retired` hook when the header is there. A read of a retired
+document prints `Retired: Dispatch retired this document, so no list of this issue's documents
+names it and it takes no new text; each version it saved stays readable, the latest at
+dispatch://<KEY>/artifact/<slug>@v<N>.`, and its approval line names no request for approval and
+no plan review, since its retirement superseded that approval and none of it stands again. The
+line comes only from the header: a document the list left out that Dispatch answers with no such
+header (one uploaded after the list was read, or any document a Dispatch older than the header
+answers) reads as any other. At a cut before the retirement the document is in its owner's list,
+and reads as it stood then.
+
+For issue documents, every other command resolves among the documents the issue lists, as before:
+`doc-edit`, `request-approval`, `review`, `plan-approve`, `spec-form`, comments, suggestions, asks, and `readDocumentBlocks`.
+These callers refuse a retired issue document's slug or id as one the issue does not hold.
+Project documents still use the existing slug route, which can resolve a retired document and let Dispatch refuse the write.
+An upload under a retired document's name also reaches Dispatch, which refuses it.
 
 ### `dispatch proxy`
 

@@ -3,9 +3,10 @@
 // every model role is that stand-in, one `omp --mode rpc` child with only the caller's extensions
 // loaded, one interactive `omp` under a pseudo-terminal whose screen a test reads as an operator
 // sees it (`spawnInteractive`), and the Legion pane runner (`runLegionPane`) that puts those
-// together as one Legion pane against a stand-in daemon and listener. The profile format, the
-// flags and the RPC stream are the Oh My Pi pin's (the repository's .omp-pin), so a pin bump that
-// changes one is fixed here once.
+// together as one Legion pane against a stand-in daemon and listener. The jj and git binaries a
+// test links into a pane's `bin` are `@legion/test-fixtures/version-control-tools`'s. The profile
+// format, the flags and the RPC stream are the Oh My Pi pin's (the repository's .omp-pin), so a pin
+// bump that changes one is fixed here once.
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -719,8 +720,11 @@ export interface Rpc {
  * Starts `omp --mode rpc` in `workspace` with only `extensions` loaded — absolute paths, since this
  * module lives in another package than its callers (pass `path.join(import.meta.dir, …)`) — no
  * skills, rules, LSP or title call, its transcripts under `sessions`, `home` as HOME and `bin`, when
- * given, first on PATH. `args` go on the command line after those flags, which is where a second
- * life of one pane names `--resume <session>`. `onFrame` gets each RPC frame omp prints, in order.
+ * given, first on PATH. With `skills` omp discovers skills as a session does, from `home`,
+ * `workspace` and the loaded extensions: `--no-skills` leaves the session no skill at all, so a
+ * `skill://` URL names no file for any tool. `args` go on the command line after those flags,
+ * which is where a second life of one pane names `--resume <session>`. `onFrame` gets each RPC
+ * frame omp prints, in order.
  * Both of omp's streams are read to the end, so a full pipe never blocks it, and the child is
  * killed at cleanup.
  */
@@ -732,6 +736,7 @@ export function spawnRpc(
     readonly workspace: string;
     readonly sessions: string;
     readonly bin?: string;
+    readonly skills?: boolean;
     readonly env: Record<string, string>;
     readonly args?: readonly string[];
     readonly onFrame: (frame: object) => void;
@@ -785,16 +790,18 @@ export function spawnRpc(
   };
 }
 
-/** The flags `spawnRpc` and `spawnInteractive` start omp with: only `extensions` loaded. */
+/** The flags `spawnRpc` and `spawnInteractive` start omp with: only `extensions` loaded, and no
+ *  skills unless `skills` is set. */
 function ompFlags(options: {
   readonly extensions: readonly string[];
   readonly workspace: string;
   readonly sessions: string;
+  readonly skills?: boolean;
 }): string[] {
   return [
     "--no-extensions",
     ...options.extensions.flatMap((file) => ["-e", file]),
-    "--no-skills",
+    ...(options.skills === true ? [] : ["--no-skills"]),
     "--no-rules",
     "--no-lsp",
     "--no-title",
@@ -1119,8 +1126,7 @@ function withoutDateCwdReminder(message: unknown): unknown {
  * (`pi-legion/extensions/legion-stall-watchdog-omp.test.ts`): with the pane's local date moved on
  * between two requests, the second ended with the reminder as a message of its own, so a case that
  * took its last message for the one that started the turn waited for a turn that had already run,
- * as CI's did on a case that ran across midnight UTC (merge-group run 44963211024, 00:00:14Z on
- * 2026-11-22).
+ * as a case that runs across midnight UTC does.
  */
 export function ownMessages(body: Record<string, unknown>): unknown[] {
   const messages: unknown[] = Array.isArray(body.messages) ? body.messages : [];
@@ -1267,7 +1273,7 @@ export interface OmpNatsGuard {
  * The guard every real-Oh-My-Pi pane test opens with: `LEGION_TEST_OMP` names the binary and
  * `LEGION_TEST_NATS_URL` the NATS server each pane runs against, which `LegionPaneOptions.nats`
  * requires — a session whose `ENVOY_NATS_URL` reaches no server is given no consumer, and its
- * claim boot then ends the session (INFRA-771), so a pane without a real server proves nothing.
+ * claim boot then ends the session, so a pane without a real server proves nothing.
  *
  * A run without either variable skips, since neither a binary nor a server is on every host.
  * On GitHub Actions it throws naming the variable instead: Actions is the host that ships the
@@ -1350,7 +1356,7 @@ export interface LegionPaneOptions {
    * aggregator's `@upstream` pin. A configured role resolves within `enabledModels`, is held to
    * that scope by its provider and id, and starts the session on the role's own model, its
    * `@upstream` pin included (`main.ts:1830-1851` of Oh My Pi at the pinned tag); the build
-   * `18.18.6-sami.20261204-164134` started such a role on the scoped model, without the pin. */
+   * `18.18.6-sami.20261204-164134` starts such a role on the scoped model, without the pin. */
   readonly args?: readonly string[];
   /** Tried first for every request the stand-in serves; `undefined` falls through to the runner's
    * own routes (the gateway, the daemon's claim and grant routes, the Envoy listener). An answer
@@ -1474,8 +1480,8 @@ export interface LegionPane {
  * gateway that answers the pane's turns from `replies`. The server is real: a session's only
  * inbound is the consumer the listener builds for it, which it is relayed on its own relay
  * subject, so a pane with no NATS server holds no relay subject, every registration of its fails
- * saying so, and its Legion claim fails with it (INFRA-771). The daemon's assignment arrives as
- * the RPC `prompt`. Nothing in a pane runs `legion` from bash (LEGION-631), so no stand-in
+ * saying so, and its Legion claim fails with it. The daemon's assignment arrives as
+ * the RPC `prompt`. Nothing in a pane runs `legion` from bash, so no stand-in
  * `legion` is on its PATH: `bin` holds what `prepare` put there.
  */
 export async function runLegionPane(
@@ -1569,7 +1575,7 @@ export async function runLegionPane(
     // does not serve, and it is refused. A case that needs another route, Dispatch's among them,
     // serves it from `answer`. A session takes its messages from its own consumer, relayed on its
     // own deliver subject: a registration answered without one leaves the session deaf, which the
-    // plugin refuses rather than accept, and with it every claim the pane makes (INFRA-771).
+    // plugin refuses rather than accept, and with it every claim the pane makes.
     if (!url.pathname.startsWith("/v1/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
     }
@@ -1694,7 +1700,7 @@ export async function runLegionPane(
 
   // Every line is parsed, the last one included: `rpc.end()` above awaited the child's exit,
   // so nothing is still appending and a trailing fragment is a defect that must throw rather
-  // than be withheld (dispatch://INFRA-2188).
+  // than be withheld.
   const transcript = async (): Promise<unknown[]> => {
     const entries: unknown[] = [];
     for (const file of await transcripts(sessions)) {
