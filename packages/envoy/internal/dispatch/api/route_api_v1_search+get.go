@@ -25,8 +25,9 @@ var _ = declareRoute(routeDecl{
 		"\"answered\", answer} with the latest answer. For resolved it gives {state: \"resolved\", resolution, " +
 		"answer?}. The last answer is absent if nobody answered. The excerpt comes from the ask's indexed " +
 		"text. A meaning hit can name block_id for the highest-ranking matching block or ask part. It can " +
-		"identify a document, comment, or message block, or an ask question, option, or answer part. Issue " +
-		"hits and keyword-only hits omit block_id. A query with only stop words returns 200 with no results. " +
+		"identify a message block or an ask question, option, or answer part, and at a past time a document " +
+		"or comment block. Issue hits and keyword-only hits omit block_id. A query with only stop words " +
+		"returns 200 with no results. " +
 		routeDescriptionNumbers.Sprintf("The server measures q after trimming. It returns 400 CAP_EXCEEDED over %d UTF-16 code units ",
 			contracts.SearchQueryMax) +
 		"because q travels in the URL. A malformed project key returns 400 INVALID_PROJECT. If no project is " +
