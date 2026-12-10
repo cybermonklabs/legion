@@ -283,9 +283,12 @@ topology apply` on a hub that runs no hold, `envoy-infra buckets create` inside 
 hold on one that does. A start that finds one missing
 waits, every route answering 503 and `/healthz` 503 `waiting` (its health check fails), and logs
 the ERROR `listener KV bucket is missing` until the bucket exists, but for `envoy_known_sessions`:
-a listener starts and serves without it, `/healthz` 200 `degraded` naming it, and logs it once at
-WARN. `compose/single-node.compose.yml` applies the topology table itself, as its `topology`
-one-shot (`envoy-infra topology apply --no-credential`), since its NATS is its own.
+a listener starts and serves without it, `/healthz` 200 `degraded` naming it (its `topology`
+report lists `KV_envoy_known_sessions` as `missing`, and
+`envoy_topology_store_missing{store="KV_envoy_known_sessions"}` reads 1 until a read finds it),
+and logs it once at WARN. `compose/single-node.compose.yml` applies the topology table itself,
+as its `topology` one-shot (`envoy-infra topology apply --no-credential`), since its NATS is its
+own.
 
 The base Compose files do not pass `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` or
 `ENVOY_PROXY_PORT` to the container. Setting either value only in `.env` does not enable it.

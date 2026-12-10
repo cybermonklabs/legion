@@ -46,11 +46,14 @@ serves without (the last bullet):
   `envoy_kv_buckets_missing` gauge counts the buckets missing;
 - `envoy_known_sessions` missing, at the start or later, holds no start and fails no request: no
   delivery depends on its store. `/healthz` answers 200 `"degraded"` naming it under
-  `"missing_buckets"` (the gauge counts it), the listener logs it once at WARN and never the ERROR
-  above (the AWS listener's `bucket-missing` alarm also raises on that WARN), and the known-session
-  store answers no 30-day record and writes none, so a registration is answered, a publish carries
-  no recipient count, and a send to a session with no registry entry answers 404. The store opens
-  the bucket within a check of the operator creating it, with no restart.
+  `"missing_buckets"` (the gauge counts it), its `"topology"` report lists
+  `KV_envoy_known_sessions` as `"missing"`,
+  `envoy_topology_store_missing{store="KV_envoy_known_sessions"}` reads 1, the listener logs it
+  once at WARN and never the ERROR above (the AWS listener's `bucket-missing` alarm also raises on
+  that WARN), and the known-session store answers no 30-day record and writes none, so a
+  registration is answered, a publish carries no recipient count, and a send to a session with no
+  registry entry answers 404. The store opens the bucket within a check of the operator creating
+  it, with no restart.
 
 A deployment's buckets therefore come from the operator, and on the clustered hub the operator
 changes one only inside the writer hold ([`envoy-infra buckets`](#envoy-infra-buckets),
@@ -3812,6 +3815,8 @@ For `envoy_known_sessions`, a WARN is logged once per start:
 listener runs, or `the known-session bucket is not open ...` with `bucket is missing` in `error`
 if it is missing at startup.
 That WARN raises the alarm for one five-minute period; it clears even while the bucket stays missing.
+`/healthz` and `envoy_topology_store_missing{store="KV_envoy_known_sessions"}` report the bucket
+for as long as it stays missing.
 `<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
 first failure or refusal in each listener task: a later one of the same delivery, such as each of
 the redeliveries Dispatch's sweep asks for over 72 hours, is logged

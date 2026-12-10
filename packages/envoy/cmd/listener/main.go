@@ -879,13 +879,14 @@ func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets,
 
 // startingHealth is /healthz's answer before main publishes deps. A start still waiting for a
 // store has not reached the bind: beside a topology report it answers 503 "waiting" for a store
-// that report finds missing (listenerTopology.health), and without one for a required copied
-// bucket it found missing, from one read of them (missingBuckets.required), so a bucket created
-// while it answers cannot turn a due not_ready into starting. Waiting is answered before not_ready,
-// and while it waits no sentinel is read. Else a fresh start whose sentinel refuses every call
-// never binds its durable, so it answers 503 "not_ready" (startingSelectionHealth) rather than
-// "starting" for as long as the bind retries. Else 200 "starting", which the topology report marks
-// degraded for a store it finds unreadable, stale or older than this build needs.
+// that report finds missing, but the known-session bucket's (listenerTopology.health,
+// topologyMissingStore.holdsStart), and without one for a required copied bucket it found missing,
+// from one read of them (missingBuckets.required), so a bucket created while it answers cannot
+// turn a due not_ready into starting. Waiting is answered before not_ready, and while it waits no
+// sentinel is read. Else a fresh start whose sentinel refuses every call never binds its durable,
+// so it answers 503 "not_ready" (startingSelectionHealth) rather than "starting" for as long as
+// the bind retries. Else 200 "starting", which the topology report marks degraded for a store it
+// finds missing without holding the start, unreadable or stale, or older than this build needs.
 func startingHealth(ctx context.Context, missing *missingBuckets, starting *atomic.Pointer[bus.Client]) healthAnswer {
 	answer := healthAnswer{http.StatusOK, listenerwire.Health{Status: listenerwire.HealthStarting}}
 	if topology := missing.topologyState(); topology != nil {
@@ -1795,9 +1796,10 @@ func main() {
 	// the whole start, the NATS connect and the cache warm-ups included, into an ordered shutdown of
 	// a start not yet serving.
 	starting := context.Background()
-	// Read the deployed topology before opening copied stores. Every needed missing store,
-	// including known sessions, holds the start; an older version or refused read is reported
-	// degraded. openExisting repeats this read if a bucket disappears before its store opens.
+	// Read the deployed topology before opening copied stores. Every needed store found missing
+	// holds the start but the known-session bucket (optionalCopiedBucket), which the listener
+	// serves without and the report names; an older version or refused read is reported degraded.
+	// openExisting repeats this read if a bucket disappears before its store opens.
 	// Provisioning owns every stream and bucket; the listener only observes their metadata.
 	// The copied buckets this listener opens, which the start's wait and every self-health tick
 	// read: the CI state bucket only beside the GitHub webhook route, whose CI store a start that
@@ -2024,14 +2026,13 @@ func main() {
 		logger.Error("the known-session store was not built; no session's 30-day record is written or read for the life of this listener",
 			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", knownErr.Error()))
 	}
-	// A bucket deleted between the topology read and this open holds startup too. Once the
-	// provisioner restores it, notify the store rather than waiting for its retry backoff.
+	// A store whose open found its bucket missing serves on without it (optionalCopiedBucket): the
+	// bucket is held missing from here, so /healthz answers 200 "degraded" naming it from the first
+	// answer the listener serves, rather than from the self-health monitor's first tick. That tick's
+	// read tells the store once provisioning makes the bucket (checkMonitoredBuckets,
+	// session.KnownSessions.BucketPresent), and the store's own retry asks meanwhile.
 	if known.BucketMissing() {
 		missing.foundMissingAtStart()
-		if err := awaitBuckets(); err != nil {
-			log.Fatalf("await the known-session bucket: %v", err)
-		}
-		known.BucketPresent(starting)
 	}
 
 	// The store's watcher fills the records in the background, so wait for a read that delivered

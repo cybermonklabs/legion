@@ -27,6 +27,15 @@ type topologyMissingStore struct {
 	Reason string `json:"reason"`
 }
 
+// holdsStart reports whether s holds a listener's start: a store the read found missing, but for
+// optionalCopiedBucket's stream, which a listener serves without. awaitCopiedBuckets waits while
+// the report holds one, and a starting /healthz answers 503 "waiting" for it (health). The report
+// and envoy_topology_store_missing still name optionalCopiedBucket's stream, and a starting
+// /healthz reads it as 200 "degraded".
+func (s topologyMissingStore) holdsStart() bool {
+	return s.Reason == "missing" && s.Store != "KV_"+optionalCopiedBucket
+}
+
 type listenerTopologyReport struct {
 	Version      string                 `json:"version"`
 	Inputs       string                 `json:"inputs"`
@@ -39,7 +48,8 @@ type listenerTopologyReport struct {
 // both gauges standing; only read_failed_at changes. Missing and refused stores are answers,
 // not failed reads. Store names are the backing stream names topology.Store.Name declares.
 //
-// At startup a missing store waits (503); present stores at an older version serve degraded.
+// At startup a missing store waits (503), but for optionalCopiedBucket's, which serves degraded
+// (holdsStart); present stores at an older version serve degraded.
 // Once running, missing, unreadable, stale and older stores all serve degraded (200). A complete
 // current read recovers the report, including when a new inputs digest has reached every store.
 // The most common version/digest pair is deployed; ties prefer the higher numeric version,
@@ -224,7 +234,7 @@ func (t *listenerTopology) health(answer *healthAnswer, starting bool) {
 	slices.Sort(answer.body.MissingBuckets)
 	if starting {
 		for _, store := range report.Missing {
-			if store.Reason == "missing" {
+			if store.holdsStart() {
 				answer.code = http.StatusServiceUnavailable
 				answer.body.Status = listenerwire.HealthWaiting
 				answer.body.Error = "listener start waits for topology store " + store.Store

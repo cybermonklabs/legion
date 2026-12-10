@@ -32,11 +32,20 @@ import (
 // (infra/aws/rendering/metricfilters.go). The operator makes the bucket by the route of its hub's
 // kind (missingBucketRepair).
 //
-// With topology reporting enabled, known sessions is checked and held at startup like every
-// other needed store. The copied-bucket-only helpers retain their earlier optional-store
-// behavior for callers that do not attach a topology report.
+// The one exception is optionalCopiedBucket, the known-session bucket: a listener serves without
+// it, missing at its start or lost later, and creates it no more than any other. The topology
+// report main attaches (listenerTopology) observes it as it observes every other store.
 
-// optionalCopiedBucket names the known-session store in the copied-bucket-only helpers.
+// optionalCopiedBucket is the one copied bucket a listener serves without: the known-session
+// bucket, whose store no delivery depends on and which a hub can lack, since older listeners
+// created it only once their NATS user held its grant. Missing at the start or lost later, it
+// holds no start (awaitCopiedBuckets and a starting /healthz pass over it:
+// topologyMissingStore.holdsStart), /healthz answers 200 "degraded" naming it, it fails no
+// self-health tick (missingBuckets.err) and is never logged as missingBucketLine, and the store
+// answers no record and writes none (session.KnownSessions.RecordWithin) until it opens the bucket
+// the operator created. The listener logs it missing once in its life at WARN, with or without a
+// topology report (missingBuckets.report); that report names its stream missing too, and
+// envoy_topology_store_missing reads 1 for it.
 const optionalCopiedBucket = bus.KnownSessionBucket
 
 // optionalBucketMissingLine is the WARN a listener logs, once in its life, for optionalCopiedBucket
@@ -114,11 +123,9 @@ func (m *missingBuckets) list() []string {
 	return slices.Clone(m.names)
 }
 
-// required lists the missing buckets, including known sessions when topology reporting is enabled.
+// required is list without optionalCopiedBucket: the buckets a listener cannot serve without,
+// with or without a topology report.
 func (m *missingBuckets) required() []string {
-	if m.topologyState() != nil {
-		return m.list()
-	}
 	return slices.DeleteFunc(m.list(), func(bucket string) bool { return bucket == optionalCopiedBucket })
 }
 
@@ -190,7 +197,7 @@ func missingBucketHealth(names []string) healthAnswer {
 //     `docker compose up --wait` fails instead of passing a listener that serves nothing.
 //
 // None of them can repair the wait: only the operator's `envoy-infra buckets create` does, and the
-// ERROR the wait logs for each bucket (missingBuckets.report) pages for it.
+// ERROR the wait logs for each bucket (missingBuckets.reportRequired) pages for it.
 func waitingForBuckets(names []string) healthAnswer {
 	return healthAnswer{http.StatusServiceUnavailable, listenerwire.Health{
 		Status:         listenerwire.HealthWaiting,
@@ -356,18 +363,13 @@ func checkMonitoredBuckets(ctx context.Context, logger *logging.Logger, js nats.
 }
 
 // report logs what missing holds: missingBucketLine at ERROR for each bucket a listener cannot
-// serve without, every call, and optionalBucketMissingLine at WARN for optionalCopiedBucket, once in
-// the listener's life.
+// serve without, every call (reportRequired), and optionalBucketMissingLine at WARN for
+// optionalCopiedBucket, once in the listener's life, with or without a topology report: the AWS
+// listener's bucket-missing alarm raises on that line (infra/aws/rendering/metricfilters.go), and
+// the topology report and its labelled gauge name the bucket's stream beside it.
 func (m *missingBuckets) report(logger *logging.Logger) {
-	for _, bucket := range m.required() {
-		if m.topologyState() != nil && bucket == optionalCopiedBucket {
-			continue // The topology report and its labelled gauge report this store.
-		}
-		logger.Error(missingBucketLine,
-			slog.String("bucket", bucket),
-			slog.String("action", missingBucketRepair+"; no listener creates a bucket it copies"))
-	}
-	if m == nil || m.topologyState() != nil {
+	m.reportRequired(logger)
+	if m == nil {
 		return
 	}
 	m.mu.Lock()
@@ -381,6 +383,17 @@ func (m *missingBuckets) report(logger *logging.Logger) {
 	}
 }
 
+// reportRequired logs missingBucketLine at ERROR for each bucket missing holds that a listener
+// cannot serve without: report's every call, and the start's wait every missingBucketLogInterval
+// (awaitCopiedBuckets).
+func (m *missingBuckets) reportRequired(logger *logging.Logger) {
+	for _, bucket := range m.required() {
+		logger.Error(missingBucketLine,
+			slog.String("bucket", bucket),
+			slog.String("action", missingBucketRepair+"; no listener creates a bucket it copies"))
+	}
+}
+
 // awaitCopiedBuckets returns once a read finds every bucket of buckets present, or ctx ends. A
 // start runs it before it opens a store, so a missing bucket holds the start at its gates, which
 // answer every route 503, while /healthz names the bucket (missing) and the log carries
@@ -388,8 +401,16 @@ func (m *missingBuckets) report(logger *logging.Logger) {
 // on the next turn unless a grant refusal is still in backoff. The bus logs the refusal once
 // until the server answers; the start does not log it on each turn. The start creates nothing.
 //
-// A topology-enabled start reads every needed store, known sessions included. Without a topology
-// report, the copied-bucket-only wait leaves that optional store to its own opener.
+// It waits for no optionalCopiedBucket, which a listener serves without: that bucket's store finds
+// it at its own open (session.OpenKnownSessions), and the self-health monitor reads it from then
+// on. Without a topology report the wait does not read that bucket at all, so no refused or slow
+// read of it holds the start. Beside one, the wait's read is the report's read of every store the
+// listener opens, that bucket's stream included, so the report and envoy_topology_store_missing
+// name it from the start's read, and the wait goes on only while the report holds a store that
+// holds a start (topologyMissingStore.holdsStart): every missing store but that one. The wait logs
+// that bucket at no level (reportRequired, not report): the store's open after it logs the start's
+// one WARN for it (session.OpenKnownSessions, foundMissingAtStart), and a bucket still missing
+// with no such WARN is logged at the self-health monitor's first tick (report).
 func awaitCopiedBuckets(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, buckets []string, missing *missingBuckets) error {
 	return awaitCopiedBucketsOn(ctx, logger, js, buckets, missing, clock.Real())
 }
@@ -414,7 +435,7 @@ func awaitCopiedBucketsOn(ctx context.Context, logger *logging.Logger, js nats.J
 			missing.observe(reads)
 			if topology := missing.topologyState(); topology != nil {
 				report, _ := topology.snapshot()
-				if !slices.ContainsFunc(report.Missing, func(store topologyMissingStore) bool { return store.Reason == "missing" }) {
+				if !slices.ContainsFunc(report.Missing, topologyMissingStore.holdsStart) {
 					return nil
 				}
 			} else if len(reads.missing) == 0 && len(reads.unread) == 0 {
@@ -422,7 +443,7 @@ func awaitCopiedBucketsOn(ctx context.Context, logger *logging.Logger, js nats.J
 			}
 		}
 		if now := clk.Now(); missing.count() > 0 && now.Sub(logged) >= missingBucketLogInterval {
-			missing.report(logger)
+			missing.reportRequired(logger)
 			logged = now
 		}
 		if err := reads.err(); err != nil {

@@ -199,50 +199,143 @@ func requireTopologyMetric(t *testing.T, registry *metrics.Registry, name, label
 	}
 }
 
+// A needed store missing at the start holds it: the start's wait reads again every
+// bucketWaitInterval, /healthz answers 503 "waiting" naming the store in the topology report and
+// its bucket in missing_buckets, envoy_topology_store_missing reads 1 for it, the wait logs
+// missingBucketLine, and the self-health monitor's error names it. The known-session store, the
+// one a listener serves without (optionalCopiedBucket), holds no start: missing beside the needed
+// store, the wait's read names it on the report, in missing_buckets and on the gauge too, and the
+// wait logs it at no level, since the store's open after the wait logs the start's one WARN for it
+// (session.OpenKnownSessions). Missing alone, /healthz answers 200 "degraded" naming it, it fails
+// no tick, and two ticks log it once at WARN (optionalBucketMissingLine), as a tracker with no
+// report does, and never as missingBucketLine. Once provisioning makes either store again, the
+// next read clears its report and its gauge. The tracker carries a topology report, as main's
+// does, and the bus answers StreamInfo alone, so the listener makes no stream or bucket on the
+// way.
 func TestTheListenerReportsAMissingStoreOnHealthzAndInAMetric(t *testing.T) {
+	t.Parallel()
 	r := newTopologyHealthRig(t)
-	store := "KV_" + bus.KnownSessionBucket
-	config := r.bus.infos[store]
-	delete(r.bus.infos, store)
+	required, optional := "KV_"+bus.InterestBucket, "KV_"+bus.KnownSessionBucket
+	both := []string{bus.InterestBucket, bus.KnownSessionBucket}
+	config, knownConfig := r.bus.infos[required], r.bus.infos[optional]
+	delete(r.bus.infos, required)
+	delete(r.bus.infos, optional)
 	ctx, stop := context.WithCancel(r.ctx)
 	done := make(chan error, 1)
 	go func() {
 		done <- awaitCopiedBucketsOn(ctx, r.logger, r.bus, listenerCopiedBuckets(false), r.missing, r.clk)
 	}()
 	t.Cleanup(stop)
-	testwait.Until(t, "startup to wait for the missing known-session store", func() (string, bool) {
+	testwait.Until(t, "startup to wait for the missing interest store", func() (string, bool) {
 		armed := r.clk.Armed()
 		return fmt.Sprint(armed), len(armed) == 1 && armed[0].Equal(r.clk.Now().Add(bucketWaitInterval))
 	})
 	code, body := r.health(t, true)
-	if code != http.StatusServiceUnavailable || body.Status != "waiting" || !slices.Contains(body.Missing, bus.KnownSessionBucket) {
-		t.Fatalf("starting /healthz = %d %+v, want 503 waiting for known sessions", code, body)
+	if code != http.StatusServiceUnavailable || body.Status != "waiting" || !slices.Equal(body.Missing, both) {
+		t.Fatalf("starting /healthz = %d %+v, want 503 waiting for %s, naming %v", code, body, bus.InterestBucket, both)
 	}
-	requireTopologyMissing(t, body.Topology, store, "missing")
-	requireTopologyMetric(t, r.metrics, "envoy_topology_store_missing", `store="`+store+`"`, "1")
-	if strings.Contains(r.logs.String(), optionalBucketMissingLine) {
-		t.Fatal("topology-covered known sessions still uses the optional-bucket warning")
+	for _, store := range []string{required, optional} {
+		requireTopologyMissing(t, body.Topology, store, "missing")
+		requireTopologyMetric(t, r.metrics, "envoy_topology_store_missing", `store="`+store+`"`, "1")
+	}
+	if names := r.missing.list(); !slices.Equal(names, both) {
+		t.Fatalf("missing during the wait = %v, want %v", names, both)
+	}
+	if n := countLogLines(r.logs.String(), "ERROR", missingBucketLine); n == 0 {
+		t.Fatalf("the wait over the missing %s logged no ERROR %q:\n%s", required, missingBucketLine, r.logs.String())
+	}
+	var missingErr *bucketsMissingError
+	if err := r.missing.err(); !errors.As(err, &missingErr) || !slices.Equal(missingErr.buckets, []string{bus.InterestBucket}) {
+		t.Fatalf("self-health error with %s missing = %v, want it named", required, err)
 	}
 	select {
 	case err := <-done:
-		t.Fatalf("startup ended while known sessions was missing: %v", err)
+		t.Fatalf("startup ended while %s was missing: %v", required, err)
 	default:
 	}
 	r.bus.mu.Lock()
-	r.bus.infos[store] = config
+	r.bus.infos[required] = config
+	r.bus.infos[optional] = knownConfig
 	r.bus.mu.Unlock()
 	r.clk.Set(r.clk.Now().Add(bucketWaitInterval))
-	if err := testwait.Receive(t, "startup after the missing store was provisioned", done); err != nil {
+	if err := testwait.Receive(t, "startup after the missing stores were provisioned", done); err != nil {
 		t.Fatalf("startup after provisioning: %v", err)
+	}
+	if n := countLogLines(r.logs.String(), "WARN", optionalBucketMissingLine); n != 0 {
+		t.Fatalf("the wait with %s missing beside %s logged %d WARN %q, want none: the known-session store's open logs the start's WARN:\n%s", optional, required, n, optionalBucketMissingLine, r.logs.String())
 	}
 	_, body = r.health(t, true)
 	if len(body.Topology.Missing) != 0 || len(body.Missing) != 0 {
-		t.Fatalf("provisioned store remains missing: %+v", body)
+		t.Fatalf("provisioned stores remain missing: %+v", body)
 	}
-	requireTopologyMetric(t, r.metrics, "envoy_topology_store_missing", `store="`+store+`"`, "0")
+	for _, store := range []string{required, optional} {
+		requireTopologyMetric(t, r.metrics, "envoy_topology_store_missing", `store="`+store+`"`, "0")
+	}
+	if err := r.missing.err(); err != nil {
+		t.Fatalf("self-health error after %s was provisioned = %v, want none", required, err)
+	}
+
+	r.bus.mu.Lock()
+	delete(r.bus.infos, optional)
+	r.bus.mu.Unlock()
+	since := len(r.logs.String())
+	started := make(chan error, 1)
+	go func() {
+		started <- awaitCopiedBucketsOn(ctx, r.logger, r.bus, listenerCopiedBuckets(false), r.missing, r.clk)
+	}()
+	var startErr error
+	outcome := testwait.Until(t, "the start's wait to return or to wait over the missing known-session store", func() (string, bool) {
+		select {
+		case startErr = <-started:
+			return "returned", true
+		default:
+		}
+		if armed := r.clk.Armed(); len(armed) == 1 && armed[0].Equal(r.clk.Now().Add(bucketWaitInterval)) {
+			return "waiting", true
+		}
+		return "", false
+	})
+	if outcome != "returned" || startErr != nil {
+		t.Fatalf("the start with %s missing is %s (error %v), want it to go on: a listener serves without that store", optional, outcome, startErr)
+	}
+	code, body = r.health(t, true)
+	if code != http.StatusOK || body.Status != "degraded" || !slices.Equal(body.Missing, []string{bus.KnownSessionBucket}) {
+		t.Fatalf("starting /healthz with %s missing = %d %+v, want 200 degraded naming %s", optional, code, body, bus.KnownSessionBucket)
+	}
+	requireTopologyMissing(t, body.Topology, optional, "missing")
+	requireTopologyMetric(t, r.metrics, "envoy_topology_store_missing", `store="`+optional+`"`, "1")
+	// Two self-health ticks' reads and reports over the same missing store.
+	for range 2 {
+		r.read()
+	}
+	if err := r.missing.err(); err != nil {
+		t.Fatalf("self-health error with %s missing = %v, want none: it fails no tick", optional, err)
+	}
+	if names := r.missing.list(); !slices.Equal(names, []string{bus.KnownSessionBucket}) {
+		t.Fatalf("missing after two ticks = %v, want [%s]", names, bus.KnownSessionBucket)
+	}
+	logs := r.logs.String()[since:]
+	for _, line := range []struct {
+		level, msg string
+		want       int
+	}{{"ERROR", missingBucketLine, 0}, {"WARN", optionalBucketMissingLine, 1}} {
+		if n := countLogLines(logs, line.level, line.msg); n != line.want {
+			t.Errorf("%d %s lines %q over two ticks with %s missing, want %d", n, line.level, line.msg, optional, line.want)
+		}
+	}
+	r.bus.mu.Lock()
+	r.bus.infos[optional] = knownConfig
+	r.bus.mu.Unlock()
+	r.read()
+	code, body = r.health(t, true)
+	if code != http.StatusOK || body.Status != "starting" || len(body.Topology.Missing) != 0 || len(body.Missing) != 0 {
+		t.Fatalf("starting /healthz after %s was provisioned = %d %+v, want 200 starting with nothing missing", optional, code, body)
+	}
+	requireTopologyMetric(t, r.metrics, "envoy_topology_store_missing", `store="`+optional+`"`, "0")
 }
 
 func TestTheListenerReportsATopologyOlderThanItNeeds(t *testing.T) {
+	t.Parallel()
 	r := newTopologyHealthRig(t)
 	older := strconv.FormatInt(topologyVersionNumber(topology.Version)-1, 10)
 	r.bus.deploy(older, "older-inputs", 2*time.Hour)
@@ -256,6 +349,7 @@ func TestTheListenerReportsATopologyOlderThanItNeeds(t *testing.T) {
 }
 
 func TestTheListenerReportsTheDeployedInputsDigest(t *testing.T) {
+	t.Parallel()
 	r := newTopologyHealthRig(t)
 	r.read()
 	r.monitor(t)
@@ -273,6 +367,7 @@ func TestTheListenerReportsTheDeployedInputsDigest(t *testing.T) {
 }
 
 func TestTheListenerReportsAStoreWithAStaleDigest(t *testing.T) {
+	t.Parallel()
 	r := newTopologyHealthRig(t)
 	store := "KV_" + bus.KnownSessionBucket
 	old := r.bus.infos[store]
@@ -297,6 +392,7 @@ func TestTheListenerReportsAStoreWithAStaleDigest(t *testing.T) {
 }
 
 func TestTheListenerReadsTheTopologyAtStartAndEachInterval(t *testing.T) {
+	t.Parallel()
 	r := newTopologyHealthRig(t)
 	if err := awaitCopiedBucketsOn(r.ctx, r.logger, r.bus, listenerCopiedBuckets(false), r.missing, r.clk); err != nil {
 		t.Fatalf("startup topology read: %v", err)
@@ -317,9 +413,17 @@ func TestTheListenerReadsTheTopologyAtStartAndEachInterval(t *testing.T) {
 	}
 }
 
+// Each row is a row of the topology report's state table, read on the tracker main attaches, a
+// fake clock and a bus that answers StreamInfo alone. A row's store is the interest bucket's,
+// which a start needs; the known-session row is the one store a listener serves without
+// (optionalCopiedBucket), which a start reads as 200 "degraded" while the report and the gauge
+// name it, where a needed store holds the start at 503 "waiting".
 func TestTheTopologyReportFollowsEachRead(t *testing.T) {
+	t.Parallel()
+	interest, known := bus.InterestBucket, bus.KnownSessionBucket
 	for _, row := range []struct {
 		name     string
+		bucket   string
 		starting bool
 		before   string
 		event    string
@@ -327,20 +431,21 @@ func TestTheTopologyReportFollowsEachRead(t *testing.T) {
 		code     int
 		reason   string
 	}{
-		{"starting/current", true, "", "current", "starting", 200, ""},
-		{"starting/missing", true, "", "missing", "waiting", 503, "missing"},
-		{"starting/older", true, "", "older", "degraded", 200, ""},
-		{"running/deleted", false, "current", "missing", "degraded", 200, "missing"},
-		{"running/recreated", false, "missing", "current", "healthy", 200, ""},
-		{"running/refused", false, "current", "unreadable", "degraded", 200, "unreadable"},
-		{"running/timeout", false, "current", "timeout", "healthy", 200, ""},
-		{"running/upgraded", false, "older", "current", "healthy", 200, ""},
-		{"running/new-inputs", false, "current", "new-inputs", "healthy", 200, ""},
-		{"running/stale-inputs", false, "current", "stale", "degraded", 200, "stale"},
+		{"starting/current", interest, true, "", "current", "starting", 200, ""},
+		{"starting/missing", interest, true, "", "missing", "waiting", 503, "missing"},
+		{"starting/known-sessions-missing", known, true, "", "missing", "degraded", 200, "missing"},
+		{"starting/older", interest, true, "", "older", "degraded", 200, ""},
+		{"running/deleted", interest, false, "current", "missing", "degraded", 200, "missing"},
+		{"running/recreated", interest, false, "missing", "current", "healthy", 200, ""},
+		{"running/refused", interest, false, "current", "unreadable", "degraded", 200, "unreadable"},
+		{"running/timeout", interest, false, "current", "timeout", "healthy", 200, ""},
+		{"running/upgraded", interest, false, "older", "current", "healthy", 200, ""},
+		{"running/new-inputs", interest, false, "current", "new-inputs", "healthy", 200, ""},
+		{"running/stale-inputs", interest, false, "current", "stale", "degraded", 200, "stale"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newTopologyHealthRig(t)
-			store := "KV_" + bus.KnownSessionBucket
+			store := "KV_" + row.bucket
 			current := r.bus.infos[store]
 			oldVersion := strconv.FormatInt(topologyVersionNumber(topology.Version)-1, 10)
 			digest := topology.InputsDigest(topology.Inputs{SessionMaxAge: 4 * time.Hour})
@@ -405,8 +510,8 @@ func TestTheTopologyReportFollowsEachRead(t *testing.T) {
 			}
 			if row.reason != "" {
 				requireTopologyMissing(t, body.Topology, store, row.reason)
-				if row.reason == "missing" && !slices.Contains(body.Missing, bus.KnownSessionBucket) {
-					t.Fatalf("missing_buckets = %v, want %s", body.Missing, bus.KnownSessionBucket)
+				if row.reason == "missing" && !slices.Contains(body.Missing, row.bucket) {
+					t.Fatalf("missing_buckets = %v, want %s", body.Missing, row.bucket)
 				}
 			} else if len(body.Topology.Missing) != 0 {
 				t.Fatalf("topology missing = %+v, want []", body.Topology.Missing)
@@ -460,6 +565,7 @@ func TestTheTopologyReportFollowsEachRead(t *testing.T) {
 }
 
 func TestHealthShowsTheSessionAgeTheDeployedBucketHolds(t *testing.T) {
+	// Not parallel: it sets ENVOY_SESSION_MAX_AGE for the whole process (t.Setenv).
 	t.Setenv("ENVOY_SESSION_MAX_AGE", "99h")
 	r := newTopologyHealthRig(t)
 	r.bus.deploy(topology.Version, "custom-age", 7*time.Hour)
@@ -474,6 +580,7 @@ func TestHealthShowsTheSessionAgeTheDeployedBucketHolds(t *testing.T) {
 }
 
 func TestAChangedBucketAgeShowsWithinOneReapInterval(t *testing.T) {
+	t.Parallel()
 	r := newTopologyHealthRig(t)
 	r.missing.sessionAge.read(r.ctx, r.clk, r.bus, r.logger)
 	ctx, stop := context.WithCancel(r.ctx)
@@ -493,6 +600,7 @@ func TestAChangedBucketAgeShowsWithinOneReapInterval(t *testing.T) {
 }
 
 func TestAFailedAgeReadKeepsTheLastValue(t *testing.T) {
+	t.Parallel()
 	r := newTopologyHealthRig(t)
 	age := r.missing.sessionAge
 	age.read(r.ctx, r.clk, r.bus, r.logger)
