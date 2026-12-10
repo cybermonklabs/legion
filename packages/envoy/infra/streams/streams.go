@@ -239,9 +239,10 @@ func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, p
 
 // stampedRows are rows, each but the transient barrier with the topology stamps an update under a
 // session age of sessionMaxAge applies in its configuration's metadata: topology.Version and
-// topology.InputsDigest of that age (an unset age the default's), every other metadata key of the
-// row kept. makeAndRaiseRefusing makes a missing store with them and stamps a store that is there
-// with them.
+// topology.InputsDigest of that age (an unset age the default's), and on the notification stream
+// topology.StreamGeneration, the generation topology.Declared stamps there so that an owning build
+// still running changes nothing of the stream; every other metadata key of the row kept.
+// makeAndRaiseRefusing makes a missing store with them and stamps a store that is there with them.
 func stampedRows(rows []streamset.Stream, sessionMaxAge time.Duration) []streamset.Stream {
 	inputs := topology.InputsDigest(topology.Inputs{SessionMaxAge: sessionMaxAge})
 	for i := range rows {
@@ -254,6 +255,9 @@ func stampedRows(rows []streamset.Stream, sessionMaxAge time.Duration) []streams
 		}
 		metadata[topology.VersionMetadataKey] = topology.Version
 		metadata[topology.InputsMetadataKey] = inputs
+		if rows[i].Name == topology.Stream {
+			metadata[topology.StreamGenerationMetadataKey] = topology.StreamGeneration
+		}
 		rows[i].Config.Metadata = metadata
 	}
 	return rows
@@ -261,7 +265,7 @@ func stampedRows(rows []streamset.Stream, sessionMaxAge time.Duration) []streams
 
 // topologyStampKeys are the metadata keys of a row's topology stamps, which makeAndRaiseRefusing
 // brings a store that is there to.
-var topologyStampKeys = []string{topology.VersionMetadataKey, topology.InputsMetadataKey}
+var topologyStampKeys = []string{topology.VersionMetadataKey, topology.InputsMetadataKey, topology.StreamGenerationMetadataKey}
 
 // update is Update over declared: after the phase check it refuses, naming each store and the
 // setting, every row of declared that sets subject_delete_marker_ttl (markerFailures), before it

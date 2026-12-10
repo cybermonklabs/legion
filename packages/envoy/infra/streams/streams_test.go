@@ -138,7 +138,8 @@ func makeDeclaredOn(t *testing.T, admin *natsgo.Conn, js natsgo.JetStreamContext
 
 // stampDeclared sets on each declared store under settings that is there the topology stamps an
 // update under settings applies (streams.Update): topology.Version and topology.InputsDigest of
-// its session age, every other metadata key kept.
+// its session age, and on the notification stream topology.StreamGeneration, every other metadata
+// key kept.
 func stampDeclared(t *testing.T, js natsgo.JetStreamContext, settings streamset.Settings) {
 	t.Helper()
 	inputs := topology.InputsDigest(topology.Inputs{SessionMaxAge: settings.SessionMaxAge})
@@ -150,16 +151,23 @@ func stampDeclared(t *testing.T, js natsgo.JetStreamContext, settings streamset.
 		if err != nil {
 			continue
 		}
+		want := map[string]string{topology.VersionMetadataKey: topology.Version, topology.InputsMetadataKey: inputs}
+		if stream.Name == topology.Stream {
+			want[topology.StreamGenerationMetadataKey] = topology.StreamGeneration
+		}
 		config := info.Config
-		if config.Metadata[topology.VersionMetadataKey] == topology.Version && config.Metadata[topology.InputsMetadataKey] == inputs {
+		stamped := true
+		for key, value := range want {
+			stamped = stamped && config.Metadata[key] == value
+		}
+		if stamped {
 			continue
 		}
 		config.Metadata = maps.Clone(config.Metadata)
 		if config.Metadata == nil {
 			config.Metadata = map[string]string{}
 		}
-		config.Metadata[topology.VersionMetadataKey] = topology.Version
-		config.Metadata[topology.InputsMetadataKey] = inputs
+		maps.Copy(config.Metadata, want)
 		_, err = js.UpdateStream(&config)
 		require.NoError(t, err, "stamp %s's topology", stream.Name)
 	}

@@ -314,8 +314,8 @@ func TestHeldStreamsUpdateMakesTheTopologyStores(t *testing.T) {
 	require.Equal(t, []string{
 		"$JS.API.STREAM.UPDATE." + bus.Stream,
 		"$JS.API.STREAM.CREATE." + listener,
-		"$JS.API.STREAM.CREATE." + topology.CIRevisionsStream,
 		"$JS.API.STREAM.CREATE." + streamset.MeasureStream,
+		"$JS.API.STREAM.CREATE." + topology.CIRevisionsStream,
 	}, h.writes.Take(t))
 	require.Contains(t, strings.Join(report.Lines(), "\n"), fmt.Sprintf("CHANGED %s: stamped: metadata.%s is %q, want %q", bus.Stream, topology.VersionMetadataKey, "1", topology.Version))
 	stamped, err := h.js.StreamInfo(bus.Stream)
