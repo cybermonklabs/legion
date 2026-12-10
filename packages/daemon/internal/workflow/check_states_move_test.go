@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/checkstatetest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -515,16 +517,20 @@ func TestTheTestingMoveReadsTheCanonicalRepositoryKey(t *testing.T) {
 	renamed := ghrepo.MustRenames(ghrepo.MustRename("SjAwHaR/LeGiOn", "CyBeRmOnKlAbS/LeGiOn"))
 	for _, spelling := range []struct {
 		name, recorded, canonical string
+		// issue is the name the issue's record keeps its repository under, as Repo and GitHubRepo.
+		// A pull request of the issue's own repository is kept under the name GitHubRepo keeps
+		// (issueNameOf), so a pull request recorded under a rename's new name has its issue there.
+		issue string
 		// staleUnder is each key a conflicting state is held under before the canonical one, in order.
 		staleUnder []string
 		renames    ghrepo.Renames
 	}{
-		{"the record's casing", "SjAwHaR/LeGiOn", statesRepo, []string{"SjAwHaR/LeGiOn"}, ghrepo.Renames{}},
-		{"a rename's old name", statesRepo, "cybermonklabs/legion", []string{statesRepo}, renamed},
-		{"a rename's old name in another casing", "SjAwHaR/LeGiOn", "cybermonklabs/legion", []string{statesRepo, "SjAwHaR/LeGiOn"}, renamed},
-		{"a rename's new name", "cybermonklabs/legion", "cybermonklabs/legion", []string{statesRepo}, renamed},
-		{"a rename's new name in another casing", "CyBeRmOnKlAbS/LeGiOn", "cybermonklabs/legion", []string{statesRepo, "CyBeRmOnKlAbS/LeGiOn"}, renamed},
-		{"an unrelated repository", statesRepo, statesRepo, []string{"acme/unrelated"}, ghrepo.Renames{}},
+		{"the record's casing", "SjAwHaR/LeGiOn", statesRepo, statesRepo, []string{"SjAwHaR/LeGiOn"}, ghrepo.Renames{}},
+		{"a rename's old name", statesRepo, "cybermonklabs/legion", statesRepo, []string{statesRepo}, renamed},
+		{"a rename's old name in another casing", "SjAwHaR/LeGiOn", "cybermonklabs/legion", statesRepo, []string{statesRepo, "SjAwHaR/LeGiOn"}, renamed},
+		{"a rename's new name", "cybermonklabs/legion", "cybermonklabs/legion", "cybermonklabs/legion", []string{statesRepo}, renamed},
+		{"a rename's new name in another casing", "CyBeRmOnKlAbS/LeGiOn", "cybermonklabs/legion", "CyBeRmOnKlAbS/LeGiOn", []string{statesRepo, "CyBeRmOnKlAbS/LeGiOn"}, renamed},
+		{"an unrelated repository", statesRepo, statesRepo, statesRepo, []string{"acme/unrelated"}, ghrepo.Renames{}},
 	} {
 		for _, tc := range []struct {
 			name             string
@@ -539,7 +545,23 @@ func TestTheTestingMoveReadsTheCanonicalRepositoryKey(t *testing.T) {
 				r.engine.cfg.RepositoryRenames = spelling.renames
 				recorded := recordedPR(t, r.pool, "LEGION-208")
 				recorded.Repo = spelling.recorded
-				seedPR(t, r.pool, recorded)
+				if spelling.issue == statesRepo {
+					seedPR(t, r.pool, recorded)
+				} else {
+					// A pull request is the row of its repository and number (record.Store.PutPullRequest),
+					// so seedPR under the new name would add a second row beside the rig's. The rig's row
+					// is moved instead, as putPullRequest moves it (record.Store.MovePullRequest), and
+					// stays the issue's one row. The record's Repo and GitHubRepo then take the new name
+					// together, as the rename pass writes it (record.RenameIssueRepository): GitHubRepo is
+					// GitHub's spelling of Repo, and the record never holds the two on two names of a pair.
+					seedRecord(t, r.pool, func(tx pgx.Tx) error {
+						if err := record.NewStore().MovePullRequest(t.Context(), tx, statesRepo, recorded.Number, recorded.Repo); err != nil {
+							return err
+						}
+						_, err := record.RenameIssueRepository(t.Context(), tx, "LEGION-208", statesRepo, spelling.issue)
+						return err
+					})
+				}
 				serial := int64(1)
 				for _, stale := range spelling.staleUnder {
 					applyStates(t, r.pool, r.engine, "LEGION-208", stale, headOne, serial, ofSet(tc.stale, "k1"))
@@ -558,8 +580,8 @@ func TestTheTestingMoveReadsTheCanonicalRepositoryKey(t *testing.T) {
 				if pr := recordedPR(t, r.pool, "LEGION-208"); pr.Repo != recorded.Repo || pr.Number != recorded.Number || pr.Branch != recorded.Branch || pr.HeadSHA != recorded.HeadSHA {
 					t.Fatalf("the testing move changed the recorded pull request: got %+v, want %s#%d on %s at %s", pr, recorded.Repo, recorded.Number, recorded.Branch, recorded.HeadSHA)
 				}
-				if issue := issueOf(t, r.pool, r.engine, "LEGION-208"); issue.Repo != statesRepo || issue.GitHubRepo != statesRepo {
-					t.Fatalf("the testing move changed the recorded issue repositories: got %q and %q, want %q", issue.Repo, issue.GitHubRepo, statesRepo)
+				if issue := issueOf(t, r.pool, r.engine, "LEGION-208"); issue.Repo != spelling.issue || issue.GitHubRepo != spelling.issue {
+					t.Fatalf("the testing move changed the recorded issue repositories: got %q and %q, want %q", issue.Repo, issue.GitHubRepo, spelling.issue)
 				}
 			})
 		}
