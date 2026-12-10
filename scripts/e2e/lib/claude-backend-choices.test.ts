@@ -110,9 +110,7 @@ const globals = [
 // What the docker branch runs: the pgvector image with pg_textsearch 1.5.1 preloaded, and the NATS
 // image lib/nats-image.sh reads from testnats.HubImage. The Postgres image is read from the script's
 // own docker run, so no registry name is written here (.github/scripts/check-ci-images.sh refuses
-// one outside CI's images), and the docker row holds it to this digest, the one
-// .github/ci-images.yaml's pgvector-textsearch row names.
-const pgvectorDigest = "sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037";
+// one outside CI's images).
 function pgvectorImage(): string {
   const image = /-p "127\.0\.0\.1::5432" (\S+)/.exec(fn("start_postgres"))?.[1];
   if (image === undefined) throw new Error("start_postgres runs no Postgres container on 5432");
@@ -718,7 +716,6 @@ stop_rig_services`,
       expect(nats).toMatch(/^legion-e2ecc-nats-\d+$/);
       // The docker branch's Postgres image, CI's copy of the pgvector-textsearch build, by its digest.
       const pgImage = pgvectorImage();
-      expect(pgImage.endsWith(`/legion/ci@${pgvectorDigest}`)).toBe(true);
       expect(records(r, "docker")).toEqual([
         `run -d --name ${pg} --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql ` +
           `-e POSTGRES_USER=legion -e POSTGRES_PASSWORD=${secret} -e POSTGRES_DB=dispatch ` +

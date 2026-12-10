@@ -1581,6 +1581,7 @@ take the group's: ci-image-build.yaml's BUILT_SHA
 ci-job-tool-fallback.yaml's checkout of the base checks out the pull request's `base.sha`. The
 tree an approval's run tests is the head merged with its base as GitHub last merged it, not with
 the entries ahead of it in the queue.
+`prepare` stages the run revision's image reader from `github.sha`, while build and recipe data remain at `BUILT_SHA`.
 
 What keeps the pull request out of the queue while the run is going, and what is not known. A
 required check of the pull request's own event that exists and is pending makes GitHub refuse
@@ -3732,9 +3733,17 @@ Its policy-only `pgvector_textsearch_image` output excludes specialized two-buil
 The caller still runs if `changes` fails.
 ci-ok reads that policy output through the shared selected-job classification, so a skipped, cancelled or absent admitted caller cannot pass the verdict, while an alone-dispatch skip can.
 Its context is separate from .github/docker so its files do not change the browser image's recipe hash.
+
+The `prepare` job stages `.github/scripts/ci_images.py` from `github.sha` under `.ci-image-run-reader`, outside both image contexts.
+It runs that reader over the `BUILT_SHA` checkout.
+The job checks all six outputs before exposing any.
+A registered image without a built row has an empty digest for first publication.
+The later report checkout is not a build input.
+
 `.github/scripts/ci_images.py` supplies the registered platforms and the recipe hash every build leg writes as a label.
 The `prepare` job reads the row once and compares the amd64 image config's label with that hash.
-A matching row skips the native build; the publish job reports the existing row's digest.
+A matching row skips the native build.
+The publish job reports the existing row's digest.
 A different or missing label runs the complete native build and publication sequence.
 The ci-images job checks that the row's digest exists and that each registered platform
 carries the correct recipe hash.

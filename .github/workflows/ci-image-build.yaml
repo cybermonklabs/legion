@@ -5,6 +5,9 @@ name: Build CI Image
 # job that builds one calls this file with its Dockerfile, its context and its own job id, so
 # every image shares one reusable workflow under check-workflow-files.sh's call limit.
 # .github/scripts/ci_images.py's BUILT_IMAGES lists the registered Dockerfiles and platforms.
+# Prepare stages that reader from github.sha at .ci-image-run-reader and runs its absolute path.
+# Its working directory stays at BUILT_SHA for the manifest, Dockerfile, context and workflow bytes.
+# The staged code is outside both image contexts. The report checkout stays after prepare's reads.
 # A push that changes a recipe builds and pushes its image, and a later push writes the digest
 # this run prints into the row. A published digest is reused only when its label matches this
 # tree's recipe.
@@ -94,6 +97,15 @@ jobs:
           ref: ${{ env.BUILT_SHA }}
           persist-credentials: false
       - uses: ./.github/actions/install-crane
+      - name: Stage the run revision's image reader
+        timeout-minutes: 1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .ci-image-run-reader
+          sparse-checkout: .github/scripts/ci_images.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
 
       - name: Read this image's row of .github/ci-images.yaml
         id: row
@@ -101,8 +113,61 @@ jobs:
           DOCKERFILE: ${{ inputs.dockerfile }}
           CONTEXT: ${{ inputs.context }}
         run: |
-          output=$(python3 .github/scripts/ci_images.py "$DOCKERFILE" "$CONTEXT")
-          printf '%s\n' "$output" | tee -a "$GITHUB_OUTPUT"
+          output=$(python3 "$GITHUB_WORKSPACE/.ci-image-run-reader/.github/scripts/ci_images.py" "$DOCKERFILE" "$CONTEXT")
+          # Check the answer here too: a reader with no CLI can exit 0 without any output.
+          ROW_OUTPUT="$output" python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+
+          required = ("registry", "digest", "label", "platforms", "image-key", "source")
+          values, invalid = {}, []
+          for line in os.environ["ROW_OUTPUT"].splitlines():
+              key, separator, value = line.partition("=")
+              if not separator or key not in required or key in values:
+                  invalid.append(key or "<blank line>")
+              values[key] = value
+          missing = [key for key in required if key not in values]
+
+          # The repository part of ci_images.py's reference grammar, without a tag or digest.
+          parts = values.get("registry", "").split("/")
+          host_valid = True
+          if len(parts) > 1 and ("." in parts[0] or ":" in parts[0] or parts[0] == "localhost"):
+              host_valid = re.fullmatch(
+                  r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]+)?", parts.pop(0)
+              ) is not None
+          try:
+              platforms = json.loads(values.get("platforms", ""))
+          except json.JSONDecodeError:
+              platforms = None
+          checks = {
+              "registry": host_valid and all(
+                  re.fullmatch(r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*", part) for part in parts
+              ),
+              "digest": values.get("digest", "") == "" or re.fullmatch(
+                  r"sha256:[0-9a-f]{64}", values["digest"]
+              ) is not None,
+              "label": values.get("label") in (
+                  "legion.browser-image.source-sha256", "legion.pgvector-textsearch-image.source-sha256"
+              ),
+              "platforms": isinstance(platforms, list) and bool(platforms) and all(
+                  platform in ("linux/amd64", "linux/arm64") for platform in platforms
+              ),
+              "image-key": values.get("image-key") in ("browser", "pgvector-textsearch"),
+              "source": re.fullmatch(r"[0-9a-f]{64}", values.get("source", "")) is not None,
+          }
+          invalid.extend(key for key, valid in checks.items() if key in values and not valid)
+          problems = []
+          if missing:
+              problems.append("missing keys: " + ", ".join(missing))
+          if invalid:
+              problems.append("invalid keys: " + ", ".join(dict.fromkeys(invalid)))
+          if problems:
+              sys.exit("::error::Image row output has " + "; ".join(problems))
+          PY
+          printf '%s\n' "$output" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$output"
 
       # A digest alone could still name an old recipe. An unrecorded matching label alone
       # is not enough either: consumers pin the digest named in the row.

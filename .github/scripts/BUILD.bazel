@@ -245,15 +245,21 @@ harness_test(
     ],
 )
 
-# Job test: the CI image check. Its last case runs the package mode over this repository's own
-# image list, whose built row it holds to the recipe ci_images.recipe_sha256 hashes: every file of
-# .github/docker and the build workflow.
+# Job test: the CI image check. Its image-row cases run the row, decide and record steps of the
+# shared build workflow (.github/workflows/ci-image-build.yaml), evaluating their expressions with
+# ci_router_outputs.py's evaluator (which imports ci_ok_classes.py), and stage the captured reader
+# of testdata/ci-image-row, whose empty answer the row step must refuse. Its last case runs the
+# package mode over this repository's own image list, whose built rows it holds to the recipe
+# ci_images.recipe_sha256 hashes: every file of each built image's context (.github/docker and
+# .github/pgvector-textsearch) and the shared build workflow.
 harness_test(
     name = "check_ci_images_test",
     src = "check-ci-images.test.sh",
-    data = [
+    data = glob(["testdata/ci-image-row/**"]) + [
         "check-ci-images.sh",
         "ci_images.py",
+        "ci_ok_classes.py",
+        "ci_router_outputs.py",
         "test-lib.sh",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
@@ -1118,10 +1124,11 @@ harness_test(
 )
 
 # Job ci-images: "Check the package holds every row of .github/ci-images.yaml", whose bazel-test
-# step runs this target, `.github/scripts/check-ci-images.sh package`. It asks the
-# package (ghcr.io) for each row with crane, which the job's install-crane puts on PATH, and holds
-# the built row to the recipe ci_images.recipe_sha256 hashes: every file of .github/docker and the
-# browser image's workflow. The job's other two steps copy into the package, outside Bazel.
+# step runs this target, `.github/scripts/check-ci-images.sh package`.
+# It asks the package (ghcr.io) for each row with crane, which the job's install-crane puts on PATH.
+# It holds each built row to the recipe ci_images.recipe_sha256 hashes: every file of the
+# image's own context (.github/docker or .github/pgvector-textsearch) and the shared build workflow.
+# The job's other two steps copy into the package, outside Bazel.
 harness_test(
     name = "check_ci_images_package",
     src = "check-ci-images.sh",

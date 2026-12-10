@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for `check-ci-images.sh`: one red case per rule it enforces, under the mode that owns
 # that refusal, one per ground of its exception list, and the repository's own tree in the
-# package mode, which is the one mode a case of it is left for.
+# package mode, which is the one mode a case of it is left for. THE ROW STEP below says what the
+# cases of the image build's row step test.
 #
 # Each case builds a miniature repository under a temporary directory and symlinks the real
 # script, the path model its sweep walks the tree with (workflow_paths.py) and the reference
@@ -11,7 +12,7 @@
 # A fixture holds every file CI's reach names, because the check fails on a reach file that is
 # gone.
 #
-# NO CASE REACHES THE NETWORK. Every case but one reads the package through
+# NO CASE REACHES THE NETWORK. Every package-mode case but one reads the package through
 # CI_IMAGES_MANIFEST_HEAD: when that variable is set, the check runs the command it names once
 # per try of each row's read and reads what the command prints — the HTTP status code of the
 # manifest HEAD, and after it the recipe label the check names (its second argument) of the
@@ -25,10 +26,18 @@
 # forwards nothing.
 # So the two checks that read ghcr.io are driven by a case, and nothing is pulled.
 #
-# EVERY CASE NAMES ITS MODE. The check takes one mode: `tree` runs the checks that read the
-# files of the tree, and `package` runs the two that read ghcr.io. Each case runs under the
+# EVERY CHECK CASE NAMES ITS MODE. The check takes one mode: `tree` reads the files of the tree,
+# and `package` runs the two checks that read ghcr.io. Each check case runs under the
 # mode that owns its refusal, and one case holds each mode to its own half — the tree mode runs
 # the stand-in for the network never, and the package mode passes a tree the tree mode refuses.
+#
+# THE ROW STEP. The image-row cases extract the real row and decide bodies, their env mappings,
+# and the publication record body from .github/workflows/ci-image-build.yaml. They run under
+# /usr/bin/bash -e, GitHub's shell for a Linux step that names none, with case-owned command
+# files and a controlled crane on PATH. An import-only historical reader and derivatives of a
+# real complete answer must be refused before GITHUB_OUTPUT receives any bytes. Other cases
+# distinguish staged run-reader code from built-tree data, exercise first publication and recipe
+# reuse, and check named standalone reader errors separately from consumer refusals.
 #
 # Run from anywhere: .github/scripts/check-ci-images.test.sh
 # CI runs it in ci.yaml's test job.
@@ -1252,6 +1261,907 @@ status=$?
 set -e
 check "both modes in one call fails" "$(is "$status" 1)"
 check "naming them" "$(contains "$out" 'this check takes one mode')"
+
+# ---------------------------------------------------------------- the image build's row step
+# THE ROW STEP in this file's header says what these cases run. The workflow under test, the two
+# readers a case stages, and the directory under the workspace where the prepare job stages the
+# run commit's reader:
+image_workflow="$script_dir/../workflows/ci-image-build.yaml"
+real_reader="$script_dir/ci_images.py"
+old_reader="$script_dir/testdata/ci-image-row/import-only-ci-images.py"
+RUN_READER=.ci-image-run-reader
+# The registry each run tree names. It is not the built tree's, so an answer that names it was
+# read from the wrong tree.
+RUN_REGISTRY=ghcr.io/example/legion/ci
+# A recommendation to merge main. A refusal of the manifest's own fields, or of a built row's
+# digest, makes none: a merge of main mends a built tree older than the run's reader, not a
+# field that is wrong.
+MERGE_MAIN='[Mm]erge.*\bmain\b'
+# Each registered image: its Dockerfile, its context, its recipe label, its platforms as the
+# reader prints them, its image key, and the digest its built row names where a case writes one.
+image_rows=$(printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+  .github/docker/browser.Dockerfile .github/docker "$BROWSER_LABEL" '["linux/amd64"]' \
+  browser "$BROWSER" \
+  "$PGVECTOR_DOCKERFILE" "${PGVECTOR_DOCKERFILE%/*}" "$PGVECTOR_LABEL" \
+  '["linux/amd64", "linux/arm64"]' pgvector-textsearch "$PGVECTOR_TEXTSEARCH")
+image_row="$work/image-row"
+steps_dir="$image_row/steps"
+records="$image_row/records"
+mkdir -p "$steps_dir" "$records" "$image_row/bin" "$image_row/readers" "$image_row/prepare"
+
+cat > "$image_row/workflow_step.py" <<'PY'
+"""Extract the real image-workflow steps and bind each case's inputs and outputs.
+
+The context file holds tab-separated context paths and values, with later entries winning.
+Expressions use the repository's evaluator and its supported contexts. Every case sets fixture
+cancellation to false. The subclass preserves JSON decoding errors for admission.
+Command files and rendered scripts belong to each case.
+"""
+
+import json
+import re
+import sys
+from pathlib import Path
+
+import ci_router_outputs as expressions
+
+# The steps the cases run: the prepare job's row and decide steps, and the publish job's record
+# step, which reports the row's digest when decide published nothing.
+STEPS = (("prepare", "row"), ("prepare", "decide"), ("publish", "record"))
+REFUSED = ("shell", "if", "working-directory", "continue-on-error")
+# The status functions GitHub reads in a job's `if:`. One that calls none holds an implied
+# success(): the job runs only when every job it needs succeeded, which `admission` applies.
+STATUS_FUNCTION = re.compile(r"\b(?:success|always|failure|cancelled)\s*\(", re.IGNORECASE)
+
+
+class ImageEvaluator(expressions.Evaluator):
+    """Reuse the tokenizer and operators with fixture cancellation and JSON decoding."""
+
+    def call(self, function):
+        if function.lower() == "cancelled":
+            self.take("(")
+            self.take(")")
+            return self.context["fixture"]["cancelled"] == "true"
+        if function.lower() == "fromjson":
+            self.take("(")
+            value = self.either()
+            self.take(")")
+            return json.loads(value)
+        return super().call(function)
+
+
+def default_shell(holder: dict) -> object:
+    return ((holder.get("defaults") or {}).get("run") or {}).get("shell")
+
+
+def extract(workflow: str, steps: str) -> None:
+    import yaml
+    from workflow_paths import UniqueKeyLoader, events
+
+    document = yaml.load(Path(workflow).read_text(), Loader=UniqueKeyLoader)
+    name = Path(workflow).name
+    jobs = document["jobs"]
+    for job, ident in STEPS:
+        where = f"the {ident} step of {name}'s {job} job"
+        if default_shell(document) or default_shell(jobs[job]):
+            sys.exit(f"{where} runs under a default shell, and this harness runs it under "
+                     f"/usr/bin/bash -e, the shell GitHub runs a step that names none under")
+        found = [step for step in jobs[job]["steps"] if step.get("id") == ident]
+        if len(found) != 1:
+            sys.exit(f"{name}'s {job} job holds {len(found)} steps of id {ident}, not one")
+        step = found[0]
+        for key in REFUSED:
+            if key in step:
+                sys.exit(f"{where} sets {key}:, and this harness runs a step as GitHub runs one "
+                         f"that sets none: under /usr/bin/bash -e, from the workspace, once "
+                         f"every step before it has succeeded")
+        if not isinstance(step.get("run"), str):
+            sys.exit(f"{where} has no run: body")
+        Path(steps, f"{job}.{ident}.run").write_text(step["run"])
+        env = {key: str(value) for key, value in (step.get("env") or {}).items()}
+        Path(steps, f"{job}.{ident}.json").write_text(json.dumps(env))
+    outputs = {key: str(value) for key, value in (jobs["prepare"].get("outputs") or {}).items()}
+    Path(steps, "prepare.outputs.json").write_text(json.dumps(outputs))
+    admission = {
+        job: {key: jobs[job][key] for key in ("if", "needs", "strategy") if key in jobs[job]}
+        for job in ("build", "publish")
+    }
+    Path(steps, "admission.json").write_text(json.dumps(admission))
+    inputs = (events(document).get("workflow_dispatch") or {}).get("inputs") or {}
+    defaults = []
+    for key in ("dockerfile", "context"):
+        default = (inputs.get(key) or {}).get("default")
+        if not isinstance(default, str):
+            sys.exit(f"{name}'s workflow_dispatch trigger gives its {key} input no default")
+        defaults.append(f"{key}\t{default}\n")
+    Path(steps, "dispatch.tsv").write_text("".join(defaults))
+
+
+def context(case: str) -> dict:
+    values = {"steps": {ident: {"outputs": {}} for _, ident in STEPS}}
+    for line in Path(case, "context").read_text().splitlines():
+        path, _, value = line.partition("\t")
+        *parents, key = path.split(".")
+        target = values
+        for parent in parents:
+            target = target.setdefault(parent, {})
+        target[key] = value
+    return values
+
+
+def fill(template: str, values: dict) -> str:
+    return expressions.text_of(expressions.interpolate(template, ImageEvaluator(values)))
+
+
+def step(steps: str, name: str, case: str) -> None:
+    values = context(case)
+    Path(case, f"{name}.sh").write_text(fill(Path(steps, f"{name}.run").read_text(), values))
+    env = json.loads(Path(steps, f"{name}.json").read_text())
+    Path(case, f"{name}.env").write_text("".join(
+        f"{key}={value}\0"
+        for key, value in expressions.evaluated_env({"env": env}, ImageEvaluator(values)).items()
+    ))
+
+
+def outputs(file: str, prefix: str) -> None:
+    """Each name=value line and each name<<delimiter block of a GITHUB_OUTPUT file, as the runner
+    reads them: it passes over an empty line, and fails the step on any other line."""
+    lines = [line.removesuffix("\r") for line in Path(file).read_text().split("\n")]
+    found = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        if not line:
+            continue
+        equals, heredoc = line.find("="), line.find("<<")
+        if equals > 0 and (heredoc < 0 or equals < heredoc):
+            key, value = line[:equals], line[equals + 1:]
+        elif heredoc > 0 and line[heredoc + 2:]:
+            key, delimiter, block = line[:heredoc], line[heredoc + 2:], []
+            while index < len(lines) and lines[index] != delimiter:
+                block.append(lines[index])
+                index += 1
+            if index == len(lines):
+                sys.exit(f"Matching delimiter not found '{delimiter}'")
+            index += 1
+            value = "\n".join(block)
+        else:
+            sys.exit(f"Unable to process file command 'output' successfully. Invalid format '{line}'")
+        if "\t" in value or "\n" in value:
+            sys.exit(f"the output {key} holds a tab or a line break, which no line of the context holds")
+        found.append(f"{prefix}{key}\t{value}\n")
+    sys.stdout.write("".join(found))
+
+
+def job_outputs(steps: str, case: str) -> None:
+    values = context(case)
+    spec = json.loads(Path(steps, "prepare.outputs.json").read_text())
+    sys.stdout.write("".join(
+        f"needs.prepare.outputs.{key}\t{fill(value, values)}\n" for key, value in spec.items()
+    ))
+
+
+def admission(steps: str, case: str, prepare_result: str) -> None:
+    """Evaluate actual job conditions and the actual platform matrix from real prepare outputs.
+
+    No build runs here. For publication admission, a build with an admitted nonempty matrix is
+    assigned the successful-build result that publication requires. Otherwise it failed matrix
+    expansion or was skipped. The matching-label case exercises that skipped-build transition.
+    """
+    values = context(case)
+    needed = values.setdefault("needs", {})
+    needed.setdefault("prepare", {})["result"] = prepare_result
+    jobs = json.loads(Path(steps, "admission.json").read_text())
+
+    def admitted(name):
+        job = jobs[name]
+        wants = expressions.runs(job, ImageEvaluator(values), f"image job {name}")
+        dependencies = job.get("needs", [])
+        if isinstance(dependencies, str):
+            dependencies = [dependencies]
+        if not STATUS_FUNCTION.search(str(job.get("if", ""))):
+            wants = wants and all(needed[dependency]["result"] == "success" for dependency in dependencies)
+        return wants
+
+    build = admitted("build")
+    matrix, matrix_error = None, ""
+    if build:
+        try:
+            matrix = expressions.interpolate(
+                jobs["build"]["strategy"]["matrix"]["platform"], ImageEvaluator(values)
+            )
+            if not isinstance(matrix, list) or not matrix:
+                matrix_error = "the platform matrix is not a nonempty list"
+        except (json.JSONDecodeError, TypeError) as error:
+            matrix_error = str(error)
+    needed["build"] = {
+        "result": ("failure" if matrix_error else "success") if build else "skipped"
+    }
+    result = {
+        "build": expressions.text_of(build),
+        "platforms": json.dumps(matrix) if build and not matrix_error else "",
+        "matrix-error": matrix_error,
+        "publish": expressions.text_of(admitted("publish")),
+    }
+    for key, value in result.items():
+        print(f"admission.{key}\t{value}")
+
+
+COMMANDS = {
+    "extract": extract, "step": step, "outputs": outputs, "job-outputs": job_outputs,
+    "admission": admission,
+}
+command, *arguments = sys.argv[1:]
+try:
+    COMMANDS[command](*arguments)
+except expressions.Refused as error:
+    sys.exit(f"image-row harness cannot evaluate this workflow: {error}")
+PY
+workflow_step() {
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 "$image_row/workflow_step.py" "$@"
+}
+workflow_step extract "$image_workflow" "$steps_dir"
+
+cat > "$image_row/bin/crane" <<'SH'
+#!/usr/bin/env bash
+# The stand-in crane of the row-step cases. It appends each call to $CRANE_STATE/crane.calls, and
+# answers `crane config --platform <platform> <reference>` with the image config that the file
+# $CRANE_STATE/configs pairs with that reference and platform: one line each, of the reference,
+# the platform and the config, separated by tabs. Any other call fails, and so does a read of a
+# config that file does not hold, as crane fails on a config the registry does not hold.
+set -euo pipefail
+state=${CRANE_STATE:?CRANE_STATE names the stand-in registry}
+printf '%s\n' "$*" >> "$state/crane.calls"
+if [ "$#" -ne 4 ] || [ "$1" != config ] || [ "$2" != --platform ]; then
+  echo "crane: this test's stand-in reads config --platform <platform> <reference>, not $*" >&2
+  exit 1
+fi
+config=$(awk -F'\t' -v reference="$4" -v platform="$3" \
+  '$1 == reference && $2 == platform { config = $3 } END { print config }' "$state/configs")
+if [ -z "$config" ]; then
+  echo "crane: this test's registry holds no $3 config for $4" >&2
+  exit 1
+fi
+printf '%s\n' "$config"
+SH
+chmod +x "$image_row/bin/crane"
+
+# place_reader <path> <file>: links <file> in at <path>, the place a step runs a reader from. The
+# link the fixture made there is removed first, so nothing is ever written through it into the
+# real reader.
+place_reader() {
+  rm -f "$1"
+  ln -s "$2" "$1"
+}
+
+# stage_run_reader <root> <reader> <data>: stages <reader> where the prepare job stages the run
+# commit's reader, $RUN_READER under the workspace, in a run tree of its own. <data> is `other`,
+# a run tree whose registry, rows, build contexts and workflow differ from the built tree's, as a
+# pull request's run commit can, or `same`, a copy of the built tree's, as on a direct dispatch,
+# whose run commit is the built commit.
+stage_run_reader() {
+  local staged="$1/$RUN_READER"
+  mkdir -p "$staged/.github/scripts" "$staged/.github/workflows"
+  place_reader "$staged/.github/scripts/ci_images.py" "$2"
+  case "$3" in
+    same)
+      cp -R "$1/.github/docker" "$1/${PGVECTOR_DOCKERFILE%/*}" "$staged/.github/"
+      cp "$1/.github/ci-images.yaml" "$staged/.github/ci-images.yaml"
+      cp "$1/$BUILT_WORKFLOW" "$staged/$BUILT_WORKFLOW"
+      ;;
+    other)
+      mkdir -p "$staged/.github/docker" "$staged/${PGVECTOR_DOCKERFILE%/*}"
+      cat > "$staged/.github/ci-images.yaml" <<YAML
+registry: $RUN_REGISTRY
+
+images:
+  - built: .github/docker/browser.Dockerfile
+    tag: browser-9f8e7d6c
+    digest: $UNKNOWN
+  - built: $PGVECTOR_DOCKERFILE
+    tag: pgvector-textsearch-5f607182
+    digest: $GOLANG_NEXT
+YAML
+      echo 'FROM scratch AS the-run-commits-browser-image' \
+        > "$staged/.github/docker/browser.Dockerfile"
+      echo 'FROM scratch AS the-run-commits-pgvector-textsearch-image' \
+        > "$staged/$PGVECTOR_DOCKERFILE"
+      cat > "$staged/$BUILT_WORKFLOW" <<'YAML'
+name: Build CI Image
+on: [workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo the run commit's build, which no fixture runs
+YAML
+      ;;
+    *)
+      echo "  FAIL: stage_run_reader takes same or other, not $3" >&2
+      return 1
+      ;;
+  esac
+}
+
+# run_reader <root> <dockerfile> <context>: runs the tree's reader, .github/scripts/ci_images.py,
+# as a program from the tree's root, the working directory the row step runs its staged copy in,
+# and prints what it wrote. Sets reader_status, reader_stdout, its standard output alone, and
+# reader_out, both of its streams.
+run_reader() {
+  set +e
+  reader_stdout=$(cd "$1" && python3 .github/scripts/ci_images.py "$2" "$3" \
+    2> "$image_row/reader.stderr")
+  reader_status=$?
+  set -e
+  reader_out=$(printf '%s\n' "$reader_stdout" && cat "$image_row/reader.stderr")
+  sed 's/^/    reader| /' <<<"$reader_out"
+  echo "    reader exited $reader_status"
+}
+
+# run_step <dir> <root> <job>.<step id>: runs that step of the workflow as GitHub runs a run:
+# step that names no shell: /usr/bin/bash -e over its body, from <root>, the workspace its job
+# checked out, with no standard input. Its env and each ${{ }} in its body are filled from
+# <dir>/context. Each file the runner reads commands from, GITHUB_OUTPUT among them, is a file of
+# <dir>, never one of this harness's own job, and PATH starts with the stand-in crane. Sets
+# step_status, adds what the step wrote to GITHUB_OUTPUT to the context as the runner reads that
+# file, and prints the step's log.
+run_step() {
+  local dir=$1 root=$2 step=$3
+  local -a assigned=()
+  workflow_step step "$steps_dir" "$step" "$dir"
+  mapfile -d '' -t assigned < "$dir/$step.env"
+  : > "$dir/$step.output"
+  set +e
+  (cd "$root" && env -u SHELLOPTS -u BASHOPTS -u BASH_ENV -u ENV "${assigned[@]}" \
+    GITHUB_OUTPUT="$dir/$step.output" \
+    GITHUB_ENV="$dir/$step.github-env" GITHUB_PATH="$dir/$step.github-path" \
+    GITHUB_STATE="$dir/$step.github-state" GITHUB_STEP_SUMMARY="$dir/$step.summary" \
+    GITHUB_WORKSPACE="$root" RUNNER_TEMP="$dir/runner-temp" CRANE_STATE="$dir" \
+    PATH="$image_row/bin:$PATH" /usr/bin/bash -e "$dir/$step.sh" < /dev/null) \
+    > "$dir/$step.log" 2>&1
+  step_status=$?
+  set -e
+  # The runner fails a step whose GITHUB_OUTPUT it cannot read.
+  if ! workflow_step outputs "$dir/$step.output" "steps.${step#*.}.outputs." \
+    >> "$dir/context" 2>> "$dir/$step.log"; then
+    [ "$step_status" -ne 0 ] || step_status=1
+  fi
+  sed "s/^/    ${step#*.}| /" "$dir/$step.log"
+  echo "    ${step#*.} exited $step_status"
+}
+
+# run_prepare <case> <root> <dockerfile> <context> [configs]: runs the prepare job's row step on
+# those inputs, then its decide step only once row succeeded, as GitHub skips a step with no if:
+# after a failed one, and then fills in the job's outputs, which the build and publish jobs read.
+# [configs] is the file of image configs the stand-in crane answers (crane_config below). Sets
+# prepare_dir, the case's directory, row_status, and decide_status, empty where decide did not
+# run.
+run_prepare() {
+  local prepare_result=failure
+  prepare_dir="$image_row/prepare/$1"
+  if [ -e "$prepare_dir" ]; then
+    echo "  FAIL: the prepare case name '$1' is already taken by an earlier case" >&2
+    return 1
+  fi
+  mkdir -p "$prepare_dir/runner-temp"
+  if [ -n "${5:-}" ]; then
+    cp "$5" "$prepare_dir/configs"
+  else
+    : > "$prepare_dir/configs"
+  fi
+  : > "$prepare_dir/crane.calls"
+  printf '%s\t%s\n' inputs.dockerfile "$3" inputs.context "$4" fixture.cancelled false \
+    > "$prepare_dir/context"
+  run_step "$prepare_dir" "$2" prepare.row
+  row_status=$step_status
+  decide_status=
+  if [ "$row_status" -eq 0 ]; then
+    run_step "$prepare_dir" "$2" prepare.decide
+    decide_status=$step_status
+  fi
+  workflow_step job-outputs "$steps_dir" "$prepare_dir" >> "$prepare_dir/context"
+  if [ "$row_status" -eq 0 ] && [ "$decide_status" = 0 ]; then
+    prepare_result=success
+  fi
+  workflow_step admission "$steps_dir" "$prepare_dir" "$prepare_result" \
+    >> "$prepare_dir/context"
+}
+
+# value <path>: the value the case's context holds at <path>, empty where it holds none: an input,
+# a step's output (steps.<id>.outputs.<name>) or the prepare job's (needs.prepare.outputs.<name>).
+value() {
+  awk -F'\t' -v path="$1" '$1 == path { value = $2 } END { print value }' \
+    "$prepare_dir/context"
+}
+
+# row_keys: each key the row step wrote to GITHUB_OUTPUT, once for each time it wrote it, sorted.
+row_keys() {
+  awk -F'\t' 'index($1, "steps.row.outputs.") == 1 { print substr($1, 19) }' \
+    "$prepare_dir/context" | LC_ALL=C sort | paste -sd ' ' -
+}
+
+# output_bytes: the size of what the row step wrote to GITHUB_OUTPUT.
+output_bytes() { wc -c < "$prepare_dir/prepare.row.output"; }
+
+# logs: the log of each step the case ran.
+logs() { cat "$prepare_dir"/*.log; }
+
+# names <text> <name>: true where <text> holds <name> as a word of its own, and not inside
+# another name, as the label legion.browser-image.source-sha256 holds "source".
+names() { contains "$1" "\(^\|[^[:alnum:]_.-]\)$2\([^[:alnum:]_-]\|\$\)"; }
+
+nonzero() { [ "$1" -ne 0 ] && echo true || echo false; }
+
+# row_refused <what> <key>...: the checks a row step that met a bad answer must pass. It fails
+# naming each <key>, and it writes no output first, so decide does not run and the job outputs
+# no publish decision for the build matrix or the publish job to start from.
+row_refused() {
+  local what=$1 key log
+  shift
+  log=$(cat "$prepare_dir/prepare.row.log")
+  check "the row step fails on $what" "$(nonzero "$row_status")"
+  for key in "$@"; do
+    check "naming $key" "$(names "$log" "$key")"
+  done
+  check "before it writes any output" "$(is "$(output_bytes)" 0)"
+  check "so decide does not run" "$(is "$decide_status" '')"
+  check "and the job outputs no publish decision" \
+    "$(is "$(value needs.prepare.outputs.publish)" '')"
+  check "the actual build condition admits no build" "$(is "$(value admission.build)" false)"
+  check "so no platform matrix expands" "$(is "$(value admission.platforms)" '')"
+  check "and the actual publication condition admits nothing" \
+    "$(is "$(value admission.publish)" false)"
+}
+
+# reader_refuses <root> <what> <name> <case> [no-merge]: the checks a reader's refusal must
+# pass. Run as a program on the browser image, the reader exits non-zero naming <name>, with no
+# traceback and no line of its answer; with no-merge, it recommends no merge of main either.
+# Run by the row step, as case <case>, the step fails and writes no output, so decide does not
+# run.
+reader_refuses() {
+  run_reader "$1" .github/docker/browser.Dockerfile .github/docker
+  check "the reader refuses $2" "$(nonzero "$reader_status")"
+  check "naming $3" "$(names "$reader_out" "$3")"
+  check "without a traceback" "$(is "$(contains "$reader_out" Traceback)" false)"
+  check "and prints no line of its answer" \
+    "$(is "$(contains "$reader_stdout" '^[a-z-]*=')" false)"
+  if [ "${5:-}" = no-merge ]; then
+    check "and recommends no merge of main" \
+      "$(is "$(contains "$reader_out" "$MERGE_MAIN")" false)"
+  fi
+  run_prepare "$4" "$1" .github/docker/browser.Dockerfile .github/docker
+  row_refused "the reader's refusal of $2" "$3"
+  if [ "${5:-}" = no-merge ]; then
+    check "the row step adds no merge-main diagnosis" \
+      "$(is "$(contains "$(cat "$prepare_dir/prepare.row.log")" "$MERGE_MAIN")" false)"
+  fi
+}
+
+# answers_row <label> <platforms> <image key> <digest> <recipe>: the checks a complete answer
+# must pass. The row step wrote each of the six keys once: the built tree's registry, <digest>
+# (empty for a first push), the Dockerfile's registered label, platforms and image key, and the
+# built tree's recipe hash.
+answers_row() {
+  check "the row step writes each of the six keys once" \
+    "$(is "$(row_keys)" "digest image-key label platforms registry source")"
+  check "the registry is the built tree's" \
+    "$(is "$(value steps.row.outputs.registry)" "$REGISTRY")"
+  check "the digest is the built row's" "$(is "$(value steps.row.outputs.digest)" "$4")"
+  check "the label is the Dockerfile's registered label" \
+    "$(is "$(value steps.row.outputs.label)" "$1")"
+  check "the platforms are the Dockerfile's registered platforms" \
+    "$(is "$(value steps.row.outputs.platforms)" "$2")"
+  check "the image key is the Dockerfile's" "$(is "$(value steps.row.outputs.image-key)" "$3")"
+  check "the recipe hash is the built tree's" "$(is "$(value steps.row.outputs.source)" "$5")"
+}
+
+# crane_config <file> <reference> <platform> [<label> <value>]: has the stand-in crane answer an
+# image config for <reference> on <platform>: one carrying <value> in <label>, or one with no
+# labels at all where no label is given.
+crane_config() {
+  if [ "$#" -eq 5 ]; then
+    printf '%s\t%s\t{"config":{"Labels":{"%s":"%s"}}}\n' "$2" "$3" "$4" "$5" >> "$1"
+  else
+    printf '%s\t%s\t{"config":{}}\n' "$2" "$3" >> "$1"
+  fi
+}
+
+# derive <name> <key> [value]: writes $records/<name>, the real reader's complete answer in
+# $records/complete with one change: <key>'s line left out where no value is given, and else
+# that line holding [value].
+derive() {
+  if [ "$#" -eq 2 ]; then
+    awk -v key="$2=" 'index($0, key) != 1' "$records/complete" > "$records/$1"
+  else
+    awk -v key="$2=" -v value="$3" 'index($0, key) == 1 { $0 = key value } { print }' \
+      "$records/complete" > "$records/$1"
+  fi
+}
+
+# answer_with <root> <record>: makes the reader in both places of the tree a stand-in that prints
+# <record> and exits 0, as the captured reader exits 0, so the row step meets an answer whose
+# content alone is wrong.
+answer_with() {
+  local stand_in="$image_row/readers/${2##*/}.py"
+  printf 'import sys\nfrom pathlib import Path\n\nsys.stdout.write(Path(%s).read_text())\n' \
+    "'$2'" > "$stand_in"
+  place_reader "$1/.github/scripts/ci_images.py" "$stand_in"
+  place_reader "$1/$RUN_READER/.github/scripts/ci_images.py" "$stand_in"
+}
+
+echo "case: the row step meets the captured reader that has no command line"
+# The reader of an older commit, run as a program, defines its functions, prints nothing and
+# exits 0. Here it is both the built tree's reader and the staged run reader, so the row step
+# meets that answer whichever reader it runs.
+root=$(fixture image-row-import-only)
+browser_row "$root"
+place_reader "$root/.github/scripts/ci_images.py" "$old_reader"
+stage_run_reader "$root" "$old_reader" other
+run_reader "$root" .github/docker/browser.Dockerfile .github/docker
+check "the captured reader exits 0" "$(is "$reader_status" 0)"
+check "and prints nothing" "$(is "$reader_out" '')"
+run_prepare import-only "$root" .github/docker/browser.Dockerfile .github/docker
+row_refused "the empty answer" registry digest label platforms image-key source
+
+echo "case: the real reader's complete answer, from which each bad answer below is made"
+# Each bad answer is this record with one change, written to a file of its own beside it, and a
+# stand-in reader prints that file in both places of the tree.
+root=$(fixture image-row-answers)
+browser_row "$root"
+stage_run_reader "$root" "$real_reader" other
+run_reader "$root" .github/docker/browser.Dockerfile .github/docker
+printf '%s\n' "$reader_stdout" > "$records/complete"
+check "the reader answers" "$(is "$reader_status" 0)"
+check "with each of the six keys once" \
+  "$(is "$(cut -d= -f1 "$records/complete" | LC_ALL=C sort | paste -sd ' ' -)" \
+    "digest image-key label platforms registry source")"
+
+for key in registry digest label platforms image-key source; do
+  echo "case: the row step meets an answer with no $key key"
+  derive "answer-without-$key" "$key"
+  answer_with "$root" "$records/answer-without-$key"
+  run_prepare "answer-without-$key" "$root" .github/docker/browser.Dockerfile .github/docker
+  row_refused "an answer with no $key key" "$key"
+done
+
+# A first push answers digest= on purpose, so the empty values the row step refuses are those
+# of the other five keys.
+for key in registry label platforms image-key source; do
+  echo "case: the row step meets an answer whose $key is empty"
+  derive "answer-empty-$key" "$key" ''
+  answer_with "$root" "$records/answer-empty-$key"
+  run_prepare "answer-empty-$key" "$root" .github/docker/browser.Dockerfile .github/docker
+  row_refused "an empty $key" "$key"
+done
+
+for key in registry label platforms image-key source; do
+  echo "case: the row step meets an answer whose $key is whitespace only"
+  derive "answer-whitespace-$key" "$key" '   '
+  answer_with "$root" "$records/answer-whitespace-$key"
+  run_prepare "answer-whitespace-$key" "$root" .github/docker/browser.Dockerfile .github/docker
+  row_refused "a whitespace-only $key" "$key"
+done
+
+# Nonblank values still have to satisfy the existing six-key protocol.
+while read -r -u 3 key invalid; do
+  echo "case: the row step meets an answer whose $key is invalid"
+  derive "answer-invalid-$key" "$key" "$invalid"
+  answer_with "$root" "$records/answer-invalid-$key"
+  run_prepare "answer-invalid-$key" "$root" .github/docker/browser.Dockerfile .github/docker
+  row_refused "an invalid $key" "$key"
+done 3<<'LIST'
+registry ghcr.io/INVALID/ci
+digest sha256:notadigest
+label unregistered.recipe-label
+image-key unregistered
+source not-a-recipe-hash
+LIST
+
+# Platforms the build matrix cannot expand into legs on the runners the build job names: an empty
+# list, a value that is no JSON, a JSON value that is no list, and a platform no Dockerfile is
+# registered for.
+while read -r -u 3 name platforms; do
+  echo "case: the row step meets platforms=$platforms"
+  derive "answer-platforms-$name" platforms "$platforms"
+  answer_with "$root" "$records/answer-platforms-$name"
+  run_prepare "answer-platforms-$name" "$root" .github/docker/browser.Dockerfile .github/docker
+  row_refused "platforms=$platforms" platforms
+done 3<<'LIST'
+empty-list []
+not-json ["linux/amd64"
+not-a-list "linux/amd64"
+unregistered ["linux/s390x"]
+LIST
+
+echo "case: a duplicated digest key"
+# The real complete answer with a second, empty digest= line after its digest line. That line
+# would set the digest output again, to the empty digest of a first push, so a complete answer
+# holds each of the six keys once.
+awk '{ print } index($0, "digest=") == 1 { print "digest=" }' "$records/complete" \
+  > "$records/answer-duplicate-digest"
+answer_with "$root" "$records/answer-duplicate-digest"
+run_prepare answer-duplicate-digest "$root" .github/docker/browser.Dockerfile .github/docker
+row_refused "a duplicated digest key" digest
+check "the row log holds no traceback" \
+  "$(is "$(contains "$(cat "$prepare_dir/prepare.row.log")" Traceback)" false)"
+check "and no merge-main advice" \
+  "$(is "$(contains "$(cat "$prepare_dir/prepare.row.log")" "$MERGE_MAIN")" false)"
+
+echo "case: the first push of each registered image, from a tree with no built row"
+# The row step answers digest=, and decide publishes, which the build matrix and the publish job
+# admit: the first push publishes the digest a later push records in a row.
+root=$(fixture image-row-first-push)
+stage_run_reader "$root" "$real_reader" other
+while IFS=$'\t' read -r -u 3 dockerfile build_context label platforms key _; do
+  echo "case: the first push of $dockerfile"
+  run_prepare "first-push-$key" "$root" "$dockerfile" "$build_context"
+  check "the row step succeeds" "$(is "$row_status" 0)"
+  answers_row "$label" "$platforms" "$key" '' "$(recipe "$root" "$dockerfile")"
+  check "decide succeeds" "$(is "$decide_status" 0)"
+  check "and publishes" "$(is "$(value needs.prepare.outputs.publish)" true)"
+  check "reading no image for a row that is not there" \
+    "$(is "$(cat "$prepare_dir/crane.calls")" '')"
+  check "the actual build condition admits first publication" \
+    "$(is "$(value admission.build)" true)"
+  check "the actual matrix expands into the registered platforms" \
+    "$(is "$(value admission.platforms)" "$platforms")"
+  check "without a matrix error" "$(is "$(value admission.matrix-error)" '')"
+  check "the actual publication condition admits a successful bootstrap build" \
+    "$(is "$(value admission.publish)" true)"
+  check "and no step recommends a merge of main" \
+    "$(is "$(contains "$(logs)" "$MERGE_MAIN")" false)"
+done 3<<<"$image_rows"
+
+echo "case: decide skips the build when the pinned image carries this tree's recipe"
+# The row's digest names an image whose amd64 config carries the recipe this tree holds, so no
+# build runs, and the publish job's record step reports that digest.
+root=$(fixture image-row-label-matches)
+browser_row "$root"
+stage_run_reader "$root" "$real_reader" other
+configs="$image_row/label-matches.configs"
+crane_config "$configs" "$REGISTRY@$BROWSER" linux/amd64 "$BROWSER_LABEL" "$(recipe "$root")"
+run_prepare label-matches "$root" .github/docker/browser.Dockerfile .github/docker "$configs"
+check "the row step succeeds" "$(is "$row_status" 0)"
+answers_row "$BROWSER_LABEL" '["linux/amd64"]' browser "$BROWSER" "$(recipe "$root")"
+check "decide succeeds" "$(is "$decide_status" 0)"
+check "decide reads the pinned image's amd64 config" \
+  "$(contains "$(cat "$prepare_dir/crane.calls")" "^config --platform linux/amd64 $REGISTRY@$BROWSER\$")"
+check "and publishes nothing" "$(is "$(value needs.prepare.outputs.publish)" false)"
+check "the actual build condition skips the build" "$(is "$(value admission.build)" false)"
+check "and publication admits the existing digest after that skipped build" \
+  "$(is "$(value admission.publish)" true)"
+# Publication's import remains compatible with the captured reader, which exports BUILT and
+# row_tag even though it has no command line.
+place_reader "$root/.github/scripts/ci_images.py" "$old_reader"
+run_step "$prepare_dir" "$root" publish.record
+check "the publish job's record step succeeds with no build" "$(is "$step_status" 0)"
+check "reporting the row's digest" "$(is "$(value steps.record.outputs.digest)" "$BROWSER")"
+check "and its reference" "$(is "$(value steps.record.outputs.ref)" "$REGISTRY@$BROWSER")"
+check "and tags nothing" "$(is "$(contains "$(cat "$prepare_dir/crane.calls")" '^tag ')" false)"
+
+for variant in stale missing; do
+  echo "case: decide publishes when the pinned image carries a $variant recipe label"
+  # The row's digest names an image built from another recipe, or from one that wrote no label,
+  # so decide publishes a new image for this tree's recipe.
+  root=$(fixture "image-row-label-$variant")
+  browser_row "$root"
+  stage_run_reader "$root" "$real_reader" other
+  configs="$image_row/label-$variant.configs"
+  : > "$configs"
+  case "$variant" in
+    stale)
+      crane_config "$configs" "$REGISTRY@$BROWSER" linux/amd64 "$BROWSER_LABEL" "${UNKNOWN#sha256:}"
+      ;;
+    missing) crane_config "$configs" "$REGISTRY@$BROWSER" linux/amd64 ;;
+  esac
+  run_prepare "label-$variant" "$root" .github/docker/browser.Dockerfile .github/docker "$configs"
+  check "the row step succeeds" "$(is "$row_status" 0)"
+  check "decide succeeds" "$(is "$decide_status" 0)"
+  check "decide reads the pinned image's amd64 config" \
+    "$(contains "$(cat "$prepare_dir/crane.calls")" "^config --platform linux/amd64 $REGISTRY@$BROWSER\$")"
+  check "and publishes" "$(is "$(value needs.prepare.outputs.publish)" true)"
+  check "keeping the row's digest for the job's outputs" \
+    "$(is "$(value needs.prepare.outputs.digest)" "$BROWSER")"
+  check "the actual build condition admits the changed recipe" \
+    "$(is "$(value admission.build)" true)"
+  check "and publication admits its successful build" "$(is "$(value admission.publish)" true)"
+done
+
+echo "case: the row step runs the run commit's reader over the built tree's files"
+# The built tree's own reader is the captured one, which answers nothing, and the run tree names
+# another registry and another digest and holds other build contexts. Only the staged run
+# reader, run over the built tree's files, gives the answer these checks require.
+root=$(fixture image-row-two-trees)
+browser_row "$root"
+built_recipe=$(recipe "$root")
+stage_run_reader "$root" "$real_reader" other
+check "the run tree's recipe is another recipe" \
+  "$(is "$(is "$(recipe "$root/$RUN_READER")" "$built_recipe")" false)"
+place_reader "$root/.github/scripts/ci_images.py" "$old_reader"
+run_prepare two-trees "$root" .github/docker/browser.Dockerfile .github/docker
+check "the row step succeeds" "$(is "$row_status" 0)"
+answers_row "$BROWSER_LABEL" '["linux/amd64"]' browser "$BROWSER" "$built_recipe"
+check "decide succeeds" "$(is "$decide_status" 0)"
+
+# A built tree that lacks a file the answer is read from. The run tree holds each of them, so a
+# step that read the run tree's would answer.
+while read -r -u 3 name path; do
+  echo "case: a built tree without $path"
+  root=$(fixture "image-row-tree-without-$name")
+  browser_row "$root"
+  stage_run_reader "$root" "$real_reader" other
+  rm "$root/$path"
+  if [ "$name" = workflow ]; then
+    reader_refuses "$root" "a tree without $path" "$path" "tree-without-$name"
+    check "the named missing shared workflow gets conditional compatibility advice" \
+      "$(contains "$reader_out" "$MERGE_MAIN")"
+    check "and that advice reaches the row step" \
+      "$(contains "$(cat "$prepare_dir/prepare.row.log")" "$MERGE_MAIN")"
+  else
+    reader_refuses "$root" "a tree without $path" "$path" "tree-without-$name" no-merge
+  fi
+done 3<<LIST
+workflow $BUILT_WORKFLOW
+dockerfile .github/docker/browser.Dockerfile
+manifest .github/ci-images.yaml
+LIST
+
+# A manifest that is not YAML, an empty one, or one whose own fields are wrong. They are the built
+# tree's own, so the refusal names the file or the field and recommends no merge of main.
+for name in without-images without-registry registry-malformed registry-empty \
+  registry-whitespace registry-null registry-tag not-yaml empty; do
+  root=$(fixture "image-row-manifest-$name")
+  browser_row "$root"
+  stage_run_reader "$root" "$real_reader" other
+  manifest="$root/.github/ci-images.yaml"
+  case "$name" in
+    without-images)
+      what="a manifest with no images"
+      field=images
+      printf 'registry: %s\n' "$REGISTRY" > "$manifest"
+      ;;
+    without-registry)
+      what="a manifest with no registry"
+      field=registry
+      sed -i '/^registry:/d' "$manifest"
+      ;;
+    registry-malformed)
+      # An upper-case path component, which the reference grammar refuses.
+      what="a registry that is no repository"
+      field=registry
+      sed -i 's|^registry: .*|registry: ghcr.io/CyberMonkLabs/legion/ci|' "$manifest"
+      ;;
+    registry-empty)
+      what="an empty registry"
+      field=registry
+      sed -i 's|^registry: .*|registry: ""|' "$manifest"
+      ;;
+    registry-whitespace)
+      what="a whitespace-only registry"
+      field=registry
+      sed -i 's|^registry: .*|registry: "   "|' "$manifest"
+      ;;
+    registry-null)
+      what="a null registry"
+      field=registry
+      sed -i 's|^registry: .*|registry: null|' "$manifest"
+      ;;
+    registry-tag)
+      what="a registry with a tag"
+      field=registry
+      sed -i 's|^registry: .*|registry: ghcr.io/example/legion/ci:latest|' "$manifest"
+      ;;
+    not-yaml)
+      # The browser row as a merge leaves it when two sides recorded different digests. Each
+      # conflict marker is built from pieces here, so that no line of this file starts with one:
+      # ci-reads-convert stops a forward merge while a tracked line does.
+      what="a manifest that is not YAML"
+      field=.github/ci-images.yaml
+      printf '%s\n' "registry: $REGISTRY" '' 'images:' \
+        '  - built: .github/docker/browser.Dockerfile' "$(printf '<%.0s' {1..7}) HEAD" \
+        '    tag: browser-60718293' "    digest: $BROWSER" "$(printf '=%.0s' {1..7})" \
+        '    tag: browser-9f8e7d6c' "    digest: $UNKNOWN" "$(printf '>%.0s' {1..7}) other" \
+        > "$manifest"
+      ;;
+    empty)
+      what="an empty manifest"
+      field=registry
+      : > "$manifest"
+      ;;
+  esac
+  echo "case: $what"
+  reader_refuses "$root" "$what" "$field" "manifest-$name" no-merge
+done
+
+# A built row that is there and whose digest is not: it is no first push, so the reader refuses
+# it rather than answer digest=.
+for name in missing null empty invalid; do
+  echo "case: a built row whose digest is $name"
+  root=$(fixture "image-row-digest-$name")
+  stage_run_reader "$root" "$real_reader" other
+  {
+    echo '  - built: .github/docker/browser.Dockerfile'
+    echo '    tag: browser-60718293'
+    case "$name" in
+      null) echo '    digest: null' ;;
+      empty) echo '    digest: ""' ;;
+      invalid) echo '    digest: sha256:notadigest' ;;
+    esac
+  } >> "$root/.github/ci-images.yaml"
+  reader_refuses "$root" "a built row whose digest is $name" digest "row-digest-$name" no-merge
+done
+
+echo "case: a row whose built key is misspelled"
+# The browser row with built: written buil: names neither kind of row. The reader refuses it
+# rather than read the tree as one with no built row and answer digest=, which would start a
+# first publication.
+root=$(fixture image-row-without-kind)
+browser_row "$root"
+stage_run_reader "$root" "$real_reader" other
+sed -i 's|- built: .github/docker/browser.Dockerfile|- buil: .github/docker/browser.Dockerfile|' \
+  "$root/.github/ci-images.yaml"
+reader_refuses "$root" "a row whose built key is misspelled" built row-without-kind no-merge
+
+echo "case: both registered images, each with its built row and that row's recipe published"
+root=$(fixture image-row-both-images)
+browser_row "$root"
+cat >> "$root/.github/ci-images.yaml" <<YAML
+  - built: $PGVECTOR_DOCKERFILE
+    tag: pgvector-textsearch-718293a4
+    digest: $PGVECTOR_TEXTSEARCH
+YAML
+stage_run_reader "$root" "$real_reader" other
+configs="$image_row/both-images.configs"
+: > "$configs"
+while IFS=$'\t' read -r -u 3 dockerfile _ label _ _ digest; do
+  crane_config "$configs" "$REGISTRY@$digest" linux/amd64 "$label" "$(recipe "$root" "$dockerfile")"
+done 3<<<"$image_rows"
+while IFS=$'\t' read -r -u 3 dockerfile build_context label platforms key digest; do
+  echo "case: $dockerfile, with its built row"
+  run_prepare "both-images-$key" "$root" "$dockerfile" "$build_context" "$configs"
+  check "the row step succeeds" "$(is "$row_status" 0)"
+  answers_row "$label" "$platforms" "$key" "$digest" "$(recipe "$root" "$dockerfile")"
+  check "decide succeeds" "$(is "$decide_status" 0)"
+  check "and publishes nothing" "$(is "$(value needs.prepare.outputs.publish)" false)"
+  check "the actual build condition skips the matching recipe" \
+    "$(is "$(value admission.build)" false)"
+  check "and publication admits the existing digest" "$(is "$(value admission.publish)" true)"
+done 3<<<"$image_rows"
+
+echo "case: a direct dispatch, whose run commit is the built commit"
+# One tree: the staged run tree is a copy of the built tree. The answer and the publish decision
+# are those of a pull request's two trees over the same built tree, on the dispatch's default
+# inputs.
+dispatch_dockerfile=$(awk -F'\t' '$1 == "dockerfile" { print $2 }' "$steps_dir/dispatch.tsv")
+dispatch_context=$(awk -F'\t' '$1 == "context" { print $2 }' "$steps_dir/dispatch.tsv")
+root=$(fixture image-row-dispatch-two-trees)
+browser_row "$root"
+cp "$image_workflow" "$root/$BUILT_WORKFLOW"
+stage_run_reader "$root" "$real_reader" other
+run_prepare dispatch-two-trees "$root" "$dispatch_dockerfile" "$dispatch_context"
+check "the two-tree row step succeeds on the dispatch's default inputs" "$(is "$row_status" 0)"
+check "the two-tree decide step succeeds" "$(is "$decide_status" 0)"
+check "naming the built tree's registry" \
+  "$(is "$(value steps.row.outputs.registry)" "$REGISTRY")"
+two_trees_output="$prepare_dir/prepare.row.output"
+two_trees_publish=$(value needs.prepare.outputs.publish)
+root=$(fixture image-row-dispatch-one-tree)
+browser_row "$root"
+cp "$image_workflow" "$root/$BUILT_WORKFLOW"
+stage_run_reader "$root" "$real_reader" same
+run_prepare dispatch-one-tree "$root" "$dispatch_dockerfile" "$dispatch_context"
+check "the one-tree row step succeeds" "$(is "$row_status" 0)"
+check "the one-tree decide step succeeds" "$(is "$decide_status" 0)"
+check "writing each of the six keys once" \
+  "$(is "$(row_keys)" "digest image-key label platforms registry source")"
+check "the same answer, byte for byte" \
+  "$(cmp -s "$prepare_dir/prepare.row.output" "$two_trees_output" && echo true || echo false)"
+check "and the same publish decision" \
+  "$(is "$(value needs.prepare.outputs.publish)" "$two_trees_publish")"
+check "the actual build condition admits the dispatch's unmatched recipe" \
+  "$(is "$(value admission.build)" true)"
+check "and publication admits its successful build" "$(is "$(value admission.publish)" true)"
 
 # The package mode alone. ci.yaml's lint job runs `check-ci-images.sh tree` over this
 # repository on every change (.github/workflows/ci-job-lint.yaml, "Check every image a CI job

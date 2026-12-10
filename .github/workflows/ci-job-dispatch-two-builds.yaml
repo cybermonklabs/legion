@@ -70,7 +70,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:dd11b4e4331fd3058c39721bc51a291ba6dd1b14719077d55da8597e7b53b3c4
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -346,7 +346,7 @@ jobs:
       - name: Browser-test each build's page against the other and first-rollout builds' servers
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:dd11b4e4331fd3058c39721bc51a291ba6dd1b14719077d55da8597e7b53b3c4
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
@@ -409,7 +409,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:dd11b4e4331fd3058c39721bc51a291ba6dd1b14719077d55da8597e7b53b3c4
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]

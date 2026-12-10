@@ -604,11 +604,11 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "build",
         "needs.prepare.outputs.publish == 'true'",
         "the prepare job reads the amd64 config at the digest .github/ci-images.yaml's row "
-        "for the called Dockerfile pins and compares the label .github/scripts/ci_images.py's "
-        "BUILT_IMAGES registers for it with the sha256 of this build's whole recipe as this "
-        "tree holds it — the Dockerfile's path, every file of its build context directory, "
-        ".github/workflows/ci-image-build.yaml and the registered platforms, hashed by "
-        ".github/scripts/ci_images.py's recipe_sha256 — and the term is false only where the "
+        "for the called Dockerfile pins and compares the label registered by the run revision's "
+        ".github/scripts/ci_images.py with the sha256 its staged reader computes from the recipe "
+        "files at BUILT_SHA and its registered platforms — the Dockerfile's path, every file "
+        "of its build context directory and .github/workflows/ci-image-build.yaml, hashed by "
+        "recipe_sha256 — and the term is false only where the "
         "two are equal, that is, only where the package already serves, under the digest every "
         "consumer pins, an image built from this very recipe. The callers in "
         ".github/workflows/ci.yaml run the complete native job on every change, with no path "
@@ -643,9 +643,11 @@ COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
         ".github/workflows/ci-image-build.yaml",
         "build",
         ".github/scripts/ci_images.py",
-        "the prepare job runs this file to choose the matrix platforms and compute the "
-        "label name and recipe hash every leg writes. The platform list is also part "
-        "of the recipe hash, so changing it cannot make the publish gate reuse an old digest.",
+        "the prepare job runs the run revision's copy of this file by absolute path under "
+        ".ci-image-run-reader, with its working directory at BUILT_SHA. It chooses the matrix "
+        "platforms and supplies the label name every leg writes. It computes the recipe hash "
+        "from that built tree's recipe files and its registered platforms. The platform list "
+        "is part of the hash, so changing it cannot make the publish gate reuse an old digest.",
     ),
     (
         ".github/workflows/worker-image.yaml",

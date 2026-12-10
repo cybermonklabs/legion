@@ -87,7 +87,9 @@
 #      recipe_sha256 docstring, which is where this repository makes it. This rule is that same
 #      refusal made in lint, which reads the files of this tree alone and runs on every change,
 #      so a row nothing builds is refused where it is written rather than in the one job that
-#      reads the package. Another image this repository builds is another BUILT_IMAGES entry
+#      reads the package. Another image this repository builds is another BUILT_IMAGES entry;
+#      its label and image key added to the values the shared workflow's row step accepts, and any
+#      platform not yet listed added there too, with a runner for it in the build job's `runs-on`;
 #      and another ci.yaml job that calls the shared workflow with its Dockerfile.
 #
 # IN PACKAGE MODE:
@@ -1054,7 +1056,9 @@ for row in readable:
             f"refused there too (.github/scripts/ci_images.py's recipe_sha256 says why the "
             f"path is in it). This is that refusal in lint, which reads "
             f"this tree alone. Name a registered Dockerfile, or register {one_line(row.source)} "
-            f"in BUILT_IMAGES and give it a ci.yaml job that calls {BUILT_WORKFLOW}."
+            f"in BUILT_IMAGES, add its label and image key, and any platform not yet listed, to "
+            f"the values the row step of {BUILT_WORKFLOW} accepts, with a runner for that platform "
+            f"in its build job's `runs-on`, and give it a ci.yaml job that calls {BUILT_WORKFLOW}."
         )
 
 
