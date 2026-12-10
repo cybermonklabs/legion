@@ -6,7 +6,7 @@ The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-
 
 ## Which steps run in the pool, and in what order
 
-The job's tests and darwin vet are targets of the `envoy-go-build` Bazel unit; its service and helper builds are targets of the `services` unit.
+The job's tests, its service and helper builds and its darwin vet are the targets of its three Bazel units (`envoy-go-build`, `services` and `vet-darwin`), and each Bazel step runs its unit's reached targets beside each other.
 Three commands are steps of no Bazel unit, and the job queues them through the harness pool, so that they run beside each other and beside the Bazel steps: the pack of the release's listener archives, the format check and the pmdoc differential (the first two also have a Bazel target each, [below](#the-bazel-targets-of-three-plain-steps)).
 Each is the body of an exported shell function, `pooled_<entry>`, that `bash -e -c` runs where its script is more than one command (.github/ci-notes/ci.md#the-harness-pool says why).
 The pack and the format check are queued right after the go-envoy and go-envoy-darwin-vet cache restores, longest first: the pack builds `./cmd/listener` for each release architecture with the host go, which reads the go-envoy entry, and no pooled command may write a path a restore extracts into.
@@ -17,21 +17,6 @@ The setup, cache-restore and base steps stay plain steps too: each pooled comman
 The wait comes before the `legion-envoy-binaries-pr` upload, since the pack writes those archives in the pool.
 The full root contracts check replaces the separate Go-generation and OpenAPI snapshot checks (`.github/workflows/ci-job-contracts.yaml`).
 The pmdoc typecheck generates its own inputs in its Bazel runtime.
-
-## Why the darwin vet is a target of the envoy-go-build unit
-
-The `envoy-go-build` unit runs `//packages/envoy:go_vet_darwin` beside its tests in one `bazel test` invocation.
-One Bazel server runs one command at a time, so a separate vet step would wait for the tests and add its time to theirs.
-The job keeps its 15-minute limit.
-
-The first unit's step sets `GO_VET_DARWIN_GOCACHE` to `${{ runner.temp }}/go-build-darwin` and passes it with `--test_env=GO_VET_DARWIN_GOCACHE`.
-The macro uses that directory as GOCACHE for its tag listing and vets only (`bazel/go/defs.bzl#go_vet_darwin`).
-The job restores it from go-envoy-darwin-vet (.github/ci-notes/ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds).
-The unit's other host-go targets keep the normal GOCACHE from go-envoy, since the step does not override GOCACHE for the whole invocation.
-When the variable is unset, the macro leaves GOCACHE unchanged, as the daemon's and envoy-infra's darwin vets require.
-
-The macro's optional `timeout` argument defaults to `"long"`; envoy's call sets it to `"eternal"`.
-The step passes `--test_timeout=600,600,600,1800`: short, moderate and long tests keep 600 s, including `//packages/envoy:pack_envoy_binaries`, while the vet, the unit's only eternal test, keeps 1800 s.
 
 ## The Bazel targets of three plain steps
 

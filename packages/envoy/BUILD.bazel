@@ -1087,16 +1087,11 @@ step_test(
     ],
 )
 
-# Job envoy-go-build (unit envoy-go-build/envoy-go-build): the darwin vet of this module, its
-# tagged tests included (bazel/go/defs.bzl, go_vet_darwin), which the unit's one bazel test runs
-# beside its tests (.github/workflows/ci-job-envoy-go-build.yaml). It builds in a cache of its own,
-# GO_VET_DARWIN_GOCACHE, which the unit's step names and passes with --test_env, and it is the
-# unit's one eternal test, which the step's --test_timeout gives 1800 s and each other test 600 s.
+# Job envoy-go-build: its step "Vet envoy for darwin, its tagged tests included"
+# (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it (bazel/go/defs.bzl,
+# go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
 # keep
-go_vet_darwin(
-    name = "go_vet_darwin",
-    timeout = "eternal",
-)
+go_vet_darwin(name = "go_vet_darwin")
 
 # Job envoy-go-build: its step "Check Go formatting" (.github/workflows/ci-job-envoy-go-build.yaml),
 # which job envoy-infra-build's step of the same name repeats for packages/envoy/infra

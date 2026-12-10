@@ -360,9 +360,9 @@ other keys, and on a go-envoy-test entry 427 of the 1,034 packages they build we
 together; .github/ci-notes/ci-caches.md#the-envoy-smoke-family), go-envoy-race (every leg of
 envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy race lane, whose race objects
 no other family holds; .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family), go-envoy-darwin-vet
-(envoy-go-build's darwin vet, whose build cache is a directory of its own, the GO_VET_DARWIN_GOCACHE
-of the step that runs the job's first Bazel unit, so the standard library and the envoy module's
-dependencies compiled for darwin ride in neither the go-envoy nor the
+(envoy-go-build's darwin vet, whose step's env gives it a build cache directory of its own,
+so the standard library and the envoy module's dependencies compiled for darwin ride in
+neither the go-envoy nor the
 go-envoy-test entry, which the other envoy jobs download), go-envoy-infra (envoy-infra-build
 and envoy-infra-go) and go-notices (lint's notices step). Every family but go-docs is filled by
 .github/workflows/ci-caches.yaml, which builds those sets on a push to main and saves them;

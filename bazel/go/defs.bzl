@@ -127,7 +127,7 @@ def go_test_part(name, of, args, data = None, **kwargs):
     else:
         go_test(data = data, **common)
 
-def go_vet_darwin(name, data = [], tags = [], timeout = "long"):
+def go_vet_darwin(name, data = [], tags = []):
     """The darwin vet of the Go module whose root is this package.
 
     One GOOS=darwin GOARCH=arm64 go vet for each tag set .github/scripts/go_build_tags.py reads
@@ -136,28 +136,21 @@ def go_vet_darwin(name, data = [], tags = [], timeout = "long"):
     and the module files it binds, which choose the toolchain and each module's version) and the
     trees of the other modules this one imports through go.work.
 
-    GO_VET_DARWIN_GOCACHE, when set, overrides GOCACHE for the tag listing and vets only.
-    A unit passes it with --test_env=GO_VET_DARWIN_GOCACHE to give the vet its own build cache
-    without changing the GOCACHE its other tests inherit.
-
     Args:
       name: the target's name.
       data: the trees of the other modules the module imports.
       tags: tags beside no-sandbox and requires-network (exclusive, where a unit runs it alone).
-      timeout: the target's Bazel timeout, whose seconds the unit's --test_timeout gives.
     """
     directory = native.package_name()
     root = "../" * (directory.count("/") + 1)
     step_test(
         name = name,
-        timeout = timeout,
+        timeout = "long",
         command = [
             "bash",
             "-eo",
             "pipefail",
             "-c",
-            "if [[ -v GO_VET_DARWIN_GOCACHE ]]; " +
-            "then export GOCACHE=\"$$GO_VET_DARWIN_GOCACHE\"; fi; " +
             "flags=$$(python3 " + root + ".github/scripts/go_build_tags.py . darwin arm64); " +
             "while IFS= read -r flag; do echo \"Vetting for darwin with $$flag\"; " +
             "GOOS=darwin GOARCH=arm64 go vet \"$$flag\" ./...; done <<< \"$$flags\"",

@@ -549,9 +549,8 @@ jobs:
           GOCACHE: ${{ runner.temp }}/go-build-darwin
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-darwin-vet-working-set"
 
-      # The command of `bazel/go/defs.bzl#go_vet_darwin`, as envoy-go-build's darwin vet runs it,
-      # with GOCACHE set directly to the directory that job passes as GO_VET_DARWIN_GOCACHE, so the
-      # entry holds each tag set it vets.
+      # envoy-go-build's vet, env and script as that step has them, so the entry holds each tag set
+      # it vets.
       - name: Vet the envoy module for darwin, as envoy-go-build does
         env:
           GOCACHE: ${{ runner.temp }}/go-build-darwin

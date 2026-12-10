@@ -266,22 +266,9 @@ command = steps[0]["command"]
 Path(sys.argv[2]).write_text(command[-1].replace("$$", "$"))
 PY
 status=0
-loop=$(cd "$root/deep/module" && env -u GO_VET_DARWIN_GOCACHE GOCACHE="$root/default-cache" GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS='' bash -eo pipefail "$root/step.sh" 2>&1) || status=$?
+loop=$(cd "$root/deep/module" && GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS='' bash -eo pipefail "$root/step.sh" 2>&1) || status=$?
 check "the actual vet command fails on the negated file" "$(is "$status" 1)"
 check "both tag sets are vetted" "$(is "$(grep -c '^Vetting for darwin with -tags=' <<<"$loop")" 2)"
 check "the error names the file only the empty tag set compiles" "$(contains "$loop" 'off.go:5:9: undefined: notDefined')"
-check "without a vet cache override, the command uses GOCACHE" \
-  "$([[ -d "$root/default-cache" ]] && echo true || echo false)"
-
-echo "case: the Darwin vet uses its own cache without writing the normal cache"
-status=0
-loop=$(cd "$root/deep/module" && GOCACHE="$root/unused-cache" GO_VET_DARWIN_GOCACHE="$root/darwin cache" GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS='' bash -eo pipefail "$root/step.sh" 2>&1) || status=$?
-check "the override preserves the vet failure" "$(is "$status" 1)"
-check "both tag sets are still vetted" "$(is "$(grep -c '^Vetting for darwin with -tags=' <<<"$loop")" 2)"
-check "the failure still names the negated file" "$(contains "$loop" 'off.go:5:9: undefined: notDefined')"
-check "the command writes the vet cache, including a path with spaces" \
-  "$([[ -d "$root/darwin cache" ]] && echo true || echo false)"
-check "the command leaves the normal GOCACHE untouched" \
-  "$([[ ! -e "$root/unused-cache" ]] && echo true || echo false)"
 
 summary "go-tagged-tests.sh"
