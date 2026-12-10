@@ -408,7 +408,7 @@ test("the repository guides hold no raw HTML block, which the checker skips", ()
     visit(tree, false);
   }
   expect(found).toEqual([]);
-  // The root package.json's "// guide-test-guards" note gives the 120_000 guard and its reason.
+  // The root package.json's "//" note gives the 120_000 guard and its reason.
 }, 120_000);
 
 test("--write changes none of the repository guides, which the checker accepts", () => {

@@ -1,5 +1,8 @@
 {
-  "//": "s10-judge.test.ts keeps its existing 180000ms Python-suite guard because the completed direct reading was 10237.074679ms and twice that is 20474.149358ms. Measurement command, run from scripts/approval-eval: `python3 -m unittest discover -s __tests__ -p s10_judge_test.py`. It ran as builds Job infra8094-s10-direct-4h86w in pod infra8094-s10-direct-4h86w-s9qf2 at source 8b3b986e0d3fa56b035a88a89657b28ca59324b6. The command completed 101 tests with no skips, failures or errors, exit 0. It used the real retained S10_INPUTS_FIXTURE, fresh S10_JUDGED_KEEP and the same Bun in S10_BUN. No row timeout bounded the direct command.",
+  "//": [
+    "s10-judge.test.ts keeps its existing 180000ms Python-suite guard because the completed direct reading was 10237.074679ms and twice that is 20474.149358ms. Measurement command, run from scripts/approval-eval: `python3 -m unittest discover -s __tests__ -p s10_judge_test.py`. It ran as builds Job infra8094-s10-direct-4h86w in pod infra8094-s10-direct-4h86w-s9qf2 at source 8b3b986e0d3fa56b035a88a89657b28ca59324b6. The command completed 101 tests with no skips, failures or errors, exit 0. It used the real retained S10_INPUTS_FIXTURE, fresh S10_JUDGED_KEEP and the same Bun in S10_BUN. No row timeout bounded the direct command.",
+    "scripts/semantic-line-breaks.guides.test.ts gives each guide-checker run and the raw HTML parse a 120000ms guard so repository-wide guide reads and parsing are not limited by Bun's default test timeout."
+  ],
   "name": "legion",
   "omp": {
     "extensions": [
@@ -11,9 +14,6 @@
   "type": "module",
   "description": "Autonomous development swarm using Oh My Pi agents",
   "private": true,
-  "// guide-test-guards": [
-    "scripts/semantic-line-breaks.guides.test.ts gives each guide-checker run and the raw HTML parse a 120000ms guard so repository-wide guide reads and parsing are not limited by Bun's default test timeout."
-  ],
   "scripts": {
     "postinstall": "bun packages/contracts/scripts/gen-api.ts || { rm -f packages/contracts/schemas/dispatch-openapi.json packages/contracts/schemas/dispatch-openapi-v2.json packages/contracts/src/dispatch-api.generated.ts packages/contracts/src/dispatch-api-v2.generated.ts || exit 1; echo 'postinstall: packages/contracts/scripts/gen-api.ts failed (above); its OpenAPI aggregates and TypeScript modules were removed. Run `bun run gen:api` in packages/contracts before reading the Dispatch API outputs.' >&2; }",
     "dispatch:local": "cd packages/dispatch && bun run dispatch:local",
