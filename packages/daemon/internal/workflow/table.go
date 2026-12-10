@@ -29,10 +29,9 @@ const (
 	TriggerChecksPassed TriggerKind = "checks_passed"
 	TriggerSignOff      TriggerKind = "sign_off"
 	TriggerBackward     TriggerKind = "backward"
-	// TriggerStalePass is the move of a task whose last step passed back to one of its own steps
-	// whose pass a later change of its work made stale, which runs again there (rerunStale): no row
-	// of the table holds it, it is no return, and it ends no step, since no run of the task is open
-	// once its last step passed.
+	// TriggerStalePass runs an own attester again after the task's last step passed:
+	// for a stale pass or a failure with no implementation step before it (rerunStale).
+	// No table row holds this move, and it counts no return and ends no open step.
 	TriggerStalePass TriggerKind = "stale_pass"
 )
 

@@ -126,7 +126,9 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 // repairs. Its active steps read the input snapshot that started that work. A step of it that
 // stands between two of its implementation steps and runs in its place reads the head of the
 // implementation step before it (EarlierHead, over rows, the issue's phases rows as the caller read
-// them), and its report names that head (R24); every other step of it reads the task's PassedHead.
+// them), and its report names that head (R24). Before any implementation step, an own
+// attester reads the head branch preparation recorded (JoinedHead). Every other own
+// read, including a rerun after the task's last step passed, reads PassedHead.
 // A task that only attests reads its inputs at the heads its last join read (JoinedInputs), as its
 // report is of the head it read (R24): a report of an input that another report returned since, or
 // that passed again at a new head, is taken at that read, where a pass covers that read alone
@@ -169,6 +171,13 @@ func (p *StoredPlan) CompletionInputs(task string, position int, rows []PhaseRow
 			continue
 		}
 		if id == task {
+			if p.BeforeImplementation(task, position) && !row.RerunsStale {
+				if row.JoinedHead == "" {
+					return nil, false
+				}
+				inputs[id] = row.JoinedHead
+				continue
+			}
 			if head, earlier := p.EarlierHead(task, position, rows); earlier {
 				if head == "" {
 					return nil, false
@@ -184,6 +193,26 @@ func (p *StoredPlan) CompletionInputs(task string, position int, rows []PhaseRow
 		inputs[id] = input.PassedHead
 	}
 	return inputs, true
+}
+
+// BeforeImplementation says that this attesting step reads its own task before any
+// implementation step of that task. Its initial head comes from branch preparation,
+// not from the report; once implementation passed, a rerun reads PassedHead.
+func (p *StoredPlan) BeforeImplementation(task string, position int) bool {
+	if p == nil {
+		return false
+	}
+	steps := p.Steps[task]
+	step, ok := StepAt(steps, TaskPlace{Kind: PlaceStep, Position: position})
+	if !ok || !AttestingStep(step) {
+		return false
+	}
+	for _, own := range steps {
+		if own.Type == plan.TypeImplementation {
+			return position < own.Position
+		}
+	}
+	return false
 }
 
 // EarlierImplementation is the last step of the type implementation before the step at position of
@@ -256,11 +285,18 @@ type Attestation struct {
 // the heads at which its inputs were attested, not merely their implementation SHAs. Only an
 // attester that does not read task counts: task's own step, and a task that needs task directly or
 // through another task, read task's head itself, so task's head can never hold theirs.
+// Two tasks that implement nothing and independently attest the same input do not take each
+// other's read heads: that would create reciprocal ancestry obligations. Such a task takes
+// another attesting task's head only when it needs that task, directly or through other tasks.
+// An implementing dependent still takes every required attestation head beside its own work.
 func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation) map[string]string {
 	heads := map[string]string{}
 	inputs := p.ImplementationInputs(task)
 	for _, a := range evidence {
 		if !slices.Contains(inputs, a.Task) || a.Verdict != "pass" || p.reads(a.Attester, task) {
+			continue
+		}
+		if !p.Implements(task) && !p.Implements(a.Attester) && !p.reads(task, a.Attester) {
 			continue
 		}
 		input, ok := p.TaskOf(a.Task)
@@ -327,10 +363,10 @@ func (s *Postgres) SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, 
 	return nil
 }
 
-// MarkRerunsStale marks task of the plan of issue at generation as standing at a step of its own
-// that runs again because a later change of the task's work made that step's pass stale
-// (PlanTask.RerunsStale). The rerun's move has put the task at that step, so a task at no step is
-// refused; its next move ends the mark (MoveTask), and so does its stop (StopTask).
+// MarkRerunsStale marks task as standing at an attesting step that runs again once
+// its last step passed, for a stale pass or an own failure with no earlier
+// implementation step. Its move put it at that step; a task at no step is refused.
+// The next move (MoveTask) or stop (StopTask) ends the mark.
 func (s *Postgres) MarkRerunsStale(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error {
 	tag, err := tx.Exec(ctx, `update plan_tasks set reruns_stale = true
 		where issue = $1 and generation = $2 and task = $3 and running_kind = 'step'`, issue, int64(generation), task)

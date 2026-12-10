@@ -320,10 +320,10 @@ type PlanTask struct {
 	PassedHead   string
 	JoinedHead   string
 	JoinedInputs map[string]string
-	// RerunsStale says that the task stands at one of its own steps that runs again because a later
-	// change of the task's work made that step's pass stale (workflow's rerunStale, R24): the task's
-	// last step passed before the rerun, so the run reads what changed up to JoinedHead, which a merge
-	// forward of that head moves to the head it left (workflow's moveJoinedHeadToLanded), and pushes
+	// RerunsStale says that the task stands at one of its own attesting steps that runs again
+	// after its last step passed (workflow's rerunStale, R24): a later change made its pass stale,
+	// or it failed before any implementation step and kept no pass. The run reads JoinedHead,
+	// which a merge forward moves to the head it left (workflow's moveJoinedHeadToLanded), and pushes
 	// no commit, and the pass of a step before the last takes the task back to its last step rather
 	// than on to the step after it (workflow's rerunPassed). MarkRerunsStale sets it, a move of the task
 	// ends it (MoveTask), so does a stop of the task, which ends that run (StopTask), and a carry that

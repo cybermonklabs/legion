@@ -285,3 +285,82 @@ func TestAnIssueOfThisReleaseJudgesALaterPlanAsALaterVersion(t *testing.T) {
 			intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans(root.Key)}), before)
 	})
 }
+
+// The first arrival selects the run's attestation mode after moveTask judged its
+// joins. Before that selection there is no recorded mode or prepared head.
+// Drive the real gate opening, not a fixture with JoinedHead already populated.
+//
+// Control: disable arrive's join check after selecting the mode. The fresh
+// pre-implementation cases fail "a's first start did not wait for its branch read".
+// Remove its StepWaitNone guard instead, and the already-joining case counts two
+// attempts rather than one.
+func TestFirstStartOfAnOwnAttesterWaitsForItsPreparedHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		steps          []string
+		legacy         bool
+		assignedBranch bool
+		wantJoin       bool
+	}{
+		{name: "fresh own attesters", steps: []string{"critic", "linter", "implementer"}, wantJoin: true},
+		{name: "fresh ordinary step before an own attester", steps: []string{"planner", "critic", "implementer"}, wantJoin: true},
+		{name: "fresh ordinary first step", steps: []string{"audit", "implementer", "tester"}},
+		{name: "fresh implementation first", steps: []string{"implementer", "tester"}},
+		{name: "legacy own attesters", steps: []string{"critic", "linter", "implementer"}, legacy: true},
+		{name: "a branch that already requires a join", steps: []string{"critic", "linter", "implementer"}, assignedBranch: true, wantJoin: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			makePool := attestationPool
+			if tc.legacy {
+				makePool = migratedPool
+			}
+			pool := makePool(t)
+			engine := deploymentEngine()
+			root := stepRoot(t, pool, phase.Admitted)
+			mustTake(t, "the owner's plan before its first step", applyFactsRaw(t, pool, engine)(planID(root.Key, root.Generation, 1),
+				ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", tc.steps...))))
+			if tc.assignedBranch {
+				// An earlier assignment is retained by AssignTaskBranch. It already
+				// needs the normal branch join, even before the mode is selected.
+				seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key)+".a")
+			}
+			before := planStandingOf(t, pool, engine, root.Key, root.Generation)
+			if task := before.task(t); before.plan.TaskAttestations || task.State != record.TaskWaiting ||
+				task.Place != (record.TaskPlace{}) || task.JoinedHead != "" || task.JoinAttempt != 0 {
+				t.Fatalf("the first-start premise already has a mode, started task or prepared head: %+v", before)
+			}
+
+			firstStepRaw(t, pool, engine, root.Key)
+
+			after := planStandingOf(t, pool, engine, root.Key, root.Generation)
+			task := after.task(t)
+			if after.plan.TaskAttestations != !tc.legacy {
+				t.Fatalf("the first start selected task attestation %t: want %t", after.plan.TaskAttestations, !tc.legacy)
+			}
+			role := claim.Role(tc.steps[0])
+			starts, joins := roleStartsOf(t, pool, root.Key, role), joinRowsOf(t, pool, root.Key)
+			if !tc.wantJoin {
+				if task.StepWait != record.StepWaitNone || task.JoinAttempt != 0 || len(joins) != 0 || len(starts) != 1 {
+					t.Fatalf("an unaffected first start changed its join behavior: task %+v, joins %v, starts %+v", task, joins, starts)
+				}
+				return
+			}
+			if task.State != record.TaskRunning || task.Place != stepPlace(1) || task.StepWait != record.StepWaitJoin ||
+				task.JoinAttempt != 1 || task.JoinedHead != "" || task.PassedHead != "" || len(starts) != 0 ||
+				!reflect.DeepEqual(joins, []string{"a at 1"}) {
+				t.Fatalf("a's first start did not wait for its branch read: task %+v, joins %v, starts %+v", task, joins, starts)
+			}
+			joinEnds(t, pool, engine, root.Key, "a")
+			task = tasksOf(t, pool, engine, root.Key)["a"]
+			head := "head"
+			if tc.assignedBranch {
+				head = "head-a"
+			}
+			if task.StepWait != record.StepWaitNone || task.JoinAttempt != 1 || task.JoinedHead != head || task.PassedHead != "" ||
+				len(roleStartsOf(t, pool, root.Key, role)) != 1 {
+				t.Fatalf("the verified branch read did not release the first step once at %s: %+v", head, task)
+			}
+		})
+	}
+}

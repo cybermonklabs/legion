@@ -1,17 +1,3 @@
-// The whole-daemon tests of a return that lands on a task while a step of it runs again for a
-// stale pass (dispatch://INFRA-3570/spec R24), the cases of the check c-returns-together
-// (dispatch://INFRA-6539/artifact/verification-md#b-c-returns-together) that this release
-// reaches, on the tasks rig (tasksRig, tasks_rig_test.go): every report goes through the
-// completion route, and every commit is pushed to the repository behind the rig's GitHub.
-//
-// Four walk one plan (rerunReturnPlan): a runs `implementer tester reviewer` and z, `tester`,
-// needs a, so z's tester attests a, and z merges. a's implementer pushes H1, a's tester passes H1,
-// and a's reviewer pushes a note of wording (H2) and a person approves H2, which passes a's last
-// step with its tester's pass stale. The check's fourth case walks its second plan with one sink
-// added (sharedReworkPlan), one more case walks that plan with a tester after a's implementer
-// (passedReworkPlan), and one walks rerunReturnPlan with a second reader of a at another head
-// (heldEndedPlan). The check's own first plan, whose task 1 has a tester between two
-// implementation steps, needs a rule this release does not hold yet.
 package daemon
 
 import (

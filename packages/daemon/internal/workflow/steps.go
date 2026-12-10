@@ -717,17 +717,13 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 	return e.cfg.StepAgent(ctx, tx, agent)
 }
 
-// endOfTransition is how a transition on trigger ends the step from, where the issue stood, moving
-// it into to with handoff as the completion's row: endOf's result, the place of the step at to on
-// w, the walk of the issue's run, where the work goes back (placeOnWalk; to is the place the move's
-// row moves the task to, Row.ToPlace, and no place, stepSite{}, for a failed step whose task
-// stops), and the handoff record handoff names when its role is the role of from's phase. Its
-// callers name it for the step they found the issue in: nameMoveEnd, and transition for the stop
-// it hands stopUnreturned. So from runs a step, and a completion of no role names no report.
+// endOfTransition records the step's result and report. A failed own attester can
+// move forward without returning work; only a backward target is ReturnedTo.
 func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite, handoff record.PhaseRow) StepEnd {
 	result, returns := endOf(trigger)
 	end := StepEnd{Result: result}
-	if into, ok := placeOnWalk(w, to); returns && ok {
+	if into, ok := placeOnWalk(w, to); returns && ok && (trigger == TriggerBackward || !w.Stored ||
+		into.place.TaskPlace().Rank() < w.Place.Rank()) {
 		end.ReturnedTo = new(into.place.Place)
 	}
 	if handoff.Role == w.endingRole(from) {

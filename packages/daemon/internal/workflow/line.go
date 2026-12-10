@@ -537,9 +537,24 @@ func (e *Engine) runningAt(ctx context.Context, tx pgx.Tx, issue record.Issue, a
 	return e.store.RunningSteps(ctx, tx, issue, record.PhaseCopy{Phase: at, Hold: hold})
 }
 
-// joinsNeeds includes a task's new branch and every task with prerequisites.
+// joinsNeeds includes a task's new branch and every task with prerequisites. An
+// own attester before the first implementation step also needs the branch's
+// authoritative head: the ordinary join reads it from GitHub before any agent
+// starts, even where this task holds the issue branch and needs no other task.
 func joinsNeeds(w Walk, key string) bool {
-	return w.Branch != claim.IssueBranch(key) || len(w.Needs) > 0
+	if w.Branch != claim.IssueBranch(key) || len(w.Needs) > 0 {
+		return true
+	}
+	if w.TaskAttestations {
+		attests := false
+		for _, step := range w.Steps {
+			if step.Type == plan.TypeImplementation {
+				return attests
+			}
+			attests = attests || record.AttestingStep(step)
+		}
+	}
+	return false
 }
 
 // readRunning refreshes the steps at the task's canonical standing.
@@ -653,13 +668,9 @@ func failsIn(p phase.Phase, trigger TriggerKind) bool {
 	return false
 }
 
-// returnTarget is the place the failed step of w's task standing at at returns the work to when
-// the completion names none: the last step before it whose recorded type is implementation
-// (record.PlanStep.Type), as that step's place. ok is false where no step before it has that type:
-// the task then stops (stopUnreturned). A step of a role the deployment defines may stand before
-// its task's implementer, a task with no step of the type implementation, which needs other tasks
-// and whose steps read the pull request Legion opens for it, has none, and a stored type that no
-// plan gives may stand anywhere; each reaches that answer.
+// returnTarget is the last implementation step before the failed step at at. With none,
+// an own attester before the task's implementation goes on with its report (R24).
+// Ordinary failures with no return target still stop the task.
 func (w Walk) returnTarget(at record.TaskPlace) (record.TaskPlace, bool) {
 	if at.Kind != record.PlaceStep || at.Position < 1 || at.Position > len(w.Steps) {
 		return record.TaskPlace{}, false
@@ -672,22 +683,15 @@ func (w Walk) returnTarget(at record.TaskPlace) (record.TaskPlace, bool) {
 	return record.TaskPlace{}, false
 }
 
-// returnsUnnamed says whether trigger is the fail of the step of w's stored task that stands in
-// from, whose report names no step to return to (target the zero place): its work returns to the
-// step its plan reads from the steps' recorded types (returnOf). A step with no step before it has
-// no row of its fail in the table at all, and its task stops the same way.
+// returnsUnnamed says whether trigger is the failure of a stored task's step with no
+// explicit return target. The first step has no backward row, but can still go on.
 func (w Walk) returnsUnnamed(from phase.Phase, trigger TriggerKind, target record.TaskPlace) bool {
 	return w.Stored && returnsWork(trigger) && target == (record.TaskPlace{}) && failsIn(from, trigger)
 }
 
-// returnOf is the row the failed step of w's task, of the issue keyed key, standing in from moves
-// by on trigger when its completion names no step to return to (returnsUnnamed): the return of its
-// work to the step its plan reads from the steps' recorded types (returnTarget), at that step's
-// place, or stops, where no step before it can take the work and the task stops instead
-// (stopUnreturned). A task that stands at no place of from (Walk.placeIn), and a line that holds
-// no row of the return, are errors: the first would otherwise stop the task as though no step
-// before it could take the work. A run with no plan rows, and every other move, keeps row, whose
-// target for a failed step is implementing, as today's line's.
+// returnOf chooses the unnamed return from the recorded step types. Its bool says that
+// no implementation step precedes the failed step, so the failure returns nothing.
+// A missing source place or return row is an error, not a missing implementation step.
 func (w Walk) returnOf(key string, from phase.Phase, trigger TriggerKind, target record.TaskPlace, row Row, snapshot Snapshot) (Row, bool, error) {
 	if !w.returnsUnnamed(from, trigger, target) {
 		return row, false, nil

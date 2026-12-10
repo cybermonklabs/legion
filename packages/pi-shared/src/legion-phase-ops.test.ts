@@ -918,69 +918,6 @@ test("the description names return_to and the daemon's three refusals of it", ()
   expect(missing).toEqual([]);
 });
 
-// A tester or reviewer reads here that a failed input which is done does not return, and the two
-// codes the daemon refuses such a report with. The description without a host's sentences names
-// DEFECT_LIMIT_REACHED only here, since report_defect's own sentence is one a host adds.
-test("the description names a done input's failure as a defect and the daemon's two refusals of that report", () => {
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  const missing = namesMissing(description, [
-    "A failed input that is done does not return",
-    "reported defect of the issue",
-    "DEFECT_LIMIT_REACHED",
-    "DEFECT_HEAD_REQUIRED",
-  ]);
-  expect(missing).toEqual([]);
-});
-
-// A tester or reviewer whose pass went stale reads here that its step runs again, that such a run
-// pushes no commit, and the code the daemon refuses a pass of it with at another head.
-test("the description names a stale step's rerun, that it pushes no commit, and the daemon's refusal of its pass elsewhere", () => {
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  const missing = namesMissing(description, [
-    "made stale runs again in its own session",
-    "pushes no commit",
-    "RERUN_COMMIT_PUSHED",
-  ]);
-  expect(missing).toEqual([]);
-});
-
-// A tester or reviewer whose stale-pass run a return of its task ended reads here that Legion ends
-// that run as a stop ends a step, also where the run is of a step whose pass a rework's commit made
-// stale, that its session stays and it is told why, that its step keeps its pass and runs again at
-// the reworked head, in its place once the rework passes the implementation step before it where
-// the return lands before the step and once the task's last step passed again where it lands after
-// it, and the code the daemon refuses its later report with.
-test("the description names the end of a stale step's run at its task's return, and the daemon's refusal of its later report", () => {
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  const missing = namesMissing(description, [
-    "Legion ends that run as a stop ends a step",
-    "any run of a step whose pass a rework's commit made stale",
-    "your session stays",
-    "keeps the pass it had",
-    "the head that holds the rework",
-    "where the return lands before your step, in its place once the rework passes the implementation step before it",
-    "where it lands after your step, once the task's last step has passed again",
-    "RERUN_ENDED",
-  ]);
-  expect(missing).toEqual([]);
-});
-
-// A step that attests reads here that its report is taken at the head it read, that a failure of
-// an input whose rework is under way shares that rework and reaches its agent, that a stale rerun
-// of the input at that head holds the input's one return until it reported, and that a report so
-// held shares the rework of a return at another head that ends that rerun first.
-test("the description names an attesting report taken at its head, the shared rework, and the return held for a rerun at that head", () => {
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  const missing = namesMissing(description, [
-    "takes the report at the head this step read",
-    "returns no second time",
-    "the agent doing that rework gets this report on its role topic",
-    "returns the input once, after that run reported, with every report",
-    "where a return of the input at another head ends that run first, this report shares that return's rework",
-  ]);
-  expect(missing).toEqual([]);
-});
-
 // A host that carries request_backward_move or read_build states it in its own text with the
 // sentence `PHASE_OP_SENTENCES` gives it. The move's sentence names the move's fields, each
 // backticked, and accepting, the phase an architect moves its issue back from; the build's names

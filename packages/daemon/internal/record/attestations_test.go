@@ -183,6 +183,46 @@ func TestTheAncestryFenceHoldsNoHeadOfAnAttesterThatReadsTheTask(t *testing.T) {
 	}
 }
 
+func TestParallelAttestersRequireTheirSourcesNotEachOthersReadHeads(t *testing.T) {
+	t.Parallel()
+	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
+		{Task: "a", PassedHead: "a2"}, {Task: "b", PassedHead: "b1"},
+		{Task: "t", Needs: []string{"a"}}, {Task: "r", Needs: []string{"a", "b"}},
+		{Task: "z", Needs: []string{"t", "r"}}, {Task: "q", Needs: []string{"z"}},
+		{Task: "d", Needs: []string{"a"}},
+	}, Steps: map[string][]PlanStep{
+		"a": {{Position: 1, Role: "implementer", Type: "implementation"}},
+		"b": {{Position: 1, Role: "implementer", Type: "implementation"}},
+		"t": {{Position: 1, Role: "tester", Type: "testing"}},
+		"r": {{Position: 1, Role: "reviewer", Type: "review"}},
+		"z": {{Position: 1, Role: "tester", Type: "testing"}},
+		"q": {{Position: 1, Role: "tester", Type: "testing"}},
+		"d": {{Position: 1, Role: "implementer", Type: "implementation"}},
+	}}
+	evidence := []Attestation{
+		{Task: "a", Attester: "t", Position: 1, SourceHead: "a2", ReadHead: "t2", Verdict: "pass"},
+		{Task: "a", Attester: "r", Position: 1, SourceHead: "a2", ReadHead: "r2", Verdict: "pass"},
+		{Task: "b", Attester: "r", Position: 1, SourceHead: "b1", ReadHead: "r2", Verdict: "pass"},
+		{Task: "a", Attester: "z", Position: 1, SourceHead: "a2", ReadHead: "z2", Verdict: "pass"},
+		{Task: "b", Attester: "z", Position: 1, SourceHead: "b1", ReadHead: "z2", Verdict: "pass"},
+	}
+	for _, tc := range []struct {
+		task string
+		want map[string]string
+	}{
+		{"t", map[string]string{}},
+		{"r", map[string]string{}},
+		{"z", map[string]string{"attestation:a:t:1": "t2", "attestation:a:r:1": "r2", "attestation:b:r:1": "r2"}},
+		{"q", map[string]string{"attestation:a:t:1": "t2", "attestation:a:r:1": "r2", "attestation:b:r:1": "r2",
+			"attestation:a:z:1": "z2", "attestation:b:z:1": "z2"}},
+		{"d", map[string]string{"attestation:a:t:1": "t2", "attestation:a:r:1": "r2", "attestation:a:z:1": "z2"}},
+	} {
+		if got := p.NeededAttestationHeads(tc.task, evidence); !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("task %s's ancestry fence = %v, want %v", tc.task, got, tc.want)
+		}
+	}
+}
+
 func TestPlanTaskReadsRunRequiresItsStoredIdentityPlaceAndEntry(t *testing.T) {
 	t.Parallel()
 	st, records := migratedStore(t), NewStore()
@@ -426,4 +466,32 @@ func TestATasksAttestsPersistThroughEachReadAndBothCarries(t *testing.T) {
 		putPlan(t, tx, version(2), tasksOf(2, []string{"a"}), steps)
 		requireAttests(t, readPlan(t, tx, planIssue, gen), "the plan after a later version", []string{"a"})
 	})
+}
+
+// Before implementation, an own attester reads the head the branch preparation
+// recorded. A missing head is not supplied by its report. A rerun reads PassedHead.
+// Control: remove CompletionInputs' BeforeImplementation branch; the first row fails.
+func TestAnOwnAttesterBeforeImplementationReadsThePreparedBranchHead(t *testing.T) {
+	t.Parallel()
+	steps := []PlanStep{{Task: "a", Position: 1, Role: "critic", Type: "review"},
+		{Task: "a", Position: 2, Role: "linter", Type: "testing"},
+		{Task: "a", Position: 3, Role: "implementer", Type: "implementation"}}
+	for _, tc := range []struct {
+		name string
+		task PlanTask
+		want string
+	}{
+		{"the initial read", PlanTask{Task: "a", JoinedHead: "prepared"}, "prepared"},
+		{"no prepared head", PlanTask{Task: "a"}, ""},
+		{"in its place after earlier work", PlanTask{Task: "a", JoinedHead: "prepared", PassedHead: "old"}, "prepared"},
+		{"running again", PlanTask{Task: "a", JoinedHead: "joined", PassedHead: "implemented", RerunsStale: true}, "implemented"},
+	} {
+		p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{tc.task}, Steps: map[string][]PlanStep{"a": steps}}
+		for _, position := range []int{1, 2} {
+			got, ready := p.CompletionInputs("a", position, nil)
+			if ready != (tc.want != "") || ready && (len(got) != 1 || got["a"] != tc.want) {
+				t.Errorf("%s: step %d reads %v, %t; want authoritative head %q", tc.name, position, got, ready, tc.want)
+			}
+		}
+	}
 }

@@ -1,7 +1,3 @@
-// The whole-daemon test of the run again of a step whose pass a later step's commit made stale
-// (dispatch://INFRA-3570/spec R24), on the tasks rig (tasksRig, tasks_rig_test.go): every report
-// goes through the completion route, and every commit is pushed to the repository behind the
-// rig's GitHub.
 package daemon
 
 import (

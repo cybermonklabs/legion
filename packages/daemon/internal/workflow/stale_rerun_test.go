@@ -907,3 +907,288 @@ func TestAReviewBetweenTwoImplementationStepsApprovesTheEarlierHead(t *testing.T
 		t.Fatalf("a's reviewer's approval left a %+v: want it at its second implementer's step 3 with no implementation pass recorded", a)
 	}
 }
+
+// beforeImplementation uses deployment roles that can precede the implementer:
+// builtin tester/reviewer roles there are refused because they need its pull request.
+// The prepared head is seeded as taskJoined records it; no implementation has passed.
+func beforeImplementation(t *testing.T, after ...planTask) *attestationFixture {
+	t.Helper()
+	tasks := append([]planTask{{id: "a", steps: []string{"critic", "linter", "implementer"},
+		agents: []claim.Agent{"critic", "linter", "implementer"}, state: record.TaskRunning, place: stepPlace(1)}}, after...)
+	f := newAttestationFixture(t, tasks...)
+	withDeployment(f.engine)
+	if _, err := f.pool.Exec(t.Context(), `update plan_steps set type = case role when 'critic' then 'review' else 'testing' end
+		where issue = $1 and task = 'a' and role in ('critic', 'linter')`, f.issue.Key); err != nil {
+		t.Fatalf("record deployment attesters' types: %v", err)
+	}
+	return f
+}
+
+// lastEndOfTaskStep excludes other tasks' steps at the same position.
+func lastEndOfTaskStep(t *testing.T, f *attestationFixture, task string, position int) record.StepRecord {
+	t.Helper()
+	var last *record.StepRecord
+	for _, write := range stepWrites(t, f.pool, f.issue.Key) {
+		if isEnd(write) && write.Task == task && write.Step == position && write.Kind == record.PlaceStep {
+			last = &write
+		}
+	}
+	if last == nil {
+		t.Fatalf("%s holds no end of task %s's step %d", f.issue.Key, task, position)
+	}
+	return *last
+}
+
+// The report cannot supply its own trusted source head before implementation.
+// Control: let completionAttestations accept any fact.Commit in its ancestry check;
+// the wrong-head report is taken instead of refused ATTESTATION_OLD_HEAD.
+func TestAnOwnAttesterBeforeImplementationRefusesAnUnprovedHead(t *testing.T) {
+	t.Parallel()
+	f := beforeImplementation(t)
+	deliverStart(t, f.pool, f.issue.Key, "a", "critic")
+	fact := completedBy(t, f.issue.Key, "critic", "critic", "a", "fail")
+	fact.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "a", "critic").Entry.Entry
+	fact.Commit, fact.HandoffRecord = "unrelated-head", "wrong-head"
+	result := applyFactsRaw(t, f.pool, f.engine)("wrong-head", fact)
+	if result.Refusal == nil || result.Refusal.Code != "ATTESTATION_OLD_HEAD" || !result.Unspent {
+		t.Fatalf("the initial report at an unproved head = %+v (refusal %+v): want ATTESTATION_OLD_HEAD, unspent", result, result.Refusal)
+	}
+	if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.Place != stepPlace(1) || a.PassedHead != "" || len(f.evidence()) != 0 {
+		t.Fatalf("the wrong-head report changed a or recorded evidence: %+v, %+v", a, f.evidence())
+	}
+	mustTake(t, "the critic failing a at its prepared head", f.complete("a", "critic", "critic", "fail", "initial-failure"))
+	if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.State != record.TaskRunning || a.Place != stepPlace(2) || a.Counts.Pass != 0 {
+		t.Fatalf("the valid initial failure left a %+v: want it on to step 2, with no return counted", a)
+	}
+}
+
+// R24's own attesters before the first implementation step go on with failure
+// reports and keep no pass. After the last step passes, they use the existing
+// ordered rerun walk, in their own sessions. A failure in that walk counts once.
+//
+// One-site controls:
+//   - engine.transition's unreturned predicate set to false: "the critic's first failure left a ...";
+//   - staleStepPass's own-failure branch removed: "after the last step passed at implemented-a ...";
+//   - engine.transition's `counts.Pass++` removed:
+//     "the critic's failure in its run again left a ...";
+//   - endOfTransition without its backward-target guard: "the critic's first end ...".
+func TestOwnAttestersBeforeImplementationGoOnWithFailuresAndRunAgainInOrder(t *testing.T) {
+	t.Parallel()
+	f := beforeImplementation(t)
+	deliverStart(t, f.pool, f.issue.Key, "a", "critic")
+	mustTake(t, "the critic's first failure", f.complete("a", "critic", "critic", "fail", "critic-failed"))
+	a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+	starts := startsOfTask(t, f.pool, f.issue.Key, "linter", "a")
+	if a.State != record.TaskRunning || a.Place != stepPlace(2) || a.Counts.Pass != 0 || len(starts) != 1 ||
+		!strings.Contains(starts[0].Task, "Step 1 (critic) reported: fail") {
+		t.Fatalf("the critic's first failure left a %+v and its linter's starts %+v: want step 2 with the failed report and no return", a, starts)
+	}
+	if end := lastEndOfStep(t, f.pool, f.issue.Key, 1); resultOf(end) != "failed" || end.ReturnedTo != nil {
+		t.Fatalf("the critic's first end = %+v: want failed, returned nowhere", end)
+	}
+	if evidence, _ := evidenceOf(f.evidence(), "a", "a", 1); evidence.Verdict != "fail" || evidence.SourceHead != "head-a" {
+		t.Fatalf("the critic's first evidence = %+v: want failure at the prepared head, no pass", evidence)
+	}
+	if notices := noticesOf(t, f.pool, f.issue.Key, "task-stopped"); len(notices) != 0 {
+		t.Fatalf("the initial own failure stopped a: %+v", notices)
+	}
+
+	deliverStart(t, f.pool, f.issue.Key, "a", "linter")
+	mustTake(t, "the linter's first failure", f.complete("a", "linter", "linter", "fail", "linter-failed"))
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleImplementer)
+	implementsAt(t, f, "implementer", "implemented-a", "implemented")
+	a = tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+	starts = startsOfTask(t, f.pool, f.issue.Key, "critic", "a")
+	if a.Place != stepPlace(1) || !a.RerunsStale || a.Counts.Pass != 0 || len(starts) != 1 ||
+		starts[0].FreshSession || startClaim(t, f.issue.Key, starts[0]) != agentClaim(t, f.issue.Key, "critic") ||
+		!strings.Contains(starts[0].Task, "earlier failure returned nothing") || !strings.Contains(starts[0].Task, "implemented-a") {
+		t.Fatalf("after the last step passed at implemented-a, a stands %+v with critic's starts %+v: want its first failed step again in its own session, with no return counted", a, starts)
+	}
+	deliverStart(t, f.pool, f.issue.Key, "a", "critic")
+	f.heads["a"] = "implemented-a"
+	mustTake(t, "the critic's failure in its run again", f.complete("a", "critic", "critic", "fail", "critic-failed-again"))
+	a = tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+	starts = startsOfTask(t, f.pool, f.issue.Key, "linter", "a")
+	if a.Place != stepPlace(2) || a.RerunsStale || a.Counts.Pass != 1 || len(starts) != 1 ||
+		!strings.Contains(starts[0].Task, "Step 1 (critic) reported: fail") {
+		t.Fatalf("the critic's failure in its run again left a %+v with linter's starts %+v: want step 2 with its failed report and one return counted", a, starts)
+	}
+	deliverStart(t, f.pool, f.issue.Key, "a", "linter")
+	mustTake(t, "the linter passing in its place", f.complete("a", "linter", "linter", "pass", "linter-passed"))
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleImplementer)
+	implementsAt(t, f, "implementer", "reworked-a", "reworked")
+	f.heads["a"] = "reworked-a"
+	deliverStart(t, f.pool, f.issue.Key, "a", "critic")
+	mustTake(t, "the critic passing in its run again", f.complete("a", "critic", "critic", "pass", "critic-passed"))
+	a = tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+	if a.Place != stepPlace(2) || !a.RerunsStale || a.Counts.Pass != 1 {
+		t.Fatalf("after critic passed, a stands %+v: want linter's stale pass read next, one return counted", a)
+	}
+	deliverStart(t, f.pool, f.issue.Key, "a", "linter")
+	mustTake(t, "the linter passing in its run again", f.complete("a", "linter", "linter", "pass", "linter-passed-again"))
+	proveTaskHead(t, f.pool, f.engine, f.issue.Key, "a")
+	if starts := startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "a"); len(starts) != 1 {
+		t.Fatalf("after every own attester passed at reworked-a, merger starts = %+v: want one", starts)
+	}
+	for _, position := range []int{1, 2} {
+		if evidence, _ := evidenceOf(f.evidence(), "a", "a", position); evidence.Verdict != "pass" || evidence.ReadHead != "reworked-a" {
+			t.Errorf("step %d's evidence = %+v: want its pass at reworked-a", position, evidence)
+		}
+	}
+}
+
+// An own no-target failure does not cancel an external failure held at that
+// head: the external report's implementation target wins. Both reports go in
+// one return, counted once, and the own run ends failed rather than fenced.
+// Control: skip transition's returnHeldReports call; the task goes to step 2
+// instead and fails "the combined failure left a ...".
+func TestAnOwnNoTargetRerunFailureSharesTheHeldExternalReturn(t *testing.T) {
+	t.Parallel()
+	f := beforeImplementation(t, planTask{id: "z", steps: []string{"tester"}, agents: []claim.Agent{"tester"},
+		needs: []string{"a"}, state: record.TaskWaiting})
+	deliverStart(t, f.pool, f.issue.Key, "a", "critic")
+	mustTake(t, "the critic's initial failure", f.complete("a", "critic", "critic", "fail", "initial-failure"))
+	deliverStart(t, f.pool, f.issue.Key, "a", "linter")
+	mustTake(t, "the linter passing before implementation", f.complete("a", "linter", "linter", "pass", "linter-pass"))
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleImplementer)
+	implementsAt(t, f, "implementer", "implemented-a", "implemented")
+	deliverStart(t, f.pool, f.issue.Key, "a", "critic")
+	rerun := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "a", "critic")
+	if _, err := f.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, handshake_entry, handshake_generation, handshake_queued_at, handshake_confirmed_at)
+		values ($1, 'legion', $2, $2, 'critic', 1, 'ses-critic', '', 'working', 0, 0, 0, 0, $3, 1, $4, $4)
+		on conflict (token) do update set handshake_entry = $3, handshake_generation = 1, handshake_queued_at = $4, handshake_confirmed_at = $4`,
+		string(agentClaim(t, f.issue.Key, "critic")), f.issue.Key, rerun.Entry.Entry, stepClock); err != nil {
+		t.Fatalf("record that the critic took its run again: %v", err)
+	}
+	z := tasksOf(t, f.pool, f.engine, f.issue.Key)["z"]
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	mustTake(t, "z's join of a's passed work", apply("joined-z", intake.TaskJoined{Issue: f.issue.Key, Generation: 1, Task: "z",
+		Branch: z.BranchOf(f.issue.Key), Needs: z.Needs, Attempt: z.JoinAttempt, Head: "head-z",
+		Inputs: map[string]string{"a": "implemented-a"}, SourceHeads: map[string]string{"a": "implemented-a"}}))
+	deliverStart(t, f.pool, f.issue.Key, "z", claim.RoleTester)
+	const externalReport = "z fails a at implemented-a while its critic reads it"
+	external := completedBy(t, f.issue.Key, claim.RoleTester, "tester", "z", "fail")
+	external.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "z", claim.RoleTester).Entry.Entry
+	external.HandoffRecord, external.Summary = "external-failure", externalReport
+	mustTake(t, "z's held failure", apply("external-failure", external))
+	if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.Place != stepPlace(1) || !a.RerunsStale || a.Counts.Pass != 0 {
+		t.Fatalf("z's failure did not wait for the critic's report: %+v", a)
+	}
+	if z := tasksOf(t, f.pool, f.engine, f.issue.Key)["z"]; z.StepWait != record.StepWaitAttestation {
+		t.Fatalf("z left its held failure gate before the critic reported: %+v", z)
+	}
+	const ownReport = "the critic also fails a at implemented-a"
+	own := completedBy(t, f.issue.Key, "critic", "critic", "a", "fail")
+	own.Entry, own.Commit, own.HandoffRecord, own.Summary = rerun.Entry.Entry, "implemented-a", "own-failure", ownReport
+	mustTake(t, "the own failure sharing the external return", apply("own-failure", own))
+	a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+	starts := startsOfTask(t, f.pool, f.issue.Key, claim.RoleImplementer, "a")
+	if a.Place != stepPlace(3) || a.Counts.Pass != 1 || a.RerunsStale || len(starts) != 1 ||
+		!strings.Contains(starts[0].Task, externalReport) || !strings.Contains(starts[0].Task, ownReport) {
+		t.Fatalf("the combined failure left a %+v with implementation starts %+v: want step 3, one return, both reports", a, starts)
+	}
+	if starts := startsOfTask(t, f.pool, f.issue.Key, "linter", "a"); len(starts) != 0 {
+		t.Fatalf("the combined return also started the linter: %+v", starts)
+	}
+	if end := lastEndOfTaskStep(t, f, "a", 1); resultOf(end) != "failed" || end.ReturnedTo != nil || end.Report == nil || *end.Report != "own-failure" {
+		t.Fatalf("the own reported run ended %+v: want failed with its report own-failure, returned nowhere, not stopped", end)
+	}
+}
+
+// Even a non-attesting first step must prepare the head when a later attester
+// precedes implementation. Legacy walks and ordinary pre-implementation roles
+// retain their existing branch behavior. Control: only inspect Steps[0].
+func TestBranchPreparationReadsAHeadBeforeAnyPreImplementationAttester(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		steps []record.PlanStep
+		want  bool
+	}{
+		{[]record.PlanStep{{Type: plan.TypeReview, Role: "critic"}, {Type: plan.TypeImplementation, Role: "implementer"}}, true},
+		{[]record.PlanStep{{Role: "planner"}, {Type: plan.TypeTesting, Role: "linter"}, {Type: plan.TypeImplementation, Role: "implementer"}}, true},
+		{[]record.PlanStep{{Type: plan.TypeImplementation, Role: "implementer"}, {Type: plan.TypeTesting, Role: "tester"}}, false},
+		{[]record.PlanStep{{Role: "audit"}, {Type: plan.TypeImplementation, Role: "implementer"}}, false},
+		{[]record.PlanStep{{Type: plan.TypeReview, Role: "critic"}}, false},
+	} {
+		w := Walk{Branch: claim.IssueBranch("LEGION-208"), Steps: tc.steps, TaskAttestations: true}
+		if got := joinsNeeds(w, "LEGION-208"); got != tc.want {
+			t.Errorf("branch preparation for %+v = %t: want %t", tc.steps, got, tc.want)
+		}
+		w.TaskAttestations = false
+		if joinsNeeds(w, "LEGION-208") {
+			t.Errorf("a legacy walk with no needs queued a new branch read: %+v", w)
+		}
+	}
+}
+
+// R24's exception does not turn an ordinary step's no-target failure into a
+// continuation, even on a run that selects task attestation.
+// Control: remove transition's BeforeImplementation condition from unreturned.
+func TestAnOrdinaryFailureBeforeImplementationStillStopsItsTask(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t, planTask{id: "a", steps: []string{"audit", "implementer"},
+		agents: []claim.Agent{"audit", "implementer"}, state: record.TaskRunning, place: stepPlace(1)})
+	withDeployment(f.engine)
+	if _, err := f.pool.Exec(t.Context(), `update plan_steps set type = 'security' where issue = $1 and task = 'a' and role = 'audit'`, f.issue.Key); err != nil {
+		t.Fatalf("record the ordinary deployment role's type: %v", err)
+	}
+	deliverStart(t, f.pool, f.issue.Key, "a", "audit")
+	mustTake(t, "the ordinary step's failure", f.complete("a", "audit", "audit", "fail", "audit-failed"))
+	if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.State != record.TaskStopped || a.Place != stepPlace(1) || a.Counts.Pass != 0 ||
+		!strings.Contains(a.StoppedReason, "no earlier step of the type implementation") {
+		t.Fatalf("the ordinary failure left a %+v: want it stopped at step 1 with no return counted", a)
+	}
+	if told := noticesOf(t, f.pool, f.issue.Key, "task-stopped"); len(told) != 1 {
+		t.Fatalf("the ordinary failure told its owner %+v: want one task-stopped notice", told)
+	}
+}
+
+// A return fences a queued failed-step rerun: no agent started it, so it holds no
+// return. It keeps no pass; its end notice and late-report refusal must not invent one.
+// Control: omit endStaleRerun's ":no-pass" mark; the refusal describes a stale pass.
+func TestAReturnEndsAFailedOwnAttestersRerunWithoutGivingItAPass(t *testing.T) {
+	t.Parallel()
+	f := beforeImplementation(t, planTask{id: "z", steps: []string{"tester"}, agents: []claim.Agent{"tester"},
+		needs: []string{"a"}, state: record.TaskWaiting})
+	deliverStart(t, f.pool, f.issue.Key, "a", "critic")
+	mustTake(t, "the critic's initial failure", f.complete("a", "critic", "critic", "fail", "initial-failure"))
+	deliverStart(t, f.pool, f.issue.Key, "a", "linter")
+	mustTake(t, "the linter passing", f.complete("a", "linter", "linter", "pass", "linter-pass"))
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleImplementer)
+	implementsAt(t, f, "implementer", "implemented-a", "implemented")
+	z := tasksOf(t, f.pool, f.engine, f.issue.Key)["z"]
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	mustTake(t, "z's original join", apply("joined-z", intake.TaskJoined{Issue: f.issue.Key, Generation: 1, Task: "z",
+		Branch: z.BranchOf(f.issue.Key), Needs: z.Needs, Attempt: z.JoinAttempt, Head: "head-z",
+		Inputs: map[string]string{"a": "implemented-a"}, SourceHeads: map[string]string{"a": "implemented-a"}}))
+	deliverStart(t, f.pool, f.issue.Key, "z", claim.RoleTester)
+	run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "a", "critic")
+	mustTake(t, "z's failure while the own rerun is queued", f.complete("z", claim.RoleTester, "tester", "fail", "z-failed"))
+	a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+	if a.Place != stepPlace(3) || a.Counts.Pass != 1 || a.RerunsStale {
+		t.Fatalf("the external failure left a %+v: want step 3 with one return, unmarked", a)
+	}
+	if end := lastEndOfTaskStep(t, f, "a", 1); resultOf(end) != "stopped" {
+		t.Fatalf("the unreported failed-step rerun ended %+v: want stopped", end)
+	}
+	if evidence, _ := evidenceOf(f.evidence(), "a", "a", 1); evidence.Verdict != "fail" {
+		t.Fatalf("the fence changed the failed step's verdict: %+v", evidence)
+	}
+	var told bool
+	for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
+		if message.Claim == agentClaim(t, f.issue.Key, "critic") && strings.Contains(message.Body, "RERUN_ENDED") {
+			told = strings.Contains(message.Body, "after a failure with no earlier implementation step") && strings.Contains(message.Body, "keeps no pass")
+		}
+	}
+	if !told {
+		t.Fatal("the ended failed-step rerun was not told that it keeps no pass")
+	}
+	late := completedBy(t, f.issue.Key, "critic", "critic", "a", "pass")
+	late.Entry, late.Commit, late.HandoffRecord = run.Entry.Entry, "implemented-a", "ended-report"
+	result := apply("ended-report", late)
+	if result.Refusal == nil || result.Refusal.Code != "RERUN_ENDED" || !strings.Contains(result.Refusal.Message, "keeps no pass") ||
+		strings.Contains(result.Refusal.Message, "for a stale pass") {
+		t.Fatalf("the stopped failed-step rerun's late report = %+v (refusal %+v): want RERUN_ENDED saying it keeps no pass", result, result.Refusal)
+	}
+}

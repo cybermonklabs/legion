@@ -4016,18 +4016,15 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		snapshot.CloseWaits = !view.wait.Done()
 	}
 	row, ok := w.row(at, trigger, target, snapshot)
-	// A failed step of a task with plan rows that names no step to return to returns its work to
-	// the step its plan reads, or its task stops where no step before it can take the work
-	// (returnOf). A step with no step before it has no row of its fail at all, and stops the same
-	// way (returnsUnnamed).
+	// The first step has no backward row, but an unnamed failure is still judged
+	// against the recorded step types (returnOf).
 	if !ok && !w.returnsUnnamed(at, trigger, target) {
 		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	// An attesting task has no implementation step of its own. Return only the inputs its
-	// report failed, before the ordinary same-task return can stop it.
+	// A task with no implementation step returns only the inputs its report failed.
 	if w.TaskAttestations && returnsWork(trigger) && !s.plan.Implements(w.Task) &&
 		len(s.plan.AttestedInputs(w.Task, w.Place.Position)) > 0 {
 		return e.returnAttested(ctx, tx, s, trigger, handoff)
@@ -4036,8 +4033,43 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if err != nil {
 		return err
 	}
+	unreturned := stops && w.TaskAttestations && s.plan.BeforeImplementation(w.Task, w.Place.Position)
 	if stops {
-		return e.stopUnreturned(ctx, tx, s, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
+		if !unreturned {
+			return e.stopUnreturned(ctx, tx, s, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
+		}
+		task, _ := s.plan.TaskOf(w.Task)
+		if task.RerunsStale {
+			// An external failure this run held still has an implementation
+			// target. Its one return carries both reports; do not count twice.
+			returned, err := e.returnHeldReports(ctx, tx, s, handoff)
+			if err != nil || returned {
+				return err
+			}
+			// This failure counts one return, though no backward move or review
+			// round took place. Use the same task counter as recordPass.
+			counts, err := e.store.ReturnCounts(ctx, tx, issue.Key, issue.Generation, w.Task)
+			if err != nil {
+				return err
+			}
+			counts.Pass++
+			if err := e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, w.Task, counts); err != nil {
+				return err
+			}
+		}
+		// This attester has no implementation step before it, but one after it.
+		// Take the next step's row without turning this failure into a pass.
+		var found bool
+		row, found = w.row(at, passTrigger(w), record.TaskPlace{}, snapshot)
+		if !found {
+			return fmt.Errorf("continue task %s of %s after step %d failed: its line has no next step", w.Task, issue.Key, w.Place.Position)
+		}
+		why := fmt.Sprintf("Step %d of task %s failed with no implementation step before it: the task returns nothing and goes on with the report. "+
+			"The failed step keeps no pass and runs again once the task's last step passed.", w.Place.Position, w.Task)
+		if reason != "" {
+			reason += " "
+		}
+		reason += why
 	}
 	// A move back out of merging into the task's steps, including one that stops the task at a step
 	// of a role the deployment no longer defines (stopLostRole), ends the open retro beside the merge
@@ -4053,7 +4085,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// whose pass still stands (rerunPassed). The last step's own run passes as that step does, and
 	// the move past it ends the mark. A move back is no pass: a failure's return, which goes back to
 	// an earlier step (returnOf), and a worker's backward move go back as they would from any run.
-	if w.TaskAttestations && w.Place.Kind == record.PlaceStep && w.Place.Position < len(w.Steps) && !movedBack {
+	if w.TaskAttestations && w.Place.Kind == record.PlaceStep && w.Place.Position < len(w.Steps) && !movedBack && !returnsWork(trigger) {
 		if task, _ := s.plan.TaskOf(w.Task); task.RerunsStale {
 			return e.rerunPassed(ctx, tx, s, trigger, handoff, pr)
 		}
@@ -4124,7 +4156,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 			return err
 		}
 		if !ready {
-			return e.waitAttestation(ctx, tx, s, trigger, handoff)
+			return e.waitAttestation(ctx, tx, &s, trigger, handoff)
 		}
 	}
 	// A task that does not merge passes its last step only once the pass of each of its steps stands:
@@ -4141,21 +4173,10 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		}
 		if task, _ := s.plan.TaskOf(w.Task); task.State != record.TaskDone {
 			if _, stale := staleStepPass(s.plan, task, evidence); stale {
-				if err := e.waitAttestation(ctx, tx, s, trigger, handoff); err != nil || !s.plan.Implements(w.Task) {
+				if err := e.waitAttestation(ctx, tx, &s, trigger, handoff); err != nil || !s.plan.Implements(w.Task) {
 					return err
 				}
-				waited, err := e.store.Issue(ctx, tx, issue.Key)
-				if err != nil {
-					return err
-				}
-				if waited == nil {
-					return fmt.Errorf("start the tasks that need task %s of %s: the record holds no such issue", w.Task, issue.Key)
-				}
-				stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-				if err != nil {
-					return err
-				}
-				return e.startReady(ctx, tx, *waited, stored, trigger, fmt.Sprintf("task %s passed its last step", w.Task))
+				return e.startReady(ctx, tx, s.issue, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))
 			}
 		}
 	}
@@ -4228,7 +4249,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 			}
 		}
 	}
-	if trigger == TriggerReviewRejected {
+	if trigger == TriggerReviewRejected && !unreturned {
 		if err := e.recordRound(ctx, tx, issue, w, pr, open); err != nil {
 			return err
 		}
@@ -4594,8 +4615,29 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 				s.plan.RetroBesideMerge = run.RetroBesideMerge
 			}
 			if run != nil {
+				wasAttesting := w.TaskAttestations
 				w.TaskAttestations = run.TaskAttestations
 				s.plan.TaskAttestations = run.TaskAttestations
+				// moveTask judged the first start before this run's mode existed.
+				// Finalize the new own-attester head read now that the mode is known,
+				// without replacing a join that moveTask already arranged.
+				if !wasAttesting && run.TaskAttestations && w.Wait == record.StepWaitNone && joinsNeeds(*w, issue.Key) {
+					since := e.now()
+					attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, w.Task, since)
+					if err != nil {
+						return "", record.Issue{}, err
+					}
+					w.Wait, w.WaitSince, w.JoinAttempt = record.StepWaitJoin, &since, attempt
+					// putScopeAt already refreshed the plan before the mode was selected.
+					// Keep its changed task current for startReady and the plan record.
+					for i := range s.plan.Tasks {
+						task := &s.plan.Tasks[i]
+						if task.Task == w.Task {
+							task.StepWait, task.StepWaitSince, task.JoinAttempt = w.Wait, w.WaitSince, w.JoinAttempt
+							break
+						}
+					}
+				}
 			}
 		}
 	}

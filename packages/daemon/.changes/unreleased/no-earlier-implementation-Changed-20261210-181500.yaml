@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  On a run that selects task attestation, an implementing task's own testing or review step that fails before its first implementation step goes on to the next step with its failure report, without a return or a pass. Branch preparation records GitHub's head before these steps start, so their initial reports read an authoritative head even before implementation has passed. Once the task's last step passes, each such failed step runs again in its own agent's session at the task's current head, earliest first, using the existing stale-step rerun walk. A failure in that run counts one return and continues with its report. Where the run held an external failure with an implementation target, the task instead returns once to that target with both reports. The task neither merges nor finishes until these steps have current passes. Ordinary failures with no return target still stop their task and tell its owner. A task with no implementation step continues to attest only its inputs, not itself.
+  The first arrival finalizes this branch wait after it selects the run's attestation mode, before starting an agent, and does not queue another attempt for a task already joining.
+  An external reporter keeps a held failure at its gate until that failure's return receives the report; it does not rejoin and lose the report's entry and join attempt while the return waits.
+time: 2026-12-10T18:15:00Z
+custom:
+    Issue: no-earlier-implementation
