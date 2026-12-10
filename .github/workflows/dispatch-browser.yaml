@@ -8,7 +8,7 @@ on:
       lane:
         description: >-
           Which projects run, and over which rows: `pull-request` for `chromium`, `iphone`
-          and the two stubbed projects, held to the rows tagged `@pr`, and after them the
+          and the three stubbed projects, held to the rows tagged `@pr`, and after them the
           reference rows, `chromium` alone over the spec files the `references)` arm of
           .github/scripts/dispatch-browser-shard-suite.sh names, which gate nothing; or `full`
           for every project, the `-alone` ones and the two-process job among them, over every
