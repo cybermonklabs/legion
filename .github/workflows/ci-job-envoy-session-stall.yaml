@@ -79,6 +79,7 @@ jobs:
         //packages/envoy-client:bun_test_dispatch_keyed_resend
         //packages/envoy-client:bun_test_moved_approval_advice
         //packages/envoy-client:bun_test_typed_block_insert
+        //packages/envoy-client:bun_test_retired_document_read
         //packages/envoy-client:bun_test_result_role
         //packages/envoy/scripts:count_filters_typecheck
         //packages/envoy/scripts:count_filters
@@ -118,7 +119,7 @@ jobs:
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
       # The Go commands of packages/envoy the suites below build that the go-envoy entry does not
-      # hold: the Dispatch server (the eight Dispatch suites and the count-filters driver), the NATS
+      # hold: the Dispatch server (the Dispatch suites and the count-filters driver), the NATS
       # auth service (the broker credential tests), the secrets broker, the cluster token issuer,
       # the airlock's authority and fronts and agent-secrets (the three CI-result suites), and
       # ci-report and spec-check (the fixture CI job's suite). It compiles each once, before any
