@@ -450,6 +450,10 @@ const EarlierTurns = 8
 // runs without waiting for the person (PlanAnswer.Run).
 const RunNewIssue = "new_issue"
 
+// RunKinds is every kind a run stores (going_runs.kind): RunNewIssue alone, since a run of any
+// other line stores none.
+var RunKinds = []string{RunNewIssue}
+
 // Turn is one earlier run of a conversation, as a follow-up is given it: its words and the notes
 // of its steps, in order.
 type Turn struct {

@@ -26,6 +26,9 @@ const (
 	goingLineFile = "file"
 )
 
+// GoingLines is every line a run stores (going_runs.line), the set its check holds.
+var GoingLines = []string{goingLineAsk, goingLineDo, goingLineFile}
+
 // goingLineOnTopOf is the line on top action gives.
 func goingLineOnTopOf(action string) string {
 	switch action {

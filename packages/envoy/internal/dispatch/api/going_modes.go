@@ -31,6 +31,10 @@ const (
 	goingModeAutoReview = "auto_review"
 )
 
+// GoingModes is every mode a person's setting and a run store (user_going_settings.mode,
+// going_runs.mode), the set their checks hold.
+var GoingModes = []string{goingModeAsk, goingModeAutoReview}
+
 // goingClassesThatWait are the classes whose rows wait for the person in both modes: what the
 // person settles in their own name (an approval or a review, an answer to an ask, a kept decision,
 // a check result, a deploy's record), a change of a setting of Dispatch, and what reaches a person

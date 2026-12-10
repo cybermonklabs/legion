@@ -35,6 +35,9 @@ const (
 	goingGrantHeader = "header"
 )
 
+// GoingGrantKinds is every kind of grant going_run_grants.kind holds, the set its check holds.
+var GoingGrantKinds = []string{goingGrantSignIn, goingGrantIAP, goingGrantToken, goingGrantHeader}
+
 // Why a run's grant no longer names its person (goingGrantEnded.Reason): the reason its run stops
 // with.
 const (

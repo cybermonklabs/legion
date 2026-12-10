@@ -484,21 +484,24 @@ func goingReplaceOpsProblem(call goingRuleCall) string {
 	return strings.Join(problems, " ")
 }
 
-// goingResultFields is every argument a record of a result carries, the four it must carry first
-// (RESULT_RECORD_FIELDS, RESULT_REQUIRED_FIELDS). role follows them: a record takes it for one
-// release and never needs it, since Dispatch records the role the recording session holds.
-var goingResultFields = []string{"issue", "check", "verdict", "commit", "role", "surface", "run", "observed",
-	"negative_control", "failed", "skipped", "excluded", "screenshots"}
+// goingResultRequired is the four arguments a record of a result must carry
+// (RESULT_REQUIRED_FIELDS), each by its name, so a field placed among them by mistake changes no
+// requirement.
+var goingResultRequired = []string{"issue", "check", "verdict", "commit"}
 
-// goingResultRequired is how many of goingResultFields a record must carry.
-const goingResultRequired = 4
+// goingResultFields is every argument a record of a result carries (RESULT_RECORD_FIELDS): the four
+// it must carry, then the rest. role follows them: a record takes it for one release and never
+// needs it, since Dispatch records the role the recording session holds.
+var goingResultFields = append(slices.Clone(goingResultRequired), "role", "surface", "run", "observed",
+	"negative_control", "failed", "skipped", "excluded", "screenshots")
+
+// goingResultProjectRequired is the three arguments a CI job's record of a check of the spec files
+// must carry beside project (RESULT_PROJECT_REQUIRED), each by its name.
+var goingResultProjectRequired = []string{"check", "verdict", "commit"}
 
 // goingResultProjectFields is every argument a CI job's record of a check of the spec files carries
-// beside project, the three it must carry first (RESULT_PROJECT_FIELDS, RESULT_PROJECT_REQUIRED).
-var goingResultProjectFields = []string{"check", "verdict", "commit", "observed"}
-
-// goingResultProjectRequired is how many of goingResultProjectFields a CI job's record must carry.
-const goingResultProjectRequired = 3
+// beside project (RESULT_PROJECT_FIELDS): the three it must carry, then observed.
+var goingResultProjectFields = append(slices.Clone(goingResultProjectRequired), "observed")
 
 // goingResultNotProjectFields is every argument a CI job's record refuses, a role's record's and a
 // retraction's, in the order the spec names them (RESULT_NOT_PROJECT_FIELDS).
@@ -517,7 +520,7 @@ func goingResultProblem(call goingRuleCall, _ string) string {
 		if len(others) > 0 {
 			return fmt.Sprintf("%s This call also carries %s.", goingResultProjectRule, strings.Join(others, ", "))
 		}
-		missing := slices.DeleteFunc(slices.Clone(goingResultProjectFields[:goingResultProjectRequired]), call.has)
+		missing := slices.DeleteFunc(slices.Clone(goingResultProjectRequired), call.has)
 		if len(missing) > 0 {
 			return fmt.Sprintf("a CI job's result needs %s. %s", strings.Join(missing, ", "), goingResultProjectRule)
 		}
@@ -540,7 +543,7 @@ func goingResultProblem(call goingRuleCall, _ string) string {
 	if call.has("reason") {
 		return "reason goes with retract, and this call carries no retract. Name the result to retract, or drop reason."
 	}
-	missing := slices.DeleteFunc(slices.Clone(goingResultFields[:goingResultRequired]), call.has)
+	missing := slices.DeleteFunc(slices.Clone(goingResultRequired), call.has)
 	if len(missing) > 0 {
 		return fmt.Sprintf("recording a result needs %s. %s", strings.Join(missing, ", "), goingResultRetractRule)
 	}
