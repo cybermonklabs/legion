@@ -1,7 +1,9 @@
 // compare-writers.ts - every pmdoc fixture written by each of this repository's Markdown writers
-// at two checkouts, and each block whose writing changed between them, classified.
+// at two checkouts, and each block whose writing changed between them, classified; with --exact,
+// each writing that changed at all.
 //
 //   bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>]
+//     [--exact]
 //
 // Run it from pmdoc. Each checkout is the root of a checkout of this repository with its
 // dependencies installed (`bun install`); Go must be on PATH.
@@ -19,11 +21,11 @@
 //             what a person's browser stores.
 // Each checkout's Proof editor is imported by absolute path, so it resolves its own dependencies.
 //
-// How it classifies. The head may change how one shape is written, and add a blank line before a
-// sublist of two kinds, and make no other edit. The shape is a list item whose first child is an
-// empty paragraph and whose second is a bullet or ordered list (the shape Tab makes when it moves
-// an item into an empty sub-item). A block whose writing differs between base and head is, for
-// each writer:
+// How it classifies, without --exact. The head may change how one shape is written, and add a
+// blank line before a sublist of two kinds, and make no other edit. The shape is a list item whose
+// first child is an empty paragraph and whose second is a bullet or ordered list (the shape Tab
+// makes when it moves an item into an empty sub-item). A block whose writing differs between base
+// and head is, for each writer:
 //   empty-paragraph-sublist  when the block holds that shape anywhere inside it and nothing else
 //                            in it changed: a copy of the block with each such item's empty
 //                            first paragraph given the word `neutral` (neutralized) is written
@@ -48,6 +50,14 @@
 //
 // It prints one line per differing block, then a count per writer and class, and exits 1 when
 // any block is other, naming each.
+//
+// With --exact it permits no class, for a change that must leave every writer's bytes as they
+// were. Each writing, of a block alone or of a whole document, fails when its UTF-8 bytes differ
+// between base and head, when one checkout writes it and the other throws, or when both throw
+// with different errors. It prints one line per failure, naming the entry, the block, the writer
+// and the first differing byte: its offset, and its value at each checkout (`end` past the last
+// byte of a writing). Then it prints a count per writer, and exits 1 on any failure and 0 only
+// when no writing differs. It writes no neutralized copy: only the classes read one.
 import {
   copyFileSync,
   existsSync,
@@ -68,9 +78,14 @@ import type * as Yjs from "yjs";
 import { parseScriptArgs } from "./args.ts";
 
 const usage =
-  "usage: bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>]";
+  "usage: bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>] [--exact]";
 const { values } = parseScriptArgs(usage, {
-  options: { base: { type: "string" }, head: { type: "string" }, fixtures: { type: "string" } },
+  options: {
+    base: { type: "string" },
+    head: { type: "string" },
+    fixtures: { type: "string" },
+    exact: { type: "boolean" },
+  },
   allowPositionals: false,
 });
 if (values.base === undefined || values.head === undefined) {
@@ -78,6 +93,7 @@ if (values.base === undefined || values.head === undefined) {
   process.exit(2);
 }
 const checkouts = { base: resolve(values.base), head: resolve(values.head) };
+const exact = values.exact ?? false;
 
 type Rendering = { markdown: string } | { error: string };
 type Writer = "go" | "headless" | "live";
@@ -371,17 +387,42 @@ function classify(
   return alike ? "empty-paragraph-sublist" : "other";
 }
 
+const utf8 = new TextEncoder();
+/** The byte at `offset` as --exact names it: its value in hex, or `end` past the last byte. */
+const byteAt = (bytes: Uint8Array, offset: number) =>
+  offset < bytes.length ? `0x${bytes[offset].toString(16).padStart(2, "0")}` : "end";
+
+/**
+ * How head's rendering differs from base's, for --exact, or undefined when it does not: where
+ * two writings' UTF-8 bytes first differ, which checkout throws where one writes and the other
+ * throws, or that both throw with different errors.
+ */
+function exactDifference(base: Rendering, head: Rendering): string | undefined {
+  if ("markdown" in base && "markdown" in head) {
+    const want = utf8.encode(base.markdown);
+    const got = utf8.encode(head.markdown);
+    let offset = 0;
+    while (offset < want.length && offset < got.length && want[offset] === got[offset]) offset++;
+    if (offset === want.length && offset === got.length) return undefined;
+    return `first differing byte at offset ${offset}, base ${byteAt(want, offset)} head ${byteAt(got, offset)}`;
+  }
+  if ("error" in base && "error" in head)
+    return base.error === head.error ? undefined : "both throw, with different errors";
+  return "error" in base ? "base throws, head writes" : "base writes, head throws";
+}
+
 const fixturesPath = values.fixtures
   ? resolve(values.fixtures)
   : pmdocPath(checkouts.head, "testdata", "fixtures.json");
 type Fixture = { name: string; pm_json: DocumentJSON };
 const fixtures: Fixture[] = JSON.parse(readFileSync(fixturesPath, "utf8"));
 // Every document written, in one list each writer takes whole: per entry its whole document, then
-// each of its blocks alone, and after them all the neutralized copy of each whole document and
-// each block holding the shape (`neutral`, its index in that list). Every block of every entry is
-// written, not only the blocks of an entry whose whole writing differs: a run writes about 2,200
-// documents per checkout in under a minute, most of it in the live editor (a fresh editor for
-// each), and each checkout's `go test` takes 1.5 s with its build cached (9 s without).
+// each of its blocks alone, and after them all, without --exact, the neutralized copy of each
+// whole document and each block holding the shape (`neutral`, its index in that list). Every block
+// of every entry is written, not only the blocks of an entry whose whole writing differs: a run
+// writes about 2,200 documents per checkout in under a minute, most of it in the live editor (a
+// fresh editor for each), and each checkout's `go test` takes 1.5 s with its build cached (9 s
+// without).
 type Unit = { entry: string; block: number | "whole"; doc: DocumentJSON; neutral?: number };
 const units: Unit[] = fixtures.flatMap(({ name, pm_json }) => [
   { entry: name, block: "whole" as const, doc: pm_json },
@@ -392,9 +433,12 @@ const units: Unit[] = fixtures.flatMap(({ name, pm_json }) => [
   })),
 ]);
 const documents = units.map((unit) => unit.doc);
-for (const unit of units) {
-  if (holdsEmptyParagraphSublist(unit.doc))
-    unit.neutral = documents.push(neutralized(unit.doc)) - 1;
+// Only the classes read a neutralized copy, so --exact writes none.
+if (!exact) {
+  for (const unit of units) {
+    if (holdsEmptyParagraphSublist(unit.doc))
+      unit.neutral = documents.push(neutralized(unit.doc)) - 1;
+  }
 }
 
 // One happy-dom window serves every editor of both checkouts; it is the global one, as
@@ -422,16 +466,57 @@ for (const writer of writers) {
 }
 await window.happyDOM.close();
 
-const counts = Object.fromEntries(
-  writers.map((writer) => [writer, Object.fromEntries(classes.map((name) => [name, 0]))])
-) as Record<Writer, Record<Class, number>>;
+const blocks = units.length - fixtures.length;
 // Blocks a writer refuses at both checkouts alike: no difference, but nothing compared either.
 const refusedByBoth: Record<Writer, number> = { go: 0, headless: 0, live: 0 };
-const failures: string[] = [];
 // Each writer's blocks are listed first, then its whole documents, as their units stand in order.
 const blocksFirst = [...units.entries()].sort(
   ([, left], [, right]) => Number(left.block === "whole") - Number(right.block === "whole")
 );
+
+if (exact) {
+  // No class: every writing that differs fails, a whole document's as well as a block's.
+  const differing = Object.fromEntries(
+    writers.map((writer) => [writer, { blocks: 0, whole: 0 }])
+  ) as Record<Writer, { blocks: number; whole: number }>;
+  const differences: string[] = [];
+  for (const writer of writers) {
+    const { base, head } = renderings[writer];
+    for (const [index, unit] of blocksFirst) {
+      const difference = exactDifference(base[index], head[index]);
+      if (difference === undefined) {
+        if ("error" in base[index] && unit.block !== "whole") refusedByBoth[writer]++;
+        continue;
+      }
+      differing[writer][unit.block === "whole" ? "whole" : "blocks"]++;
+      const failure = `${unit.entry} block ${unit.block} (${writer}): ${difference}`;
+      console.log(`${failure}; base ${show(base[index])} head ${show(head[index])}`);
+      differences.push(failure);
+    }
+  }
+  console.log(
+    `\nsummary (--exact): ${blocks} blocks of ${fixtures.length} entries and each entry's whole document, compared byte for byte`
+  );
+  console.log(`  base ${checkouts.base}\n  head ${checkouts.head}`);
+  for (const writer of writers) {
+    const { blocks: changed, whole } = differing[writer];
+    console.log(
+      `  ${writer}: ${changed} blocks and ${whole} whole documents differ; refused at both: ${refusedByBoth[writer]}`
+    );
+  }
+  if (differences.length > 0) {
+    console.log(`\nFAIL: ${differences.length} writings differ between base and head:`);
+    for (const difference of differences) console.log(`  ${difference}`);
+    process.exit(1);
+  }
+  console.log("\nOK: every writing is the same at base and head, byte for byte");
+  process.exit(0);
+}
+
+const counts = Object.fromEntries(
+  writers.map((writer) => [writer, Object.fromEntries(classes.map((name) => [name, 0]))])
+) as Record<Writer, Record<Class, number>>;
+const failures: string[] = [];
 for (const writer of writers) {
   const { base, head } = renderings[writer];
   for (const [index, unit] of blocksFirst) {
@@ -460,7 +545,6 @@ for (const writer of writers) {
   }
 }
 
-const blocks = units.length - fixtures.length;
 const shapeBlocks = units.filter((unit) => unit.block !== "whole" && unit.neutral !== undefined);
 console.log(
   `\nsummary: ${blocks} blocks of ${fixtures.length} entries, ${shapeBlocks.length} of them holding ${shape}`
