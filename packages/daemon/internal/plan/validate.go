@@ -121,6 +121,9 @@ const (
 	undefinedRole
 	longKey
 	needsItself
+	subOwnerSteps
+	undefinedSubOwner
+	agentTaken
 	causes // how many kinds there are
 )
 
@@ -150,6 +153,9 @@ var causeWords = [causes]string{
 	undefinedRole:          "roles that neither the deployment nor the plan defines",
 	longKey:                "keys longer than an agent's name",
 	needsItself:            "sets of tasks that need each other",
+	subOwnerSteps:          "tasks that name both steps and a sub-owner",
+	undefinedSubOwner:      "sub-owners whose role neither the deployment nor the plan defines",
+	agentTaken:             "sub-owners whose agent takes the name of another sub-owner's",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each
@@ -219,11 +225,16 @@ func (r *reasons) refusals() []Refusal {
 // key is longer than MostKeyBytes and each step that names a role neither d nor the plan's own role
 // blocks define, refused once for each role at the first step that names it; then one cycle of each
 // set of tasks that need each other (cycles), named by its first task in id order with the chain
-// from that task. It refuses no plan for a step the plan lacks. A role block's name is judged here
-// although Supported refuses every role block in this release, so that no release takes such a
-// name. The other refusals of a plan no release carries out need an attribute or a block that
-// Supported refuses in this release, so the release that lifts that refusal adds them here. Its
-// reasons are bounded as reasons bounds each kind.
+// from that task; then the causes of the tasks with a sub-owner, in task id order
+// (subOwnerRefusals): a task that names both steps and a sub-owner, a sub-owner whose role neither
+// d nor the plan defines, and a sub-owner whose agent takes the name of another's. It refuses no
+// plan for a step the plan lacks. A role block's name is judged here although Supported refuses
+// every role block in this release, so that no release takes such a name. Supported refuses
+// `owner` and a part in this release, so no plan that subOwnerRefusals refuses passes
+// register_plan yet; the owner of such a plan reads both causes at once. The other refusals of a
+// plan no release carries out need an attribute or a block that Supported refuses in this release,
+// so the release that lifts that refusal adds them here. Its reasons are bounded as reasons bounds
+// each kind.
 func Validate(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) == 0 {
@@ -300,16 +311,69 @@ func Validate(p Plan, d Deployment) []Refusal {
 			return fmt.Sprintf("task %s needs itself: %s.", cycle[0], chainOf(cycle))
 		})
 	}
+	subOwnerRefusals(p.Tasks, d, defined, &found)
 	return found.refusals()
+}
+
+// subOwnerRefusals adds to found Validate's causes of the tasks with a sub-owner, in task id order,
+// a task's own causes together, one for each cause:
+//   - a task that names both steps and a sub-owner, whose work is its parts;
+//   - a task whose sub-owner's role neither d nor the plan's own role blocks (defined) define: a
+//     sub-owner is the architect, a role of a step of Legion's (BuiltinRoles, acceptance among
+//     them) or a role of the deployment or of the plan, and the merger, which no step names, is
+//     none;
+//   - a task whose sub-owner's agent takes the name (SubOwnerAgent) of the agent of a task before
+//     it in id order: one claim cannot be two sub-owners.
+//
+// It sorts only the tasks with a sub-owner, by id, so the same task is refused whatever the order
+// of the blocks. A plan in which no task names a sub-owner gives these rules nothing to refuse, so
+// subOwnerRefusals reads no more of it and sorts nothing: register_plan runs Validate on every plan
+// (Refusals).
+func subOwnerRefusals(tasks []Task, d Deployment, defined map[string]bool, found *reasons) {
+	var owned []Task
+	for _, task := range tasks {
+		if task.Owner != "" {
+			owned = append(owned, task)
+		}
+	}
+	if len(owned) == 0 {
+		return
+	}
+	slices.SortFunc(owned, func(a, b Task) int { return strings.Compare(a.ID, b.ID) })
+	named := make(map[claim.Agent]string, len(owned))
+	for _, task := range owned {
+		if task.NamesSteps() {
+			found.add(subOwnerSteps, task.ID, func() string {
+				return fmt.Sprintf("task %s names both steps and the sub-owner %s, and a task with a sub-owner has no steps: its work is its parts.", task.ID, quoted(task.Owner))
+			})
+		}
+		if task.Owner != string(claim.RoleArchitect) && !d.Defines(task.Owner) && !defined[task.Owner] {
+			found.add(undefinedSubOwner, task.ID, func() string {
+				return fmt.Sprintf("task %s names the sub-owner %s, a role that neither the deployment nor the plan defines.", task.ID, quoted(task.Owner))
+			})
+		}
+		agent := SubOwnerAgent(task.ID)
+		if first, taken := named[agent]; taken {
+			found.add(agentTaken, task.ID, func() string {
+				return fmt.Sprintf("task %s names a sub-owner, and its agent takes the name %s, which the agent of the sub-owner of task %s takes too: give one of the two tasks another id.",
+					task.ID, agent, first)
+			})
+			continue
+		}
+		named[agent] = task.ID
+	}
 }
 
 // numberedRoleRefusals adds to found a refusal for each role the plan defines, in the order of its
 // role blocks, whose name is the name Legion gives a second or later agent of another role
 // (claim.NumberedAgentRole), of Legion's (claim.Roles), of the deployment's (d, Legion's roles of a
 // step among them) or of the plan's own, or a second or later agent of which Legion would name as
-// a role of the deployment: an agent of each role would hold one claim token, and so one slot and
-// one session. The settings loader refuses such a name among the deployment's own roles (config's
-// readRoles), so the deployment's roles alone give no refusal here.
+// a role of the deployment, or whose name is the role of a task's sub-owner's claim
+// (claim.RoleSubOwner), whose second or later agent Legion would name as the agent of a task's
+// sub-owner is named, or starts as that agent is named (IsSubOwnerAgent): an agent of each role
+// would hold one claim token, and so one slot and one session. The settings loader refuses such a
+// name among the deployment's own roles (config's readRoles, which refuses `sub-owner` among
+// Legion's own names), so the deployment's roles alone give no refusal here.
 func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
 	if len(p.RoleBlocks) == 0 {
 		return
@@ -325,6 +389,20 @@ func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
 		names = append(names, claim.Role(name))
 	}
 	for _, role := range p.RoleBlocks {
+		if role == string(claim.RoleSubOwner) {
+			found.add(numberedRole, "", func() string {
+				return fmt.Sprintf("the plan defines the role %s, the role of a task's sub-owner's claim, whose second or later agent Legion would name %s2, as the agent of a task's sub-owner is named%s",
+					quoted(role), subOwnerPrefix, held)
+			})
+			continue
+		}
+		if IsSubOwnerAgent(claim.Agent(role)) {
+			found.add(numberedRole, "", func() string {
+				return fmt.Sprintf("the plan defines the role %s, which starts with %s as the agent of a task's sub-owner is named%s",
+					quoted(role), subOwnerPrefix, held)
+			})
+			continue
+		}
 		if of, ok := claim.NumberedAgentRole(role, names); ok {
 			found.add(numberedRole, "", func() string {
 				return fmt.Sprintf("the plan defines the role %s, the name Legion gives a second or later agent of the role %s%s",

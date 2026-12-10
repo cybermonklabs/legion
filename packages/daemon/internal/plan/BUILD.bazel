@@ -31,6 +31,7 @@ go_test(
         "needs_read_linux_test.go",
         "needs_test.go",
         "ownership_test.go",
+        "parts_test.go",
         "place_test.go",
         "plan_test.go",
         "slug_test.go",

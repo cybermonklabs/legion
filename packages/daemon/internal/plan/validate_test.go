@@ -66,10 +66,14 @@ func TestValidateRefusesARoleThatNobodyDefines(t *testing.T) {
 }
 
 // A role the plan defines is never named as a second or later agent of another role
-// (claim.NumberedAgentName), Legion's, the deployment's or the plan's own, and its own such agent
-// is never named as a role of the deployment: an agent of each role would hold one claim. Each
-// cause is refused once, naming the role the plan defines. The control is a plan whose roles only
-// look numbered or hold another role's name, which Validate takes.
+// (claim.NumberedAgentName), Legion's, the deployment's or the plan's own, nor as the role of a
+// task's sub-owner's claim (claim.RoleSubOwner) or the agent of a task's sub-owner (SubOwnerAgent),
+// and its own such agent is never named as a role of the deployment: an agent of each role would
+// hold one claim. Each cause is refused once, naming the role the plan defines. The control is a
+// plan whose roles only look numbered, hold another role's name or hold the sub-owner's words in
+// another form, `sub-owners` among them, which Validate takes; and for the row of the role named
+// `sub-owner`, a numberedRoleRefusals that refuses only a name that starts with `sub-owner-`,
+// under which Validate takes that plan and the row fails.
 func TestValidateRefusesARoleNamedAsAnotherRolesNumberedAgent(t *testing.T) {
 	t.Parallel()
 	withBlocks := func(blocks ...string) Plan {
@@ -96,6 +100,10 @@ func TestValidateRefusesARoleNamedAsAnotherRolesNumberedAgent(t *testing.T) {
 			"the plan defines the role prober-3, the name Legion gives a second or later agent of the role prober" + held},
 		{"a role of the deployment named as a second agent of the plan's role", withBlocks("prober"), withRole("prober-2", TypeTesting),
 			"the plan defines the role prober, whose second or later agent Legion would name prober-2, the deployment's role" + held},
+		{"a role named as the agent of task f's sub-owner", withBlocks("sub-owner-f"), builtin,
+			"the plan defines the role sub-owner-f, which starts with sub-owner- as the agent of a task's sub-owner is named" + held},
+		{"a role named as the role of a task's sub-owner's claim", withBlocks("sub-owner"), builtin,
+			"the plan defines the role sub-owner, the role of a task's sub-owner's claim, whose second or later agent Legion would name sub-owner-2, as the agent of a task's sub-owner is named" + held},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if r, want := Validate(tc.plan, tc.d), []Refusal{{Reason: tc.want}}; !reflect.DeepEqual(r, want) {
@@ -103,7 +111,7 @@ func TestValidateRefusesARoleNamedAsAnotherRolesNumberedAgent(t *testing.T) {
 			}
 		})
 	}
-	control := withBlocks("security-reviewer", "planner2", "code-checker", "checker-1", "planner-02")
+	control := withBlocks("security-reviewer", "planner2", "code-checker", "checker-1", "planner-02", "subowner-f", "f-sub-owner", "sub-owners")
 	if r := Validate(control, withRole("checker", TypeTesting)); len(r) != 0 {
 		t.Fatalf("Validate(roles no agent of another role takes) = %+v, want none", r)
 	}
