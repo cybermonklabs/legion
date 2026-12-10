@@ -872,6 +872,17 @@ Stage keeps the print records and also builds, pushes and reads staging groups, 
 It deletes only its ended staging refs after their retention period, writes no merge queue entry or check run, and starts no CI by dispatch.
 Land also posts the `merge-bot` tested-tree check and starts required CI when a final merge group's tree differs from the tested tree.
 
+Candidate exclusions use `StagingSelectionReader.ExcludedHeads(ctx, repo, candidates []Member)`, inherited by `StagingStore`, with only current `mergebot.Member` candidates ([selection contract](../../internal/dispatch/mergebot/staging_selection.go), [`mergebotstore.Store.ExcludedHeads`](../../internal/dispatch/mergebot/mergebotstore/staging_exclusions.go)).
+An unchanged head that left for `own_failure`, `conflict` or `stale_stack` stays excluded until that head changes, without an age expiry.
+
+[`ReadStagingSelection` and `SelectStagingCandidates`](../../internal/dispatch/mergebot/staging_selection.go) share the stored-data eligibility rule between the store and the bot: recorded admission, exact heads, exclusions, stack closure and holds.
+A matching split half emptied by those filters is consumed through `StagingStore.ConsumeStagingHalf`, and the bounded step considers later halves.
+If required fresh head reads fail or cannot confirm the half's heads, the half remains pending while the bot considers the latest group's ready members instead ([`Bot.startStaging`](../../internal/dispatch/mergebot/staging.go), [`Store.NextHalf` and `Store.ConsumeStagingHalf`](../../internal/dispatch/mergebot/mergebotstore/staging_halves.go)).
+No empty staging or fallback CI is needed merely to consume an emptied half.
+
+Tested-content deduplication uses `StagingStore.LastAuthoritativeStaging`: only `passed`, `lands`, `leaves`, `splits` and `conflict` endings can suppress an identical base and ordered member heads ([store read](../../internal/dispatch/mergebot/mergebotstore/staging_authority.go)).
+Operational endings do not become tested-content authority; their selection holds are checked separately.
+
 An outside cancellation removes no member and pushes the same staging commit to `automation/merge-bot/<staging>/<n+1>` within 15 minutes.
 The third cancellation of the same required work fails the group with verdict `cancelled_three_times` and records the cancelled work as its cause.
 The count survives process restarts and new run attempts.
@@ -882,13 +893,19 @@ A member that alone reaches a failed target leaves.
 If several members reach a failed target and none is independently responsible for another failure, the group splits without separating stacked layers.
 When no member reaches any failed target, only complete evidence with no cancelled required work permits the group to land.
 An unknown cause never identifies a culprit or permits landing ([`FindCause` and `Cause.Verdict`](../../internal/dispatch/mergebot/cause.go)).
+The pure [`runCauseOf`](../../internal/dispatch/mergebot/cause_projection.go) helper projects verdict, named members, failed tests and cancellation into a `RunCause`.
+The outcome and staging callers retain their own run/group identities and time source.
 
 For a single remaining unit (one pull request or one whole stacked chain), every `splits` verdict ends `unknown` because no unique culprit is proved.
 This includes a known failed target that several members of the chain reach.
 Only the ordinary `leaves` path, where a target is reached by exactly one member, names a member.
 An unknown cause ends that unit as `unknown` (`mergebot.StagingUnknown`), naming nobody and writing no departure or exclusion.
-If a staging has not finished its build and push 30 database-time minutes after it started, it ends `stalled` (`mergebot.StagingStalled`).
-The same verdict applies if its run concluded 30 database-time minutes ago but no staging verdict was recorded.
+The selected attempt-one run must be observed completed, not merely have completed jobs.
+`StagingStore.RecordStagingCompletion` preserves the first database-time observation in `StagingPush.CompletedAt`, and the loop rereads that stored stamp before any verdict ([store write](../../internal/dispatch/mergebot/mergebotstore/staging_completion.go), [`Bot.advanceStaging`](../../internal/dispatch/mergebot/staging.go)).
+`mergebot.StagingStallAfter` gives each applicable phase 30 database-time minutes.
+The initial build and first push use `Staging.StartedAt`; each later push's send budget starts at its own `StagingPush.IntendedAt`.
+A concluded run awaiting a verdict uses its persisted `StagingPush.CompletedAt`, not GitHub's wall-clock completion time.
+An exhausted phase ends `stalled` (`mergebot.StagingStalled`), so a fresh recovery push is not charged for the age of its preceding CI run ([`stagingStallReason`](../../internal/dispatch/mergebot/staging_errors.go)).
 That ending also excludes nobody and permits no landing.
 For `unknown`, `stalled` and `cancelled_three_times`, the selection hold lasts while `main` matches the recorded base.
 After the third such ending for the same exact member numbers and heads, the hold lasts until a member head changes, even if `main` moves.
