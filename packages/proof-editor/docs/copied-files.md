@@ -244,6 +244,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 74. `src/block-schema.ts` exports `unsupportedDirectiveReason`, the refusal of a paragraph line that `rejectUnsupportedDirectiveSyntax` throws, so that the Markdown writer's escape (`./directive-like-lines`, Legion's own) decides which lines a reader refuses through the reader's own grammar, at no directive around a line.
 
+75. `src/lib.ts` installs `wholeTextInputPlugin` from `./whole-text-input`.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

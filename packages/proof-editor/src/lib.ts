@@ -197,6 +197,7 @@ import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
 import { keepTheEditableInItsBox } from "./view-container";
+import { wholeTextInputPlugin } from "./whole-text-input";
 
 export { TextSelection } from "@milkdown/kit/prose/state";
 export type {
@@ -886,6 +887,8 @@ async function theConstruction(
     .use(marksPlugins)
     // Allow Backspace to delete empty table rows
     .use(tableKeyboardPlugin)
+    // A text put in whole with a line break keeps every character, alike in every engine
+    .use(wholeTextInputPlugin)
     // Firefox puts text typed over a code block's last line before its newline
     .use(trailingNewlineInputPlugin)
     // A character the reader typed leaves their caret after it, whatever the browser left

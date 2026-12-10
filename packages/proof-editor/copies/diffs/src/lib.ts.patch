@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,193 @@
+@@ -21,83 +21,194 @@
   * any app-shell singleton.
   */
  
@@ -241,6 +241,7 @@
 +import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 +import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
 +import { keepTheEditableInItsBox } from "./view-container";
++import { wholeTextInputPlugin } from "./whole-text-input";
  
 -export type { MarkAction, SelectionBarActionKind, PopoverActionKind } from "./dispatch-marks";
 +export { TextSelection } from "@milkdown/kit/prose/state";
@@ -256,7 +257,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +215,81 @@ export type {
+@@ -105,22 +216,81 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -342,7 +343,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,15 +306,27 @@ export interface CreateProofEditorOptions {
+@@ -137,15 +307,27 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -373,7 +374,7 @@
    /** Margin mode: report clicks and hover on mark spans and register neither
     *  the mark popover nor the arrow-comment plugin; the host renders threads
     *  itself. */
-@@ -157,18 +338,91 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +339,91 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -468,7 +469,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +431,96 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +432,96 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -569,7 +570,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +536,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +537,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -583,7 +584,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +567,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +568,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -600,7 +601,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +581,277 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +582,277 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -897,7 +898,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,24 +861,55 @@ export async function createProofEditor(
+@@ -304,24 +862,57 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -932,6 +933,8 @@
      .use(marksPlugins)
      // Allow Backspace to delete empty table rows
      .use(tableKeyboardPlugin)
++    // A text put in whole with a line break keeps every character, alike in every engine
++    .use(wholeTextInputPlugin)
 +    // Firefox puts text typed over a code block's last line before its newline
 +    .use(trailingNewlineInputPlugin)
 +    // A character the reader typed leaves their caret after it, whatever the browser left
@@ -959,7 +962,7 @@
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -329,24 +917,55 @@ export async function createProofEditor(
+@@ -329,24 +920,55 @@ export async function createProofEditor(
            ...(prev.handlers ?? {}),
            proofMark: proofMarkHandler,
            dispatchMark: dispatchMarkHandler,
@@ -1020,7 +1023,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,53 +973,100 @@ export async function createProofEditor(
+@@ -354,53 +976,100 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1148,7 +1151,7 @@
      },
      markOffsets(): Map<string, number> {
        const offsets = new Map<string, number>();
-@@ -411,34 +1077,102 @@ export async function createProofEditor(
+@@ -411,34 +1080,102 @@ export async function createProofEditor(
        }
        return offsets;
      },
@@ -1262,7 +1265,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1182,158 @@ export async function createProofEditor(
+@@ -448,16 +1185,158 @@ export async function createProofEditor(
        }
        return null;
      },

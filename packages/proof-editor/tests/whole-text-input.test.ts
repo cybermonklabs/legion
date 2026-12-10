@@ -3,12 +3,21 @@
  * insert - reaches the editor's input rules as one `handleTextInput` call, the way ProseMirror reads
  * the browser's edit back (`readDOMChange`), and `typeText` makes that call. The patch of
  * `@milkdown/prose` (`docs/upstream.md`) puts such a text into the document before the rules read
- * it, so a rule that matches it keeps its words, and a text no rule matches stays as it came.
+ * it, so a rule that matches it keeps its words, and a text no rule matches stays as it came; no
+ * rule runs on a text that holds a line break.
+ *
+ * A text that holds a line break the editor puts in itself (`src/whole-text-input.ts`): one the
+ * browser would insert, offered here as the `beforeinput` the browser sends first, and one an input
+ * method's composition commits, offered as the composition's events and the reads ProseMirror
+ * makes of the page between them.
  */
 import { expect, test } from "bun:test";
 import { customInputRulesKey } from "@milkdown/kit/prose";
 import type { Node } from "@milkdown/kit/prose/model";
+import { canSplit } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { ySyncPluginKey } from "y-prosemirror";
+import { endOfTask } from "../src/progressive-build";
 import { typeText, withMarksEditor } from "./marks-editor";
 import { placeCaret } from "./paste";
 
@@ -142,4 +151,309 @@ test("d** put in whole after **Ze keeps Zed under the strong mark", async () => 
   const place = { ...insideAParagraph, seed: "Alpha **ZeBravo" };
   const { markdown } = await after(place, (view) => typeText(view, "d**"));
   expect(markdown).toBe(place.saved("**Zed**"));
+});
+
+/** The input rules' own `handleTextInput`, which `typeText` leaves out to put a text in as the
+ *  editor does with no input rule. */
+function inputRulesOf(view: EditorView): NonNullable<EditorView["props"]["handleTextInput"]> {
+  const inputRules = customInputRulesKey.get(view.state)?.props.handleTextInput;
+  if (!inputRules) throw new Error("the editor runs no input rules");
+  return inputRules;
+}
+
+/** Offers a `beforeinput` of `insertText` carrying `data` to every `handleDOMEvents.beforeinput`,
+ *  as ProseMirror's listener does, and returns it; a browser applies its own edit to the page
+ *  unless one prevented it. */
+function insertText(view: EditorView, data: string): InputEvent {
+  const event = new window.InputEvent("beforeinput", {
+    cancelable: true,
+    data,
+    inputType: "insertText",
+  });
+  view.someProp("handleDOMEvents", (handlers) => handlers.beforeinput?.(view, event));
+  return event;
+}
+
+/** Offers a composition event carrying `data` to every `handleDOMEvents` handler of its type, as
+ *  ProseMirror's listener does before its own handler. happy-dom's `CompositionEvent` is its plain
+ *  `Event`, which takes no `data`, so the event carries `data` as a property of its own. */
+function compose(view: EditorView, type: "compositionend" | "compositionstart", data = ""): void {
+  const event = Object.assign(new window.CompositionEvent(type), { data });
+  view.someProp("handleDOMEvents", (handlers) => handlers[type]?.(view, event));
+}
+
+/** Each text block of `doc`, in order, as its type and its words: a hard break that stores a line
+ *  break reads `⏎`, a line feed of a text reads `\n`, and any other inline leaf reads `￼`. */
+function blocks(doc: Node): string[][] {
+  const read: string[][] = [];
+  doc.descendants((node) => {
+    if (!node.isTextblock) return true;
+    let words = "";
+    node.forEach((child) => {
+      if (child.isText) words += child.text;
+      else if (child.type.name === "hardbreak" && child.attrs.isInline === false) words += "⏎";
+      else words += "\uFFFC";
+    });
+    read.push([node.type.name, words]);
+    return false;
+  });
+  return read;
+}
+
+/** `blocks(doc)` with `words` at `caret`, inside a text block that holds only text, each of its
+ *  line breaks a hard break. */
+function blocksWith(doc: Node, caret: number, words: string): string[][] {
+  const $caret = doc.resolve(caret);
+  const at = $caret.parent.textContent;
+  const offset = $caret.parentOffset;
+  const read = blocks(doc);
+  const index = blocks(doc.cut(0, $caret.before())).length;
+  read[index] = [
+    read[index][0],
+    at.slice(0, offset) + words.replace(/\n/g, "⏎") + at.slice(offset),
+  ];
+  return read;
+}
+
+/** Each inline node between `from` and `to`, as its type and the names of its marks. */
+function marksBetween(doc: Node, from: number, to: number): string[] {
+  const marks: string[] = [];
+  doc.nodesBetween(from, to, (node) => {
+    if (node.isInline) marks.push(`${node.type.name}:${node.marks.map((mark) => mark.type.name)}`);
+    return true;
+  });
+  return marks;
+}
+
+/** What `marksBetween` reads over `words` put in as typed text: each line text under the
+ *  authorship mark the editor records for typed text, and each line break a hard break with no
+ *  mark. */
+function typedLines(words: string): string[] {
+  return words
+    .split("\n")
+    .flatMap((line, index) => [
+      ...(index > 0 ? ["hardbreak:"] : []),
+      ...(line ? ["text:proofAuthored"] : []),
+    ]);
+}
+
+for (const place of PLACES) {
+  for (const words of ["Zed\nMore", "\nZed", "**Zed**\nMore"]) {
+    test(`${JSON.stringify(words)} put in as one inserted text ${place.name} keeps every character, each line break a hard break`, async () => {
+      await withMarksEditor(place.seed, ({ view }) => {
+        const caret = place.caret(view.state.doc);
+        placeCaret(view, caret);
+        const expected = blocksWith(view.state.doc, caret, words);
+        expect(insertText(view, words).defaultPrevented, "the browser's edit was prevented").toBe(
+          true
+        );
+        expect(blocks(view.state.doc)).toEqual(expected);
+        expect(marksBetween(view.state.doc, caret, caret + words.length)).toEqual(
+          typedLines(words)
+        );
+        expect(view.state.selection.head, "the caret is after the words").toBe(
+          caret + words.length
+        );
+      });
+    });
+  }
+}
+
+test("line breaks written as CR LF and CR put in as one inserted text are each one hard break", async () => {
+  await withMarksEditor(insideAParagraph.seed, ({ view }) => {
+    const caret = insideAParagraph.caret(view.state.doc);
+    placeCaret(view, caret);
+    const expected = blocksWith(view.state.doc, caret, "Zed\nMore\nLast");
+    expect(insertText(view, "Zed\r\nMore\rLast").defaultPrevented).toBe(true);
+    expect(blocks(view.state.doc)).toEqual(expected);
+  });
+});
+
+/** The text blocks a line break is stored in some other way than as a hard break, each holding
+ *  `Alpha` with the caret after it, and what each reads after `Zed\nMore` goes in there. */
+const OTHER_BLOCKS = [
+  {
+    name: "at the end of a heading",
+    put: [
+      ["heading", "AlphaZed"],
+      ["paragraph", "More"],
+    ],
+    seed: "# Alpha",
+  },
+  {
+    name: "at the end of a table cell's text",
+    put: [
+      ["paragraph", "Head"],
+      ["paragraph", "AlphaZed More"],
+    ],
+    seed: "| Head |\n| --- |\n| Alpha |",
+  },
+  {
+    name: "at the end of a code block's text",
+    put: [["code_block", "AlphaZed\nMore"]],
+    seed: "```\nAlpha\n```",
+  },
+];
+
+/** The position after `Alpha`, which each of `OTHER_BLOCKS` holds. */
+function afterAlpha(doc: Node): number {
+  return before(doc, "Alpha") + "Alpha".length;
+}
+
+for (const block of OTHER_BLOCKS) {
+  test(`"Zed\\nMore" put in as one inserted text ${block.name} keeps every character`, async () => {
+    await withMarksEditor(block.seed, ({ view }) => {
+      placeCaret(view, afterAlpha(view.state.doc));
+      expect(insertText(view, "Zed\nMore").defaultPrevented).toBe(true);
+      expect(blocks(view.state.doc)).toEqual(block.put);
+    });
+  });
+}
+
+/**
+ * The reads ProseMirror can make of the page while Chromium commits `Zed\nMore` at `caret`, the
+ * block split read twice: `Zed` at the caret, then `MoreZed` and `More`, each at the start of a
+ * block split off after the one before (`MoreZedMore` after `Zed` where the block cannot be split,
+ * as a table cell's paragraph cannot). One transaction carrying ProseMirror's `"composition"` meta,
+ * as each of its reads does.
+ */
+function readTwice(view: EditorView, caret: number): void {
+  const tr = view.state.tr.insertText("Zed", caret);
+  if (canSplit(tr.doc, caret + 3)) {
+    tr.split(caret + 3).insertText("MoreZed", caret + 5);
+    tr.split(caret + 12).insertText("More", caret + 14);
+  } else {
+    tr.insertText("MoreZedMore", caret + 3);
+  }
+  view.dispatch(tr.setMeta("composition", 1));
+}
+
+for (const place of PLACES) {
+  test(`a composition of "Zed\\nMore" ${place.name} read twice is the words with a hard break, and one undo takes it back`, async () => {
+    await withMarksEditor(place.seed, async ({ press, view }) => {
+      const caret = place.caret(view.state.doc);
+      placeCaret(view, caret);
+      const seed = view.state.doc;
+      compose(view, "compositionstart");
+      readTwice(view, caret);
+      compose(view, "compositionend", "Zed\nMore");
+      // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+      await endOfTask();
+      expect(blocks(view.state.doc)).toEqual(blocksWith(seed, caret, "Zed\nMore"));
+      expect(view.state.selection.head, "the caret is after the words").toBe(caret + 8);
+      press("Mod-z");
+      expect(view.state.doc.toJSON()).toEqual(seed.toJSON());
+    });
+  });
+}
+
+for (const block of OTHER_BLOCKS) {
+  test(`a composition of "Zed\\nMore" ${block.name} read twice keeps every character, and one undo takes it back`, async () => {
+    await withMarksEditor(block.seed, async ({ press, view }) => {
+      const caret = afterAlpha(view.state.doc);
+      placeCaret(view, caret);
+      const seed = blocks(view.state.doc);
+      compose(view, "compositionstart");
+      readTwice(view, caret);
+      compose(view, "compositionend", "Zed\nMore");
+      // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+      await endOfTask();
+      expect(blocks(view.state.doc)).toEqual(block.put);
+      press("Mod-z");
+      expect(blocks(view.state.doc)).toEqual(seed);
+    });
+  });
+}
+
+/** Another person's change to `view` as y-prosemirror applies it: one step that replaces the whole
+ *  document with `doc`, marked as the binding's own and kept out of the undo history. */
+function theirChange(view: EditorView, doc: Node): void {
+  view.dispatch(
+    view.state.tr
+      .replaceWith(0, view.state.doc.content.size, doc.content)
+      .setMeta("addToHistory", false)
+      .setMeta(ySyncPluginKey, { isChangeOrigin: true })
+  );
+}
+
+const TWO_PARAGRAPHS = "Alpha Bravo\n\nCharlie";
+
+test("a composition of Zed\\nMore read twice while another person adds a word to another paragraph keeps both, and one undo takes back the composition alone", async () => {
+  await withMarksEditor(TWO_PARAGRAPHS, async ({ press, view }) => {
+    placeCaret(view, before(view.state.doc, "Bravo"));
+    compose(view, "compositionstart");
+    readTwice(view, before(view.state.doc, "Bravo"));
+    const charlie = before(view.state.doc, "Charlie") + "Charlie".length;
+    theirChange(view, view.state.tr.insertText("Peer", charlie).doc);
+    compose(view, "compositionend", "Zed\nMore");
+    // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+    await endOfTask();
+    expect(blocks(view.state.doc)).toEqual([
+      ["paragraph", "Alpha Zed⏎MoreBravo"],
+      ["paragraph", "CharliePeer"],
+    ]);
+    press("Mod-z");
+    expect(blocks(view.state.doc)).toEqual([
+      ["paragraph", "Alpha Bravo"],
+      ["paragraph", "CharliePeer"],
+    ]);
+  });
+});
+
+test("a composition of Zed\\nMore whose blocks another person deletes meanwhile is left as it stands", async () => {
+  await withMarksEditor(TWO_PARAGRAPHS, async ({ view }) => {
+    placeCaret(view, before(view.state.doc, "Bravo"));
+    compose(view, "compositionstart");
+    readTwice(view, before(view.state.doc, "Bravo"));
+    const { doc } = view.state;
+    theirChange(view, doc.cut(before(doc, "Charlie") - 1));
+    compose(view, "compositionend", "Zed\nMore");
+    // Waits for the `setTimeout` compositionend sets, which a repair would run in.
+    await endOfTask();
+    expect(blocks(view.state.doc)).toEqual([["paragraph", "Charlie"]]);
+  });
+});
+
+test("a composition whose text holds no line break is left as it stands", async () => {
+  await withMarksEditor(insideAParagraph.seed, async ({ view }) => {
+    const caret = insideAParagraph.caret(view.state.doc);
+    placeCaret(view, caret);
+    compose(view, "compositionstart");
+    view.dispatch(view.state.tr.insertText("ZedZed", caret).setMeta("composition", 1));
+    compose(view, "compositionend", "Zed");
+    // Waits for the `setTimeout` compositionend sets, which a repair would run in.
+    await endOfTask();
+    expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha ZedZedBravo"]]);
+  });
+});
+
+// One `handleTextInput` call, as ProseMirror makes for a text it reads back whole from the page:
+// no rule runs on a text that holds a line break, so neither the line before it nor the line after
+// it takes a mark, and every character stays as it came.
+for (const words of ["**Zed**\nMore", "Zed\n**More**"]) {
+  test(`${JSON.stringify(words)} put in whole as one text input runs no input rule`, async () => {
+    await withMarksEditor(insideAParagraph.seed, ({ view }) => {
+      const caret = insideAParagraph.caret(view.state.doc);
+      placeCaret(view, caret);
+      typeText(view, words);
+      expect(view.state.doc.textBetween(caret, caret + words.length)).toBe(words);
+      expect(marksBetween(view.state.doc, caret, caret + words.length)).toEqual([
+        "text:proofAuthored",
+      ]);
+    });
+  });
+}
+
+// The Markdown cannot tell this row's two outcomes apart: inside the span of the authorship mark
+// the writer writes `**More**` both for the typed delimiters and for `More` under the strong mark.
+test("the end of a composition whose text holds a line break runs no input rule at the caret", async () => {
+  await withMarksEditor(insideAParagraph.seed, async ({ view }) => {
+    placeCaret(view, before(view.state.doc, "Bravo") + "Bravo".length);
+    typeText(view, "Zed\n**More**", inputRulesOf(view));
+    const put = view.state.doc.toJSON();
+    compose(view, "compositionend", "Zed\n**More**");
+    // Waits for the input rules' run at the caret, in the `setTimeout` compositionend sets.
+    await endOfTask();
+    expect(view.state.doc.toJSON()).toEqual(put);
+  });
 });
