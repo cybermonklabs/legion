@@ -3573,7 +3573,7 @@ export const RECOVERY_ATTEMPT_CELLS = [
     outcome:
       "The Stop neither withdraws nor names the attempt, with its attempt or with `null`: the Send may have run, and a withdrawal would show it Not run and keep Dispatch from storing its real reply. Where the bridge withdrew a line of that message, stderr says so and the Stop goes on, unlike a bridge withdrawal of an attempt the session cannot identify, which refuses the Stop. A row under the message's legacy UUID alone, which an earlier release or a bridge without the guard writes, or that bridge's answer `taken`, counts no attempt as written, and neither does a guarded bridge's hold of the line. No frame hands the Send to Claude Code or shows it as a card: each returns to the listener, and a miss on the attempt's exact UUID beside such a row writes nothing. Dispatch's thread can settle a legacy row or answer (`claude-write-unknown/thread-read`); otherwise recovery answers the attempt (`claude-write-unknown/recovery`).",
     codePaths: [
-      "envoy-channel-server.ts markWaitingPersonMessages finish (`canWithdraw`, `writeUnknown`)",
+      "envoy-channel-server.ts markWaitingPersonMessages finish (`canWithdraw`, `writeUnknown`, and `transcriptUnread` beside another attempt of the message → `legacyAnswer`)",
       "user-turn-router.ts prepare and inject (`nativeUnknown`, `nativeUnknownReason`)",
       "withdrawalCandidate (`nativeUnknown`)",
       "UserTurnState.nativeRow and readNativeWrites (a legacy row → `legacyUnknown`)",

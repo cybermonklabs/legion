@@ -1319,7 +1319,7 @@ test("a cancel that arrives while an aborted turn's note is being appended answe
     const cancel = server.request("session.withdraw-cancel", { token: turnId })
     await waitUntil("the mod's take of the cancel", () => taken.id !== undefined)
     note.resolve()
-    const stop = { token: turnId, withdrawn: [MESSAGE] }
+    const stop = { token: turnId, withdrawn: [MESSAGE], rows: [MESSAGE] }
     expect(await cancel).toEqual({ cancelled: false, stop })
     await completed
     expect(appends).toHaveLength(stored + 1)
@@ -1332,6 +1332,52 @@ test("a cancel that arrives while an aborted turn's note is being appended answe
     note.resolve()
     heldCallResult = undefined
   }
+})
+
+// The commit of an aborted turn's withdrawal names apart the person's rows its note withdrew
+// (`rows`), beside every id it withdrew: those rows and the waiting messages the Stop armed it
+// with. A row a request of the turn read before the commit is no longer watched, so the commit
+// names no row of its message, appends no note, and names the message withdrawn only where the
+// Stop armed it.
+test("an aborted turn's commit names the rows its note withdrew apart from the armed waiting ids, and no row a request read first", async () => {
+  const { engine, turnStart, turnComplete } = started()
+  const waiting = "44444444-4444-4444-8444-444444444444"
+  const aborted = async (turnId: string): Promise<ModEvent | undefined> => {
+    await turnComplete(
+      engine,
+      { answer: "", durationMs: 1, isAborted: true, reason: "aborted", turnId },
+      async (e) => ({ text: e.answer }),
+    )
+    return (await eventsThrough((e) => e.kind === "turn-complete" && e.turnId === turnId)).at(-1)
+  }
+
+  const noted = "commit-names-its-rows"
+  await turnStart(engine, { text: "go", turnId: noted }, async (e) => ({ turnId: e.turnId }))
+  expect((await message("a row no request read", undefined, "person")).as).toBe("row")
+  expect(await armWithdrawal(noted, noted, [waiting])).toEqual({ armed: true })
+  const beforeNote = appends.length
+  expect(await aborted(noted)).toEqual({
+    kind: "turn-complete",
+    turnId: noted,
+    stopReason: "aborted",
+    stop: { token: noted, withdrawn: [MESSAGE, waiting], rows: [MESSAGE] },
+  })
+  expect(appends).toHaveLength(beforeNote + 1)
+  expect(appends[beforeNote]?.text).toContain("a row no request read")
+
+  const read = "commit-names-no-read-row"
+  await turnStart(engine, { text: "go", turnId: read }, async (e) => ({ turnId: e.turnId }))
+  expect((await message("a row a request read", undefined, "person")).as).toBe("row")
+  await runStep({ turnId: read, index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
+  expect(await armWithdrawal(read, read, [MESSAGE])).toEqual({ armed: true })
+  const beforeCommit = appends.length
+  expect(await aborted(read)).toEqual({
+    kind: "turn-complete",
+    turnId: read,
+    stopReason: "aborted",
+    stop: { token: read, withdrawn: [MESSAGE], rows: [] },
+  })
+  expect(appends).toHaveLength(beforeCommit)
 })
 
 const literalBodies = [

@@ -790,6 +790,10 @@ interface StopRecord extends StopWithdrawal {
   readonly settle: (onDisk: boolean, isNamed: boolean) => boolean
 }
 
+/** One entry of a Stop's answer, in its order: a withdrawal the Stop records, or a row the host
+ *  withdrew that no one attempt accounts for, which the answer names as given. */
+type StopAnswerEntry = { readonly record: StopRecord } | { readonly given: StopWithdrawal }
+
 /**
  * Render inbound Envoy envelopes through the shared renderer and hand each one to the session,
  * one at a time, in the order they were queued.
@@ -1135,7 +1139,8 @@ export function createChannelDelivery(input: {
   // A Stop can add its withdrawal while an accept owns the attempt. Read these facts without
   // yielding before recording it, just as the native handoff reads the withdrawal under its owner.
   // A restored Send whose native write is unknown until a read of the transcript succeeds is no
-  // Stop's to withdraw: Claude Code may have it (`UserTurnState.nativeUnknown`).
+  // Stop's to withdraw: Claude Code may have it (`UserTurnState.nativeUnknown`). Only a line the
+  // Legion bridge withdrew that can be no other attempt's withdraws it (`finish`).
   const canWithdraw = ({ router, state }: UserTurnRouting, key: string): boolean => {
     const command = state.command(key)
     return (
@@ -1147,6 +1152,19 @@ export function createChannelDelivery(input: {
       !router.holdsAttempt(key)
     )
   }
+
+  /** Records in the session's own record that a Stop withdrew the attempt `key` of message `id`
+   *  names (`UserTurnState.withdraw`), and resolves whether that record is on disk. It never
+   *  rejects: a record that could not be written is a stderr line. A replayed withdrawal keeps
+   *  its first reason. */
+  const recordStopWithdrawal = (state: UserTurnState, key: string, id: string): Promise<boolean> =>
+    state.withdraw(key, state.withdrawal(key) ?? "").then(
+      () => true,
+      (error: unknown) => {
+        input.stderr(`envoy-channel: ${withdrawalNotRecorded(id, error)}\n`)
+        return false
+      },
+    )
 
   return {
     enqueue({ subject, raw, late, frame }, lifetime) {
@@ -1220,15 +1238,7 @@ export function createChannelDelivery(input: {
           lifetime,
           result: Promise.withResolvers<ChannelDeliveryResult>(),
           canWithdraw: () => canWithdraw(routing, key),
-          // A replayed withdrawal keeps its first reason.
-          recordWithdrawal: () =>
-            state.withdraw(key, state.withdrawal(key) ?? "").then(
-              () => true,
-              (error: unknown) => {
-                input.stderr(`envoy-channel: ${withdrawalNotRecorded(candidate.id, error)}\n`)
-                return false
-              },
-            ),
+          recordWithdrawal: () => recordStopWithdrawal(state, key, candidate.id),
           admitted: !full && input.unreadPersonMessages === undefined,
           withdrawn: false,
         }
@@ -1534,8 +1544,9 @@ export function createChannelDelivery(input: {
           return attempt === undefined ? { id } : { id, attempt }
         },
         async finish(stopped, named = []) {
-          // In the order the answer names them: the Sends the bridge withdrew, the captured
-          // messages, then the restored reservations.
+          // In the order the answer names them: the rows the host withdrew itself, the Sends the
+          // bridge withdrew, the captured messages, then the restored reservations.
+          const fromHost: StopAnswerEntry[] = []
           const fromBridge: StopRecord[] = []
           const fromQueue: StopRecord[] = []
           const fromRestored: StopRecord[] = []
@@ -1626,8 +1637,39 @@ export function createChannelDelivery(input: {
                 })
               }
             }
-            // Exclude withdrawals already covered by the host's record (`named`) or the queue
-            // and restored records above. A captured frame that was skipped covers no withdrawal:
+            // A row the host withdrew itself (the mod's note) whose attempt this queue resolved
+            // (`modWithdrawal`) is recorded here as the others are: the note keeps no record the
+            // write path reads (`UserTurnState.withdrawal`), and the mod writes one Envoy event
+            // once, so a frame of the attempt under another event id would write the Send again.
+            // The answer names it only once that record is on disk. A row no one attempt accounts
+            // for keeps Dispatch's newest-attempt rule, and is named as given.
+            for (const withdrawal of stopped === undefined ? [] : named) {
+              const { id, attempt } = withdrawal
+              if (attempt === undefined) {
+                fromHost.push({ given: withdrawal })
+                continue
+              }
+              const key = handledAttemptKey(id, attempt)
+              const state = routing?.state
+              fromHost.push({
+                record: {
+                  id,
+                  attempt,
+                  onDisk:
+                    state === undefined
+                      ? Promise.resolve(false)
+                      : recordStopWithdrawal(state, key, id),
+                  settle: (onDisk, isNamed) => {
+                    if (!onDisk || state === undefined) return false
+                    if (isNamed) namedByStops.set(key, state)
+                    else state.withdrawalUnnamed(key)
+                    return !isNamed
+                  },
+                },
+              })
+            }
+            // Exclude withdrawals already covered by the host's rows (`named`) or the queue and
+            // restored records above. A captured frame that was skipped covers no withdrawal:
             // the bridge may still have withdrawn an earlier frame of the same attempt.
             // Record those bridge withdrawals here before naming them, since the bridge keeps
             // no record; any left unnamed are answered by `bridgeWithdrew`.
@@ -1670,6 +1712,8 @@ export function createChannelDelivery(input: {
               // would show a Send that ran as not run, and Dispatch would then store nothing of
               // its real reply. Recovery answers it instead.
               let ambiguous = false
+              /** Every attempt of the message this Stop may take, held or ambiguous. */
+              const candidates = new Set<string>()
               for (const entry of reservations) {
                 if (
                   entry.recipient === input.identity.id &&
@@ -1680,6 +1724,7 @@ export function createChannelDelivery(input: {
                   !entry.state.receiptConfirmed(entry.key) &&
                   mayTake(entry.key)
                 ) {
+                  candidates.add(entry.key)
                   if (entry.state.writeUnknown(entry.key)) ambiguous = true
                   else held.set(entry.key, entry)
                 }
@@ -1703,6 +1748,7 @@ export function createChannelDelivery(input: {
                   ) {
                     continue
                   }
+                  candidates.add(key)
                   if (state.writeUnknown(key)) {
                     ambiguous = true
                     continue
@@ -1710,15 +1756,24 @@ export function createChannelDelivery(input: {
                   held.set(key, {
                     key,
                     state,
-                    recordWithdrawal: () =>
-                      state.withdraw(key, state.withdrawal(key) ?? "").then(
-                        () => true,
-                        (error: unknown) => {
-                          input.stderr(`envoy-channel: ${withdrawalNotRecorded(id, error)}\n`)
-                          return false
-                        },
-                      ),
+                    recordWithdrawal: () => recordStopWithdrawal(state, key, id),
                   })
+                }
+              }
+              // A restored Send whose read of the transcript failed
+              // (`UserTurnState.transcriptUnread`) may have run, or its line may be the one the
+              // bridge withdrew. As the one attempt of its message here, the line can only be its
+              // own, and it is withdrawn as any other: left alone, the next read would find no row
+              // of it and hand its frame over again. Beside another attempt of the message, the
+              // line may be that one's, so this Stop neither withdraws nor names it, and it stays
+              // unknown even where a later read finds no row of it (`UserTurnState.legacyAnswer`).
+              // Both scans have taken their candidates by now, so their order changes nothing.
+              if (candidates.size > 1) {
+                for (const [key, entry] of held) {
+                  if (!entry.state.transcriptUnread(key)) continue
+                  held.delete(key)
+                  entry.state.legacyAnswer(key)
+                  ambiguous = true
                 }
               }
               if (held.size === 0) {
@@ -1748,22 +1803,28 @@ export function createChannelDelivery(input: {
             }
             stopHolds.delete(hold.promise)
             hold.resolve()
-            const records = [...fromBridge, ...fromQueue, ...fromRestored]
-            const onDisk = await Promise.all(records.map((record) => record.onDisk))
+            const ordered: StopAnswerEntry[] = [
+              ...fromHost,
+              ...[...fromBridge, ...fromQueue, ...fromRestored].map((record) => ({ record })),
+            ]
+            const onDisk = await Promise.all(
+              ordered.map((entry) => ("record" in entry ? entry.record.onDisk : true)),
+            )
             // Dispatch marks Not run every message the answer names, and takes no answer that names
             // more than `AGENT_STREAM_LIMITS.withdrawnMessages`: past that bound, each recorded
             // withdrawal is left out and answered with an error reply instead.
             // An unknown bridge ID cannot be silently omitted or reported durably withdrawn.
             // Refuse this Stop explicitly, and settle all known withdrawals as unnamed instead.
-            const names: StopWithdrawal[] = unidentified.length === 0 ? [...named] : []
-            const answer = new Set(
-              names.flatMap(({ id, attempt }) =>
-                attempt === undefined ? [] : [handledAttemptKey(id, attempt)],
-              ),
-            )
+            const names: StopWithdrawal[] = []
+            const answer = new Set<string>()
             let unnamed = 0
             let answerOwed = false
-            for (const [index, record] of records.entries()) {
+            for (const [index, entry] of ordered.entries()) {
+              if (!("record" in entry)) {
+                if (unidentified.length === 0) names.push(entry.given)
+                continue
+              }
+              const { record } = entry
               const recorded = onDisk[index] === true
               const key = handledAttemptKey(record.id, record.attempt)
               if (

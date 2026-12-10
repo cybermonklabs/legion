@@ -512,22 +512,23 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   }
 
   /** Withdraw the person's rows of the aborted `turnId` and the waiting messages `armed` names,
-   *  behind one note telling the model not to act on them. */
+   *  behind one note telling the model not to act on them, and name the rows' messages apart
+   *  (`ModWithdrawal.rows`). */
   const commitWithdrawal = async (
     armed: ModCallArguments["session.withdraw"],
     turnId: string,
     engine: WriterHost,
   ): Promise<ModWithdrawal> => {
     const rows: [string, WatchedRow][] = []
-    const withdrawn = new Set<string>()
+    const rowMessages = new Set<string>()
     for (const entry of watched) {
       const [, row] = entry
       if (row.turnId !== turnId || row.message.kind !== "person") continue
       rows.push(entry)
-      withdrawn.add(row.message.messageId)
+      rowMessages.add(row.message.messageId)
     }
-    for (const id of armed.waiting) withdrawn.add(id)
-    if (rows.length === 0) return { token: armed.token, withdrawn: [...withdrawn] }
+    const withdrawn = [...new Set([...rowMessages, ...armed.waiting])]
+    if (rows.length === 0) return { token: armed.token, withdrawn, rows: [] }
 
     const note = Promise.withResolvers<void>()
     noting = note
@@ -545,7 +546,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (answer.deny !== undefined)
         return { token: armed.token, withdrawn: [], error: answer.deny }
       for (const [uuid] of rows) watched.delete(uuid)
-      return { token: armed.token, withdrawn: [...withdrawn] }
+      return { token: armed.token, withdrawn, rows: [...rowMessages] }
     } catch {
       return {
         token: armed.token,

@@ -378,7 +378,13 @@ export type ModStepPart =
  *  appended, or the error that kept that note out, which withdraws none. */
 export interface ModWithdrawal {
   readonly token: string
+  /** By message id: the person's rows the note withdrew and the waiting messages the Stop armed
+   *  the mod with. */
   readonly withdrawn: readonly string[]
+  /** The messages of the person's rows the note withdrew, apart from the armed waiting ones: the
+   *  Stop's own snapshot of the unread rows comes before the commit, and a row can leave the
+   *  watch or join it in between. Absent from the answer of a mod built before it could say. */
+  readonly rows?: readonly string[]
   readonly error?: string
 }
 
