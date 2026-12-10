@@ -3,7 +3,8 @@ load("//bazel/sh:defs.bzl", "harness_test")
 
 all_files()
 
-# The public renderer's freshness check reads the same source and committed render.
+# The public renderer's freshness check reads the same source and committed render, and so does
+# the load harness's evaluator test.
 # keep
 exports_files(
     [
@@ -11,7 +12,10 @@ exports_files(
         "delivery.rules.rendered.yaml",
         "delivery.rules.test.yaml",
     ],
-    visibility = ["//packages/envoy/alertrules:__pkg__"],
+    visibility = [
+        "//packages/envoy/alertrules:__pkg__",
+        "//packages/envoy/loadtest/envoyload:__pkg__",
+    ],
 )
 
 harness_test(

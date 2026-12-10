@@ -1238,7 +1238,8 @@ exports_files(
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
 # list the harnesses of .github/scripts read, the steps of //.github/ci/jobs, whose install
-# actions read it, and fixturegit's pin of jj, which every test that runs the pinned jj reads.
+# actions read it, fixturegit's pin of jj, which every test that runs the pinned jj reads, and the
+# promtool row, which the alert rules harness and the load harness's Prometheus fetch read.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
@@ -1247,6 +1248,7 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/alerts:__pkg__",
+        "//packages/envoy/loadtest/envoyload:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
