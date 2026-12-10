@@ -1,0 +1,381 @@
+package delivery
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
+)
+
+// These are independent expectations for the existing repair's bounds. The sweep
+// covers a rerun started on day 30, running 35 days, with a report kept 7 days.
+const (
+	repairRetention     = 7 * 24 * time.Hour
+	repairRerunLimit    = 30 * 24 * time.Hour
+	repairSweepReach    = (30 + 35 + 7) * 24 * time.Hour
+	repairSweepInterval = 24 * time.Hour
+	repairReadsPerPass  = 100
+	repairRunsPerWindow = 10
+	repairProject      = "CIR1"
+)
+
+type repairWindow struct{ since, until time.Time }
+
+type repairRequest struct {
+	path, route string
+	limited     bool
+}
+
+// repairGitHub adds the original repair tests' windowed, multi-run listing to
+// delivery's App fixture. Reports, spec files, workflow, zip and storage reuse
+// ci_results_test.go and github_runs_test.go rather than a second report format.
+type repairGitHub struct {
+	mu       sync.Mutex
+	runs     map[int64]map[string]any
+	asked    []repairWindow
+	requests []repairRequest
+	statuses map[string]int
+	limits   map[string]int
+	fake     *fakeGitHub
+	client   *githubapp.Client
+	now      func() time.Time
+}
+
+func newRepairGitHub(t *testing.T, now func() time.Time) *repairGitHub {
+	t.Helper()
+	fake := newFakeGitHub(t)
+	g := &repairGitHub{
+		runs: map[int64]map[string]any{}, statuses: map[string]int{}, limits: map[string]int{},
+		fake: fake, now: now,
+	}
+	answerGitHub(t, fake, nil)
+	zipped := zipOf(t, [2]string{specReportFile, goTestReport(t, [2]string{"TestWidget", "pass"})})
+	sum := sha256.Sum256(zipped)
+	storage := artifactStorage(t, storing(zipped))
+	fake.handle("GET /repos/{owner}/{repo}/actions/workflows/{file}/runs", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		var listed []map[string]any
+		if r.PathValue("file") == contracts.CIResultsPath {
+			asked := repairCreatedWindow(t, r.URL.Query().Get("created"))
+			g.asked = append(g.asked, asked)
+			for _, id := range slices.Backward(slices.Sorted(maps.Keys(g.runs))) {
+				created, err := time.Parse(time.RFC3339, g.runs[id]["created_at"].(string))
+				if err != nil {
+					t.Errorf("run %d's created_at: %v", id, err)
+				}
+				if !created.Before(asked.since) && !created.After(asked.until) {
+					listed = append(listed, g.runs[id])
+				}
+			}
+		}
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		size, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+		if page < 1 || size < 1 {
+			refuseRequest(t, w, "invalid listing pagination: %s", r.URL)
+			return
+		}
+		from := min((page-1)*size, len(listed))
+		mustEncode(t, w, map[string]any{"total_count": len(listed), "workflow_runs": listed[from:min(from+size, len(listed))]})
+	})
+	fake.handle("GET /repos/{owner}/{repo}/actions/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		run, held := g.runs[id]
+		if !held {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		mustEncode(t, w, run)
+	})
+	fake.handle("GET /repos/{owner}/{repo}/actions/runs/{id}/attempts/{attempt}/jobs", func(w http.ResponseWriter, r *http.Request) {
+		attempt, _ := strconv.Atoi(r.PathValue("attempt"))
+		mustEncode(t, w, map[string]any{"total_count": 1, "jobs": []map[string]any{{
+			"id": ciResultsCheckRun, "name": "go-checks", "status": "completed", "conclusion": "success", "run_attempt": attempt, "head_sha": ciResultsHead,
+			"check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", deliveryRepo, ciResultsCheckRun),
+		}}})
+	})
+	fake.handle("GET /repos/{owner}/{repo}/actions/runs/{id}/artifacts", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		latest, _ := g.runs[id]["run_attempt"].(int)
+		artifacts := []map[string]any{}
+		for attempt := 1; attempt <= latest; attempt++ {
+			name := fmt.Sprintf("spec-report--go-checks--%d", attempt)
+			if asked := r.URL.Query().Get("name"); asked != "" && asked != name {
+				continue
+			}
+			artifacts = append(artifacts, map[string]any{
+				"id": int64(attempt)*100000 + id, "name": name, "size_in_bytes": len(zipped), "digest": "sha256:" + hex.EncodeToString(sum[:]),
+				"expired": false, "workflow_run": map[string]any{"id": id, "head_sha": ciResultsHead},
+			})
+		}
+		mustEncode(t, w, map[string]any{"total_count": len(artifacts), "artifacts": artifacts})
+	})
+	fake.handle("GET /repos/{owner}/{repo}/actions/artifacts/{id}/zip", redirectTo(storage))
+	fake.handle("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("ref") != ciResultsHead+":"+specresults.Dir {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		var entries []map[string]any
+		for _, name := range slices.Sorted(maps.Keys(ciResultsSpecFiles)) {
+			entries = append(entries, map[string]any{"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + name, "size": len(ciResultsSpecFiles[name])})
+		}
+		mustEncode(t, w, map[string]any{"sha": "tree-" + ciResultsHead, "truncated": false, "tree": entries})
+	})
+	fake.handle("GET /repos/{owner}/{repo}/git/blobs/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		content, held := ciResultsSpecFiles[strings.TrimPrefix(r.PathValue("sha"), "blob-")]
+		if !held {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		mustEncode(t, w, map[string]string{"content": base64.StdEncoding.EncodeToString([]byte(content)), "encoding": "base64"})
+	})
+	fake.handle("GET /repos/{owner}/{repo}/contents/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("path") != contracts.CIResultsPath || r.URL.Query().Get("ref") != ciResultsHead {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		mustEncode(t, w, map[string]any{"type": "file", "path": contracts.CIResultsPath, "size": len(ciResultsWorkflow), "encoding": "base64",
+			"content": base64.StdEncoding.EncodeToString([]byte(ciResultsWorkflow))})
+	})
+	return g
+}
+
+func (g *repairGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	_, route := g.fake.mux.Handler(r)
+	g.mu.Lock()
+	limited := g.limits[r.URL.Path] > 0
+	if limited {
+		g.limits[r.URL.Path]--
+	}
+	status := g.statuses[r.URL.Path]
+	g.requests = append(g.requests, repairRequest{path: r.URL.Path, route: route, limited: limited})
+	g.mu.Unlock()
+	if limited {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("Retry-After", "90")
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
+		return
+	}
+	if status != 0 {
+		w.WriteHeader(status)
+		fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
+		return
+	}
+	g.fake.mux.ServeHTTP(w, r)
+}
+
+func (g *repairGitHub) add(id int64, status string) {
+	g.addAt(id, status, g.now().UTC().Add(-time.Hour))
+}
+
+func (g *repairGitHub) addAt(id int64, status string, created time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	at := created.UTC().Format(time.RFC3339)
+	g.runs[id] = map[string]any{
+		"id": id, "run_attempt": 1, "path": contracts.CIResultsPath, "event": "schedule", "status": status, "conclusion": "success",
+		"head_branch": "main", "head_sha": ciResultsHead, "created_at": at, "updated_at": at,
+		"repository": map[string]any{"full_name": "Acme/Widgets"}, "referenced_workflows": []any{},
+	}
+}
+
+func (g *repairGitHub) setStatus(id int64, status string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.runs[id]["status"] = status
+}
+
+func (g *repairGitHub) rerun(id int64, attempt int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.runs[id]["run_attempt"], g.runs[id]["status"] = attempt, "completed"
+}
+
+func (g *repairGitHub) answerStatus(path string, status int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.statuses[path] = status
+}
+
+func (g *repairGitHub) rateLimitNext(path string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.limits[path]++
+}
+
+func (g *repairGitHub) windows(from int) []repairWindow {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.asked[from:])
+}
+
+func (g *repairGitHub) count() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.requests)
+}
+
+func (g *repairGitHub) since(from int) []repairRequest {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.requests[from:])
+}
+
+func (g *repairGitHub) countPath(from int, path string) int {
+	count := 0
+	for _, request := range g.since(from) {
+		if request.path == path {
+			count++
+		}
+	}
+	return count
+}
+
+func (g *repairGitHub) pages(from int) int {
+	count := 0
+	for _, request := range g.since(from) {
+		if request.route == "GET /repos/{owner}/{repo}/actions/workflows/{file}/runs" {
+			count++
+		}
+	}
+	return count
+}
+
+// reads counts completed calls of the run-read endpoint, excluding a rate limit,
+// as the original repair's runsRead counter does. It counts actual HTTP requests.
+func (g *repairGitHub) reads(from int) int {
+	count := 0
+	for _, request := range g.since(from) {
+		if request.route == "GET /repos/{owner}/{repo}/actions/runs/{id}" && !request.limited {
+			count++
+		}
+	}
+	return count
+}
+
+func repairCreatedWindow(t *testing.T, created string) repairWindow {
+	t.Helper()
+	since, until, found := strings.Cut(created, "..")
+	start, err := time.Parse(time.RFC3339, since)
+	end, endErr := time.Parse(time.RFC3339, until)
+	if !found || err != nil || endErr != nil {
+		t.Errorf("created=%q is no window: %v, %v", created, err, endErr)
+	}
+	return repairWindow{since: start, until: end}
+}
+
+func repairRunRead(id int64) string {
+	return fmt.Sprintf("/repos/%s/actions/runs/%d", deliveryRepo, id)
+}
+
+func repairListing(path string) string {
+	return "/repos/" + deliveryRepo + "/actions/workflows/" + path + "/runs"
+}
+
+// repairRig calls the real delivery pass on storetest's database clone. Its
+// moments are independent of its fake waits, so driving request pacing or page
+// retries cannot move a later pass's watermark or sweep due time.
+type repairRig struct {
+	t          *testing.T
+	ctx        context.Context
+	pool       *store.Pool
+	github     *repairGitHub
+	reconciler *Reconcile
+	moments    *clocktest.Fake
+	waits      *clocktest.Fake
+	recorder   *readRecorder
+	lastSent   int
+	attempts   []recordedRead
+}
+
+func newRepairRig(t *testing.T) *repairRig {
+	t.Helper()
+	pool, ctx := deliveryTestPool(t)
+	seedProjectRepository(t, ctx, pool, repairProject, "CI results repair", deliveryRepo)
+	start := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	h := &repairRig{t: t, ctx: ctx, pool: pool, moments: clocktest.New(start), waits: clocktest.New(start), recorder: &readRecorder{}}
+	h.github = newRepairGitHub(t, h.moments.Now)
+	h.restart()
+	return h
+}
+
+func (h *repairRig) restart() {
+	h.t.Helper()
+	h.github.client = newAppClient(h.t, githubtest.Spec{Handle: h.github.serve})
+	h.useClient(h.github.client)
+}
+
+func (h *repairRig) useClient(client *githubapp.Client) {
+	h.t.Helper()
+	h.reconciler = NewReconcile(h.pool, client, events.NewBroker(), unrenamed()).RecordGitHubReads(h.recorder.record)
+	h.reconciler.clock = clocktest.WithNow(h.waits, h.moments.Now)
+}
+
+func (h *repairRig) pass() {
+	h.t.Helper()
+	h.lastSent = h.github.count()
+	movePastPageRetries(h.t, h.waits, func() { h.reconciler.runOnce(h.ctx) })
+	h.attempts = h.recorder.take()
+}
+
+func (h *repairRig) advance(by time.Duration) { h.moments.Advance(by) }
+
+func (h *repairRig) readOf(id int64) (specresults.StoredRead, bool) {
+	h.t.Helper()
+	return h.readOfAttempt(id, 1)
+}
+
+func (h *repairRig) readOfAttempt(id, attempt int64) (specresults.StoredRead, bool) {
+	h.t.Helper()
+	stored, found, err := specresults.ReadOf(h.ctx, h.pool, specresults.RunKey{Repository: deliveryRepo, RunID: id, Attempt: attempt})
+	if err != nil {
+		h.t.Fatalf("ReadOf: %v", err)
+	}
+	return stored, found
+}
+
+func (h *repairRig) requireReads(want int) {
+	h.t.Helper()
+	if got := h.github.reads(h.lastSent); got != want {
+		h.t.Fatalf("the pass read %d CI-results runs, want %d", got, want)
+	}
+}
+
+func (h *repairRig) requireRecorded(ids ...int64) {
+	h.t.Helper()
+	for _, id := range ids {
+		if stored, found := h.readOf(id); !found || stored.Outcome != specresults.ReadRecorded || stored.Results != 1 || stored.Project != repairProject {
+			h.t.Fatalf("the record of run %d's read = %+v, %v; want recorded for CIR1 with 1 result", id, stored, found)
+		}
+	}
+}
+
+func (h *repairRig) requireAttempt(succeeded bool, cause string) {
+	h.t.Helper()
+	if len(h.attempts) != 1 || h.attempts[0].succeeded != succeeded || !strings.Contains(h.attempts[0].cause, cause) {
+		h.t.Fatalf("the pass recorded %+v, want one GitHub-read attempt with succeeded=%v and cause holding %q", h.attempts, succeeded, cause)
+	}
+}
