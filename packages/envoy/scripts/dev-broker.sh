@@ -128,10 +128,10 @@
 # READ_ACCOUNT is a read entry (BROKER_EXCHANGE_READ_ACCOUNTS) beside the one example entry
 # (BROKER_EXCHANGE_ACCOUNTS). The token its pod exchanges for holds the scope read alone, the
 # project scope none, the service READ_SERVICE and the session READ_SESSION, and names no person
-# and no project. Dispatch serves such a token on every GET route it classes as a read and
-# answers it 403 READ_ONLY_TOKEN on every other route, which
-# packages/dispatch/e2e/read-token-live.ts drives against this stack and a
-# `bun run dispatch:local` Dispatch. A read entry fixes its session, so its pod needs no
+# and no project. Dispatch serves it on GET routes it classes as reads and on
+# caller-introspection routes, currently GET /api/v2/openapi. Other routes refuse it with
+# 403 READ_ONLY_TOKEN. The read-token proof (packages/dispatch/e2e/read-token-live.ts) runs
+# against this stack and a local Dispatch. A read entry fixes its session, so its pod needs no
 # registration below, and the broker refuses one with 409 SESSION_FIXED.
 #
 # Two job entries are listed beside them, each a job that writes for no person. JOB_ACCOUNT is a job
@@ -441,16 +441,21 @@ echo "dev-broker: workdir $WORK_DIR" >&2
 
 if [ -z "${DEV_BROKER_POSTGRES_URL:-}" ]; then
   # --- Postgres: dev-postgres.sh creates, starts or reuses dispatch-pg, and refuses one on an
-  # image other than its pinned one before this run creates anything. ---
+  # image other than its pinned one before this run creates anything. On a container's first start,
+  # the image's entrypoint runs a setup server on the Unix socket alone to create the dispatch
+  # database, then stops it and starts the real server, so a probe over the socket can answer
+  # from the setup server while Postgres's TCP port, which the broker connects to, is still
+  # closed. ---
   echo "dev-broker: Postgres via dev-postgres.sh..." >&2
   "$SCRIPT_DIR/dev-postgres.sh" >&2
+  pg_ready=(docker exec "$POSTGRES_CONTAINER" pg_isready -h 127.0.0.1 -U postgres)
   for _ in $(seq 1 30); do
-    if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres >/dev/null 2>&1; then
+    if "${pg_ready[@]}" >/dev/null 2>&1; then
       break
     fi
     sleep 1
   done
-  if ! docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres >/dev/null 2>&1; then
+  if ! "${pg_ready[@]}" >/dev/null 2>&1; then
     echo "dev-broker: $POSTGRES_CONTAINER never became ready" >&2
     exit 1
   fi
@@ -978,7 +983,8 @@ dev-broker: ready.
   listener token:      $LISTENER_TOKEN_FILE  ($LISTENER_ACCOUNT, the caller "listener")
   exchange token:      $EXCHANGE_TOKEN_FILE  ($EXCHANGE_ACCOUNT's pod, audience $EXCHANGE_AUDIENCE)
   pod token:           $POD_TOKEN_FILE  (the same pod, audience $BROKER_AUDIENCE: what its registration named it by)
-  read token:          $READ_TOKEN_FILE  ($READ_ACCOUNT's pod, audience $EXCHANGE_AUDIENCE: exchanges under $READ_SESSION for a token of the scope read alone, which Dispatch serves on every GET route it classes as a read and answers 403 READ_ONLY_TOKEN on every other route)
+  read token:          $READ_TOKEN_FILE  ($READ_ACCOUNT's pod, audience $EXCHANGE_AUDIENCE: exchanges under $READ_SESSION for a token of the scope read alone, which Dispatch serves on its read and caller-introspection routes)
+                       (other routes answer it 403 READ_ONLY_TOKEN)
   job token:           $JOB_TOKEN_FILE  ($JOB_ACCOUNT's pod, audience $EXCHANGE_AUDIENCE: a job entry, BROKER_EXCHANGE_JOB_ACCOUNTS, that exchanges under $JOB_SESSION for a token naming that account as its service, no person, and the project $EXCHANGE_PROJECT)
   actions request URL: $ACTIONS_REQUEST_URL  (ACTIONS_ID_TOKEN_REQUEST_URL of $JOB_WORKFLOW_RUN's run, served by dev-oidc-issuer in GitHub's place)
   actions request token: $ACTIONS_REQUEST_TOKEN_FILE  (ACTIONS_ID_TOKEN_REQUEST_TOKEN of that run)

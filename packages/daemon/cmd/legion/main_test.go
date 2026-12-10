@@ -20,9 +20,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testparallel"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	configpkg "github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -829,6 +831,7 @@ func TestVersionPrintsTheReleaseTheLinkerSets(t *testing.T) {
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	binary := filepath.Join(t.TempDir(), "legion")
 	build := exec.Command("go", "build", "-ldflags", "-X main.revision="+commit+" -X main.release=v9.9.9", "-o", binary, ".")
+	build.Dir = testcheckout.Dir(t)
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
@@ -911,6 +914,7 @@ func TestVersionContractsPrintsTheBuildsEntriesAndItsOrder(t *testing.T) {
 	stamped, refused := filepath.Join(t.TempDir(), "legion"), filepath.Join(t.TempDir(), "legion")
 	for binary, linked := range map[string]string{stamped: stamp, refused: strayStamp} {
 		build := exec.Command("go", "build", "-ldflags", "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder="+linked, "-o", binary, ".")
+		build.Dir = testcheckout.Dir(t)
 		if built, err := build.CombinedOutput(); err != nil {
 			t.Fatalf("go build stamped %q: %v\n%s", linked, err, built)
 		}
@@ -1264,6 +1268,64 @@ func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
+}
+
+// `legion config check` names the owners' plan guidance after the project lines, as the path boot
+// reads, and refuses a guidance file boot would refuse; a file that sets no `plan_guidance` prints
+// no such line, which every other expectation here holds.
+func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (legionState).
+	t.Run("a guidance file beside the configuration", func(t *testing.T) {
+		legionState(t)
+		config := projectsConfig(t, "projects:\n  DEMO: {}\nplan_guidance: guidance.md\n")
+		guidance := filepath.Join(filepath.Dir(config), "guidance.md")
+		if err := os.WriteFile(guidance, []byte("Review on another model family.\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var out, errb bytes.Buffer
+		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+
+		want := demoCheckConfigOK +
+			"plan_guidance: " + guidance + " — each owner's system prompt carries this guidance after its addressing; Legion requires none of it\n" +
+			tmuxCapabilityGaps + tmuxPauseUnavailable
+		if code != 0 || out.String() != want || errb.Len() != 0 {
+			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+		}
+	})
+
+	t.Run("a guidance file that does not exist", func(t *testing.T) {
+		legionState(t)
+		config := projectsConfig(t, "projects:\n  DEMO: {}\nplan_guidance: guidance.md\n")
+		guidance := filepath.Join(filepath.Dir(config), "guidance.md")
+
+		var out, errb bytes.Buffer
+		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+
+		want := "legion config check: plan guidance file " + guidance + " could not be read"
+		if code != 1 || !strings.HasPrefix(errb.String(), want) {
+			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1 and stderr starting %q", code, out.String(), errb.String(), want)
+		}
+	})
+
+	// Boot's read refuses a file over the bound, naming the key, before it writes anything, and
+	// `legion config check` makes the same refusal.
+	t.Run("a guidance file over the bound", func(t *testing.T) {
+		legionState(t)
+		config := projectsConfig(t, "projects:\n  DEMO: {}\nplan_guidance: guidance.md\n")
+		guidance := filepath.Join(filepath.Dir(config), "guidance.md")
+		if err := os.WriteFile(guidance, []byte(strings.Repeat("g", configpkg.PlanGuidanceMaxBytes+1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var out, errb bytes.Buffer
+		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+
+		want := "legion config check: plan_guidance names " + guidance + ", which holds more than"
+		if code != 1 || !strings.HasPrefix(errb.String(), want) {
+			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1 and stderr starting %q", code, out.String(), errb.String(), want)
+		}
+	})
 }
 
 // `legion config check` validates the file the way boot does, says so, and exits: no App
@@ -2627,6 +2689,10 @@ func TestTheStateLineCountsEachOpenCheckOfAnIssue(t *testing.T) {
 //   - a merge state and no read time -> `GitHub said <state>, read time not recorded`
 //   - a read time and no merge state -> `read <time> with no merge state`
 //   - no merge state and no read time -> `no read recorded for this head`
+//
+// and names the pull request of the issue's set whose head the wait is on, with its repository
+// when that is not the repository of the issue's `pullRequest`, so the line never names one pull
+// request's number beside another's head.
 func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	// No admission block: the line reads the issues alone, and an issue at reviewing or
@@ -2672,6 +2738,19 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 		`"headUpdatedAt":"2026-10-18T12:00:00Z","checkRuns":1}}`
 	// An issue whose record holds no `mergeWait`.
 	working := `"LEGION-207":{"key":"LEGION-207","generation":1,"phase":"implementing","status":"in_progress"}`
+	// LEGION-215's `pullRequest` is its own acme/widgets#1310 and its set holds that one and
+	// acme/deploy#77, which it links in Dispatch. `pullRequest` stays the own pull request
+	// whichever of the two the round waits on (projection's Project), while `mergeWait` is the
+	// round of the newest open pull request of the set (mergeWaitView), so its head may be either.
+	ownHead, linkedHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	linkedSet := `"LEGION-215":{"key":"LEGION-215","generation":1,"phase":"reviewing","status":"needs_review",` +
+		`"pullRequest":{"repo":"acme/widgets","number":1310,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
+		`"pullRequests":[{"repo":"acme/deploy","number":77,"head":"` + linkedHead + `","state":"open","mergeState":"behind","reviewDecision":"approved","linked":true},` +
+		`{"repo":"acme/widgets","number":1310,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved","task":"a","linked":false}],`
+	waitsOnLinked := linkedSet + `"mergeWait":{"waitsOn":"` + linkedHead + `","mergeState":"behind","stateReadAt":"2026-10-19T09:15:00Z",` +
+		`"headUpdatedAt":"2026-10-18T16:00:00Z","checkRuns":1}}`
+	waitsOnOwn := linkedSet + `"mergeWait":{"waitsOn":"` + ownHead + `","mergeState":"behind","stateReadAt":"2026-10-19T09:15:00Z",` +
+		`"headUpdatedAt":"2026-10-18T16:00:00Z","checkRuns":1}}`
 	for _, tc := range []struct {
 		name, issues, want string
 	}{
@@ -2709,6 +2788,16 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 			name:   "a read time with no merge state names the read and says it carried no merge state",
 			issues: `{` + oldest + `,` + stampNoState + `}`,
 			want:   "merge waits: 2; the oldest head, LEGION-214 #646, head a7b8c9d, read 2026-10-19T09:30:00Z with no merge state\n",
+		},
+		{
+			name:   "a wait on a linked pull request of another repository names that pull request with its repository",
+			issues: `{` + waitsOnLinked + `}`,
+			want:   "merge waits: 1; the oldest head, LEGION-215 acme/deploy#77, head bbbbbbb, GitHub said behind, read 2026-10-19T09:15:00Z\n",
+		},
+		{
+			name:   "a wait on the issue's own pull request names its number alone",
+			issues: `{` + waitsOnOwn + `}`,
+			want:   "merge waits: 1; the oldest head, LEGION-215 #1310, head aaaaaaa, GitHub said behind, read 2026-10-19T09:15:00Z\n",
 		},
 		{name: "none waiting", issues: `{` + working + `}`, want: "merge waits: none\n"},
 		{name: "no issues", issues: `{}`, want: "merge waits: none\n"},
@@ -2797,11 +2886,8 @@ func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 // The operator's guide prints this line as its sample, with the `P0:` line under `admission:`, and
 // says what the count is, so the sample is built here from the state the guide describes and read
 // back out of awaiting_summary_extract.txt, the copy of those lines committed beside this package.
-// It is read there and never in the guide itself: a test that reads the guide puts the guide in
-// this job's filter — a declared read applies to every compiled source file of a run — and a
-// documentation edit would then start the whole daemon Go lane. What holds the copy to the guide
-// is internal/textcheck's TestTheAwaitingSummaryExtractIsTheGuidesWaitingLineSample, in the job
-// whose subject is a file's words (INFRA-1413). That the guide also names the words of the wait
+// What holds the copy to the guide is internal/textcheck's
+// TestTheAwaitingSummaryExtractIsTheGuidesWaitingLineSample. That the guide also names the words of the wait
 // itself is one rule held in one place, workflow's TestTheShippedWordsNameTheWaitingLineBand,
 // which reads each out of the source that declares it. (INFRA-1100.)
 func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
@@ -2874,11 +2960,8 @@ func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 // two lines the block takes instead — nothing waiting, and a daemon that served this caller no
 // sentence at all. A reader of the guide meets all four.
 //
-// They are read there and never in the guide itself: a test that reads the guide puts the guide
-// in this job's filter — a declared read applies to every compiled source file of a run — and a
-// documentation edit would then start the whole daemon Go lane. What holds the copy to the
-// guide is internal/textcheck's TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock, in
-// the job whose subject is a file's words (INFRA-1413). That copy is its own file rather than
+// What holds the copy to the guide is internal/textcheck's
+// TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock. That copy is its own file rather than
 // more lines of awaiting_summary_extract.txt, which quotes the same sample, because the guide
 // keeps these two passages thirty lines apart and one quotation of one contiguous passage
 // cannot hold both; its header says the rest.

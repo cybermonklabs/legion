@@ -372,7 +372,7 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 		Labels: []string{"backend"}, PrimaryArtifactID: "f0160abb-0a50-477b-9061-c1854b55f653",
 		VerificationArtifactID: "b137fdfe-0d4b-49d8-aaf3-7a16bce8ae89", LastSeq: 7,
 		Resolved: &ResolvedPriority{Priority: &level, From: "ACME-2"}, ResolvedRepo: "acme/widgets",
-		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{},
+		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{}, LinksKnown: true,
 	}
 	rowBody := issueRowFixture(t, http.StatusOK, "row.json")
 	detailV2Body := issueRowFixture(t, http.StatusOK, "detail-v2.json")
@@ -1034,9 +1034,11 @@ func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 	}
 }
 
-// One version of a document is read for the markdown Dispatch stored for it. A version the
-// document does not have is Dispatch's 404 (Missing); a version of an image, which Dispatch
-// answers with its bytes, and an answer carrying no markdown are errors, never an empty document.
+// One version of a document is read for the markdown Dispatch stored for it, "" included. A version
+// the document does not have is Dispatch's 404 (Missing), and an answer carrying no markdown is an
+// error, never an empty document. Dispatch answers every stored file's version as an attachment:
+// an image's version, and a file saved as JSON whose bytes spell a document version holding "",
+// are each ErrStoredFile.
 func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 	const markdown = ":::requirement{#r1}\nThe requirement.\n:::\n"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1052,9 +1054,16 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 			})
 		case "/api/v1/artifacts/artifact-7/versions/1":
 			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Content-Disposition", `attachment; filename="diagram.png"; filename*=UTF-8''diagram.png`)
 			_, _ = w.Write([]byte("\x89PNG\r\n\x1a\n"))
 		case "/api/v1/artifacts/artifact-8/versions/1":
 			writeJSON(t, w, map[string]any{"number": 1})
+		case "/api/v1/artifacts/artifact-9/versions/1":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Disposition", `attachment; filename="plan-v1.md"; filename*=UTF-8''plan-v1.md`)
+			_, _ = w.Write([]byte(`{"markdown":"","number":1,"version":{"number":1},"blocks":[]}`))
+		case "/api/v1/artifacts/artifact-9/versions/2":
+			writeJSON(t, w, map[string]any{"markdown": "", "number": 2})
 		default:
 			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "not found"})
 		}
@@ -1069,11 +1078,17 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 	if _, err := client.DocumentVersion(context.Background(), "artifact-6", 4); !Missing(err) {
 		t.Fatalf("a version the document does not have = %v, want Dispatch's 404", err)
 	}
-	if got, err := client.DocumentVersion(context.Background(), "artifact-7", 1); err == nil {
-		t.Fatalf("an image's version = %q, want an error", got)
+	if got, err := client.DocumentVersion(context.Background(), "artifact-7", 1); !errors.Is(err, ErrStoredFile) {
+		t.Fatalf("an image's version = %q, %v; want ErrStoredFile, never a document", got, err)
 	}
 	if got, err := client.DocumentVersion(context.Background(), "artifact-8", 1); err == nil {
 		t.Fatalf("an answer with no markdown = %q, want an error", got)
+	}
+	if got, err := client.DocumentVersion(context.Background(), "artifact-9", 1); !errors.Is(err, ErrStoredFile) {
+		t.Fatalf("a file saved as JSON = %q, %v; want ErrStoredFile, never a document", got, err)
+	}
+	if got, err := client.DocumentVersion(context.Background(), "artifact-9", 2); err != nil || got != "" {
+		t.Fatalf("a version that holds \"\" = %q, %v; want \"\"", got, err)
 	}
 }
 
@@ -1862,6 +1877,14 @@ func clientWrites() []clientWrite {
 			body: `{"status":"retro","expected_sequence":12,"refuse_open_foreign_children":true,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
+			method: "SetStatusMarked", route: "POST /api/v2/issues/OTHER-7/status-writes",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				_, err := client.SetStatusMarked(ctx, Issue{Key: "OTHER-7", Status: "testing", LastSeq: 12}, "todo", "0193a5c2-7d4e-7f10-9b2c-3d4e5f6a7b8c", 0)
+				return err
+			},
+			body: `{"status":"todo","expected_sequence":12,"write_id":"0193a5c2-7d4e-7f10-9b2c-3d4e5f6a7b8c","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+		},
+		{
 			method: "ReleaseClaim", route: "DELETE /api/v1/issues/OTHER-7/claim",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.ReleaseClaim(ctx, "OTHER-7")
@@ -1918,6 +1941,14 @@ func clientWrites() []clientWrite {
 				return client.PutStepExperiment(ctx, "OTHER-7", step, retro, StepExperiment{Experiment: "memory", Variant: "off"})
 			},
 			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"experiment":"memory","variant":"off","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+		},
+		{
+			method: "PutStepCommits", route: "PUT /api/v1/issues/OTHER-7/steps/" + step + "/commit-set",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				return client.PutStepCommits(ctx, "OTHER-7", step, retro, StepCommits{StartCommit: "1111111111111111111111111111111111111111",
+					EndCommit: "2222222222222222222222222222222222222222"})
+			},
+			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"start_commit":"1111111111111111111111111111111111111111","end_commit":"2222222222222222222222222222222222222222","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
 			method: "PutPlan", route: "PUT /api/v1/issues/OTHER-7/plans/" + plan,

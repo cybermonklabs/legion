@@ -69,6 +69,28 @@ const ON_PAGE = {
   rowHover: pageRowHoverBg,
   rowActive: pageMarkBg,
 };
+/**
+ * Each colour the split button draws inside `NoTooltips`, the new issue page's, by the role its
+ * colour has on today's pages: live, the control is filled with the page's ink, as the page's one
+ * filled control is, with a rule of the paper between its halves; while the action cannot be
+ * pressed the control is the page's header control, its rule on the paper, the action in the
+ * quiet grey and the chevron in the muted grey, the mark grey under the pointer. The menu is the
+ * page's menu: its items in the ink, the mark grey under the pointer, a refused one in the quiet
+ * grey, and each key in the muted grey on the pane.
+ */
+const SPLIT_BUTTON_ON_PAGE = {
+  frame: `${pageLineBorder} ${pagePaperBg}`,
+  item: `${pageInkText} not-refused:hover:bg-page-mark focus-visible:bg-page-mark refused:cursor-default refused:text-page-quiet`,
+  key: `${pagePaneBg} ${pageMutedText}`,
+  live: pageInkFill,
+  liveFrame: pageInkBorder,
+  menu: `${pageHairBorder} ${pagePaperBg}`,
+  menuRule: "bg-page-line",
+  refusedAction: "refused:cursor-not-allowed refused:text-page-quiet",
+  refusedLive: `${pageMutedText} hover:bg-page-mark`,
+  rule: "bg-page-paper/35",
+  ruleRefused: "bg-page-line",
+} as const;
 
 /** Every string the shared controls draw on the issue page, from its own recipes. */
 export const PAGE_SURFACE_LOOKS: SurfaceLooks = {
@@ -121,4 +143,5 @@ export const PAGE_SURFACE_LOOKS: SurfaceLooks = {
   },
   refusableButton: PAGE_LOOKS,
   searchBox: { field: pageField },
+  splitButton: SPLIT_BUTTON_ON_PAGE,
 };

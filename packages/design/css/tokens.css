@@ -21,6 +21,7 @@
   --color-ink-muted: var(--color-slate-500);
   --color-ink-muted-strong: var(--color-slate-600);
   --color-ink-disabled: var(--color-slate-400);
+  --color-split-action-refused-ink: var(--color-slate-400);
   --color-status-pill-ink: var(--color-slate-800);
   --color-line: var(--color-slate-200);
   --color-line-strong: var(--color-slate-300);
@@ -88,6 +89,7 @@
   --color-rail-danger: var(--color-rose-300);
   --color-rail-badge: var(--color-sky-500);
   --color-rail-needs-you: var(--color-amber-500);
+  --color-split-button-rule: rgb(255 255 255 / 0.35); /* pure-white at 35% alpha */
 
   /* The colours of this file's own rules below, each as the rule wrote it. */
   --color-root-ink: #0f172b; /* slate-900 */
@@ -115,6 +117,7 @@
     --color-ink-muted: var(--color-slate-400);
     --color-ink-muted-strong: var(--color-slate-400);
     --color-ink-disabled: var(--color-slate-600);
+    --color-split-action-refused-ink: var(--color-slate-500);
     --color-status-pill-ink: var(--color-slate-200);
     --color-line: var(--color-slate-800);
     --color-line-strong: var(--color-slate-700);

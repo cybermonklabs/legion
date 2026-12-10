@@ -1,3 +1,5 @@
+import type { KeyBinding } from "./shell/keymap";
+
 /** Application values read by the shared controls, installed before the first render. */
 export interface DesignConfig {
   readonly actionBounds: { readonly sendMs: number; readonly requestMs: number };
@@ -5,6 +7,17 @@ export interface DesignConfig {
   readonly hoverCard?: {
     readonly contains: (target: EventTarget | null) => boolean;
     readonly openedIn: (row: Element) => boolean;
+  };
+  /** The keys an app's selected words' bar binds on its page (Dispatch's Quote reply `q` and
+   *  Define `d`), which the innermost open dialog registers in its own scope for the words
+   *  selected inside it (`shell/useDialog.ts`). Without it, a dialog registers none. */
+  readonly selectionKeys?: () => readonly KeyBinding[];
+  /** The app's folds of a document's blocks: the element whose box stands for an element they
+   *  hide (`anchor`), and the attribute they put on each block they hide. The reader's place is
+   *  read and kept outside them (`shell/readers-place.ts`). Without it, nothing is folded. */
+  readonly folds?: {
+    readonly anchor: (element: Element) => Element;
+    readonly hiddenAttribute: string;
   };
 }
 
@@ -17,7 +30,8 @@ export class DesignNotConfigured extends Error {
 
 let config: DesignConfig | undefined;
 
-/** Installs the application's bounds and optional hover-card predicates in this realm. */
+/** Installs the application's bounds and its optional hover-card predicates, selection keys and
+ *  folds in this realm. */
 export function configureDesign(value: DesignConfig): void {
   config = value;
 }

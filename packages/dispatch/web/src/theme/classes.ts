@@ -1,5 +1,7 @@
 import type { IssueStatus } from "@legion/contracts/dispatch-tools-constants";
 import {
+  BADGE_BLOCKING_TEXT,
+  BADGE_PRIMARY_TEXT,
   CANVAS,
   CHANGED_SINCE_READ_BG,
   type ColorPair,
@@ -41,9 +43,16 @@ import { pageInkText } from "./shell-classes";
  *  swatches. The shared roles live in `@legion/design/theme/classes`'s `THEME_COLORS`. */
 export const FEATURE_COLORS = {
   "switch-on": pair(P.SKY_600, P.SKY_500),
+  "badge-info-hover": pair(P.SKY_200, P.SKY_900),
+  "badge-info-outline": pair(P.SKY_300, P.SKY_800),
+  "badge-info-edge": pair(P.SKY_200, P.SKY_800),
+  "badge-danger-hover": pair(P.ROSE_200, P.ROSE_900),
   "chart-empty": pair(P.SLATE_300, P.SLATE_600),
   "chart-target": pair(P.SLATE_500, P.SLATE_300),
   "reference-line": pair(P.SKY_300),
+  "selection-bar": pair(P.NEUTRAL_900),
+  "selection-bar-ink": pair(P.NEUTRAL_100),
+  "selection-bar-key-ink": pair(P.NEUTRAL_300),
   "status-triage": pair(P.SKY_100),
   "status-icebox": pair(P.SKY_200),
   "status-backlog": pair(P.SKY_300),
@@ -55,6 +64,10 @@ export const FEATURE_COLORS = {
   "status-done": pair(P.SKY_950),
   "status-ink": pair(P.SKY_950),
 } as const satisfies Readonly<Record<string, ColorPair>>;
+
+/** `focusVisibleRing` drawn on a mark inside its control (a `group`): the rewrite badge's pill,
+ *  whose button is a larger tap target around it. */
+export const groupFocusVisibleRing = "group-focus-visible:ring-2 group-focus-visible:ring-focus";
 
 /**
  * A single light-to-dark lifecycle scale, independent of the page's background: one row per
@@ -125,6 +138,13 @@ export const issueStatusScale: Record<IssueStatus, string> = {
 for (const [status, [, background, foreground]] of Object.entries(ISSUE_STATUS_SCALE))
   registerText(`issue status scale: ${status}`, foreground, background);
 
+/** An ask's question as the card draws it: its first paragraph, which is the decision, in the
+ *  card's question type, and every paragraph after it - the facts and the recommendation a
+ *  question that stands alone carries - a step down, in body type and `TEXT_SECONDARY`, so the
+ *  decision reads first. */
+export const askQuestionProse =
+  "[&_p]:my-0 [&_p+p]:mt-2 [&_p:not(:first-child)]:text-sm [&_p:not(:first-child)]:leading-6 [&_p:not(:first-child)]:font-normal [&_p:not(:first-child)]:text-ink-secondary";
+
 export const progressTrack = "bg-surface-muted-strong";
 export const progressFill = "bg-success";
 export const progressFillDone = "bg-success-strong";
@@ -158,6 +178,21 @@ export const searchHitBg = "bg-badge-warning";
 export const searchHitText = "text-search-hit-ink";
 
 registerText("search hit text", SEARCH_HIT_TEXT, SEARCH_HIT_BG);
+/** The ask card's rewrite badge is a control (it shows the original wording, or tries a failed
+ *  rewrite again), so each tone it wears darkens one step under the pointer. Decorative fills
+ *  behind the badge's own registered text pairs; the hover shades keep the same text. */
+export const badgePrimaryHoverBg = "hover:bg-badge-info-hover";
+export const badgeBlockingHoverBg = "hover:bg-badge-danger-hover";
+registerText(
+  "primary badge text on its hover",
+  BADGE_PRIMARY_TEXT,
+  FEATURE_COLORS["badge-info-hover"]
+);
+registerText(
+  "blocking badge text on its hover",
+  BADGE_BLOCKING_TEXT,
+  FEATURE_COLORS["badge-danger-hover"]
+);
 /** A decision (`:::ask`) block rendered inside a document: the inbox card's left accent above,
  * plus a faint tint of the same hue on the card body so the block reads as a decision before its
  * pill is read. The three urgent tints are the danger/warning/info callout backgrounds; low
@@ -184,6 +219,39 @@ export const unreadDotBg = "bg-accent";
  *  never `disabled` or refused itself. */
 export const secondaryButtonGroupHoverBorder = "group-not-refused:group-hover:border-accent";
 export const secondaryButtonGroupDisabledText = "group-refused:text-ink-disabled";
+
+/** The rewrite badge while it shows the original wording: the Rewritten badge's own blue as an
+ *  outline, so it reads as the same control pressed rather than as a busy state. */
+export const badgePrimaryOutline =
+  "border border-badge-info-outline text-badge-info-ink hover:bg-callout-info";
+registerText("primary outline badge text on surface", BADGE_PRIMARY_TEXT, SURFACE);
+/** The Rewritten badge's own edge: a 1 px rule a step darker than its fill, so the badge keeps
+ *  its shape on a tinted surface (a selected comment, a decision block) where the fill alone is
+ *  almost the tint. Decorative; the badge's text pair is registered above. */
+export const badgePrimaryEdge = "border-badge-info-edge";
+
+/** The bar over words a reader selected in an ask, a comment or a message
+ *  (`features/threads/SelectedWordsBar.tsx`): the document editor's own selection bar
+ *  (`.dispatch-action-bar`, `@legion/proof-editor`'s `lib.css`, `#1f1f1f` under `#f5f5f5`) drawn
+ *  again in the palette's nearest shades, the same neutral charcoal pill in either scheme, with
+ *  each action's key in a faint chip beside its name, as the card's menu draws its keys. The
+ *  chip's fill is a white tint over the pill, so its text is measured against the pill. */
+export const selectionBarBg = "border-selection-bar-tint bg-selection-bar";
+/** The bar's lift: `--color-contents-shadow`, black at 20%, the editor bar's own shadow. */
+export const selectionBarShadow = "shadow-[0_6px_18px_var(--color-contents-shadow)]";
+export const selectionBarText = "text-selection-bar-ink";
+export const selectionBarKey = "bg-selection-bar-tint text-selection-bar-key-ink";
+export const selectionBarButtonHoverBg = "hover:bg-selection-bar-tint";
+registerText(
+  "selection bar action",
+  FEATURE_COLORS["selection-bar-ink"],
+  FEATURE_COLORS["selection-bar"]
+);
+registerText(
+  "selection bar key",
+  FEATURE_COLORS["selection-bar-key-ink"],
+  FEATURE_COLORS["selection-bar"]
+);
 
 // ---------------------------------------------------------------------------------------------
 // The issue page's palette (dispatch://INFRA-1196): the approved prototype's colours, as

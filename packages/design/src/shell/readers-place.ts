@@ -21,6 +21,7 @@
  * (`features/refs/useRenderedMarkdown.tsx`): it is one keeper and one name.
  */
 
+import { designConfig } from "../config";
 import {
   knowThePagesOwnScroll,
   theReaderIsScrolling,
@@ -34,6 +35,19 @@ import {
 interface ReadersBlock {
   readonly index: number;
   readonly top: number;
+}
+
+/** The element whose box stands for `element` where the app's folds hide it
+ *  (`designConfig().folds`), and `element` itself in an app with no folds. */
+function foldAnchor(element: Element): Element {
+  return designConfig().folds?.anchor(element) ?? element;
+}
+
+/** Whether a fold of the app's hides `element` (`designConfig().folds`): never in an app with no
+ *  folds. */
+function folded(element: Element): boolean {
+  const folds = designConfig().folds;
+  return folds !== undefined && element.closest(`[${folds.hiddenAttribute}]`) !== null;
 }
 
 /** The top of `scroller`'s scrollport - the box that scrolls a document, the page itself where
@@ -71,14 +85,17 @@ function firstBlockOnScreen(drawn: HTMLElement, edge: number): number | undefine
   let found: number | undefined;
   while (low <= high) {
     const middle = (low + high) >> 1;
-    if (blocks[middle].getBoundingClientRect().bottom > edge) {
+    if (foldAnchor(blocks[middle]).getBoundingClientRect().bottom > edge) {
       found = middle;
       high = middle - 1;
     } else {
       low = middle + 1;
     }
   }
-  return found;
+  // A block folded since the last reading cannot be the reader's new place. Its anchor can
+  // be measured above, but nothing inside it can, and the next visible block now holds them.
+  while (found !== undefined && found < blocks.length && folded(blocks[found])) found++;
+  return found !== undefined && found < blocks.length ? found : undefined;
 }
 
 function readersBlock(drawn: HTMLElement | null): ReadersBlock | undefined {
@@ -124,7 +141,7 @@ export function whereTheReaderIs(scroller: HTMLElement | null): number {
 
 /** How far down whatever carries `within` the reader is. */
 function scrollOffset(within: HTMLElement): number {
-  return whereTheReaderIs(whatScrolls(within));
+  return whereTheReaderIs(whatScrolls(foldAnchor(within) as HTMLElement));
 }
 
 /** Where the page's own place-keeping last left each box it scrolled, and where it last left
@@ -437,6 +454,7 @@ function contentUnder(element: HTMLElement, foot: number): Element | null {
     node = node.parentElement
   ) {
     for (let next = node.nextElementSibling; next !== null; next = next.nextElementSibling) {
+      if (folded(next)) continue;
       const { position } = getComputedStyle(next);
       if (position === "absolute" || position === "fixed" || position === "sticky") continue;
       const box = next.getBoundingClientRect();
@@ -466,7 +484,7 @@ function contentUnder(element: HTMLElement, foot: number): Element | null {
  * page by the whole document's height.
  */
 function theirPlace(drawn: HTMLElement): TheirPlace | undefined {
-  if (drawn.getClientRects().length === 0) {
+  if (folded(drawn) || drawn.getClientRects().length === 0) {
     return undefined;
   }
   const where = readersBlock(drawn);
@@ -551,6 +569,9 @@ export function keepTheReadersPlace(drawn: HTMLElement): () => void {
     if (
       kept === undefined ||
       !drawn.contains(kept.block) ||
+      folded(drawn) ||
+      folded(kept.block) ||
+      (kept.under !== null && folded(kept.under)) ||
       (kept.under !== null && !kept.under.isConnected) ||
       offset !== left ||
       kept.block.getClientRects().length === 0
@@ -577,7 +598,13 @@ export function keepTheReadersPlace(drawn: HTMLElement): () => void {
   // answered by doing nothing: that is how the page kept a panel's 64 px for 844 ms.
   const scrolled = () => {
     const kept = place;
-    if (kept === undefined || !drawn.contains(kept.block) || kept.edge === "bottom") {
+    if (
+      kept === undefined ||
+      !drawn.contains(kept.block) ||
+      folded(drawn) ||
+      folded(kept.block) ||
+      kept.edge === "bottom"
+    ) {
       // A run held by its own bottom edge is held because the reader is past it, and a scroll
       // may have taken them off it or onto it: where they are now is taken afresh.
       take();
@@ -620,7 +647,7 @@ export function keepTheReadersPlace(drawn: HTMLElement): () => void {
   const sizes = new ResizeObserver(check);
   sizes.observe(drawn);
   sizes.observe(document.body);
-  const scroller = whatScrolls(drawn);
+  const scroller = whatScrolls(foldAnchor(drawn) as HTMLElement);
   if (scroller !== null) {
     sizes.observe(scroller);
   }

@@ -18,19 +18,22 @@ import {
   textPrimaryOnCanvas,
 } from "@legion/design/theme/shell-classes";
 import type { Row } from "@tanstack/react-table";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useContext, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { IssueSummary } from "../../api/types";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { issueStatusScale } from "../../theme/classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { issueStatuses, statusLabel } from "./board-model";
+import { AllInContext } from "./issues-table-columns";
 import { columnFilterSpec, type Item } from "./issues-table-model";
 
 /** One issue's row: its cells, and the Start next the reader reaches by hovering it, which is
  *  held while a table action is out (`busy`, `heldPress`) as a `StepButton` is, and for the same
  *  reason: from its own press until the list read again moves its issue up the queue and takes
- *  it away, so it keeps the focus while its write is out and its going is the press's doing. */
+ *  it away, so it keeps the focus while its write is out and its going is the press's doing. A
+ *  row draws Start next only behind the head of Legion's queue, and waits for every issue of the
+ *  listing (`AllInContext`). */
 export function IssueRow({
   busy,
   index,
@@ -51,6 +54,7 @@ export function IssueRow({
   row: Row<Item>;
 }): ReactNode {
   const { issue, queue } = row.original;
+  const allIn = useContext(AllInContext);
   const changed = moved.has(issue.key);
   return (
     <tr
@@ -69,7 +73,7 @@ export function IssueRow({
         row={row}
         // A table that offers no Start next (`onStartNext`) draws no cell after its columns.
         trailing={
-          onStartNext === undefined ? undefined : queue !== undefined && queue > 1 ? (
+          onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
             <button
               className={`rounded-md border px-2 py-0.5 text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
               {...heldPress(busy, () => onStartNext(issue.key))}

@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
@@ -53,6 +54,7 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue(listed),
     spyOn(api, "listAgents").mockResolvedValue([]),

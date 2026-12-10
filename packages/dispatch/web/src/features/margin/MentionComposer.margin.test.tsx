@@ -1,20 +1,20 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { userOnFakeClock } from "@legion/design/testing/user";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: a drop of files, and a press on a keystroke React has not rendered, neither of which user-event has a form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, commentBodyRequest } from "../../api/client";
 import {
   type ComposerAnchor,
   type ComposerKind,
   hasUnsavedInput,
 } from "../conversation/composer-model";
 import { canSubmitComposer, MentionComposer } from "../conversation/MentionComposer";
+import type { SaveCommentEdit } from "../conversation/send-request";
 import type { RecordMarkPlacement } from "../doc/editor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -28,6 +28,8 @@ import {
 } from "./margin-context";
 import { issue, specArtifact, stubDocumentBridge } from "./margin-fixture";
 import type { MarginOwner } from "./useMarginItems";
+
+// biome-ignore lint/style/noRestrictedImports: a drop of files, and a press on a keystroke React has not rendered, neither of which user-event has a form for
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -50,7 +52,7 @@ function Composer({
   onSaved?: () => void;
   owner: MarginOwner;
   replyTo?: string;
-  saveEdit?: (id: string, body: string) => Promise<unknown>;
+  saveEdit?: SaveCommentEdit;
 }) {
   return (
     <MentionComposer
@@ -1043,14 +1045,14 @@ test("inline Composer posts a reply to its thread root with Ctrl+Enter", async (
   }
 });
 
-test("edit Composer PATCHes the author comment body and reads Save", async () => {
+test("edit Composer PUTs the author comment body held to the ETag it read, and reads Save", async () => {
   const user = userEvent.setup();
-  const editComment = spyOn(api, "editComment").mockResolvedValue(undefined as never);
-  // The edit reads the comment's blocks; this comment is not indexed, so the save carries none.
-  const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
-    blocks: [],
-    indexed: false,
-    item: graphNode({ id: "comment-1", issue_key: "CORE-1", kind: "comment" }),
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockResolvedValue(undefined);
+  // The edit reads the comment's body with its ETag; this comment is not indexed, so the save
+  // carries no block ids.
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue({
+    answer: { blocks: [], body: "Original comment", id: "comment-1", indexed: false },
+    etag: '"0"',
   });
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -1067,7 +1069,8 @@ test("edit Composer PATCHes the author comment body and reads Save", async () =>
   );
 
   try {
-    expect(screen.getByRole("button", { name: "Save" })).not.toBeNull();
+    // Save names itself once the read it is held to is in.
+    expect(await screen.findByRole("button", { name: "Save" })).not.toBeNull();
     const comment = screen.getByLabelText<HTMLTextAreaElement>("Edit comment");
     expect(comment.value).toBe("Original comment");
     await user.click(comment);
@@ -1076,29 +1079,28 @@ test("edit Composer PATCHes the author comment body and reads Save", async () =>
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() =>
-      expect(editComment).toHaveBeenCalledWith(
-        "comment-1",
-        { body: "Revised comment" },
+      expect(saveCommentBody).toHaveBeenCalledWith(
+        commentBodyRequest("comment-1", { body: "Revised comment" }, '"0"'),
         keyedAttempt
       )
     );
   } finally {
     view.unmount();
-    editComment.mockRestore();
-    commentBlocks.mockRestore();
+    saveCommentBody.mockRestore();
+    getCommentBody.mockRestore();
   }
 });
 
 test("edit Composer saves the text in the field at Save time, not the text of the last render", async () => {
   // A keystroke and the Save click can land in the same frame under load: the textarea already
   // holds the new text while React has not re-rendered with the new state. Saving the render's
-  // text would PATCH the unedited body and mark it "edited".
-  const editComment = spyOn(api, "editComment").mockResolvedValue(undefined as never);
-  // The edit reads the comment's blocks; this comment is not indexed, so the save carries none.
-  const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
-    blocks: [],
-    indexed: false,
-    item: graphNode({ id: "comment-1", issue_key: "CORE-1", kind: "comment" }),
+  // text would PUT the unedited body and mark it "edited".
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockResolvedValue(undefined);
+  // The edit reads the comment's body with its ETag, which Save waits for; this comment is not
+  // indexed, so the save carries no block ids.
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue({
+    answer: { blocks: [], body: "Original comment", id: "comment-1", indexed: false },
+    etag: '"0"',
   });
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -1115,24 +1117,24 @@ test("edit Composer saves the text in the field at Save time, not the text of th
   );
 
   try {
+    const save = await screen.findByRole("button", { name: "Save" });
     const comment = screen.getByLabelText<HTMLTextAreaElement>("Edit comment");
     // The browser has applied the keystroke; no change event has reached React yet.
     comment.value = "Edited comment";
     // user-event has no form for this: its click renders before the press, and that render
     // would put the last rendered body back into the field, undoing the keystroke above.
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(save);
 
     await waitFor(() =>
-      expect(editComment).toHaveBeenCalledWith(
-        "comment-1",
-        { body: "Edited comment" },
+      expect(saveCommentBody).toHaveBeenCalledWith(
+        commentBodyRequest("comment-1", { body: "Edited comment" }, '"0"'),
         keyedAttempt
       )
     );
   } finally {
     view.unmount();
-    editComment.mockRestore();
-    commentBlocks.mockRestore();
+    saveCommentBody.mockRestore();
+    getCommentBody.mockRestore();
   }
 });
 

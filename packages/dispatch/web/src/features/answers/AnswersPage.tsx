@@ -1,6 +1,7 @@
 import { CappedGroup } from "@legion/design/components/CappedGroup";
 import { EmptyState } from "@legion/design/components/EmptyState";
 import { LabelPill, Pill } from "@legion/design/components/Pill";
+import { useKeymapScope } from "@legion/design/shell/keymap";
 import { focusOnDocument } from "@legion/design/shell/roving";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
@@ -29,6 +30,7 @@ import { postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
+import { useSelectionBarKeys } from "../threads/quote-reply";
 
 const PAGE_SIZE = 50;
 
@@ -207,6 +209,10 @@ function AnswerRow({
  *  causes, which puts the new answer at the top and marks the old row "Changed since". */
 export function AnswersPage(): ReactNode {
   useDocumentTitle("Answered by you · Dispatch");
+  // The selection bar's keys over the card a Change answer opens, which offers Quote reply and
+  // Define on its question (`threads/quote-reply.ts`) wherever the focus is.
+  useKeymapScope("answers");
+  useSelectionBarKeys("answers");
   const [changing, setChanging] = useState<{ askId: string; takeFocus: () => boolean } | null>(
     null
   );

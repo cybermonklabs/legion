@@ -7,12 +7,13 @@ import { pickNamed } from "@legion/design/testing/list-picks";
 import { userOnFakeClock } from "@legion/design/testing/user";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { movedNote, STOPPED_NOTE } from "../../__tests__/draft-matrix-fixture";
+import { movedNote, STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
 import { issue } from "../../__tests__/issue-picks";
-import { keptWrites } from "../../__tests__/kept-sends-harness";
+import { keptWrites, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, agentMessageRequest, api } from "../../api/client";
 import type {
@@ -1211,7 +1212,8 @@ async function failToTheDeadline(): Promise<void> {
 
 // A send still out at the write deadline is late. The press's hold ends there, the
 // dialog says the send is still being tried, and Stop trying gives Send back enabled with what
-// stopped it, for a send to one, a broadcast and a comment mentioning two recipients.
+// stopped it, for a send to one, a broadcast and a comment mentioning two recipients: each says
+// Dispatch has not confirmed it, in the words of what it is, never that it could not be sent.
 test("Send's hold ends at the write deadline", async () => {
   const unavailable = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
   const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(unavailable);
@@ -1233,7 +1235,7 @@ test("Send's hold ends at the write deadline", async () => {
     expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Stop trying" }));
     await tick(0);
-    expect(screen.getByText(STOPPED_NOTE)).toBeTruthy();
+    expect(screen.getByText(STOPPED_NOTES.message)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Send" }).getAttribute("aria-disabled")).toBeNull();
     expect(screen.getByRole("textbox", { name: "Comment" })).toHaveValue("Status please");
 
@@ -1248,7 +1250,7 @@ test("Send's hold ends at the write deadline", async () => {
     expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Stop trying" }));
     await tick(0);
-    expect(screen.getByText(`Couldn't send — ${STOPPED_NOTE}`)).toBeTruthy();
+    expect(screen.getByText(STOPPED_NOTES.message)).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Send to 2" }).getAttribute("aria-disabled")
     ).toBeNull();
@@ -1266,7 +1268,7 @@ test("Send's hold ends at the write deadline", async () => {
     expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Stop trying" }));
     await tick(0);
-    expect(screen.getByText(`Couldn't send — ${STOPPED_NOTE}`)).toBeTruthy();
+    expect(screen.getByText(STOPPED_NOTES.comment)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Send to 2" })).not.toHaveAttribute("aria-disabled");
     expect(screen.getByRole("textbox", { name: "Broadcast message" })).toHaveValue("Status please");
   } finally {
@@ -1474,12 +1476,12 @@ test.each([
     await failToTheDeadline();
     await user.click(screen.getByRole("button", { name: "Stop trying" }));
     await tick(0);
-    expect(screen.getByText(STOPPED_NOTE)).toBeVisible();
+    expect(screen.getByText(STOPPED_NOTES.message)).toBeVisible();
     const attempts = send.mock.calls.length;
 
     await pickRecipients(user, ["Reviewer"]);
     expect(screen.getByRole("textbox", { name: "Broadcast message" })).toHaveValue(draft);
-    expect(screen.queryByText(STOPPED_NOTE)).not.toBeInTheDocument();
+    expect(screen.queryByText(STOPPED_NOTES.message)).not.toBeInTheDocument();
     expect(send).toHaveBeenCalledTimes(attempts);
     if (action === "discard the stopped draft") {
       expect(writesOf(dialog.queryClient).rows()).toMatchObject([
@@ -1507,7 +1509,7 @@ test.each([
       await tick(0);
       const turn = within(within(sessionRow.container).getByTestId("agent-send-held"));
       expect(turn.getByText(draft)).toBeVisible();
-      expect(turn.getByText(STOPPED_NOTE)).toBeVisible();
+      expect(turn.getByText(STOPPED_NOTES.message)).toBeVisible();
       expect(turn.getByRole("button", { name: "Retry" })).toBeVisible();
       expect(send).toHaveBeenCalledTimes(attempts);
       return;
@@ -1515,7 +1517,7 @@ test.each([
 
     await user.click(screen.getByTitle("Remove Reviewer from this broadcast"));
     expect(screen.getByRole("textbox", { name: "Comment" })).toHaveValue(draft);
-    expect(screen.getByText(STOPPED_NOTE)).toBeVisible();
+    expect(screen.getByText(STOPPED_NOTES.message)).toBeVisible();
     const edited =
       action === "send edited text without replacing the stopped request"
         ? "Use the updated text."
@@ -1547,7 +1549,7 @@ test.each([
     await tick(0);
     const turn = within(within(sessionRow.container).getByTestId("agent-send-held"));
     expect(turn.getByText(draft)).toBeVisible();
-    expect(turn.getByText(STOPPED_NOTE)).toBeVisible();
+    expect(turn.getByText(STOPPED_NOTES.message)).toBeVisible();
     expect(turn.getByRole("button", { name: "Retry" })).toBeVisible();
   } finally {
     realClock();
@@ -1691,14 +1693,26 @@ test("closing the dialog over a message asks before it discards it", async () =>
   }
 });
 
-async function stopCompose(user: UserEvent): Promise<void> {
+/** Sends the dialog's one draft, waits it out to the write deadline and stops it: it then says
+ *  Dispatch has not confirmed it, in the words of what it is (`kind`). */
+async function stopCompose(user: UserEvent, kind: keyof typeof STOPPED_NOTES): Promise<void> {
   const pane = within(screen.getByRole("dialog", { name: "New message" }));
   await user.click(pane.getByRole("button", { name: "Send" }));
   await tick(0);
   await failToTheDeadline();
   await user.click(pane.getByRole("button", { name: "Stop trying" }));
   await tick(0);
-  expect(pane.getByText(STOPPED_NOTE)).toBeVisible();
+  expect(pane.getByText(STOPPED_NOTES[kind])).toBeVisible();
+}
+
+/** Rejects with `error` on the fake clock's next millisecond, inside the `tick` after a press,
+ *  rather than at once. A send Dispatch refuses at once settles its composer's hold on the send's
+ *  name (`useSending`) a few turns after the press's own wrapper has let go of `act`, so the
+ *  dialog would draw that update outside it. */
+function refuseOnNextTick(error: Error): Promise<never> {
+  const { promise, reject } = Promise.withResolvers<never>();
+  setTimeout(() => reject(error), 1);
+  return promise;
 }
 
 test.each([
@@ -1729,10 +1743,13 @@ test.each([
   const interrupted = new SendInterruptedError();
   const unavailable = new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
   // A real reload releases issue comments to Pending changes. Supply its interruption error to
-  // the mounted editor's real write store to exercise the decision over that kept state.
+  // the mounted editor's real write store to exercise the decision over that kept state. A
+  // refusal or an interruption comes on the next tick (`refuseOnNextTick`).
   const send = spyOn(api, "send").mockImplementation(async (request, bounds) => {
     bounds.sent?.(request);
-    throw state === "refused" ? refusal : state === "interrupted" ? interrupted : unavailable;
+    if (state === "refused") return refuseOnNextTick(refusal);
+    if (state === "interrupted") return refuseOnNextTick(interrupted);
+    throw unavailable;
   });
   const listIssues = mockIssueList();
   const getComment = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
@@ -1746,13 +1763,17 @@ test.each([
   const changed = resend === "same address, edited text";
   const retry = (state === "stopped" || state === "interrupted") && !moved && !changed && !aged;
   const kept = !retry && (state !== "refused" || moved);
+  // A comment's own words (`SEND_KIND_WORDS`): what may have been posted, or was not sent.
   const note = {
-    expired: new SendExpiredError().message,
-    interrupted: interrupted.message,
+    expired:
+      "Dispatch has not confirmed your comment: it may have been posted. The first try is 24 " +
+      "hours old or more, so a Retry is a new write. It can be posted a second time if the " +
+      "first try was.",
+    interrupted: `Not sent: this page was closed before your comment went out. ${sameKeyRetryWords("posted")}`,
     refused: `Couldn't send — ${refusal.message}`,
-    stopped: STOPPED_NOTE,
+    stopped: STOPPED_NOTES.comment,
   }[state];
-  const movedFromOriginal = movedNote("to CORE-1");
+  const movedFromOriginal = movedNote("comment", "to CORE-1");
   const pending = () =>
     within(recovery.container).queryByRole("region", { name: "Pending changes" });
   try {
@@ -1762,7 +1783,7 @@ test.each([
     await user.clear(field);
     await write(user, "Comment", original);
     if (state === "stopped") {
-      await stopCompose(user);
+      await stopCompose(user, "comment");
     } else {
       await user.click(pane.getByRole("button", { name: "Send" }));
       await tick(0);
@@ -1902,7 +1923,7 @@ test("an unchanged Compose resend after a 503 then 400 uses a new key and clears
     expect(pane.getByText(`Couldn't send — ${refused}`)).toBeVisible();
 
     await pickIssue(user);
-    expect(pane.queryByText(movedNote("as a direct message"))).not.toBeInTheDocument();
+    expect(pane.queryByText(movedNote("message", "as a direct message"))).not.toBeInTheDocument();
     expect(pane.queryByText(`Couldn't send — ${refused}`)).not.toBeInTheDocument();
     await pickIssue(user, "No issue");
     expect(pane.getByRole("textbox", { name: "Comment" })).toHaveValue(draft);
@@ -1960,7 +1981,7 @@ test.each([
     await pickRecipients(user, ["Planner"]);
     await pickIssue(user);
     await write(user, "Comment", word);
-    await stopCompose(user);
+    await stopCompose(user, "comment");
     expect(pending()).not.toBeInTheDocument();
     const first = send.mock.calls[0];
     if (first === undefined) throw new Error("the comment was not attempted");
@@ -1978,7 +1999,7 @@ test.each([
       await pickIssue(user, "CORE-2 · Follow up");
       await user.clear(pane.getByRole("textbox", { name: "Comment" }));
       await write(user, "Comment", secondWord);
-      await stopCompose(user);
+      await stopCompose(user, "comment");
       await pickRecipients(user, ["Builder"]);
       await user.click(pane.getByTitle("Remove Reviewer from this comment"));
       await pickIssue(user, "No issue");
@@ -2003,7 +2024,7 @@ test.each([
       }
       await pickRecipients(user, ["Reviewer"]);
       await user.click(pane.getByTitle("Remove Planner from this comment"));
-      expect(pane.queryByText(STOPPED_NOTE)).not.toBeInTheDocument();
+      expect(pane.queryByText(STOPPED_NOTES.comment)).not.toBeInTheDocument();
       expect(pending()).not.toBeInTheDocument();
       if (exit === "Cancel's Discard") {
         await user.click(pane.getByRole("button", { name: "Cancel" }));
@@ -2077,9 +2098,12 @@ test.each([
   }
 });
 
+// Each stopped send is named, wherever the editor has moved since, as what it was where it went:
+// the direct message as a message that may have been delivered, the comment on CORE-1 as a
+// comment that may have been posted, with no kind named for what a send from here makes.
 test("a returning recipient can send to another issue and still retry the original request", async () => {
-  const directWarning = movedNote("as a direct message");
-  const issueWarning = movedNote("to CORE-1");
+  const directWarning = movedNote("message", "as a direct message");
+  const issueWarning = movedNote("comment", "to CORE-1");
   const word = "Keep the original request.";
   const down = new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
   const refusal = new ApiError(400, { code: "SEND_REFUSED", error: "The new comment was refused" });
@@ -2097,18 +2121,20 @@ test("a returning recipient can send to another issue and still retry the origin
   try {
     await pickRecipients(user, ["Planner"]);
     await write(user, "Comment", "Keep this direct message too.");
-    await stopCompose(user);
+    await stopCompose(user, "message");
     await pickIssue(user);
     await user.clear(pane.getByRole("textbox", { name: "Comment" }));
     await write(user, "Comment", word);
     const commentAt = send.mock.calls.length;
-    await stopCompose(user);
+    await stopCompose(user, "comment");
     const first = send.mock.calls[commentAt];
     if (first === undefined) throw new Error("the comment was not attempted");
 
     await pickRecipients(user, ["Reviewer"]);
     expect(pane.getByRole("textbox", { name: "Broadcast message" })).toHaveValue(word);
-    expect(pane.queryByText(STOPPED_NOTE)).not.toBeInTheDocument();
+    for (const note of Object.values(STOPPED_NOTES)) {
+      expect(pane.queryByText(note)).not.toBeInTheDocument();
+    }
     expect(pane.queryByText(directWarning)).not.toBeInTheDocument();
     expect(pane.queryByText(issueWarning)).not.toBeInTheDocument();
     await pickIssue(user, "CORE-2 · Follow up");
@@ -2120,7 +2146,7 @@ test("a returning recipient can send to another issue and still retry the origin
     expect(pane.getByText(directWarning)).toBeVisible();
     expect(screen.queryByRole("region", { name: "Pending changes" })).not.toBeInTheDocument();
     const changedAt = send.mock.calls.length;
-    send.mockRejectedValueOnce(refusal);
+    send.mockImplementationOnce(() => refuseOnNextTick(refusal));
     await user.click(pane.getByRole("button", { name: "Send" }));
     await tick(0);
     expect(pane.getByText(`Couldn't send — ${refusal.message}`)).toBeVisible();
@@ -2134,7 +2160,7 @@ test("a returning recipient can send to another issue and still retry the origin
     expect(changed[1].key).not.toBe(first[1].key);
 
     await pickIssue(user);
-    expect(pane.getByText(STOPPED_NOTE)).toBeVisible();
+    expect(pane.getByText(STOPPED_NOTES.comment)).toBeVisible();
     expect(pane.queryByText(`Couldn't send — ${refusal.message}`)).not.toBeInTheDocument();
     expect(pane.getByText(directWarning)).toBeVisible();
     expect(pane.queryByText(issueWarning)).not.toBeInTheDocument();
@@ -2196,7 +2222,7 @@ test("resending a stopped send reuses its key and clears the newer refusal at th
   try {
     await pickRecipients(user, ["Planner"]);
     await write(user, "Comment", original);
-    await stopCompose(user);
+    await stopCompose(user, "message");
     const first = send.mock.calls[0];
     if (first === undefined) throw new Error("the original message was not attempted");
 
@@ -2219,7 +2245,7 @@ test("resending a stopped send reuses its key and clears the newer refusal at th
       notice.getByText(/without discarding, find this send in the recipient's session/)
     ).toBeVisible();
     expect(notice.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-    expect(pane.queryByText(STOPPED_NOTE)).not.toBeInTheDocument();
+    expect(pane.queryByText(STOPPED_NOTES.message)).not.toBeInTheDocument();
     expect(pane.getByRole("button", { name: "Retry" })).toBeVisible();
     expect(pane.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument();
     expect(send.mock.calls[editedAt]?.[0].body).toMatchObject({ body: edited });
@@ -2279,7 +2305,7 @@ test("two stopped issue comments at one address show their own text beside the c
       await user.clear(field);
       await write(user, "Comment", body);
       const at = send.mock.calls.length;
-      await stopCompose(user);
+      await stopCompose(user, "comment");
       expect(send.mock.calls[at]?.[0].body).toMatchObject({
         body: `[@Planner](dispatch://agent/planner-session)\n\n${body}`,
       });
@@ -2340,7 +2366,7 @@ test("an expired send still warns when Compose moves to another address", async 
     expect(pane.getByText(expired)).toBeVisible();
 
     await pickIssue(user);
-    expect(pane.getByText(movedNote("as a direct message"))).toBeVisible();
+    expect(pane.getByText(movedNote("message", "as a direct message"))).toBeVisible();
     expect(pane.queryByText(expired)).not.toBeInTheDocument();
 
     await pickIssue(user, "No issue");
@@ -2447,13 +2473,13 @@ test.each(["Cancel", "reload"] as const)(
       });
       await pickRecipients(user, ["Planner"]);
       await write(user, "Comment", word);
-      await stopCompose(user);
+      await stopCompose(user, "message");
       const first = send.mock.calls[0];
       if (first === undefined) throw new Error("the direct message was not attempted");
       await pickRecipients(user, ["Reviewer"]);
       await pickIssue(user);
       await user.click(pane.getByTitle("Remove Reviewer from this comment"));
-      expect(pane.getByText(movedNote("as a direct message"))).toBeVisible();
+      expect(pane.getByText(movedNote("message", "as a direct message"))).toBeVisible();
 
       let client = dialog.queryClient;
       if (exit === "Cancel") {
@@ -2471,7 +2497,7 @@ test.each(["Cancel", "reload"] as const)(
       session = renderSessionRow(planner, client);
       const turn = within(within(session.container).getByTestId("agent-send-held"));
       expect(turn.getByText(word)).toBeVisible();
-      expect(turn.getByText(STOPPED_NOTE)).toBeVisible();
+      expect(turn.getByText(STOPPED_NOTES.message)).toBeVisible();
       const attempts = send.mock.calls.length;
       send.mockResolvedValueOnce(message(planner.session_id, word, []));
       await user.click(turn.getByRole("button", { name: "Retry" }));

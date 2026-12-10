@@ -1,0 +1,143 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+
+# The files an app importing @legion/design reads: the exports' TypeScript and CSS sources,
+# the Inter subset with its licence and subset script, the layout instruments' pinned faces,
+# the manifest and the TypeScript configuration. The public testing entries live in src/testing.
+filegroup(
+    name = "srcs",
+    srcs = glob([
+        "src/**",
+        "css/**",
+        "fonts/**",
+        "layout-fonts/**",
+    ]) + [
+        "package.json",
+        "tsconfig.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The independent consumer's sources and build configuration, without generated output or tests.
+filegroup(
+    name = "consumer_srcs",
+    srcs = glob(
+        ["consumer/**"],
+        exclude = [
+            "consumer/**/*.test.ts",
+            "consumer/**/*.test.tsx",
+            "consumer/dist/**",
+        ],
+    ),
+    visibility = ["//visibility:public"],
+)
+
+# Fixtures and the happy-dom, configuration and row-deadline preloads of the package's tests.
+_TEST_SUPPORT = glob(
+    ["tests/**"],
+    exclude = [
+        "tests/**/*.test.ts",
+        "tests/**/*.test.tsx",
+    ],
+) + [
+    "bunfig.toml",
+    "//packages/test-fixtures:srcs",
+]
+
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the package's rows (`bun run test tests`),
+# in random order (bunfig.toml), without also running the consumer's separately owned rows.
+bun_test(
+    name = "bun_test",
+    srcs = glob([
+        "tests/**/*.test.ts",
+        "tests/**/*.test.tsx",
+    ]),
+    bun_args = ["tests"],
+    data = [":srcs"] + _TEST_SUPPORT,
+    tags = ["cpu:8"],
+)
+
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): `bun run typecheck`, the package's
+# src/ and tests/ program. consumer/tsconfig.json owns the consumer's files instead.
+bun_script_test(
+    name = "typecheck",
+    data = [":srcs"] + _TEST_SUPPORT + glob(["tests/**"]),
+)
+
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui): `bun run test` in the independent consumer,
+# its twelve family rows and portable source-design checks, with the package's test preloads.
+bun_test(
+    name = "bun_test_consumer",
+    srcs = [
+        "consumer/design-checks.test.ts",
+        "consumer/families.test.tsx",
+    ],
+    data = [
+        ":srcs",
+        ":consumer_srcs",
+    ] + _TEST_SUPPORT,
+    directory = "packages/design/consumer",
+)
+
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): `bun run typecheck` in the consumer,
+# its src/, family rows, design checks, driver and Vite configuration.
+bun_script_test(
+    name = "consumer_typecheck",
+    data = [
+        ":srcs",
+        ":consumer_srcs",
+    ] + _TEST_SUPPORT + glob([
+        "consumer/**/*.test.ts",
+        "consumer/**/*.test.tsx",
+    ]),
+    directory = "packages/design/consumer",
+    script = "typecheck",
+)
+
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui): `bun run build:checks` in the consumer builds
+# once (`bun run build`), then runs `bun run check:classes` and `bun run check:font-hash` over
+# that build, in the same sandbox, as //packages/dispatch:build does for the dashboard.
+bun_script_test(
+    name = "consumer_build",
+    data = [
+        ":srcs",
+        ":consumer_srcs",
+    ],
+    directory = "packages/design/consumer",
+    script = "build:checks",
+)
+
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui): `bun run copy-search` over the consumer's
+# source and assets, including the structural-copy check with no baseline.
+bun_script_test(
+    name = "consumer_copy_search",
+    data = [
+        ":srcs",
+        ":consumer_srcs",
+    ],
+    directory = "packages/design/consumer",
+    script = "copy-search",
+)
+
+# Job test (unit test/test): scripts/third-party-notices.test.ts reads the typeface's manifest
+# and SIL Open Font License, beside the font bytes that the dashboard ships.
+filegroup(
+    name = "reads_scripts",
+    srcs = glob(["fonts/inter/**"]),
+    visibility = ["//scripts:__pkg__"],
+)
+
+# //:bun_install_inputs holds both workspace manifests.
+exports_files(
+    [
+        "consumer/package.json",
+        "package.json",
+    ],
+    visibility = ["//:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates and censuses that read it.
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

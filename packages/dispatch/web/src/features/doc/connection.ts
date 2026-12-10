@@ -24,9 +24,28 @@ function savedEdits(count: number): string {
   return count === 1 ? "1 edit" : `${count} edits`;
 }
 
-export function pendingNotice(
+/** Whether the document is connected and the edits this browser keeps for it wait on nothing but
+ *  the room's acknowledgement: kept (`stored`), sendable, and not given up for a rebuild. The
+ *  notice says so of them only once that wait is late (`pendingNotice`'s
+ *  `acknowledgementLate`), which its host times, `SEND_DEADLINE_MS`, from when the oldest edit
+ *  still unacknowledged was recorded (`PendingState.oldestAt`, `ConnectionDot`). */
+export function awaitsAcknowledgement(
   connection: ConnectionState,
   pending: PendingState | undefined
+): boolean {
+  return (
+    connection === "connected" &&
+    pending?.stored === true &&
+    pending.count > 0 &&
+    !pending.readOnly &&
+    pending.rebuiltAt === undefined
+  );
+}
+
+export function pendingNotice(
+  connection: ConnectionState,
+  pending: PendingState | undefined,
+  acknowledgementLate = false
 ): string | undefined {
   if (pending === undefined) {
     return undefined;
@@ -34,16 +53,19 @@ export function pendingNotice(
   if (pending.rebuiltAt !== undefined) {
     return `Edits saved in this browser at ${new Date(pending.rebuiltAt).toLocaleString()} could not be applied: the document was rebuilt since.`;
   }
-  if (pending.readOnly && pending.count > 0) {
-    return `${savedEdits(pending.count)} saved in this browser can't be sent: this document is read-only.`;
+  if (pending.readOnly) {
+    return pending.count > 0
+      ? `${savedEdits(pending.count)} saved in this browser can't be sent: this document is read-only.`
+      : undefined;
   }
-  if (connection === "offline" || connection === "connecting") {
-    if (!pending.stored) {
-      return "Edits typed now will not survive a reload.";
-    }
-    if (pending.count > 0) {
-      return `${savedEdits(pending.count)} saved in this browser, not sent yet.`;
-    }
+  if (!pending.stored) {
+    return "Edits typed now will not survive a reload.";
+  }
+  if (
+    (pending.count > 0 && (connection === "offline" || connection === "connecting")) ||
+    (awaitsAcknowledgement(connection, pending) && acknowledgementLate)
+  ) {
+    return `${savedEdits(pending.count)} saved in this browser, not confirmed by Dispatch yet.`;
   }
   return undefined;
 }

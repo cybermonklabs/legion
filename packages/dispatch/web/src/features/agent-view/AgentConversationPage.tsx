@@ -37,8 +37,9 @@ import { useAgents } from "../conversation/useAgents";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
 import { sessionCommands, sessionSettingsView } from "./conversation";
 import { MessageBoxHelp } from "./MessageBoxHelp";
@@ -419,6 +420,7 @@ export function AgentConversationPage({
   const stopWrite = useKeyedWrite({
     inline: true,
     label: () => "Stop turn",
+    made: STOPPED_TURN_STOP_WORDS.made,
     request: (turnId: string) => interruptRequest(sessionId, { turn_id: turnId }),
     target: () => `stop:${sessionId}`,
   });
@@ -444,12 +446,22 @@ export function AgentConversationPage({
           result = "Dispatch could not confirm whether the turn stopped.";
       }
     } catch (error) {
+      // A stop that ended without Dispatch's verdict - the reader stopped it, its key ran out, or
+      // Dispatch refused it after an attempt that may have landed unseen - may have been made, so
+      // it never says the turn could not be stopped, as Dispatch's own refusal or an error does.
+      const { anew, made, what } = STOPPED_TURN_STOP_WORDS;
       result =
         error instanceof ApiError && error.status === 409 && error.code === "AGENT_NO_ANSWER"
           ? error.stopNoAnswerCause === "no_responder"
             ? "The stop reached no session. Nothing stopped."
             : null
-          : apiErrorMessage(error, "Could not stop the turn.");
+          : endedWithoutVerdict(error)
+            ? stoppedWriteNote(
+                what,
+                made,
+                error instanceof SendStoppedError ? { anew, stopped: error } : { anew }
+              )
+            : apiErrorMessage(error, "Could not stop the turn.");
     } finally {
       stopping.current = false;
     }

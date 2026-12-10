@@ -145,7 +145,7 @@ interface DrawnPane {
 
 /**
  * The window's panes in the layout's own order, each with the index to draw it by. A layout
- * string names its panes in index order and carries no index of its own, so a pane no session
+ * string names its panes in index order, so a pane no session
  * named takes its place in that order, shifted by the window's own base index: the first pane
  * the model knows says what the shift is (tmux's `pane-base-index` is 0 by default and 1 in
  * many configurations).

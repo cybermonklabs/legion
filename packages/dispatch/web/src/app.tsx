@@ -101,6 +101,7 @@ import {
   PHONE_VIEWPORT_QUERY,
 } from "./features/shell/viewport-queries";
 import { Sidebar } from "./features/sidebar/Sidebar";
+import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import "./features/writes/kinds";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "@legion/design/hooks/useFootInset";
 import {
@@ -1255,6 +1256,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           />
         ) : null}
         <RefPreviewHost surface="reference-hover-card" />
+        <SelectedWordsBar />
       </div>
     </ShellProviders>
   );

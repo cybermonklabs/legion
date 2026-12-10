@@ -1,9 +1,13 @@
 import { expect, test } from "bun:test";
 import {
+  ALT_KEY_LABEL,
   appKeymap,
   createKeymap,
+  DIALOG_SCOPE,
   type KeyBinding,
   type Keymap,
+  keyTokens,
+  MOD_KEY_LABEL,
   PANEL_ATTRIBUTE,
   type ShortcutEffect,
   useKeymap,
@@ -569,4 +573,67 @@ test("rows within a scope read alphabetically, a lowercase word among capitalise
     "Go to project…",
     "Go to Settings",
   ]);
+});
+
+test("conflicts reads `$mod` as the Control or Meta press it matches, and each key of a binding", () => {
+  const { keymap } = harness();
+  keymap.register("global", [
+    { effect: "moves nothing", id: "search", keys: "$mod+k", label: "Search", run: () => {} },
+  ]);
+  keymap.register("global", [
+    {
+      effect: "moves nothing",
+      id: "other",
+      keys: ["x", "Control+k"],
+      label: "Other",
+      run: () => {},
+    },
+  ]);
+  keymap.register("global", [
+    { effect: "moves nothing", id: "chord", keys: "g k", label: "Chord", run: () => {} },
+  ]);
+  expect(keymap.conflicts()).toEqual([
+    { first: "search", keys: "$mod+k", scope: "global", second: "other" },
+  ]);
+});
+
+test("a fallback binding takes the press only where no other binding of its scope does, and is no conflict", () => {
+  const { keymap, press } = harness();
+  const ran: string[] = [];
+  let rowHeld = true;
+  keymap.pushScope(DIALOG_SCOPE);
+  // Registered first, as a dialog registers its Close before what it holds mounts.
+  keymap.register(DIALOG_SCOPE, [
+    {
+      effect: "moves nothing",
+      fallback: true,
+      id: "dialog.close",
+      inEditable: true,
+      keys: "Escape",
+      label: "Close dialog",
+      run: () => ran.push("close"),
+    },
+  ]);
+  keymap.register(DIALOG_SCOPE, [
+    {
+      effect: "moves nothing",
+      id: "back",
+      inEditable: true,
+      keys: "Escape",
+      label: "Back to the row",
+      run: () => ran.push("back"),
+      when: () => rowHeld,
+    },
+  ]);
+  expect(keymap.conflicts()).toEqual([]);
+  expect(press("Escape")).toBe(true);
+  rowHeld = false;
+  expect(press("Escape")).toBe(true);
+  expect(ran).toEqual(["back", "close"]);
+});
+
+test("keyTokens formats each step of a chord as plain strings with modifier and key glyphs", () => {
+  expect(keyTokens("$mod+Alt+y")).toEqual([`${MOD_KEY_LABEL}+${ALT_KEY_LABEL}+y`]);
+  expect(keyTokens("g g")).toEqual(["g", "g"]);
+  expect(keyTokens("ArrowDown Escape")).toEqual(["↓", "Esc"]);
 });

@@ -455,7 +455,7 @@ function fileSent(input: Parameters<typeof api.uploadArtifact>[1] | undefined): 
 test("a press of another file after a stopped press goes under a key of its own", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  // One token for both reads, so nothing of what the two presses carry tells them apart.
+  // One token for both reads, so the two presses' JSON does not tell them apart.
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockResolvedValue({
     markdown: "# Notes\n",
     token: "sha256:chosen",
@@ -586,13 +586,16 @@ test("a draft's Retry after a stopped upload sends that press's base under its k
     const file = new File(["content"], "notes.md", { type: "text/markdown" });
     // user-event's paste carries text, never the file this field uploads.
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [file] } });
-    // The base is read before the write is made, so the write's own deadline starts here.
+    await untilAttempted(uploadArtifact, 1);
+    // The first attempt is out, with the base read and the file kept, so moving the clock
+    // now counts toward its send deadline.
     await tick(1_000);
     await stopTheLateWrite(view.queryClient);
     const stopped = uploadArtifact.mock.calls.length;
 
     uploadArtifact.mockResolvedValue(UPLOADED);
     await user.click(screen.getByRole("button", { name: "Retry" }));
+    await untilAttempted(uploadArtifact, stopped + 1);
     await tick(1_000);
 
     expectTheStoppedPressAgain(uploadArtifact, ownerArtifactText, stopped);
@@ -666,7 +669,9 @@ test("a draft's upload the reader stopped says Retry makes it again, not that it
     const file = new File(["content"], "notes.md", { type: "text/markdown" });
     // user-event's paste carries text, never the file this field uploads.
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [file] } });
-    // The base is read before the write is made, so the write's own deadline starts here.
+    await untilAttempted(uploadArtifact, 1);
+    // The first attempt is out, with the base read and the file kept, so moving the clock
+    // now counts toward its send deadline.
     await tick(1_000);
     await stopTheLateWrite(view.queryClient);
 
@@ -687,7 +692,7 @@ test("a draft's upload the reader stopped says Retry makes it again, not that it
 
 // A paste of two files is two presses at once, and the reader can stop both: the hook then holds
 // a stopped press for each, under the key that press's attempts went out under. The refusal the
-// field shows is its newest press's, whichever press the reader stopped last, so Retry sends the
+// field shows is its newest press's, regardless of stop order, so Retry sends the
 // file that refusal is about - chart.png here, stopped before notes.md - under chart.png's own
 // key, and Dispatch answers it with what that stopped attempt did. Sent as the press stopped
 // last instead, notes.md would go out under notes.md's own key, which Dispatch answers as it
@@ -711,8 +716,9 @@ test("a draft's Retry with two presses stopped sends the file whose refusal it s
     // their text as well as in their files.
     const chart = new File(["bytes"], "chart.png", { type: "image/png" });
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [notes, chart] } });
-    // Each press's deadline starts once its file is kept, and the second file is kept behind the
-    // first, so the window is crossed once for each of them.
+    await untilAttempted(uploadArtifact, 2);
+    // Both files are kept and both attempts are out, so moving the clock now counts toward
+    // each press's send deadline.
     await tick(1_000);
     await tick(SEND_DEADLINE_MS + 1_000);
     await tick(SEND_DEADLINE_MS + 1_000);
@@ -733,6 +739,7 @@ test("a draft's Retry with two presses stopped sends the file whose refusal it s
 
     uploadArtifact.mockResolvedValue(UPLOADED);
     await user.click(screen.getByRole("button", { name: "Retry" }));
+    await untilAttempted(uploadArtifact, stopped + 1);
     await tick(1_000);
 
     expect(uploadArtifact).toHaveBeenCalledTimes(stopped + 1);
@@ -783,8 +790,9 @@ test("a draft's Retry after Dispatch's refusal sends that file and leaves the st
   try {
     // user-event's paste carries text, never the files this field uploads.
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [notes, chart] } });
-    // Each file is kept before its press goes out, so the second press's refusal reaches the
-    // field a few turns after the paste.
+    await untilAttempted(uploadArtifact, 2);
+    // Both files are kept and both presses are out; wait for chart.png's refusal in the field
+    // before stopping notes.md's write.
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(tooLarge.message));
     // The write still out is notes.md's, so stopping it leaves the hook holding that press while
     // the refusal the field shows stays chart.png's.
@@ -796,6 +804,7 @@ test("a draft's Retry after Dispatch's refusal sends that file and leaves the st
 
     uploadArtifact.mockResolvedValue(UPLOADED);
     await user.click(screen.getByRole("button", { name: "Retry" }));
+    await untilAttempted(uploadArtifact, sent + 1);
     await tick(1_000);
 
     expect(uploadArtifact).toHaveBeenCalledTimes(sent + 1);
@@ -810,6 +819,7 @@ test("a draft's Retry after Dispatch's refusal sends that file and leaves the st
     // reader's, which builds its own upload, so it is a press of its own under a key of its own
     // rather than the stopped press made again behind their back.
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [notes] } });
+    await untilAttempted(uploadArtifact, sent + 2);
     await tick(1_000);
 
     expect(uploadArtifact).toHaveBeenCalledTimes(sent + 2);

@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "vcs",
+    srcs = [
+        "conflict_trees.go",
+        "git.go",
+        "jj.go",
+        "vcs.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/moves/internal/vcs",
+    visibility = ["//tools/moves:__subpackages__"],
+    deps = [
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/refuse",
+    ],
+)
+
+go_test(
+    name = "vcs_test",
+    srcs = [
+        "conflict_trees_test.go",
+        "detect_test.go",
+        "git_test.go",
+        "helpers_test.go",
+        "jj_test.go",
+        "vcs_test.go",
+    ],
+    embed = [":vcs"],
+    deps = [
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/refuse",
+        "//tools/moves/internal/testrepo",
+    ],
+)

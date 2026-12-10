@@ -23,9 +23,9 @@ import { pickNamed } from "@legion/design/testing/list-picks";
 import { installResizeObserver } from "@legion/design/testing/scroll-box";
 import { userOnFakeClock } from "@legion/design/testing/user";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), and a blur of the window and its focus as the reader comes back.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
@@ -35,7 +35,7 @@ import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
-import { answerIssuePatches } from "../../__tests__/send-answers";
+import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
@@ -67,6 +67,8 @@ import { CONTROL_LABELS } from "./page-words";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
 import { HeaderSlot } from "./slots/header";
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
+
+// biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), and a blur of the window and its focus as the reader comes back.
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -445,6 +447,7 @@ function stubThreadAndStaleApproval(): () => void {
         approval: {
           at: "2026-09-10T00:00:00Z",
           by: { id: "alice", kind: "user" as const },
+          carries_version: null,
           latest_version: 3,
           state: "stale",
           version: 2,
@@ -599,7 +602,7 @@ test("the header keeps state actions available while approval awaits", async () 
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
       },
     ],
     open_asks: [approvalAsk()],
@@ -636,7 +639,7 @@ const unwrittenSteps: ApprovalGateLine[] = [
 test("the header draws a gated root issue's steps where the header's one chip sat", async () => {
   const spec = {
     ...issue.artifacts[0],
-    approval: { latest_version: 1, state: "awaiting" },
+    approval: { carries_version: null, latest_version: 1, state: "awaiting" },
   };
   const restore = stubHeader({
     ...issue,
@@ -717,7 +720,7 @@ test("the header keeps the primary document's chip when no gated step reviews it
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
       },
     ],
     open_asks: [approvalAsk()],
@@ -982,7 +985,7 @@ test("the header keeps an unrequested draft approval passive", async () => {
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "draft" },
+        approval: { carries_version: null, latest_version: 1, state: "draft" },
       },
     ],
   });
@@ -1113,14 +1116,15 @@ test("the approval chip's keys press its own actions, and only while those take 
   const restore = stubHeader({
     ...issue,
     artifacts: [
-      { ...issue.artifacts[0], approval: { latest_version: 2, state: "stale", version: 1 } },
+      {
+        ...issue.artifacts[0],
+        approval: { carries_version: null, latest_version: 2, state: "stale", version: 1 },
+      },
     ],
     open_asks: [approvalAsk()],
   });
   const answered = Promise.withResolvers<ArtifactReview>();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
-    () => answered.promise
-  );
+  const createArtifactReview = answerArtifactReviews().mockImplementation(() => answered.promise);
   const view = renderHeader();
   // Whether each of the two keys applies now, as the key card reads it (`appKeymap.describe`).
   const bothApply = () =>
@@ -1297,7 +1301,12 @@ const CHANGE_REASON = "Name the rollback path.";
 function awaitingApprovalIssue(): IssueDetails {
   return {
     ...issue,
-    artifacts: [{ ...issue.artifacts[0], approval: { latest_version: 1, state: "awaiting" } }],
+    artifacts: [
+      {
+        ...issue.artifacts[0],
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
+      },
+    ],
     open_asks: [approvalAsk()],
   };
 }
@@ -1307,7 +1316,12 @@ function awaitingApprovalIssue(): IssueDetails {
 function answeredApprovalIssue(state: "approved" | "changes_requested"): IssueDetails {
   return {
     ...issue,
-    artifacts: [{ ...issue.artifacts[0], approval: { latest_version: 1, state, version: 1 } }],
+    artifacts: [
+      {
+        ...issue.artifacts[0],
+        approval: { carries_version: null, latest_version: 1, state, version: 1 },
+      },
+    ],
     open_asks: [],
   };
 }
@@ -1317,6 +1331,7 @@ const changeRequest: ArtifactReview = {
   actor: { id: "alice", kind: "user" },
   artifact_id: "artifact-1",
   ask_id: "ask-approval",
+  carries_version: null,
   content_sha256: null,
   content_sha256_source: null,
   created_at: "2026-09-11T00:00:00Z",
@@ -1378,7 +1393,7 @@ function answerChangeRequest(landing: Promise<void> = Promise.resolve()): {
   let read = awaitingApprovalIssue();
   const restoreHeader = stubHeader(read);
   const getIssue = spyOn(api, "getIssue").mockImplementation(async () => read);
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(async () => {
+  const createArtifactReview = answerArtifactReviews().mockImplementation(async () => {
     await landing;
     read = answeredApprovalIssue("changes_requested");
     stubbedIssue = read;

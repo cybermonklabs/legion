@@ -1,7 +1,12 @@
+import "../agent-view/AgentConversationPage";
+import "../margin/Margin";
+import "./BroadcastPage";
+import "./AgentsPage";
 import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { AgentConversationRead } from "@legion/contracts";
 import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
+import { appKeymap } from "@legion/design/shell/keymap";
 import { controlBar } from "@legion/design/testing/chips-line";
 import { jump, realClock, tick } from "@legion/design/testing/fake-clock";
 import { afterFrameAndTasks } from "@legion/design/testing/frames";
@@ -13,7 +18,6 @@ import {
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: the composer's own form submit, and the presses a held clock delivers inside one `act`
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
@@ -49,31 +53,31 @@ import type {
   UserAgentStates,
 } from "../../api/types";
 import { AuthGate } from "../../app";
-import type { BroadcastRequest } from "./broadcast-plan";
-import { messageDeliveryFields } from "./delivery-fixture";
-// The live view and the broadcast page are lazy routes of the app, and the margin a lazy part of
-// its shell (`MarginColumn.tsx`). No row here reads the margin or a broadcast page, and a load
-// that a row starts and ends before lands in a later row, where React's report of it is outside
-// `act`. So each module is loaded here, with the test file, and no row starts or waits for it.
-import "../agent-view/AgentConversationPage";
-import "../margin/Margin";
-import "./BroadcastPage";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError } from "../writes/keyed-write";
 import { resetWriteStorage } from "../writes/write-storage";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
-// The page itself is a lazy route of the app too, loaded here for the same reason.
-import "./AgentsPage";
 import type { AgentGroup } from "./agent-groups";
 import { type AgentFilters, filterOptions, matchesFilters, searchWords } from "./agent-search";
 import {
+  type BroadcastRequest,
   type BroadcastRoster,
   broadcastPlan,
   broadcastSendState,
   composedBroadcast,
 } from "./broadcast-plan";
+import { messageDeliveryFields } from "./delivery-fixture";
+
+// biome-ignore lint/style/noRestrictedImports: the composer's own form submit, and the presses a held clock delivers inside one `act`
+
+// The live view and the broadcast page are lazy routes of the app, and the margin a lazy part of
+// its shell (`MarginColumn.tsx`). No row here reads the margin or a broadcast page, and a load
+// that a row starts and ends before lands in a later row, where React's report of it is outside
+// `act`. So each module is loaded here, with the test file, and no row starts or waits for it.
+
+// The page itself is a lazy route of the app too, loaded here for the same reason.
 
 // A message, a reply and a held send's words are Markdown (`MarkdownBody`), drawn by the lazy
 // Markdown engine, and several rows read them as soon as their row shows. So the file loads the
@@ -170,8 +174,8 @@ function currentList(listed: readonly Agent[]): BroadcastRoster {
 }
 
 // The signed-in reader is `alice`, and a card's first number is their own work: these rows wait
-// on them, which is what the server answers in `waiting_on_person` for an ask nobody has handed
-// on whose issue is theirs.
+// on them, which is what the server answers in `waiting_on_person` for an ask without an explicit
+// recipient whose issue is theirs.
 let inbox: InboxRow[];
 beforeEach(() => {
   inbox = [1, 2].map((number) => ({
@@ -784,6 +788,25 @@ test("Agents shows the shared empty state when Envoy has no live sessions", asyn
   try {
     const emptyState = await screen.findByRole("region", { name: "Agents empty state" });
     expect(within(emptyState).getByText("No agents are connected.")).toBeTruthy();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// The Agents page draws no ask, so of the selection bar's keys it registers Quote reply alone:
+// Define there would be a row of `?` that never applies.
+test("Agents registers the selection bar's Quote reply and no Define", async () => {
+  const page = renderAgents();
+  try {
+    await waitFor(() =>
+      expect(
+        appKeymap.describe().filter((key) => key.scope === "agents" && key.keys.includes("q"))
+      ).not.toHaveLength(0)
+    );
+    expect(
+      appKeymap.describe().filter((key) => key.scope === "agents" && key.keys.includes("d"))
+    ).toEqual([]);
   } finally {
     page.view.unmount();
     page.restore();
@@ -4198,7 +4221,8 @@ test("a broadcast Dispatch has not confirmed is tried again under its key until 
 
 // An outage would hold a late broadcast, and every send behind it, for good. Stop trying ends it
 // between attempts: none follows, the row says it was stopped and offers Retry and Restore draft as
-// a refusal does, and Retry sends the very request again, key included.
+// a refusal does, and Discard, since a write that ended without Dispatch's verdict is always its
+// person's to drop; and Retry sends the very request again, key included.
 test("Stop trying ends a late broadcast, and Retry sends it again under the same key", async () => {
   const page = renderAgents();
   const region = await screen.findByRole("region", { name: "Agents" });
@@ -4222,6 +4246,7 @@ test("Stop trying ends a late broadcast, and Retry sends it again under the same
       within(sends).getByText(`Stopped sending to 1 agent: ${new SendStoppedError().message}`)
     ).toBeTruthy();
     expect(within(sends).getByRole("button", { name: "Restore draft" })).toBeTruthy();
+    expect(within(sends).getByRole("button", { name: "Discard" })).toBeTruthy();
     await jump(30 * 60_000);
     expect(page.createBroadcast).toHaveBeenCalledTimes(5);
 

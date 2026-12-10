@@ -127,10 +127,10 @@ func (s *sendWatch) answered() []watchedSend {
 	return append([]watchedSend(nil), s.answers...)
 }
 
-func newRoleRouteRig(t *testing.T) *roleRouteRig {
+func newRoleRouteRig(t *testing.T, configureRelay ...func(*sessionRelays)) *roleRouteRig {
 	t.Helper()
 	warm, cold, sessionClock := stillRouteListeners(t)
-	deliveryLog := startListenerDelivery(t, warm)
+	deliveryLog := startListenerDelivery(t, warm, configureRelay...)
 	useDispatchPrincipal(cold, rigDispatchPrincipal)
 
 	broker := ciphertokentest.NewStubBroker(t)
@@ -161,7 +161,7 @@ func newRoleRouteRig(t *testing.T) *roleRouteRig {
 		issuer:      issuer, listener: listener, url: server.URL, sends: sends,
 		broker: broker, caller: ciphertokentest.NewCaller(t), nats: testnats.URL(t),
 	}
-	tokenFile := rig.accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))
+	tokenFile := accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))
 	rig.dispatch, rig.resume = roleRouteDispatchMux(t, rig.database, server.URL, warm.client, func(input *dispatchapi.DepsInput) {
 		presentAccountToken(input, tokenFile)
 	})
@@ -193,7 +193,7 @@ func (rig *roleRouteRig) register(t *testing.T, sessionID, title string) *rigSes
 
 // accountTokenFile writes token into a file of its own, as the kubelet projects Dispatch's
 // service-account token, and returns its path.
-func (rig *roleRouteRig) accountTokenFile(t *testing.T, token string) string {
+func accountTokenFile(t *testing.T, token string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "dispatch-account-token")
 	rotateAccountToken(t, path, token)
@@ -492,11 +492,7 @@ func listenerSend(handler http.Handler, target, role, key, authorize string, con
 // refusedForRole fails the test unless response is the 403 naming the field role.
 func refusedForRole(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
-	var refusal listenerwire.APIError
-	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
-	if response.Code != http.StatusForbidden || len(refusal.Expected) != 1 || refusal.Expected[0] != "role" {
-		t.Fatalf("%s: status %d body %s, want 403 naming the field role", what, response.Code, response.Body.String())
-	}
+	requireRefusalNaming(t, what, response.Code, response.Body.String(), http.StatusForbidden, "role")
 }
 
 // Dispatch sends a mention and a message for a route to role R whose holder is past the live
@@ -506,9 +502,9 @@ func refusedForRole(t *testing.T, what string, response *httptest.ResponseRecord
 // TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers.
 func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T) {
 	t.Parallel()
-	// The rows run one after another on the one rig: its sendWatch runs the step a row sets on
-	// whichever send reaches the listener next, and row (8) gives the cold listener a wake reporter
-	// of its own while it runs.
+	// The rows sharing this rig run one after another: its sendWatch runs the step a row sets
+	// on whichever send reaches the listener next, and row (8) gives the cold listener a wake
+	// reporter of its own while it runs. Row (2) has its own rig to isolate its relay clock.
 	rig := newRoleRouteRig(t)
 	key := rig.issueKey(t, "Role-route sends")
 
@@ -550,12 +546,30 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 	})
 
 	t.Run("(2) no takeover, the holder continues: it receives each once, and its reply is accepted", func(t *testing.T) {
+		// A rig of this row's own keeps other rows' unanswered frames from satisfying its
+		// receipt-deadline witness and leaves their relay retries on the real clock.
+		relayClock := clocktest.New(time.Now())
+		rig := newRoleRouteRig(t, func(relays *sessionRelays) {
+			relays.clock = relayClock
+		})
+		key := rig.issueKey(t, "Role-route sends to the returning holder")
 		const role = "route-continues"
 		holder := rig.register(t, "ses_route_continues", "Holder")
 		rig.claim(t, holder.id, role)
 		rig.crash(t, holder)
 		message := dispatchRoleMessage(t, rig.dispatch, key, role, "Continues message")
 		comment, _ := rig.roleMention(t, key, role, "Continues mention")
+
+		// End the unanswered frame's receipt wait, then hold the relay's pause timer. Opening
+		// the replacement subscription cannot let the old epoch send again: only the new
+		// epoch's registration can end this pause, by cancelling the old run (sessionRelays.apply).
+		expireReceiptWait(t, relayClock)
+		testwait.Until(t, "the offline relay to pause on the held clock", func() (int, bool) {
+			pauses := len(edgeSessionLogLines(rig.deliveryLog.String(), "INFO", relayPausedPrefix, holder.id))
+			return pauses, pauses > 0
+		})
+		relayClock.AwaitArmedAt(t, "the held relay pause", relayClock.Now().Add(relayPauseFirst))
+		awaitSessionConsumerStored(t, rig.warm.client.Conn, holder.id)
 
 		resumed := rig.register(t, holder.id, "Holder")
 		texts := []string{"Continues message", "Continues mention"}
@@ -619,7 +633,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		claims := rig.issuer.issuer.Claims(rigDispatchPrincipal, listenerTestAudience)
 		expiry := time.Unix(claims["exp"].(int64), 0)
 		firstToken := rig.issuer.issuer.Mint(t, rig.issuer.key, claims)
-		tokenFile := rig.accountTokenFile(t, firstToken)
+		tokenFile := accountTokenFile(t, firstToken)
 		refreshing, _ := roleRouteDispatchMux(t, rig.database, server.URL, rig.warm.client, func(input *dispatchapi.DepsInput) {
 			presentAccountToken(input, tokenFile)
 		})

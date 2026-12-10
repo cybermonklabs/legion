@@ -127,8 +127,7 @@ metrics port from its `broker metrics listening` line, and the address of its pr
 `broker: profiles applied` says how many of the profiles file's entries the broker serves and
 refuses, and the SHA-256 of the file it read.
 
-With Docker, the script says `dispatch-pg is already running, reusing it` (or starts it) before it
-creates the database.
+With Docker, the script prints `dev-broker: Postgres via dev-postgres.sh...` before it creates the database.
 
 Leave it running, and paste the exports into a second shell. They point the clients at this broker
 and name the caller token, the ServiceAccount token with which Dispatch's server, and here
@@ -552,13 +551,14 @@ and its token keeps the person, the session and the project `EXAMPLE`, carries t
 `read-named` and holds `read`. It may add a cut, `as_of=<an RFC 3339 time>`, no later than the
 trade. Such a token writes nothing.
 
-Dispatch serves a read-only token on the GET routes it classes as reads, and answers it
-`403 READ_ONLY_TOKEN` on every other route of its route table and on `GET /ws/live`. A read-only
-token that carries a cut reads as of its cut on each `/api/v1` route that answers `as_of`, and
-`GET /api/v1/whoami` and `GET /api/v2/me` name the cut. Every other read, each other `/api/v2`
-read among them, and `GET /ws/live` answer it `403 AS_OF_TOKEN_NOT_SERVED`: no `/api/v2` route
-answers `as_of`. `packages/dispatch/e2e/read-token-live.ts` shows some of these against this
-stack. Leave the stack running.
+Dispatch serves a read-only token on the GET routes it classes as reads and on caller-introspection routes, currently `GET /api/v2/openapi`.
+Other routes and `GET /ws/live` refuse it with `403 READ_ONLY_TOKEN`.
+A read-only token that carries a cut reads as of its cut on each `/api/v1` route that answers `as_of`.
+`GET /api/v1/whoami` and `GET /api/v2/me` name the cut, and caller-introspection routes answer with no cut.
+Other reads and `GET /ws/live` refuse the cut token with `403 AS_OF_TOKEN_NOT_SERVED`.
+No `/api/v2` route answers `as_of`.
+`packages/dispatch/e2e/read-token-live.ts` shows some of these against this stack.
+Leave the stack running.
 `bun run dispatch:local` runs until Ctrl-C, so it takes a shell of its own: open a new one and
 paste the dev broker's exports into it too, as you pasted them into the second shell. A shell
 without them expands `$AGENT_SECRETS_URL` and

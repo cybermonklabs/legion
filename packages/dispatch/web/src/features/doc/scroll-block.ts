@@ -1,4 +1,5 @@
 import { moveTheBox } from "@legion/design/shell/readers-place";
+import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { BLOCK_ID_ATTRIBUTE } from "./block-id";
 import { refocusWhenSettled } from "./refocus-when-settled";
 
@@ -19,9 +20,10 @@ import { refocusWhenSettled } from "./refocus-when-settled";
  * want this scroll alone, without that function's re-run and without cancelling a pending one.
  */
 export function scrollElementToTop(element: Element, container: HTMLElement): void {
+  // A block a fold hides is measured at its fold, where the reader sees it.
   moveTheBox(
     container,
-    element.getBoundingClientRect().top - container.getBoundingClientRect().top
+    foldAnchor(element).getBoundingClientRect().top - container.getBoundingClientRect().top
   );
 }
 

@@ -22,10 +22,17 @@
 
 @theme {
   --color-switch-on: var(--color-sky-600);
+  --color-badge-info-hover: var(--color-sky-200);
+  --color-badge-info-outline: var(--color-sky-300);
+  --color-badge-info-edge: var(--color-sky-200);
+  --color-badge-danger-hover: var(--color-rose-200);
   --color-chart-empty: var(--color-slate-300);
   --color-chart-target: var(--color-slate-500);
 
   --color-reference-line: var(--color-sky-300);
+  --color-selection-bar: var(--color-neutral-900);
+  --color-selection-bar-ink: var(--color-neutral-100);
+  --color-selection-bar-key-ink: var(--color-neutral-300);
   --color-status-triage: var(--color-sky-100);
   --color-status-icebox: var(--color-sky-200);
   --color-status-backlog: var(--color-sky-300);
@@ -37,12 +44,12 @@
   --color-status-done: var(--color-sky-950);
   --color-status-ink: var(--color-sky-950);
 
-  /* The translucent shadows and the details scrim, the same in both schemes. */
   --color-header-shadow: rgb(28 25 23 / 0.06); /* page-ink at 6% alpha */
   --color-composer-shadow: rgb(28 25 23 / 0.07); /* page-ink at 7% alpha */
   --color-margin-shadow: rgb(28 25 23 / 0.14); /* page-ink at 14% alpha */
   --color-menu-shadow: rgb(28 25 23 / 0.18); /* page-ink at 18% alpha */
   --color-details-scrim: rgb(28 25 23 / 0.25); /* page-ink at 25% alpha */
+  --color-selection-bar-tint: rgb(255 255 255 / 0.12); /* pure-white at 12% alpha */
   --color-contents-shadow: rgb(0 0 0 / 0.2); /* pure-black at 20% alpha */
   --color-sheet-shadow: rgb(15 23 42 / 0.08); /* slate-900-v3 at 8% alpha */
 
@@ -116,6 +123,10 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --color-switch-on: var(--color-sky-500);
+    --color-badge-info-hover: var(--color-sky-900);
+    --color-badge-info-outline: var(--color-sky-800);
+    --color-badge-info-edge: var(--color-sky-800);
+    --color-badge-danger-hover: var(--color-rose-900);
     --color-chart-empty: var(--color-slate-600);
     --color-chart-target: var(--color-slate-300);
 
@@ -955,6 +966,13 @@ html:has([data-issue-page])
   display: block;
 }
 
+/* A rewritten decision whose card shows the agent's original wording (`AskBody`, the badge or
+   `w`): the card draws that wording in place of the document's text, so the content hole hides
+   while the card marks the frame `data-ask-original`. The document still holds the rewrite. */
+.proof-typed-block-ask[data-ask-original] > [data-proof-block-content] {
+  display: none;
+}
+
 /* A malformed decision shows its source list, the only place its options show. A blank item in
    that list (`-` alone: an empty item, an empty paragraph, or the editor's trailing break) is no
    option, so it shows no bullet where nothing is edited: in a body (`.dispatch-markdown`, a reply
@@ -986,9 +1004,15 @@ html:has([data-issue-page])
    `features/margin/MarginSheet.tsx`). The sheet is a modal dialog, so it is no element of the
    foot's layers (`@legion/design/hooks/useFootInset`) and publishes its own height for this one reader.
    `!important` beats the inline `top` and `left` the library writes beside a selection; the
-   docked styling is the library's own, for the bar that is already docked. */
+   docked styling is the library's own, for the bar that is already docked.
+
+   The sheet says it is expanded on the document element (`data-margin-sheet-expanded`,
+   `MarginSheet.tsx`), and the rule takes no `:has()` search for it: under
+   `body:has([data-testid="margin-sheet"][data-expanded="true"])` every element the page adds
+   would have the browser search the whole document for the sheet again, below 80rem, which on
+   the largest issue's Conversation would cost seconds of style recalculation. */
 @media (width < 80rem) {
-  body:has([data-testid="margin-sheet"][data-expanded="true"]) .dispatch-action-bar {
+  html[data-margin-sheet-expanded] .dispatch-action-bar {
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `top` inline beside a selection, and only this beats it. */
     top: auto !important;
     bottom: calc(var(--margin-sheet-height, 0px) + 12px);

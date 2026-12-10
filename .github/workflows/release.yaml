@@ -26,6 +26,9 @@ on:
       - "packages/daemon/**"
       - "go.work"
       - "go.work.sum"
+      # why: .github/ci-notes/release.md#release-trigger-inputs
+      - "tools/go.mod"
+      - "tools/go.sum"
       - "packages/envoy/**"
       - "packages/envoy-client/**"
       - "packages/cipher-client/**"
@@ -53,7 +56,7 @@ on:
       - ".github/workflows/worker-image.yaml"
   workflow_dispatch:
 
-# why: .github/ci-notes/release.md#why-the-workflow-level-permissions-block-is-empty-and-the-four-stages-a-release-waits-for
+# why: .github/ci-notes/release.md#why-the-workflow-level-permissions-block-is-empty-and-the-stages-a-release-waits-for
 permissions: {}
 
 concurrency:
@@ -125,7 +128,8 @@ env:
     packages/envoy/migrationid/ packages/envoy/natsconn/ packages/envoy/natscred/ packages/envoy/natsurl/ packages/envoy/natsversion/ packages/envoy/pgdsn/ packages/envoy/programfile/
     packages/envoy/roleholder/
     packages/envoy/sessiontiming/ packages/envoy/steprecord/ packages/envoy/subjectforms/ packages/envoy/tlstimeout/
-    packages/envoy/go.mod packages/envoy/go.sum go.work go.work.sum
+    packages/envoy/go.mod packages/envoy/go.sum packages/envoy/infra/go.mod packages/envoy/infra/go.sum
+    tools/go.mod tools/go.sum go.work go.work.sum
     scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh .github/go-release-targets.json
 
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
@@ -1236,8 +1240,6 @@ jobs:
     needs: [worker_image, publish]
     if: always() && needs.worker_image.result == 'success'
     uses: ./.github/workflows/worker-image.yaml
-    # The same scopes as worker_image, for the same reason: the grant must cover every
-    # `permissions:` block worker-image.yaml declares, the build's this call skips included.
     permissions:
       contents: read
       packages: write
@@ -1253,20 +1255,19 @@ jobs:
 
   # why: .github/ci-notes/release.md#what-names-the-worker-image-on-the-legion-release
   worker_image_release:
-    needs: [worker_image, publish]
-    # On `always()`, so a job skipped upstream does not skip this one; it tests the result of both
-    # jobs it reads.
+    needs: [worker_image, worker_image_attest, publish]
     if: >-
       always() &&
       needs.worker_image.result == 'success' &&
+      needs.worker_image_attest.result == 'success' &&
       (needs.publish.result == 'success' || needs.publish.result == 'failure') &&
       needs.publish.outputs.tag != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: write # gh release edit
-      packages: write # the legion version tag on ghcr.io
-    # No cache is restored in a job that holds a credential.
+      contents: write
+      packages: write
+      attestations: read
     cache-mode: none
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
@@ -1288,6 +1289,12 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify the image's attestation
+        run: |
+          gh attestation verify "oci://$IMAGE@$DIGEST" --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" \
+            --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/worker-image.yaml@refs/heads/main" \
+            --source-ref refs/heads/main --deny-self-hosted-runners
 
       # why: .github/ci-notes/release.md#why-the-version-tag-is-a-carbon-copy-of-the-manifest-the-build-pushed
       - name: Tag the worker image with the legion version

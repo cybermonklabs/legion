@@ -1,15 +1,13 @@
 /**
  * The draft matrix, the new issue page's box.
  *
- * Every composer host is held to one rule (`.dispatch/architecture/dispatch-web.md`, "A composer's
- * draft - typed, refused or stopped - goes where the person takes it, and stays where the host
- * moved away from"): the reader's own move with the composer's own control takes the draft with
- * it, and a move of the host's carries nothing: the text stays with the address it was written
- * for, and is there when the reader comes back to it, and what the composer holds when its host
- * takes it off the page waits the same way for the composer drawn at that address next. A
- * refused or stopped send's note stays at its own address. Each cell writes a draft in one state -
- * typed and never sent, refused by Dispatch, or stopped by the reader - makes one move of the
- * page's, comes back, and asserts what the box holds.
+ * Every composer host is held to one rule (`useKeptDrafts`): the reader's own move with the
+ * composer's own control takes the draft with it, and a move of the host's carries nothing: the
+ * text stays with the address it was written for, and is there when the reader comes back to it,
+ * and what the composer holds when its host takes it off the page waits the same way for the
+ * composer drawn at that address next. A refused or stopped send's note stays at its own address.
+ * Each cell writes a draft in one state - typed and never sent, refused by Dispatch, or stopped by
+ * the reader - makes one move of the page's, comes back, and asserts what the box holds.
  *
  * Host: the new issue page's one box at the foot of its outline (`IssueComposer` in
  * `features/issue-page/IssueComposer.tsx`, which `FootSlot` draws for a reader whose issue page
@@ -163,8 +161,9 @@ const WRITTEN_FOR_ISSUE = `${elsewhere.address.before}${COMPOSER_ANSWER_WORDS.ad
 const WRITTEN_AS_REPLY = elsewhere.reply;
 
 /** What the box says of a stopped reply the reader carried to the issue (`SendMovedError`): the
- *  page's sentence around where it went, as a reply. */
-const MOVED_REPLY_NOTE = `${COMPOSER_ANSWER_WORDS.stopped.moved.before}${COMPOSER_ANSWER_WORDS.address.reply}${COMPOSER_ANSWER_WORDS.stopped.moved.after}`;
+ *  page's sentence around where it went, as a reply, in the words of what it was - a comment. */
+const { moved } = COMPOSER_ANSWER_WORDS.stopped;
+const MOVED_REPLY_NOTE = `${moved.comment.before}${COMPOSER_ANSWER_WORDS.address.reply}${moved.comment.after}`;
 
 /** What the box says of a send Dispatch refused with a code the box has no sentence of its own
  *  for (`REFUSAL`), in place of Dispatch's words. */
@@ -190,7 +189,8 @@ const BOBS_REPLY: ReplyTarget = {
 };
 
 /** The sends a stopped cell seeds, as the box's lines make them: a comment on the issue, a reply
- *  to bob's comment, a comment on the statement, and an edit of the reader's comment. */
+ *  to bob's comment, a comment on the statement, and an edit of the reader's comment, held to the
+ *  ETag its editor read of the comment's body (`"0"`, as `answerBoxReads` answers it). */
 const STOPPED_ON_ISSUE = { key: SEND_KEY, request: sentRequest(BODY, null) };
 const STOPPED_REPLY = { key: SEND_KEY, request: sentRequest(BODY, BOBS_REPLY) };
 const STOPPED_ON_STATEMENT = {
@@ -202,7 +202,13 @@ const STOPPED_ON_STATEMENT = {
 const STOPPED_EDIT = {
   key: EDIT_KEY,
   request: sentRequest(BODY, null, {
-    edit: { base: OWN_WORDS, carried: undefined, id: "comment-2", save: saveCommentEdit },
+    edit: {
+      base: OWN_WORDS,
+      blocks: undefined,
+      id: "comment-2",
+      ifMatch: '"0"',
+      save: saveCommentEdit,
+    },
   }),
 };
 
@@ -251,12 +257,12 @@ interface Box {
 const restores: (() => void)[] = [];
 
 let createComment: Mock<typeof api.createComment>;
-let editComment: Mock<typeof api.editComment>;
+let editComment: Mock<typeof api.saveCommentBody>;
 
 beforeEach(() => {
   const reads = answerBoxReads(BOX_READS);
   createComment = spyOn(api, "createComment").mockRejectedValue(REFUSAL);
-  editComment = spyOn(api, "editComment").mockRejectedValue(REFUSAL);
+  editComment = spyOn(api, "saveCommentBody").mockRejectedValue(REFUSAL);
   restores.push(() => {
     reads.restore();
     createComment.mockRestore();
@@ -604,11 +610,11 @@ for (const { end, name } of OWN_ENDS) {
 const ISSUE_WORDS = "A comment kept for the issue";
 
 // The reader's own move onto an address that keeps a draft of its own carries nothing, so
-// neither draft is written over (`.dispatch/architecture/dispatch-web.md`): the box's own end of
-// a reply while the issue keeps a comment of the reader's brings that comment back in the field,
-// and the reply stays with bob's comment - typed, kept for it with its line; refused or stopped,
-// in its held send, which Send names as written for a reply. Bob's Reply brings the reply back,
-// its note and its Retry with it, and the comment is kept for the issue again.
+// neither draft is written over (`useKeptDrafts`): the box's own end of a reply while the issue
+// keeps a comment of the reader's brings that comment back in the field, and the reply stays with
+// bob's comment - typed, kept for it with its line; refused or stopped, in its held send, which
+// Send names as written for a reply. Bob's Reply brings the reply back, its note and its Retry with
+// it, and the comment is kept for the issue again.
 for (const held of HELD) {
   test(`${HOST} · Write on the issue instead, the issue keeping a comment of its own · ${held}`, async () => {
     const box = await openBox(seeded(held, STOPPED_REPLY), ISSUE_WORDS);

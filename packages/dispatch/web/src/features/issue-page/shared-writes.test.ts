@@ -13,7 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import { answerIssuePatches } from "../../__tests__/send-answers";
+import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { landIssueWrite } from "../../api/issue-cache";
@@ -21,7 +21,6 @@ import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   ArchitectureSource,
-  ArtifactApproval,
   Issue,
   IssueComponents,
   IssueDetails,
@@ -48,6 +47,7 @@ import {
   doc,
   draw,
   SPEC_ID,
+  type UncarriedApproval,
   undraw,
   VERIFICATION_ID,
 } from "./shared-controls-fixture";
@@ -733,10 +733,11 @@ function entryOf(view: RenderResult, step: string): HTMLElement {
 
 /** Records the reader's every review as Dispatch answers an approval of `artifactId`. */
 function answerReviews(artifactId: string) {
-  return spyOn(api, "createArtifactReview").mockResolvedValue({
+  return answerArtifactReviews().mockResolvedValue({
     actor: { id: "alice", kind: "user" },
     artifact_id: artifactId,
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -831,8 +832,8 @@ test("ApprovalSteps draws Approve and Request changes on each entry of actionsOn
 // approval's Approve draws its version, and its name says the version of the document. Naming
 // one document, each action is named by its words alone, as on `main`.
 test("ApprovalSteps names each document's actions when actionsOn holds two documents", async () => {
-  const awaiting: ArtifactApproval = { latest_version: 1, state: "awaiting", waiting_on: "human" };
-  const stepsWith = (specApproval: ArtifactApproval): StepEntry[] => [
+  const awaiting: UncarriedApproval = { latest_version: 1, state: "awaiting", waiting_on: "human" };
+  const stepsWith = (specApproval: UncarriedApproval): StepEntry[] => [
     { document: doc(SPEC_ID, "spec.md", specApproval), label: "Spec", step: "spec" },
     {
       document: doc(VERIFICATION_ID, "verification.md", awaiting),

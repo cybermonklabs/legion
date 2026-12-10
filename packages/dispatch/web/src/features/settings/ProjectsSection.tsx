@@ -59,8 +59,8 @@ import {
 
 /** Lists native projects, lets a human create one, and carries two settings of each project:
  *
- *  - The default assignee: the person an issue created with nobody named lands on, and the
- *    person a question on an issue nobody holds reaches. Every project names one and no write
+ *  - The default assignee: the fallback for an issue create, and for a question without an
+ *    explicit recipient on an unassigned issue. Every project names one and no write
  *    clears it, so each row of the table and the create form below it name a person. The
  *    defaults read (`projectDefaultAssigneesQuery`) holds it.
  *  - The default repository: the `owner/name` an issue of the project resolves to when neither
@@ -200,11 +200,12 @@ export function ProjectsSection(): ReactNode {
             </TableBody>
           </TableShell>
           <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
-            Every project names a default assignee, and it cannot be cleared: an issue created with
-            nobody named, and with no person, token owner or assigned parent to take it, goes to
-            that person, and so does a question on an issue nobody holds. A project's default
-            repository is optional. An issue of the project takes it when the issue and its parent
-            issues name no repository.
+            Every project names a default assignee, and it cannot be cleared. An issue created
+            without an assignee or an explicit unassigned choice falls back to that person when no
+            creator or parent takes it. A question without an explicit recipient also reaches that
+            person when its issue is unassigned or it is on a project document. A project's default
+            repository is optional. An issue takes it when it and its parent issues name no
+            repository.
           </p>
           {defaults.isError ? (
             <div className="mt-4">

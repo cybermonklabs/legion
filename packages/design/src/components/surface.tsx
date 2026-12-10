@@ -35,6 +35,22 @@ export interface SurfaceLooks {
   };
   readonly refusableButton: Readonly<Record<"primary" | "secondary" | "secondary-compact", string>>;
   readonly searchBox: { readonly field: string };
+  readonly splitButton: Readonly<
+    Record<
+      | "frame"
+      | "item"
+      | "key"
+      | "live"
+      | "liveFrame"
+      | "menu"
+      | "menuRule"
+      | "refusedAction"
+      | "refusedLive"
+      | "rule"
+      | "ruleRefused",
+      string
+    >
+  >;
 }
 
 const SurfaceContext = createContext<SurfaceLooks | null>(null);

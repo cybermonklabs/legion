@@ -146,11 +146,9 @@ DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
   bash packages/dispatch/e2e/acceptance/verification.sh
 ```
 
-`e2e/acceptance/write-guards.sh` drives the three guards on a write the same way, through the
-real CLI and the HTTP API beside it. A person approves an issue's specification and the question
-`dispatch ask` opens on that issue names the review: who gave it, when, that they approved, their
-reason, and the line asking the sender to say what changed since it. An agent uploads a document
-holding a question, the person answers it, and the agent uploads the body it composed again,
+`e2e/acceptance/write-guards.sh` drives the two guards on a write the same way, through the
+real CLI and the HTTP API beside it. An agent uploads a document holding a question, a person
+answers it, and the agent uploads the body it composed again,
 writing the same question with no `#id`: the uploaded block takes the live block's id, so the
 issue still holds that one answered ask and the settlement writes the answer onto the block
 again. An upload naming a token the live document has moved past is refused `409 PRECONDITION_FAILED`,
@@ -159,9 +157,8 @@ non-zero, nothing is written, and the same upload naming the token `dispatch doc
 taken. A replacement that names no token at all is taken unchecked, since no deployed `dispatch`
 command could name one, so that check runs against the one
 server the rest of the script drives. Its inputs are `DISPATCH_URL`, the bearer, `PROJECT` and
-`DEV_SIGNIN_LOGIN`, which is required here because the review and the answer are a person's
-writes. It writes three issues in
-`PROJECT` and closes all three, also when a check fails. Against `bun run dispatch:local`:
+`DEV_SIGNIN_LOGIN`, which is required here because the answer is a person's write. It writes two
+issues in `PROJECT` and closes both, also when a check fails. Against `bun run dispatch:local`:
 
 ```bash
 DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE DEV_SIGNIN_LOGIN=alice \
@@ -329,6 +326,88 @@ DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding
 ```
 
 `cd packages/dispatch && bun test e2e/__tests__/priority-list-production.test.ts` runs it against
+stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host.
+
+`e2e/acceptance/priority-page-lab.sh` is the driver of the check `c-paged-page`:
+on R1's corpus of production's counts it holds that each load of the priority page sends a first
+page of at most 200 rows, and measures the reads the page draws its first rows from, which must
+answer within 75 ms at p90, the lab's stand-in for production's 200 ms. It runs where Postgres,
+Go, Bun and Playwright's Chromium are installed, a build Job, with `DISPATCH_TEST_DATABASE_URL`
+naming a loopback Postgres server, from `packages/dispatch`:
+
+1. `TestWriteTheListCorpusForABrowser` (`packages/envoy/internal/dispatch/api`) writes the corpus
+   and fills `priority_members` into a database of the run's own and leaves it there;
+2. `e2e/harness-up.ts` serves it through `e2e/run-server.sh`, over the web app the script builds,
+   with the server's access log in a file of the run, and the last open issue of `priority-01` in
+   the server's order is given an assignee no other issue has;
+3. `e2e/priority-page-lab.e2e.ts` loads `/priorities/priority-01` in 20 fresh contexts, each with
+   the User-Agent `priority-page-lab/<n>`, lets the page's first page and the whole read beside it
+   both reach the server, each under its own user agent (`priority-page-lab/<n>/<place>`), records
+   the read the first rows come from (the first to answer among the reads whose rows hold them:
+   the first page, unless the whole read answered first), and reads the whole result once every
+   issue is in: the Assignee filter and the Key sort, descending. It then opens
+   the page with that sort, and with the sort and that filter, already set, holds each load's
+   whole read in the browser until it has read the table drawn from the first page alone, and
+   reads it again once the whole read is in: the table must draw no part of the result as the
+   whole. It counts the whole reads it held for each of those two loads and writes the counts to
+   its JSON; without `READS_WHOLE` a load that held none cannot be measured (exit 2), unless an
+   earlier line already missed, which keeps exit 1;
+4. the script sends the priorities page's two fault lists 20 times each: the parked list whole,
+   and the in-flight list as the web app reads it, its first page and one whole read together.
+   It then times `listAll` 20 times where the app calls it: the checkout's own client sends each
+   read through a `fetch` that passes it on to the server, and a read's span runs from its first
+   request to the end of its last answer, on that one process's clock. Each run first sends
+   `main`'s single read of the listing alone, then the checkout's own `listAll`
+   (`everyAdvancesIssue`, which the issues table actions call) beside its own first page. The
+   verdict on `listAll` is that it sends exactly `main`'s one request in each of those runs: the
+   timer records every request it sends, and a `listAll` that sends anything else - pages in
+   sequence, or a first page and then every later page at once - fails the check. Its time is
+   printed as information and decides nothing: its p90, its ratio to the single read's p90 in the
+   same Job, both reads' server times, the first page's p90 and the node the run is on
+   (`NODE_NAME`, which the build Job sets). A `listAll split` line splits each of the three spans
+   into the server's time for that request and the client and connection overhead.
+
+The form of step 4 is the run's input, taken before the seed. Without `READS_WHOLE` the script
+cannot measure (exit 2) a checkout that does not export `ISSUE_PAGE_ROWS`, whatever made the
+import fail; `READS_WHOLE=1`, which only the check's control at the merge base sets, names the
+whole form, and the script cannot measure a checkout that exports the count under it.
+
+It prints the form it reads in and the check's verdict lines, and exits 0 when each holds,
+1 when one misses, and 2 when it cannot measure. A load must send a first-page read that answered
+200, whichever read its first rows came from: where the whole read answers first, a person sees
+the whole list at once, and a line no grep reads counts those loads. Any read of a load that
+answered other than 200 fails the run. Under `READS_WHOLE=1`, `listAll` times `main`'s single read
+alone, as information.
+`cd packages/dispatch && bun test e2e/__tests__/priority-page-lab.test.ts` runs the form's choice
+against stand-ins of every tool the steps after it start.
+
+The paged work table starts its first page and one whole read together. It draws the first page
+as soon as it answers, and swaps to the whole list when the whole read answers; what waits for the
+whole read is written once, on `AllInContext` (`web/src/features/project/issues-table-columns.tsx`).
+Once the whole list is in, nothing reads the first page again: a refresh, `listAll` and Start next
+use the whole read. The wait adds no request to an ordinary load or to an action on a table whose
+whole read is in.
+
+`e2e/acceptance/priority-page-production.sh` is the driver of the check `c-paged-page-production`:
+it measures in production the server's time for the read the priority page draws its first rows
+from, the page's own first request for its table's rows, which it sends itself through the API,
+as `priority-list-production.sh` above sends its forms. On the live priority with the most open
+issues it sends `GET /api/v1/issues?advances=<id>&open=true&limit=<rows>&offset=0`, its parameters
+in the page's order, with the `Dispatch-Trees: 1` header the web app sends, as the fixture beside
+it, `priority-page-request.json`, holds them: its rows per page, its path and query with
+`{priority}` and `{rows}` in place, and its headers. This directory imports nothing of the web
+package; `packages/dispatch/web/src/api/issue-pages.test.ts` holds the fixture equal to
+`ISSUE_PAGE_ROWS` and to the request `advancesIssuePage` sends. It sends that request 200 times, one
+at a time, each with the User-Agent `priority-page-production/<probe id>`, and reads back from the
+container logs the `elapsed_ms` of each read. It opens no browser: production signs in no agent's
+browser, and the page itself, its first rows, paging, filters and sort, is `c-paged-page`'s in the
+lab. It takes the inputs, waits and resumes of `priority-list-production.sh`, whose fleet and probe
+steps it shares through `lib.sh`: it stops after 21 reads took over 1,000 ms by `curl`'s clock
+(`PROBE_STOPPED=reads:<n>`), prints `the first rows: p90 N ms over M reads, at most 200 ms` or
+`…, over 200 ms`, and exits as that driver does, and 2 where the fixture holds no first-page
+request. `BEFORE_DEPLOY=1` sends in place of the fixture's path the one `main`'s page sends first,
+the unpaged `GET /api/v1/issues?advances=<id>&open=true`, with the fixture's headers.
+`cd packages/dispatch && bun test e2e/__tests__/priority-page-production.test.ts` runs it against
 stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host.
 
 `e2e/acceptance/priorities-production.sh` is the driver of the check `c-both-forms-production`: it
@@ -504,23 +583,31 @@ share: it refuses an unset input or a missing command with exit 2, reads the bea
 `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE` without printing it, unsetting both so no process the
 script starts inherits it, and holds the `pass`, `fail`, `skip`, `want_status`, `expect` and
 `query` each of them checks with.
-It also holds the steps the two looks at production share: `cannot_measure`, which ends a look
+It also holds the steps the three looks at production share: `cannot_measure`, which ends a look
 that cannot measure with exit 2; `stamp` and `epoch`, a time as a look prints one and back again;
 `now`, the host's clock in seconds; `fetch`, one GET with its status and curl's time;
 `p90_rank`, the rank of the p90 among n values;
 `p90`; `fleet_commit`, the commit `/healthz` says the fleet serves; `carries`, GitHub's compare of
 `MERGE_SHA` with a commit; `container_log`, the `gcloud logging read` of Dispatch's container logs
 with the flags and terms it is given, through which `access_log` reads; `access_log`, the
-`gcloud logging read` of the access log's lines; `announcement`, the server's newest announcement
+`gcloud logging read` of the access log's lines; `request_fields`, the status and the elapsed time
+an access log line holds; `announcement`, the server's newest announcement
 of a build in those logs; `fleet_since`, the start of a look's three hours;
 `fleet_waits`, the line that ends a look still waiting for the fleet's three hours (exit 3); and
 the probe's steps: `probe_numbers`, the probe's numbers, which each look sets first;
-`probe_inputs`, an earlier look's probe given back to it; `send_probe`, the
+`probe_inputs`, an earlier look's probe given back to it; `probe_replays`, the look that reads such
+a probe back and sends nothing; `fleet_serves_merge`, the fleet's commit and its three hours before
+a probe is sent; `largest_priority`, the live priority with the most open issues;
+`probe_starts`, the probe's id and start; `send_probe`, the
 probe sent now; `probe_sent`, what it sent of each form; `read_probe_log`, its lines the log holds
-now; `probe_complete`, whether the log holds every line it sent; `probe_lines`, its lines read
-until they are all there or the window ends; `probe_verdicts`, each form's p90 by the server's
+now; `probe_complete`, whether the log holds every line it sent; `probe_log_wait`, the one loop
+that reads a probe's lines again until they are all there or the window ends; `probe_lines`, the
+probe of forms read through it; `probe_verdicts`, each form's p90 by the server's
 clock; `probe_over`, a form whose p90 is over the bound; and `probe_waits`, when the next look
-comes where the lines decided nothing yet.
+comes where the lines decided nothing yet, with the span a lost line names.
+It holds the steps `priority-page-lab.sh` judges its browser run's loads with:
+`navigation_line`, `first_page_read`, `paged_line`, `load_reads`, `read_issue_page_rows`,
+`listall_check`, `listall_spans`, `listall_line` and `held_whole_read_line`.
 Every driver sources it, most of them directly, except those the list after "These drivers source
 none of it" names.
 `answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
@@ -669,8 +756,17 @@ their agents, on their own machine and on the public internet, work with ours th
 origins, and the gate both legs make before a real person from outside is named on an access
 list. The tailnet leg is the one command and runs on a developer box; it starts the public leg
 on a runner on the public internet. `e2e/acceptance/outside-agent-acceptance.md` says how to run
-them, what each row reads, and the controls. `cd packages/dispatch && bun test
-e2e/__tests__/outside-agent-acceptance.test.ts e2e/__tests__/outside-agent-public.test.ts` checks
-that each leg prints `UNKNOWN`, never `PASS`, for a row whose target is absent, and that each leg
-holds its rows to their controls (the public leg's P6, P7, P10 and T5 part; the tailnet leg's T2,
-T3, T5, P7, the sweep, the workflow's inputs and the pins) against stand-ins of what it drives.
+them, what each row reads, and the controls.
+`cd packages/dispatch && bun test e2e/__tests__/outside-agent-acceptance.test.ts` runs six credential-protection cases against stand-ins.
+The credential-protection cases keep workflow inputs on stdin in private or internal repositories.
+They check revocation of the full member's agent token and helper login on the normal path, helper-login revocation on TERM, and failed-preparation cleanup.
+In the browser gate's owner-command run, invitation links stay out of `workflow-args` (argv).
+They stay out of stdout and stderr in all three browser runs: owner-command, already-listed address and the owner's browser session.
+The mixed grants case keeps its aggregation assertions and controls beside the no-probe assertions.
+When no grant has both no operator and no approver, the workflow gets no `grants_probe_id`: probing a grant that names either could revoke a person's credential.
+That file gives every leg it runs a `HOME` and a `TMPDIR` under its scratch root.
+`memoryRoot` selects that root: writable, executable tmpfs with enough free space, else `tmpdir()`.
+It checks free space without reserving it.
+The credential-protection file keeps a 32 MiB free-space threshold.
+The leg's `TMPDIR` is a `tmp` leaf under its `HOME`.
+It adds each listed character once, in this order, if the caller's `TMPDIR` contains it: space, `'`, `"`, `?`, `\`.

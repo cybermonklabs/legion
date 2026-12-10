@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
+    "build:checks": "bun run build && bun run check:classes && bun run check:font-hash",
     "typecheck": "tsc --noEmit -p .",
     "test": "bun test --randomize --timeout 60000 --preload ../tests/preload/register-dom.ts --preload ../tests/preload/setup.ts --preload @legion/test-fixtures/row-deadline families.test.tsx design-checks.test.ts",
     "check:classes": "bun driver.ts --check built-classes",

@@ -6,6 +6,7 @@ import { createContext, type ReactNode, useContext, useState } from "react";
 import { QueryError } from "../../components/QueryError";
 import { badgeSelectBadge, badgeSelectTrigger, badgeSelectWrapper } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
+import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { isIndefinite, SNOOZE_PRESETS } from "./snooze";
 import { useAskSnooze } from "./useAskSnooze";
 
@@ -113,11 +114,13 @@ export function SnoozePick({
  * the Inbox lets go of the row. A snooze the server
  * refuses, or one the reader stops, rolls the row's moment back and holds the row no longer, so
  * the next read of the Inbox places it; the reason stays with the ask, shown wherever the row is
- * drawn. The Snooze list and Un-snooze are held from the press
- * until the commit after their write's answer (`useHeldThroughAnswer`): the list's trigger by
- * `aria-disabled`, with a pick then writing nothing, and Un-snooze by `heldPress`. The Inbox lets
- * go of the row in the answer's own commit, so a row that moves takes its control away while that
- * control is still held.
+ * drawn. A snooze of this ask a reload ended without Dispatch's verdict is said wherever the row
+ * is drawn too, while a control is drawn for it (`useAskSnooze`'s `kept`), with Retry and
+ * Discard, beside its row in Pending changes. The Snooze list and Un-snooze are held from the
+ * press until the commit after their write's answer (`useHeldThroughAnswer`): the list's
+ * trigger by `aria-disabled`, with a pick then writing nothing, and Un-snooze by `heldPress`. The
+ * Inbox lets go of the row in the answer's own commit, so a row that moves takes its control
+ * away while that control is still held.
  * The optimistic moment puts the row inside its window at once, where Un-snooze would be drawn in
  * the list's place; the list stays drawn instead, held, with the return time being saved before
  * it, while its pick's write is out and through the commit after its answer. An un-snooze takes
@@ -167,6 +170,7 @@ export function SnoozeControl({
   // `basis-full` inside the header's wrapping row: a refusal is wider than the badge it
   // replaces, so it takes a line of its own rather than drawing over the issue key. Its Retry is
   // held while either write is out, the bar's included, so a Retry cannot race the bar's snooze.
+  // A snooze of this ask a reload kept says so in the same place, with Retry and Discard.
   const failure = write.failed ? (
     <div className="basis-full">
       <QueryError
@@ -175,7 +179,9 @@ export function SnoozeControl({
         retrying={held}
       />
     </div>
-  ) : null;
+  ) : write.kept === undefined ? null : (
+    <KeptNoteNotice className="basis-full" kept={write.kept} />
+  );
   // Outside the Blocked on you narrowing the row stays in the band the reader saw it in while
   // the write is out, and a snooze in flight already shows the return time it is saving. What
   // the row cannot say is which way the reader is going, so the in-flight label comes from the

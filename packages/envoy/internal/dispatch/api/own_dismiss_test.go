@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestTheWritersOwnAnswerOrReplyDismissesTheThreadForThem(t *testing.T) {
@@ -160,7 +161,7 @@ func newOwnDismissFixture(t *testing.T) *ownDismissFixture {
 	live := true
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
 		envoyURL: listener.URL, parentStatusRule: true,
 	})
@@ -377,6 +378,9 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			}},
 		{name: "system message", site: systemMessageSite, route: "no HTTP route",
 			reason: "the internal system-message publisher starts a thread as a system actor"},
+		{name: "rewrite's side question", site: "api/ask_rewrite.go#askRewriteSideQuestion createStoredMessage",
+			route:  "POST /api/v1/asks/{id}/rewrites and POST /api/v2/asks/{id}/rewrites, in the background run the route starts",
+			reason: "the rewrite's run starts a thread to the asking session as Dispatch's own reviewer actor; it is no write of the person who pressed Rewrite"},
 		{name: "ask catch-up", site: "docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded", route: "no HTTP route",
 			reason: "the boot step replays another build's settled ask rather than accepting an answer"},
 		{name: "ask backfill", site: "graphcensus/backfill_asks.go#writeAskBatch asks.AnswerFacts", route: "no HTTP route",
@@ -849,7 +853,7 @@ func requireOwnDismissalTransaction(t *testing.T) {
 					_, refusedID = heldCommentCreated(t, events)
 					return errorf(apicode.DatabaseUnavailable, "refused after writing the comment and its mark")
 				}
-				t.Cleanup(func() { served.beforeCommentCommit = nil })
+				testcleanup.Add(t, func() { served.beforeCommentCommit = nil })
 			}
 			trace := &watchedWrite{}
 			request := newDispatchRequest(t, http.MethodPost, path, map[string]any{"body": "It should stay.", "reply_to": root}, "alice")

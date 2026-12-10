@@ -420,8 +420,8 @@ var priorityStoredOriginTerms = `backlog_origins as (
 // issues an append of a release before 20261125143901 left with its pair behind, for each of which
 // it reads the event of its last_seq. `unplaced` is the open issues in flight that the project
 // filter keeps and that no member issue is, read through the partial index of the open issues in
-// flight (issues_in_flight, migration 20261206010103), whose predicate its conditions imply, with
-// an anti-join to `members`.
+// flight (issues_in_flight_projects, migration 20261207080200), whose predicate its conditions
+// imply, with an anti-join to `members`.
 //
 // `member_counts` is the counts and the newest event in one pass over `members`: one row per
 // (priority, status) with the open, claimed and recently closed pairs from the stored fields, the
@@ -744,6 +744,19 @@ func (s *server) priorityMembersFilled(ctx context.Context) bool {
 func (s *server) priorityMembersFieldsFilled(ctx context.Context) bool {
 	return s.priorityMembersFields.done(ctx, s.clock(), s.deps.Store.PriorityMembersFieldsFillDone,
 		"dispatch: read whether the priority_members fields fill is finished; the priorities read takes the fields from issues until a read answers")
+}
+
+// priorityMembersOrderFilled answers whether a page of one priority's issue list may read its order
+// from priority_members (priorityPageSource): whether the fill of the rank and the creation time
+// that table stores has recorded itself done (store.PriorityMembersOrderFillDone). It reads and
+// keeps the fill's record as priorityMembersFilled reads and keeps its own (fillRecordRead.done),
+// so a process turns to the page's statement within a second of the fill's finish, and a read of
+// the record that fails answers false, since the listing's text answers right before the fill and
+// after it. priorityPageSource asks it only where priorityMembersFilled and
+// priorityMembersFieldsFilled answered true, so never at a cut.
+func (s *server) priorityMembersOrderFilled(ctx context.Context) bool {
+	return s.priorityMembersOrder.done(ctx, s.clock(), s.deps.Store.PriorityMembersOrderFillDone,
+		"dispatch: read whether the priority_members order fill is finished; a priority's page sends the listing's text until a read answers")
 }
 
 // readPriorities answers the whole body of GET /api/v1/priorities: the priorities in rank order,

@@ -8,6 +8,7 @@ import {
 import { stripComments } from "@legion/design/checks/strip-comments";
 import { CONTROL } from "@legion/design/components/control-names";
 import { designApp } from "../../scripts/design-app";
+import { DISPATCH_CONTROL } from "./dispatch-controls";
 
 const FEATURE_FILES = controlFiles(designApp);
 const CHIP_EXCEPTIONS = designApp.exemptions.chip;
@@ -344,6 +345,26 @@ describe("the shared controls are defined once, under components/", () => {
       );
       expect(source).toMatch(new RegExp(`\\bexport\\s+function\\s+${name}\\b`));
       expect(source).toMatch(new RegExp(`\\bCONTROL\\.${key}\\b`));
+      const defines = new RegExp(`\\b(?:function|const|let|class)\\s+${name}\\b`);
+      const definedIn = FEATURE_FILES.filter(([relativePath, file]) =>
+        defines.test(codeOf(relativePath, file))
+      ).map(([relativePath]) => relativePath);
+      expect(definedIn).toEqual([]);
+    }
+  );
+  test.each(
+    Object.keys(DISPATCH_CONTROL).map(
+      (key) => [`${key.charAt(0).toUpperCase()}${key.slice(1)}`, key] as const
+    )
+  )(
+    "%s is exported from components/ and sets its own `data-control`, and no page defines one",
+    (name, key) => {
+      const source = stripComments(
+        readFileSync(new URL(`./${name}.tsx`, import.meta.url), "utf8"),
+        `components/${name}.tsx`
+      );
+      expect(source).toMatch(new RegExp(`\\bexport\\s+function\\s+${name}\\b`));
+      expect(source).toMatch(new RegExp(`\\bDISPATCH_CONTROL\\.${key}\\b`));
       const defines = new RegExp(`\\b(?:function|const|let|class)\\s+${name}\\b`);
       const definedIn = FEATURE_FILES.filter(([relativePath, file]) =>
         defines.test(codeOf(relativePath, file))

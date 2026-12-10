@@ -1,10 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { appKeymap } from "@legion/design/shell/keymap";
-// This watch's own windows are read on the real clock: the correction it makes is made in an
-// animation frame, and the window in which the movement that correction started is still its own
-// is a `setTimeout` it arms itself, with nothing of either exposed for a row to drive
-// (`CORRECTION_SCROLL_MS`, `refocus-when-settled.ts`). So the rows below wait those windows out
-// rather than moving a fake clock across them.
 import { moveTheScroll, placeInView, putTheBoxAt } from "@legion/design/shell/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "@legion/design/shell/readers-scroll";
 import {
@@ -18,6 +13,12 @@ import { waitFor } from "@testing-library/react";
 import { bindTheIssuePagesKeys } from "../../__tests__/readers-place-harness";
 import { refocusWhenSettled } from "./refocus-when-settled";
 import { scrollElementToTop } from "./scroll-block";
+
+// This watch's own windows are read on the real clock: the correction it makes is made in an
+// animation frame, and the window in which the movement that correction started is still its own
+// is a `setTimeout` it arms itself, with nothing of either exposed for a row to drive
+// (`CORRECTION_SCROLL_MS`, `refocus-when-settled.ts`). So the rows below wait those windows out
+// rather than moving a fake clock across them.
 
 /** The observers the rows below fire by hand: happy-dom lays nothing out and watches no size, so
  *  a drawn root grows only when its test says it did. */

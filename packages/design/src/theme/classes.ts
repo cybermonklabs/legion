@@ -68,6 +68,7 @@ export const THEME_COLORS = {
   "ink-muted": pair(P.SLATE_500, P.SLATE_400),
   "ink-muted-strong": pair(P.SLATE_600, P.SLATE_400),
   "ink-disabled": pair(P.SLATE_400, P.SLATE_600),
+  "split-action-refused-ink": pair(P.SLATE_400, P.SLATE_500),
   "status-pill-ink": pair(P.SLATE_800, P.SLATE_200),
   line: pair(P.SLATE_200, P.SLATE_800),
   "line-strong": pair(P.SLATE_300, P.SLATE_700),
@@ -136,8 +137,9 @@ export const THEME_COLORS = {
   "rail-needs-you": pair(P.AMBER_500),
 } as const satisfies Readonly<Record<string, ColorPair>>;
 
-/** The tint tokens a class utility names directly (translucent scrims, no OKLCH swatch). */
-export const THEME_TINTS = ["details-scrim"] as const;
+/** The tint tokens a class utility names directly (translucent scrims and rules, no OKLCH
+ *  swatch). */
+export const THEME_TINTS = ["details-scrim", "split-button-rule", "selection-bar-tint"] as const;
 
 // ---------------------------------------------------------------------------------------------
 // Canvas and surfaces
@@ -152,6 +154,28 @@ export const SURFACE_RECESSED = THEME_COLORS["surface-recessed"];
 
 export const surfaceMutedHoverBg = "hover:bg-surface-muted";
 export const surfaceMutedStrongBg = "bg-surface-muted-strong";
+/** The split button (`components/SplitButton.tsx`): one control in two halves, its
+ *  action and the chevron that opens the card's other actions, with a thin rule between them.
+ *  While the action can be pressed the control is the primary fill with a light rule; while it
+ *  cannot (no option picked yet) the control is an outline, the action in the disabled shade
+ *  and the chevron in secondary text, live, since the menu's actions wait on no answer. The
+ *  frame's border is drawn in both states, the fill's own colour while live, so the control
+ *  keeps its size. The rules are 1 px decorative lines, so no contrast check applies. */
+export const splitButtonLiveFrame = "border-primary";
+export const splitButtonRefusedFrame = "border-line-strong bg-surface";
+export const splitButtonRule = "bg-split-button-rule";
+export const splitButtonRuleRefused = "bg-line-strong";
+/** The action half while it is disabled or refused: the disabled shade, which WCAG does not hold
+ *  to a contrast ratio (SC 1.4.3 exempts an inactive control), so it is written under `refused:`. */
+export const splitButtonRefusedAction =
+  "refused:cursor-not-allowed refused:text-split-action-refused-ink";
+export const splitButtonRefusedLive = "text-ink-secondary hover:bg-surface-muted";
+/** A menu item's fill while the pointer or the focus is on it, and the rule between a menu's
+ *  groups (the card's actions menu). A refused item (`aria-disabled`, so it keeps the focus and
+ *  its tooltip says why) takes the disabled shade and lights under neither. */
+export const menuItemActiveBg = "not-refused:hover:bg-surface-muted focus-visible:bg-surface-muted";
+export const menuItemRefusedText = "refused:cursor-default refused:text-ink-disabled";
+export const menuRule = "bg-line";
 export const surfaceRecessedBg = "bg-surface-recessed";
 
 // ---------------------------------------------------------------------------------------------
@@ -187,6 +211,12 @@ registerText("muted text on canvas", TEXT_MUTED, CANVAS);
 registerText("muted text on surface", TEXT_MUTED, SURFACE);
 registerText("primary text on surface-muted", TEXT_PRIMARY, SURFACE_MUTED);
 registerText("secondary text on surface-muted", TEXT_SECONDARY, SURFACE_MUTED);
+registerText("split button chevron while the action is refused", TEXT_SECONDARY, SURFACE);
+registerText(
+  "split button chevron on its hover while the action is refused",
+  TEXT_SECONDARY,
+  SURFACE_MUTED
+);
 registerText("muted text on surface-muted", TEXT_MUTED_ON_SURFACE_MUTED, SURFACE_MUTED);
 /** A card whose background switches between `SURFACE` (resting) and a stronger-tinted
  * background (selected/highlighted) reuses this stronger muted shade for both, rather than

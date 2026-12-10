@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "e2e_test",
+    srcs = [
+        "e2e_test.go",
+        "groups_e2e_test.go",
+        "release_compat_test.go",
+    ],
+    deps = [
+        "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/enroll",
+        "//packages/envoy/internal/cipher/groups",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/machine",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/requests",
+        "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/cipher/secretstore/aws",
+        "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/ciphertoken/ciphertokentest",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@org_golang_x_oauth2//:oauth2",
+        "@org_golang_x_oauth2//clientcredentials",
+    ],
+)

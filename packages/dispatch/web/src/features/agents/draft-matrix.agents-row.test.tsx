@@ -1,13 +1,12 @@
 /**
- * The draft matrix, Agents row (INFRA-1503).
+ * The draft matrix, Agents row.
  *
- * Every composer host is held to one rule (`.dispatch/architecture/dispatch-web.md`, "A composer's
- * draft - typed, refused or stopped - goes where the person takes it, and stays where the host
- * moved away from"): the reader's own move with the composer's own control takes the draft with
- * it, and a move of the host's carries nothing: the text stays with the address it was written
- * for, and is there when the reader comes back to it. A refused or stopped send's note
- * stays at its own address. Each cell writes a draft in one state, typed and never sent, refused
- * by Dispatch, or stopped by the reader, makes one move, and asserts where the text ends.
+ * Every composer host is held to one rule (`useKeptDrafts`): the reader's own move with the
+ * composer's own control takes the draft with it, and a move of the host's carries nothing: the
+ * text stays with the address it was written for, and is there when the reader comes back to it. A
+ * refused or stopped send's note stays at its own address. Each cell writes a draft in one state,
+ * typed and never sent, refused by Dispatch, or stopped by the reader, makes one move, and asserts
+ * where the text ends.
  *
  * Host: an Agents row's composer (`AgentMessageComposer` in `AgentsPage`'s row), one box for the
  * session, whose reply the row's Reply buttons move, whose issue picker is the reader's own
@@ -112,8 +111,8 @@ const ROW_KEY: MutationKey = ["agent-composer", "planner-session"];
 
 /** What the composer says of a stopped send the reader took elsewhere with the composer's own
  *  control, off a reply or off the direct message. */
-const MOVED_REPLY_NOTE = movedNote("as a reply");
-const MOVED_MESSAGE_NOTE = movedNote("as a direct message");
+const MOVED_REPLY_NOTE = movedNote("message", "as a reply");
+const MOVED_MESSAGE_NOTE = movedNote("message", "as a direct message");
 
 /** What Send says while the host has the composer away from where its refused draft lives. */
 const WRITTEN_AS_REPLY =
@@ -510,9 +509,8 @@ async function leaveTheAgentsPageAndComeBack(user: UserEvent): Promise<void> {
 
 // The Agents page is the route element of `/agents` (`app.tsx`), so leaving it for another page
 // unmounts the page, its rows and the composer, and the reader's way back opens the row again.
-// `.dispatch/architecture/dispatch-web.md` holds it to "a composer its host moves from reply to
-// reply, or takes off the page ... keeps what the field holds for the reply it answers, or for
-// none."
+// A composer its host moves from reply to reply, or takes off the page, keeps what the field holds
+// for the reply it answers, or for none.
 for (const held of HELD) {
   test(`${HOST} · the Agents page left, then back · ${held}`, async () => {
     const page = await openAgents();

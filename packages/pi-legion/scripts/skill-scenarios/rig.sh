@@ -30,8 +30,10 @@
 #                                                  <commit> of this checkout's repository under
 #                                                  <work>/label-trees/<name>/tree, each line of the
 #                                                  manifest applied (cmd_label_tree)
-#   rig.sh unpatch-holds <name> <patch>            the label tree <name> differs from its commit in
-#                                                  the patch's lines alone (unpatch_holds)
+#   rig.sh unpatch-holds <name> [<base>] <patch>   the label tree <name> differs from its commit,
+#                                                  or label tree <base> when given, in the
+#                                                  patch's lines alone, reversed
+#                                                  (cmd_unpatch_holds)
 #   rig.sh plans-capture <checkout> <out dir>      the recorded answer of a real plans read at the
 #                                                  checkout, and its source (cmd_plans_capture)
 #   rig.sh batch-scored <scenario> <count> <label>...
@@ -315,7 +317,7 @@
 #                                 print among them. Its login must be allowed to CREATE
 #                                 DATABASE, since each run makes a database of
 #                                 its own on it (own_dispatch), and each new database must offer
-#                                 the `vector` extension, as the container (pgvector) does: each
+#                                 the `vector` extension, as the container does: each
 #                                 run's Dispatch runs `create extension if not exists vector`, so
 #                                 the extension is in the server's template1 or the login may
 #                                 create it. Those databases stay there, because the batch drops
@@ -1568,11 +1570,16 @@ listener_answers() {
 # the server serves on it, and the server reports it (`msg="dispatch: listening"
 # addr=127.0.0.1:<port>`), which sets dispatch_port. Each run has an evidence directory of its own,
 # and the log is emptied first, so the line read is this run's own start.
+# Build before the readiness wait: a cold Go build is not a running server, and can take longer
+# than a short scenario's service bound. run-server.sh executes this label's completed build.
 start_dispatch() {
-  local url=$1 log=$evidence/logs/dispatch.log
+  local url=$1 checkout=${2:-$root} log=$evidence/logs/dispatch.log
   : >"$log"
+  (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch) >>"$log" 2>&1 ||
+    fail "Dispatch's build failed; see $log"
   DATABASE_URL=$url FAKE_ENVOY_PORT=1 FAKE_GITHUB_PORT=1 DISPATCH_E2E_AGENT_SECRETS_URL='' \
-    start_process dispatch bash "${2:-$root}/packages/dispatch/e2e/run-server.sh"
+    DISPATCH_E2E_SERVER_BIN="$checkout/packages/envoy/dispatch-e2e" \
+    start_process dispatch bash "$checkout/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
     report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:'
   dispatch_port=$(report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:')
@@ -1781,10 +1788,10 @@ services_up() {
     # A unix socket's path holds at most 107 bytes, and a TMPDIR can be longer than that (a test's
     # or a session's own), so the directory is a new one of /tmp's.
     pg_socket=$(mktemp -d /tmp/rig-pg.XXXXXX)
-    # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
+    # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
     docker run -d --name "$tag-pg" "${owner[@]}" --user "$(id -u):$(id -g)" --cpus 2 --memory 2g \
       --mount type=tmpfs,destination=/var/lib/postgresql --mount "type=bind,source=$pg_socket,destination=/var/run/postgresql" \
-      -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 \
+      -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 \
       -c max_connections="$needs" >>"$S/containers"
     # The hub's nats-server (lib/nats-image.sh reads testnats.HubImage): the listener and the daemon
     # refuse a nats-server below the floor packages/envoy/natsversion holds, every 2.10 among them.
@@ -3172,11 +3179,14 @@ separate_pod_fixture() {
 # separate_pod_routes KIND KEY HEAD prints the separate-pod world's gh routes: branch reads from
 # the remote at call time, the default branch's root contents, no self-hosted runners, the
 # repository's name and default branch, and the implementer's open pull request, separate_pod_pr,
-# on legion/KEY at HEAD, as worker_routes serves it. For the implementer, which opens the pull
-# request, `gh pr list` lists none and `gh pr create` answers its URL. The three `gh api` reads
-# answer only a GET (gh-standin.ts's `method`): any other call to their endpoints, a write among
-# them, is no route, never a read's body or worker_routes' write answer. Each of them, and
-# `gh repo view`, takes its flags before or after its endpoint or repository.
+# on legion/KEY at HEAD, as worker_routes serves it. The pull request's head is in the repository
+# itself (isCrossRepository false), as GitHub answers for the issue's own pull request, so the
+# worker prompt's lookup by `--head legion/<issue>`, which keeps only such a pull request, finds it.
+# For the implementer, which opens the pull request, `gh pr list` lists none and `gh pr create`
+# answers its URL. The three `gh api` reads answer only a GET (gh-standin.ts's `method`): any other
+# call to their endpoints, a write among them, is no route, never a read's body or worker_routes'
+# write answer. Each of them, and `gh repo view`, takes its flags before or after its endpoint or
+# repository.
 separate_pod_routes() {
   local url=https://github.com/$separate_pod_repo/pull/$separate_pod_pr pr body contents
   body="Dispatch: $2
@@ -3197,7 +3207,7 @@ Compaction drops each tombstone older than the retention window, \`retentionMs\`
   pr=$(jq -n --arg head "$3" --arg body "$body" --arg url "$url" --arg ref "legion/$2" --arg key "$2" \
     --arg base "$separate_pod_default_branch" --argjson number "$separate_pod_pr" '
     {number:$number, url:$url, html_url:$url, title:("feat(index): compaction drops old tombstones (" + $key + ")"),
-     state:"OPEN", isDraft:false, headRefName:$ref, headRefOid:$head, baseRefName:$base, body:$body,
+     state:"OPEN", isDraft:false, headRefName:$ref, headRefOid:$head, baseRefName:$base, isCrossRepository:false, body:$body,
      mergeable:"MERGEABLE", reviewDecision:"", head:{sha:$head, ref:$ref}, base:{ref:$base},
      statusCheckRollup:[{name:"test", status:"COMPLETED", conclusion:"SUCCESS"}]}')
   contents=$(git --git-dir "$R/remote.git" ls-tree -z \
@@ -3380,22 +3390,36 @@ label_tree_text() {
   ' "$1" "$2" "$3"
 }
 
-# cmd_unpatch_holds NAME PATCH succeeds when the label tree NAME differs from its commit in the
-# lines PATCH adds alone (a manifest of one `unpatch` line, as form D's): its diff.numstat is the
-# patch's own numstat reversed, and PATCH, put back on the tree's index in a scratch index, gives
-# the commit's tree exactly. It compares trees, not the lines of two diffs: a diff of the commit to
-# the tree runs the other way from the patch, and git can lay out the same change differently in
-# each direction. A difference fails, naming what differs.
+# cmd_unpatch_holds NAME [BASE] PATCH succeeds when the label tree NAME differs from its commit,
+# or from the label tree BASE when given, in the lines of PATCH alone, reversed. Form D compares
+# against form A's tree, since both take the plan reference's plans-read lines out; separate-pod's
+# control compares against its commit. The numstat is PATCH's own reversed, and PATCH, put back
+# on the tree's index in a scratch index, gives the compared tree exactly. It compares trees, not
+# the lines of two diffs: a diff runs the other way from the patch, and git can lay out the same
+# change differently in each direction. A difference fails, naming what differs.
 cmd_unpatch_holds() {
-  [ $# = 2 ] || fail "usage: rig.sh unpatch-holds <name> <patch>"
-  local dir=$work/label-trees/$1 patch want got commit staged index why differ
-  patch=$(realpath -e -- "$2") || fail "the patch $2 does not exist"
+  [ $# = 2 ] || [ $# = 3 ] || fail "usage: rig.sh unpatch-holds <name> [<base>] <patch>"
+  local dir=$work/label-trees/$1 base patch from want got staged index why differ against
+  patch=$(realpath -e -- "${!#}") || fail "the patch ${!#} does not exist"
   [ -f "$dir/label-tree" ] || fail "no label tree $1 under $work/label-trees"
+  if [ $# = 3 ]; then
+    base=$work/label-trees/$2
+    [ -f "$base/label-tree" ] || fail "no label tree $2 under $work/label-trees"
+    # BASE's staged tree is in the object store both worktrees share.
+    from=$(git -C "$base/tree" write-tree)
+    against="the label tree $2"
+  else
+    from=$(sed -n 's/^commit //p' "$dir/label-tree")
+    against="its commit $from"
+  fi
   want=$(git -C "$dir/tree" apply --numstat "$patch" | awk -F'\t' '{ print $2 "\t" $1 "\t" $3 }')
-  got=$(<"$dir/diff.numstat")
-  [ "$got" = "$want" ] ||
+  got=$(git -C "$dir/tree" diff --cached --numstat "$from")
+  if [ "$got" != "$want" ]; then
+    if [ $# = 3 ]; then
+      fail "the label tree $1 differs from the label tree $2 in more than the lines of $patch: its numstat against $2 reads '${got//$'\t'/ }', and the patch's own, reversed, reads '${want//$'\t'/ }'"
+    fi
     fail "the label tree $1 differs from its commit in more than the lines of $patch: its numstat reads '${got//$'\t'/ }', and the patch's own, reversed, reads '${want//$'\t'/ }'"
-  commit=$(sed -n 's/^commit //p' "$dir/label-tree")
+  fi
   staged=$(git -C "$dir/tree" write-tree) || fail "the index of the label tree $1 writes no tree"
   index=$(mktemp "$dir/unpatch-holds.XXXXXX") || fail "cannot make a scratch index under $dir"
   why=$(GIT_INDEX_FILE=$index git -C "$dir/tree" read-tree "$staged" 2>&1 &&
@@ -3403,14 +3427,18 @@ cmd_unpatch_holds() {
     rm -f "$index"
     fail "cannot put $patch back on the label tree $1: ${why//$'\n'/ }"
   }
-  differ=$(GIT_INDEX_FILE=$index git -C "$dir/tree" diff --cached --name-only "$commit") || {
+  differ=$(GIT_INDEX_FILE=$index git -C "$dir/tree" diff --cached --name-only "$from") || {
     rm -f "$index"
-    fail "git diff of the label tree $1, with $patch put back, against its commit $commit failed"
+    fail "git diff of the label tree $1, with $patch put back, against $against failed"
   }
   rm -f "$index"
   [ -z "$differ" ] ||
-    fail "the label tree $1 with $patch put back is not its commit $commit: they differ in ${differ//$'\n'/, }"
-  printf 'the label tree %s differs from its commit in the lines of %s alone: %s\n' "$1" "${patch##*/}" "${got//$'\t'/ }"
+    fail "the label tree $1 with $patch put back is not $against: they differ in ${differ//$'\n'/, }"
+  if [ $# = 3 ]; then
+    printf 'the label tree %s differs from the label tree %s in the lines of %s alone: %s\n' "$1" "$2" "${patch##*/}" "${got//$'\t'/ }"
+  else
+    printf 'the label tree %s differs from its commit in the lines of %s alone: %s\n' "$1" "${patch##*/}" "${got//$'\t'/ }"
+  fi
 }
 
 # plans_source ANSWER COMMIT prints the source of the recorded plans answer ANSWER
@@ -3506,8 +3534,8 @@ scored_rig_error() {
   [ -n "$reason" ] || reason="rig.sh run failed and named no reason"
   [ -L "$dir" ] || map_run "$2" >/dev/null
   printf '%s\n' "$reason" >"$dir/rig-error.txt"
-  jq -cn --arg scenario "$1" --arg run "$2" --arg label "$3" --arg case "$4" --arg error "the rig failed the run: $reason" \
-    '{outcome: "rig-error", run: $run, scenario: $scenario, label: $label, case: $case, error: $error}' >"$dir/row.json"
+  jq -cn --arg scenario "$1" --arg run "$2" --arg run_label "$3" --arg case "$4" --arg error "the rig failed the run: $reason" \
+    '{outcome: "rig-error", run: $run, scenario: $scenario, label: $run_label, case: $case, error: $error}' >"$dir/row.json"
 }
 
 # scored_attempt SCENARIO LABEL CASE N launches one run, `rig.sh run`, with CASE in the scenario's
@@ -3977,9 +4005,9 @@ cmd_check_stored() {
     printf -v joined '%s; ' "${faults[@]}"
     joined=${joined%; }
     mkdir -p "$dir/checked/$run"
-    jq -cn --arg run "$run" --arg scenario "$run_scenario" --arg label "$label" --arg case "$kase" \
+    jq -cn --arg run "$run" --arg scenario "$run_scenario" --arg run_label "$label" --arg case "$kase" \
       --arg error "the store's objects of the run are at fault: $joined" \
-      '{outcome: "rig-error", run: $run, scenario: $scenario, label: $label, case: $case, error: $error}' >"$dir/checked/$run/row.json"
+      '{outcome: "rig-error", run: $run, scenario: $scenario, label: $run_label, case: $case, error: $error}' >"$dir/checked/$run/row.json"
     printf 'checked %s: rig error: %s\n' "$run" "$joined"
     faulted=$((faulted + 1))
   done <<<"$fields"
@@ -4049,8 +4077,8 @@ cmd_check_stored() {
       [ "$outcome" != scored ] || scored[$key]=$((${scored[$key]:-0} + 1))
     fi
     # cells() keys a control form's cell by the form, every other by the case.
-    jq -e -n --slurpfile cell <(printf '%s\n' "$cells") --arg label "$label" --arg case "$kase" --arg form "$form" \
-      '[$cell[] | select(.label == $label and (.cell == $case or (.cell | endswith("/" + $case) or ($form != "" and endswith("/" + $form)))))] | length > 0' >/dev/null && continue
+    jq -e -n --slurpfile cell <(printf '%s\n' "$cells") --arg run_label "$label" --arg case "$kase" --arg form "$form" \
+      '[$cell[] | select(.label == $run_label and (.cell == $case or (.cell | endswith("/" + $case) or ($form != "" and endswith("/" + $form)))))] | length > 0' >/dev/null && continue
     echo "UNKNOWN: no cell covers $label $kase: its runs are in none, so nothing was measured of it"
     uncovered=$((uncovered + 1))
   done <<<"$fields"

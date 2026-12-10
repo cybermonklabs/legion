@@ -1,0 +1,22 @@
+{
+  "properties": {
+    "node": {
+      "$ref": "#/components/schemas/ReasoningEnd"
+    },
+    "previous": {
+      "enum": [
+        "live",
+        "gone",
+        "proposed",
+        "settled",
+        "overtaken"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "node",
+    "previous"
+  ],
+  "type": "object"
+}

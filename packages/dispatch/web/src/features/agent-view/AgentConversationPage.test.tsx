@@ -948,6 +948,46 @@ describe("Stop", () => {
     expect(interrupt).toHaveBeenCalledTimes(1);
   });
 
+  // A stop the reader stopped once it was late may have reached the session: it says Dispatch
+  // has not confirmed it and that it may have been made, never that it failed, and that pressing
+  // Stop again sends a new stop, under a key of its own.
+  test("a stop the reader stopped may have been made, and Stop again sends a new one", async () => {
+    const interrupt = mockInterrupt().mockRejectedValue(
+      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    const view = renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: [RUNNING_TURN],
+      responding: true,
+    });
+    await onFakeClock(async () => {
+      const user = userOnFakeClock();
+      await user.click(stopButton());
+      await jump(SEND_DEADLINE_MS);
+      const late = writesOf(view)
+        .rows()
+        .find((row) => row.label === "Stop turn");
+      expect(late?.status).toBe("late");
+      act(() => writesOf(view).stop(late?.id ?? 0));
+      await jump(30 * 60_000);
+      expect(screen.getByTestId("agent-stop-outcome").textContent).toBe(
+        "Dispatch has not confirmed the stop of this turn: it may have been made. Pressing Stop again sends a new stop."
+      );
+      const stopped = interrupt.mock.calls.length;
+      const next = Promise.withResolvers<AgentInterruptResponse>();
+      interrupt.mockReturnValueOnce(next.promise);
+      await user.click(stopButton());
+      await act(async () => next.resolve(STOPPED));
+      await tick(0);
+      expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent("The turn stopped.");
+      expect(interrupt).toHaveBeenCalledTimes(stopped + 1);
+      const keys = new Set(interrupt.mock.calls.map(([, , bounds]) => bounds.key));
+      expect(keys.size).toBe(2);
+    });
+  });
+
   test("18: an idle replay after a restart ends the pressed turn even at a lower sequence", async () => {
     mockInterrupt().mockRejectedValue(NO_STOP_ANSWER);
     openStopView({ replay: [{ ...RUNNING_TURN, seq: 90 }] });
@@ -3546,9 +3586,10 @@ const GAP_ROW_SHAPES: GapRowShape[] = [
   },
 ];
 
-// R1: no gap in the view is silent. History names the turn after a gap by its frame, and a frame
-// the transcript draws in no row of its own - a report its stored command already shows, a repeat
-// of one turn, a turn a Send holds back or took - is shown by the row standing in for it.
+// Every gap in the view shows its line. History names the turn after a gap by its frame, and a
+// frame the transcript draws in no row of its own - a report its stored command already shows, a
+// repeat of one turn, a turn a Send holds back or took - is shown by the row standing in for it,
+// so the line sits just before that row.
 test.each(GAP_ROW_SHAPES)(
   "a gap's line is drawn just before the row that shows its newer turn: $name",
   async ({ before, earlier, messages, newer, replay, row }) => {

@@ -5,6 +5,11 @@
   "type": "module",
   "private": true,
   "exports": {
+    "./components/SplitButton": {
+      "types": "./src/components/SplitButton.tsx",
+      "bun": "./src/components/SplitButton.tsx",
+      "default": "./src/components/SplitButton.tsx"
+    },
     "./theme/palette": {
       "types": "./src/theme/palette.ts",
       "bun": "./src/theme/palette.ts",

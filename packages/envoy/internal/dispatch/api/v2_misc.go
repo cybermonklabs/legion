@@ -99,6 +99,8 @@ type sessionAnswersV2Query struct {
 	From     *time.Time `query:"from"`
 	To       *time.Time `query:"to"`
 	MaxChars *int       `query:"max_chars" min:"1" max:"100000"`
+	// CommandOutcomes includes failed accepted commands only for readers that can mark them.
+	CommandOutcomes bool `query:"command_outcomes"`
 }
 
 // sessionAnswersV2 is GET /api/v2/agents/{session_id}/answers's answer: the envelope, beside the
@@ -135,7 +137,7 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "to must be after from")
 		return
 	}
-	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, session, from)
+	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, session, from, query.CommandOutcomes)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -251,7 +253,12 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"kind=, repeatable, one of issue, document, comment, ask and message, keeps the rows of the kinds named alone, "+
 	"before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. "+
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
-	"degraded; degraded names why a search that wanted meaning answered by keywords alone. Ordered by score, then "+
+	"degraded. Without it a search runs the meaning leg too wherever an embedder is configured, except that "+
+	"until comments and documents have vector indexes of their own a search of the present finds them by keyword "+
+	"only: a hit of either carries no block_id, and a search whose kind= names only comments, documents or both "+
+	"runs the keyword leg alone, unstamped and with no embedding call. A search at a past time (as_of) is "+
+	"unchanged and searches every kind by meaning too. degraded names why a search that wanted meaning answered "+
+	"by keywords alone. Ordered by score, then "+
 	"recency, then id. limit 1 to %d (default %d) and offset. "+
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+

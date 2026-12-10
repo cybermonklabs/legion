@@ -40,8 +40,9 @@ export function spyOnRum(user: "changed" | "navigation") {
 
 /** A stand-in for Chromium's Element Timing observer on a shown page. It keeps the page's own
  *  `document.hidden` and `PerformanceObserver` when it is made; `install` shows the page and puts
- *  the stand-in in place, `emit` delivers entries to the observer the code under test made, and
- *  `restore` puts back what it kept. */
+ *  the stand-in in place, `observe` installs it and runs the code under test's observer at a
+ *  path, `emit` delivers entries to the observer the code under test made, and `restore` puts
+ *  back what it kept. */
 export function elementTimingObserver() {
   const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
   const observer = Object.getOwnPropertyDescriptor(globalThis, "PerformanceObserver");
@@ -59,13 +60,28 @@ export function elementTimingObserver() {
     }
   }
 
+  function install() {
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    Object.defineProperty(globalThis, "PerformanceObserver", {
+      configurable: true,
+      value: ElementObserver,
+    });
+  }
+
   return {
-    install() {
-      Object.defineProperty(document, "hidden", { configurable: true, value: false });
-      Object.defineProperty(globalThis, "PerformanceObserver", {
-        configurable: true,
-        value: ElementObserver,
-      });
+    install,
+    /** Installs the stand-in, moves the page to `path` and runs `observeBrowserTimings` there.
+     *  The caller puts its own address back. */
+    observe(path: string, observeBrowserTimings: () => void) {
+      install();
+      history.replaceState(null, "", path);
+      // The observer is under test, not the page-lifetime navigation listeners.
+      const listeners = spyOn(window, "addEventListener").mockImplementation(() => {});
+      try {
+        observeBrowserTimings();
+      } finally {
+        listeners.mockRestore();
+      }
     },
     emit(entries: readonly Partial<Paint>[]) {
       notify?.({ getEntries: () => entries });
@@ -123,17 +139,7 @@ export function mockFirstScreen(
     emit(entries: readonly Paint[]) {
       elementTiming.emit(entries);
     },
-    observe(path: string, observeBrowserTimings: () => void) {
-      elementTiming.install();
-      history.replaceState(null, "", path);
-      // The observer is under test, not the page-lifetime navigation listeners.
-      const listeners = spyOn(window, "addEventListener").mockImplementation(() => {});
-      try {
-        observeBrowserTimings();
-      } finally {
-        listeners.mockRestore();
-      }
-    },
+    observe: elementTiming.observe,
     restore() {
       main.remove();
       history.replaceState(null, "", originalURL);

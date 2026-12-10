@@ -53,6 +53,7 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["ink-muted", "slate-500", "slate-400"],
   ["ink-muted-strong", "slate-600", "slate-400"],
   ["ink-disabled", "slate-400", "slate-600"],
+  ["split-action-refused-ink", "slate-400", "slate-500"],
   ["status-pill-ink", "slate-800", "slate-200"],
   ["line", "slate-200", "slate-800"],
   ["line-strong", "slate-300", "slate-700"],
@@ -222,6 +223,7 @@ const TINT_TOKENS: readonly TokenRow[] = [
   ["margin-shadow", "rgb(28 25 23 / 0.14)"],
   ["menu-shadow", "rgb(28 25 23 / 0.18)"],
   ["details-scrim", "rgb(28 25 23 / 0.25)"],
+  ["split-button-rule", "rgb(255 255 255 / 0.35)"],
   ["contents-shadow", "rgb(0 0 0 / 0.2)"],
   ["sheet-shadow", "rgb(15 23 42 / 0.08)"],
 ];
@@ -304,6 +306,15 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "surfaceMutedHoverBg",
   "surfaceMutedStrongBg",
   "surfaceRecessedBg",
+  "splitButtonLiveFrame",
+  "splitButtonRefusedFrame",
+  "splitButtonRule",
+  "splitButtonRuleRefused",
+  "splitButtonRefusedAction",
+  "splitButtonRefusedLive",
+  "menuItemActiveBg",
+  "menuItemRefusedText",
+  "menuRule",
   "TEXT_PRIMARY",
   "TEXT_SECONDARY",
   "TEXT_MUTED",
@@ -744,9 +755,9 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("every THEME_COLORS token matches styles.css light and dark declarations", () => {
-    // 59 class-role tokens switch with the scheme; the other 17 are fixed in both.
-    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(59);
-    expect(THEME_TOKENS).toHaveLength(76);
+    // 60 class-role tokens switch with the scheme; the other 17 are fixed in both.
+    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(60);
+    expect(THEME_TOKENS).toHaveLength(77);
     const problems: string[] = [];
     for (const row of THEME_TOKENS) {
       const [token, light, dark = light] = row;

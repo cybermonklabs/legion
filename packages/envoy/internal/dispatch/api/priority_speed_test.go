@@ -396,7 +396,7 @@ func TestPrioritiesReadSpeed(t *testing.T) {
 func measureSpeedCorpus(t *testing.T) speedReadings {
 	t.Helper()
 	corpus := seedSpeedCorpus(t)
-	withRelation := listIssuesPageQuery
+	withRelation := listingTextsV1.walk.paged
 	withoutRelation := issueSummaryQuery(false, true, false, listingWalk)
 	arguments := speedPageArguments(speedCorpusPage, 0)
 
@@ -823,6 +823,8 @@ func speedLiterals(t *testing.T, arguments []any) string {
 				literals = append(literals, "null")
 				continue
 			}
+			literals = append(literals, quote(value.Format(time.RFC3339Nano)))
+		case time.Time:
 			literals = append(literals, quote(value.Format(time.RFC3339Nano)))
 		default:
 			t.Fatalf("write a %T as a literal: no literal is written for it", argument)

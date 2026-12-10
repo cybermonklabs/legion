@@ -5,19 +5,37 @@
 
 import { expect, spyOn, test } from "bun:test";
 import { jump, onFakeClock, settle } from "@legion/design/testing/fake-clock";
-import { QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { answerAskSnoozes } from "../../__tests__/send-answers";
-import { ApiError, api, NetworkError } from "../../api/client";
+import {
+  keptBeforeReload,
+  keptWriteOf,
+  reloadWith,
+  signedInClient,
+} from "../../__tests__/reloaded-write";
+import { answerAskSnoozes, answerAskUnsnoozes } from "../../__tests__/send-answers";
+import {
+  ApiError,
+  api,
+  askSnoozeRequest,
+  askUnsnoozeRequest,
+  NetworkError,
+} from "../../api/client";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { AskSnooze, DispatchEvent, InboxRow } from "../../api/types";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { writesOf } from "../writes/write-store";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { issueAsk } from "./inbox-fixture";
+import { SnoozeControl } from "./SnoozeControl";
 import { type AskSnoozeFailure, useAskSnooze, useAskSnoozeMany } from "./useAskSnooze";
 
 const UNTIL = "2026-11-20T09:00:00Z";
@@ -908,5 +926,338 @@ test("a bulk snooze waits for no event of an ask Dispatch refused, and the next 
   } finally {
     hook.unmount();
     getInbox.mockRestore();
+  }
+});
+
+/** What a snooze a reload ended says after its request went out (S3), and before any did (S4):
+ *  a `PUT` sends no key, so its Retry is the same change made again. */
+const S3_SNOOZE =
+  "Dispatch has not confirmed the snooze: it may have been saved. A Retry sends the same change again, which is the same however often it is made.";
+const S4_SNOOZE =
+  "Not sent: this page was closed before the snooze went out. A Retry sends the same change again, which is the same however often it is made.";
+
+/** The row's snooze control beside the shell's Pending changes, as a page draws them over
+ *  `client`, under the Inbox's snooze writes (`SnoozeWrites`). */
+function snoozePage(client: QueryClient): ReactNode {
+  return (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+        <SnoozeWrites>
+          <SnoozeControl askId="ask-1" label="CORE-1" snoozedUntil={null} />
+        </SnoozeWrites>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+/** Snoozes the row until tomorrow morning, as the reader picks it from the control's list. */
+async function snoozeTillTomorrow(): Promise<void> {
+  await screen.findByLabelText("Snooze CORE-1");
+  await pickIn(userEvent.setup(), () => screen.getByLabelText("Snooze CORE-1"), "Tomorrow");
+}
+
+/** What every polite status on the page says: the control's own one status, which says nothing
+ *  while no write of its row is out (`SnoozeControl`). */
+function statusWords(): (string | null)[] {
+  return screen.queryAllByRole("status").map((status) => status.textContent);
+}
+
+// A snooze a reload interrupted before any request of it went out reached nothing: the control
+// drawn for its row after the reload says it was not sent, as plain text, beside one Pending
+// changes row of the same write with no alert of its own, and its Retry saves it, which takes
+// both away once it lands.
+test("nothing went out: a snooze a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry saves it", async () => {
+  const snoozed = answerAskSnoozes();
+  const before = signedInClient();
+  const beforeWrites = writesOf(before);
+  // Another tab's sign-out holds alice's writes: the snooze keeps its request and sends nothing.
+  beforeWrites.holdFor("alice");
+  const first = render(snoozePage(before));
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  // The snooze the press asked for, as its request carries it.
+  let asked: unknown;
+  try {
+    await snoozeTillTomorrow();
+    await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
+    expect(snoozed).not.toHaveBeenCalled();
+    const row = beforeWrites.rows()[0];
+    key = row?.key ?? "";
+    asked = row === undefined ? undefined : beforeWrites.requestOf(row.id)?.body;
+    expect(asked).toEqual({ snoozed_until: expect.any(String) });
+    kept = keptWriteOf(key);
+    expect(kept.carried).toBeNull();
+    expect(kept.subject).toBe("snooze:ask-1");
+  } finally {
+    first.unmount();
+    beforeWrites.clear();
+  }
+
+  const { client, writes } = reloadWith(key, kept);
+  const second = render(snoozePage(client));
+  try {
+    const note = await screen.findByText(S4_SNOOZE);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(statusWords()).toEqual([""]);
+    const corner = screen.getByTestId("pending-writes");
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(
+      within(corner).getByText(
+        /^Not saved: Ask snoozed — this page was closed before it went out\./
+      )
+    ).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
+    const landed = Promise.withResolvers<AskSnooze>();
+    snoozed.mockImplementation(() => landed.promise);
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(1));
+    const [id, body, bounds] = snoozed.mock.calls[0] ?? [];
+    expect(id).toBe("ask-1");
+    expect(asked).toEqual(body);
+    expect(bounds).toEqual(keyedAttempt);
+    expect(bounds?.key).toBe(key);
+    await act(async () => landed.resolve({ snoozed_until: UNTIL }));
+    await waitFor(() => expect(screen.queryByText(S4_SNOOZE)).toBeNull());
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+  } finally {
+    second.unmount();
+    writes.clear();
+  }
+});
+
+// A snooze a reload interrupted after its request went out may have been saved: the control
+// says Dispatch has not confirmed it, as plain text, beside one Pending changes row of the same
+// write with no alert of its own, and its Retry makes the same change again under the write's own
+// key, which takes both away once it lands.
+test("unknown outcome: a snooze a reload interrupted after its request went out says Dispatch has not confirmed it beside one Pending changes row with no alert, and its Retry keeps its key", async () => {
+  const snoozed = answerAskSnoozes().mockImplementation(() => new Promise<never>(() => {}));
+  const before = signedInClient();
+  const first = render(snoozePage(before));
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await snoozeTillTomorrow();
+    await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(1));
+    key = snoozed.mock.calls[0]?.[2].key ?? "";
+    kept = keptWriteOf(key);
+    expect(kept.carried).toBe("PUT");
+    expect(kept.subject).toBe("snooze:ask-1");
+  } finally {
+    first.unmount();
+    writesOf(before).clear();
+  }
+
+  const { client, writes } = reloadWith(key, kept);
+  const second = render(snoozePage(client));
+  try {
+    const note = await screen.findByText(S3_SNOOZE);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(statusWords()).toEqual([""]);
+    const corner = screen.getByTestId("pending-writes");
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(
+      within(corner).getByText(/^Not confirmed: Ask snoozed — it may have been saved\./)
+    ).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
+    const landed = Promise.withResolvers<AskSnooze>();
+    snoozed.mockImplementation(() => landed.promise);
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(2));
+    expect(snoozed.mock.calls[1]?.[2].key).toBe(key);
+    await act(async () => landed.resolve({ snoozed_until: UNTIL }));
+    await waitFor(() => expect(screen.queryByText(S3_SNOOZE)).toBeNull());
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+  } finally {
+    second.unmount();
+    writes.clear();
+  }
+});
+
+// A Retry pressed on the control's own kept snooze is a press in the page: where Dispatch refuses
+// it, the control keeps its note of the snooze, which says Dispatch's refusal as the one alert,
+// inside the control, while Pending changes still names the write with no alert of its own
+// (b-c-refused-retry).
+test("a kept snooze's refused own Retry is the control's one alert, in Dispatch's words, and no alert of Pending changes", async () => {
+  const snoozed = answerAskSnoozes().mockImplementation(() => new Promise<never>(() => {}));
+  const before = signedInClient();
+  const first = render(snoozePage(before));
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await snoozeTillTomorrow();
+    await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(1));
+    key = snoozed.mock.calls[0]?.[2].key ?? "";
+    kept = keptWriteOf(key);
+  } finally {
+    first.unmount();
+    writesOf(before).clear();
+  }
+
+  // Page 2, after the reload: the control beside Pending changes.
+  const { client, writes } = reloadWith(key, kept);
+  const second = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+        <SnoozeWrites>
+          <div data-testid="snooze">
+            <SnoozeControl askId="ask-1" label="CORE-1" snoozedUntil={null} />
+          </div>
+        </SnoozeWrites>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const control = screen.getByTestId("snooze");
+    const note = await within(control).findByText(S3_SNOOZE);
+    expect(screen.queryByRole("alert")).toBeNull();
+    const refused = Promise.withResolvers<never>();
+    snoozed.mockImplementation(() => refused.promise);
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(2));
+    const words = "this ask cannot be snoozed";
+    await act(async () => {
+      refused.reject(new ApiError(422, { code: "SNOOZE_INVALID", error: words }));
+    });
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain(words);
+    expect(control).toContainElement(alert);
+    const corner = screen.getByTestId("pending-writes");
+    expect(corner).not.toContainElement(alert);
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(corner).getByText(`Not saved: Ask snoozed — ${words}`)).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
+  } finally {
+    second.unmount();
+    writes.clear();
+  }
+});
+
+/** A save of ask-1's snooze as the control makes one (`snooze:ask-1`), for page 1 of a reload
+ *  (`keptBeforeReload`), which the test gives the save's request. */
+const SNOOZE_SAVE = { label: "Ask snoozed", subject: "snooze:ask-1" } as const;
+
+/** `useAskSnooze` of ask-1 over `client`, as the row's control draws it, under the Inbox's snooze
+ *  writes (`SnoozeWrites`). */
+function renderSnoozeOver(client: QueryClient) {
+  return renderHook(() => useAskSnooze("ask-1"), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>
+        <SnoozeWrites>{children}</SnoozeWrites>
+      </QueryClientProvider>
+    ),
+  });
+}
+
+// A kept un-snooze a reload made again on its own, a moment after its press, holds the control
+// while it is out, and the control's busy label says which way it goes from its request: it
+// brings the row back (`null`), so the control says Un-snoozing…, not Snoozing….
+test("a kept un-snooze a reload made again on its own is an un-snooze while it is out", async () => {
+  const unsnoozed = answerAskUnsnoozes().mockImplementation(() => new Promise<never>(() => {}));
+  const { key, kept } = await keptBeforeReload({
+    ...SNOOZE_SAVE,
+    request: askUnsnoozeRequest("ask-1"),
+  });
+  const resent = Promise.withResolvers<void>();
+  unsnoozed.mockImplementation(() => resent.promise);
+  window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
+  const client = signedInClient();
+  const writes = writesOf(client);
+  writes.resume("alice");
+  const hook = renderSnoozeOver(client);
+  try {
+    await waitFor(() => expect(unsnoozed).toHaveBeenCalledTimes(2));
+    expect(writes.rows()).toMatchObject([{ key, resumed: true }]);
+    expect(hook.result.current.pending).toBe(true);
+    expect(hook.result.current.pendingUntil).toBeNull();
+    await act(async () => resent.resolve());
+    await waitFor(() => expect(hook.result.current.pending).toBe(false));
+    expect(hook.result.current.pendingUntil).toBeUndefined();
+  } finally {
+    hook.unmount();
+    writes.clear();
+  }
+});
+
+// A kept un-snooze Pending changes made again (`Writes.retry`), not the control, is an un-snooze
+// all the same while it is out: the control reads its direction from the write's own request.
+test("a kept un-snooze Pending changes' Retry made again is an un-snooze while it is out", async () => {
+  const unsnoozed = answerAskUnsnoozes().mockImplementation(() => new Promise<never>(() => {}));
+  const { key, kept } = await keptBeforeReload({
+    ...SNOOZE_SAVE,
+    request: askUnsnoozeRequest("ask-1"),
+  });
+  const { client, writes } = reloadWith(key, kept);
+  const hook = renderSnoozeOver(client);
+  try {
+    await waitFor(() => expect(hook.result.current.kept).toBeDefined());
+    expect(hook.result.current.pending).toBe(false);
+    const id = writes.rows()[0]?.id ?? 0;
+    act(() => writes.retry(id));
+    await waitFor(() => expect(unsnoozed).toHaveBeenCalledTimes(2));
+    expect(hook.result.current.pending).toBe(true);
+    expect(hook.result.current.pendingUntil).toBeNull();
+  } finally {
+    hook.unmount();
+    writes.clear();
+  }
+});
+
+// Each kept save says its own direction while it is out, read from its own request, never from
+// the one made again before it: a kept un-snooze the control's Retry made again, then a kept
+// snooze Pending changes made again, reads the moment the snooze saves.
+test("a kept snooze made again after a kept un-snooze is a snooze to its own moment while it is out", async () => {
+  const snoozed = answerAskSnoozes().mockImplementation(() => new Promise<never>(() => {}));
+  const unsnoozed = answerAskUnsnoozes().mockImplementation(() => new Promise<never>(() => {}));
+  const snooze = await keptBeforeReload({
+    ...SNOOZE_SAVE,
+    request: askSnoozeRequest("ask-1", UNTIL),
+  });
+  const unsnooze = await keptBeforeReload({
+    ...SNOOZE_SAVE,
+    request: askUnsnoozeRequest("ask-1"),
+  });
+  // Page 2 of a reload: both pressed longer ago than KEPT_SEND_RESUME_MS, the un-snooze last, so
+  // the control shows it first.
+  for (const [index, { key, kept }] of [snooze, unsnooze].entries()) {
+    window.sessionStorage.setItem(
+      `dispatch.write:${key}`,
+      JSON.stringify({
+        ...kept,
+        pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 2_000 + index * 1_000,
+      })
+    );
+  }
+  const client = signedInClient();
+  const writes = writesOf(client);
+  writes.resume("alice");
+  const hook = renderSnoozeOver(client);
+  try {
+    await waitFor(() => expect(hook.result.current.kept?.note).toContain("the un-snooze"));
+    const landed = Promise.withResolvers<void>();
+    unsnoozed.mockImplementation(() => landed.promise);
+    act(() => hook.result.current.kept?.retry());
+    await waitFor(() => expect(unsnoozed).toHaveBeenCalledTimes(2));
+    expect(hook.result.current.pendingUntil).toBeNull();
+    await act(async () => landed.resolve());
+    await waitFor(() => expect(hook.result.current.kept?.note).toContain("the snooze"));
+    expect(hook.result.current.pending).toBe(false);
+
+    const id = writes.rows().find((row) => row.key === snooze.key)?.id ?? 0;
+    act(() => writes.retry(id));
+    await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(2));
+    expect(hook.result.current.pending).toBe(true);
+    expect(hook.result.current.pendingUntil).toBe(UNTIL);
+  } finally {
+    hook.unmount();
+    writes.clear();
   }
 });

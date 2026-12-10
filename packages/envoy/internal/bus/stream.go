@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/natsversion"
@@ -30,8 +31,10 @@ const Stream = "ENVOY_NOTIFICATIONS"
 // a clustered restore the servers can report different Created times (per nats-server's clustered
 // restore code), so it can change again at a later leader election. Every relay frame carries the
 // key's value in its Envoy-Stream-Id header (cmd/listener/session_relay.go), so a session can tell
-// a cursor of its own apart from one belonging to a stream that was restored.
-const StreamIDMetadataKey = "envoy_stream_id"
+// a cursor of its own apart from one belonging to a stream that was restored. It is the library's
+// key (consumernames.StreamIdentityMetadataKey), so a last floor every family records is read
+// against the one identity.
+const StreamIDMetadataKey = consumernames.StreamIdentityMetadataKey
 
 // The JetStream KV buckets Envoy's stores keep, each named for what it holds.
 const (
@@ -219,12 +222,14 @@ const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 
 // DispatchDeliveryDurable is the stream's durable consumer Dispatch's delivery intake binds, over
-// every GitHub notification (internal/dispatch/delivery).
-const DispatchDeliveryDurable = "delivery-events"
+// every GitHub notification (internal/dispatch/delivery): the family table's
+// (consumernames.DispatchDeliveryDurable), one of the two keys of Dispatch's selection store.
+const DispatchDeliveryDurable = consumernames.DispatchDeliveryDurable
 
 // DispatchJobDurable is the stream's durable consumer Dispatch's job intake binds, over a deploy
-// run's job events (internal/dispatch/delivery).
-const DispatchJobDurable = "delivery-jobs"
+// run's job events (internal/dispatch/delivery): the family table's
+// (consumernames.DispatchJobDurable), the other key of Dispatch's selection store.
+const DispatchJobDurable = consumernames.DispatchJobDurable
 
 // DispatchLegionStateDurable is the stream's durable consumer Dispatch's Legion state intake binds,
 // over every Legion daemon's state lane, notifications.legion.*.state
@@ -232,9 +237,11 @@ const DispatchJobDurable = "delivery-jobs"
 const DispatchLegionStateDurable = "legion-state-events"
 
 // ListenerDurable is the durable consumer of the stream that the listener of machine machineID
-// binds: listener-<machineID> in the listener's spelling (listenerName).
+// binds: the family table's prefix (consumernames.ListenerDurablePrefix, listener-), the one the
+// session store's key rule takes a durable's key by, then machineID in the listener's spelling
+// (listenerName).
 func ListenerDurable(machineID string) string {
-	return listenerName("listener-", machineID)
+	return listenerName(consumernames.ListenerDurablePrefix, machineID)
 }
 
 // ListenerQueue is the queue group the listener of machine machineID subscribes the role lanes in,
@@ -303,17 +310,54 @@ func listenerName(prefix, machineID string) string {
 }
 
 // CheckListenerMachineID refuses a machine id whose listener names (ListenerDurable,
-// ListenerQueue) can be the names of another id, or that NATS refuses. An id that holds
+// ListenerQueue) can be the names of another id, or that NATS refuses, for a listener in the fixed
+// naming mode (consumernames.ModeFixed: ENVOY_CONSUMER_NAMES unset or fixed). An id that holds
 // machineIDEscape can spell the escape of a dot in another id, and then the two ids share one
-// durable and one queue group. An id whose durable is over NATS's 255-byte limit for a consumer
-// name names no durable. The error does not name the setting: the caller adds the name of the
-// setting it read the id from.
+// durable and one queue group. An id whose durable, listener-<id>, is over NATS's 255-byte limit
+// for a consumer name names no durable: a plain id fits up to 246 bytes, each escape counting
+// three. CheckFreshListenerMachineID is the fresh naming mode's rule. The error does not name the
+// setting: the caller adds the name of the setting it read the id from.
 func CheckListenerMachineID(machineID string) error {
-	if strings.ContainsRune(machineID, machineIDEscape) {
-		return fmt.Errorf("holds %q, which starts an escape in the listener's NATS names, so another machine id can give the same names", machineIDEscape)
+	if err := checkMachineIDEscape(machineID); err != nil {
+		return err
 	}
 	if n := len(ListenerDurable(machineID)); n > maxConsumerNameBytes {
 		return fmt.Errorf("makes the durable name listener-<id> %d bytes long, over NATS's %d-byte limit for a consumer name", n, maxConsumerNameBytes)
+	}
+	return nil
+}
+
+// CheckFreshListenerMachineID is CheckListenerMachineID for a listener in the fresh naming mode
+// (consumernames.ModeFresh), whose durable is a fresh name (consumernames.FreshName): listener-<id>,
+// '~' and consumernames.FreshSuffixLength characters. It refuses an id that holds machineIDEscape
+// as CheckListenerMachineID does, and an id whose fresh durable is over NATS's 255-byte limit for
+// a consumer name, naming the mode: a plain id fits up to 223 bytes, each escape counting three.
+// The error does not name the setting either.
+func CheckFreshListenerMachineID(machineID string) error {
+	if err := checkMachineIDEscape(machineID); err != nil {
+		return err
+	}
+	if n := len(ListenerDurable(machineID)) + len("~") + consumernames.FreshSuffixLength; n > maxConsumerNameBytes {
+		return fmt.Errorf("makes the fresh durable name listener-<id>~<%d characters> %d bytes long in the fresh naming mode (%s=%s), over NATS's %d-byte limit for a consumer name",
+			consumernames.FreshSuffixLength, n, consumernames.ModeEnvVar, consumernames.ModeFresh, maxConsumerNameBytes)
+	}
+	return nil
+}
+
+// CheckListenerMachineIDInMode is the rule for a listener's machine id in naming mode mode:
+// CheckFreshListenerMachineID's for consumernames.ModeFresh, CheckListenerMachineID's otherwise.
+func CheckListenerMachineIDInMode(machineID string, mode consumernames.Mode) error {
+	if mode == consumernames.ModeFresh {
+		return CheckFreshListenerMachineID(machineID)
+	}
+	return CheckListenerMachineID(machineID)
+}
+
+// checkMachineIDEscape refuses a machine id that holds machineIDEscape, in either naming mode
+// (CheckListenerMachineID, CheckFreshListenerMachineID).
+func checkMachineIDEscape(machineID string) error {
+	if strings.ContainsRune(machineID, machineIDEscape) {
+		return fmt.Errorf("holds %q, which starts an escape in the listener's NATS names, so another machine id can give the same names", machineIDEscape)
 	}
 	return nil
 }
@@ -420,25 +464,85 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // (StreamSubjects).
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
-// KeptRoleSubjectPrefix begins the kept lane of every role (KeptRoleSubject): the listener's
-// kept-role sweep walks every role's copies through KeptRoleSubject(">") and reads each copy's role
-// back out of its subject after this prefix (cmd/listener/role_keep_sweep.go, walkKeptCopies).
+// KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
+// sweep reads the role back from each default copy's subject after this prefix
+// (ParseKeptRoleSubject).
 const KeptRoleSubjectPrefix = KeptTopicPrefix + "role."
 
-// KeptRoleSubject is the kept lane of role: the role messages the listener could not deliver, each
-// held until the role is claimed and then forwarded to the new holder. The role name is written
-// into the segment as contracts.RoleTopicPrefix writes it, unsanitized, so a role's kept subject
-// follows from its role topic.
+// KeptRoleSubject is the default kept lane of role: the role messages the listener could not
+// deliver, each held until the role is claimed and then forwarded to the new holder.
+// The role name is written into the segment as contracts.RoleTopicPrefix writes it,
+// unsanitized, so a role's kept subject follows from its role topic.
 func KeptRoleSubject(role string) string {
 	return KeptRoleSubjectPrefix + role
 }
 
-// KeptRoleCursorSubject is the drain cursor of role: how far the listener has read that role's
-// kept lane, so a kept message already forwarded is not forwarded again. The role name is written
-// into the segment as contracts.RoleTopicPrefix writes it, unsanitized, so a role's cursor subject
-// follows from its role topic.
+// KeptRoleCursorSubject is the drain cursor of role's default kept lane: how far the listener
+// has read it, so a kept message already forwarded is not forwarded again.
+// The role name is written into the segment as contracts.RoleTopicPrefix writes it,
+// unsanitized, so a role's cursor subject follows from its role topic.
 func KeptRoleCursorSubject(role string) string {
 	return KeptTopicPrefix + "cursor." + role
+}
+
+// KeptRoleForPrefix begins the keep-time lanes and their cursors. The notification stream already
+// carries them through notifications.envoy.kept.> (listenerOwnStreamLanes), which no consumer
+// filter takes. An earlier listener walks only the default role lanes and ends none of these
+// copies.
+const KeptRoleForPrefix = KeptTopicPrefix + "for."
+
+// KeptRoleForSubject names the lane for role and its whole-minute keep time. Every copy on that
+// lane has the same keep time, so copies end in store order. The role keeps its spelling, as
+// KeptRoleSubject writes it.
+func KeptRoleForSubject(keepFor time.Duration, role string) string {
+	return keptRoleForSubject(keepFor, ".role.", role)
+}
+
+// KeptRoleForCursorSubject names the drain cursor for just the keep-time lane it reads, so
+// advancing this cursor does not pass over copies on the role's other lanes.
+func KeptRoleForCursorSubject(keepFor time.Duration, role string) string {
+	return keptRoleForSubject(keepFor, ".cursor.", role)
+}
+
+// keptRoleForSubject writes a keep time as decimal minutes before the lane kind and role.
+func keptRoleForSubject(keepFor time.Duration, kind, role string) string {
+	var token [20]byte
+	minutes := strconv.AppendInt(token[:0], int64(keepFor/time.Minute), 10)
+	return KeptRoleForPrefix + string(minutes) + kind + role
+}
+
+// KeptRoleForSubjects matches every keep-time copy lane for role, or for every role when role is
+// ">". It does not match cursors or copies on the default lane.
+func KeptRoleForSubjects(role string) string {
+	return KeptRoleForPrefix + "*.role." + role
+}
+
+// ParseKeptRoleSubject reads the role and keep time of a stored role copy. The default lane
+// reports a zero keep time. Cursors, expiry notices and subjects that name no role lane return
+// false.
+func ParseKeptRoleSubject(subject string) (role string, keepFor time.Duration, ok bool) {
+	role, ok = strings.CutPrefix(subject, KeptRoleSubjectPrefix)
+	if !ok {
+		lane, isKeepTime := strings.CutPrefix(subject, KeptRoleForPrefix)
+		if !isKeepTime {
+			return "", 0, false
+		}
+		token, tail, _ := strings.Cut(lane, ".")
+		role, ok = strings.CutPrefix(tail, "role.")
+		if !ok || token == "" || token[0] < '1' || token[0] > '9' {
+			return "", 0, false
+		}
+		minutes, err := strconv.Atoi(token)
+		if err != nil || minutes > int(KeptRoleWindowMax/time.Minute) {
+			return "", 0, false
+		}
+		keepFor = time.Duration(minutes) * time.Minute
+	}
+	first, second, qualified := strings.Cut(role, ".")
+	if first == "" || qualified && (second == "" || strings.Contains(second, ".")) || strings.ContainsAny(role, "*>") {
+		return "", 0, false
+	}
+	return role, keepFor, true
 }
 
 // streamDuplicateWindow covers the entire retained notification lifetime, so
@@ -1188,8 +1292,15 @@ const (
 // two updates of one stream as overlapping an existing stream, the stream itself, when the other
 // update lands while the server checks this one (TestTwoStartsRaisingOneStreamAtOnceBothSucceed). A
 // stream one start creates first is reconciled by the other, keeping the id it was created with
-// (AddStream answers ErrStreamNameAlreadyInUse, as its config's id differs). Two that both find no
-// id write the same one, derived from what both read. A third race is settled here: a server that
+// (AddStream answers ErrStreamNameAlreadyInUse, as its config's id differs). That refusal comes
+// from the metadata group, and the other start's read of the stream after it takes the first
+// answer of any member: while the new stream's group has no leader, the group's preferred member
+// answers, and answers "stream not found" until it has created its own copy (nats-server v2.15.1
+// server/jetstream_api.go, jsStreamInfoRequest). So that read is taken again every
+// bucketAppliedInterval while a member answers so, until one answers anything else, ctx ends or
+// the start's hang guard passes (awaitApplied); no bound of its own ends it
+// (TestTwoStartsOnAFreshClusterBothReadTheStreamOneOfThemCreated). Two that both find no id write
+// the same one, derived from what both read. A third race is settled here: a server that
 // leaves one of two starts' stream reads or creates unanswered, which each request below is sent
 // again for (sentAgain), since a start that returns such an error ends the program. Those sends go
 // on until the server answers, ctx ends or the start's hang guard passes (startHangGuard): the
@@ -1212,9 +1323,11 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
 	defer cancel()
 	ctx = withReadLimit(ctx)
+	limits := readLimitOf(ctx)
 	read, create := Stream+" STREAM.INFO", Stream+" STREAM.CREATE"
-	readStream := func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) }
-	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), readStream)
+	streamInfo := func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) }
+	readStream := func() (*nats.StreamInfo, error) { return readAgain(ctx, logger, read, limits, streamInfo) }
+	info, err := readStream()
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		created := *cfg
 		created.Metadata = stampGeneration(cfg.Metadata)
@@ -1223,8 +1336,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		// id, drawn once above. A server that applied the lost create reads the second send as an
 		// equal create and answers it with the stream (v2.15.1 server/jetstream_cluster.go
 		// jsClusteredStreamRequest, "This is an equal assignment"), so the start goes on; only
-		// another start's create, which carries another id, draws ErrStreamNameAlreadyInUse, which
-		// this branch reads as such and follows with the read below.
+		// another start's create, which carries another id, draws ErrStreamNameAlreadyInUse.
 		_, err = sentAgain(ctx, logger, create, func() (*nats.StreamInfo, error) { return js.AddStream(&created) })
 		if err == nil {
 			if created.Replicas > 1 {
@@ -1241,7 +1353,8 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		if !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
 			return nil, refusedSettings(err, nil, &created)
 		}
-		info, err = readAgain(ctx, logger, read, readLimitOf(ctx), readStream)
+		info, err = awaitApplied(ctx, logger, "the stream",
+			"envoy nats stream another start created has not reached the member yet, waiting", slog.String("stream", Stream), streamNotFound, readStream)
 	}
 	if unanswered(err) || ctx.Err() != nil {
 		return nil, namedRequest(read, err)

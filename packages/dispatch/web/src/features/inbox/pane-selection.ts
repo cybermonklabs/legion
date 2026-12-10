@@ -164,15 +164,12 @@ export interface PaneSelection {
    *  own card holds the `onAnswered` of the render its write began in, and by the time the
    *  server records that answer the row has left the list and the selection has moved on. */
   selectedNow: RefObject<string | undefined>;
-  /** The row `step(delta)` would select, by its `rowId`, or undefined where it would select none:
-   *  what a phone's reading view enables its previous and next controls by. */
+  /** Returns the destination's `rowId` in display order: `1` moves down and `-1` moves up.
+   *  If the selected row is gone, step from its last place. If that place is unknown, choose
+   *  the first row when moving down or the last when moving up. No destination returns undefined. */
   neighbour: (delta: 1 | -1) => string | undefined;
   /** The selected row's own element, or null while the list holds none. */
   selectedRow: () => HTMLElement | null;
-  /** Selects the row `delta` from the selected one, in the order the reader sees: what `j`, `k`
-   *  and the arrows do while the reading column or view is on, in place of roving the focus.
-   *  Calls `beforeOpen` before changing the selection. */
-  step: (delta: 1 | -1, beforeOpen?: (id: string) => void) => void;
   /**
    * Every row the list holds this commit, a folded band's included, and, from the rows the
    * reader can see, the row the column shows. Called once per commit, after `presented`
@@ -376,13 +373,6 @@ export function usePaneSelection({
         ? visible[delta === 1 ? 0 : visible.length - 1]
         : visible[delta === 1 ? stood : stood - 1];
     return next === undefined ? undefined : rowId(next.row);
-  };
-
-  const step = (delta: 1 | -1, beforeOpen?: (id: string) => void): void => {
-    const next = neighbour(delta);
-    if (next === undefined) return;
-    beforeOpen?.(next);
-    select(next);
   };
 
   /** A listed row's own element, or null where the list does not draw it. */
@@ -943,7 +933,6 @@ export function usePaneSelection({
     settleBarSnooze,
     showing,
     snoozeFromBar,
-    step,
     takeHandOff,
   };
 }

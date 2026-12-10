@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -19,11 +20,11 @@ import (
 // blockTreeSource is what one block's tree is read with beside its markdown, which
 // registerBlockTree takes on its own: the content typedBlocksIn hands over for the block, the one
 // GET /api/v1/reference-targets cuts from the block's stored text (blockTextContent), a
-// decision's `decision` block's content, or a text of a document's block the reference graph's
-// read draws, an edge's excerpt among them. labels is the footnotes that markdown calls that its
-// document defines outside it: the ones the block's node calls (pmdoc.CalledFootnoteLabels), or,
-// for a text no node of the document's parse holds, the ones it writes as a call
-// (footnotesCalledIn).
+// decision's `decision` block's content, a text of a document's block the reference graph's
+// read draws, an edge's excerpt among them, or a proposed node's excerpt cut from a document's
+// block (proposedFootnotes). labels is the footnotes that markdown calls that its document
+// defines outside it: the ones the block's node calls (pmdoc.CalledFootnoteLabels), or, for a
+// text no node of the document's parse holds, the ones it writes as a call (footnotesCalledIn).
 type blockTreeSource struct {
 	labels []string
 }
@@ -31,19 +32,21 @@ type blockTreeSource struct {
 // registerBlockTree registers with trees, as field, the display tree of markdown, the content of
 // a document's block, read with source beside it. Every read that answers a block's tree
 // registers it here: the coverage read's requirements, the results read's checks, the batched
-// reference read's blocks, the decisions read's decisions and the reference graph read's texts
-// of documents' blocks, so one block answers one tree in each read that draws it whole, and each
-// of them reads a call as the document does. The markdown is cut out of the document, so it
-// holds no definition the document writes outside the block, and read alone it reads a call of
-// such a label as text, where the document reads, and the browser editor holds, a reference. So
-// the markdown of a block with labels is registered with a stand-in definition of each label
-// after it (pmdoc.WithStandInDefinitions), and the stand-ins, those the markdown refers to and
-// those it does not, are taken out of the tree before it is set (withoutStandInDefinitions); a
-// block with none registers its markdown as it stands.
+// reference read's blocks, the decisions read's decisions, the reference graph read's texts of
+// documents' blocks and the proposed-node read's excerpts of documents' blocks, so one block
+// answers one tree in each read that draws it whole, and each of them reads a call as the
+// document does. The markdown is cut out of the document, so it holds no definition the document
+// writes outside the block, and read alone it reads a call of such a label as text, where the
+// document reads, and the browser editor holds, a reference. So the markdown of a block with
+// labels is registered with a stand-in definition of each label after it
+// (pmdoc.WithStandInDefinitions), and the stand-ins, those the markdown refers to and those it
+// does not, are taken out of the tree before it is set (withoutStandInDefinitions); a block with
+// none registers its markdown as it stands.
 //
 // mode is the reading of the text the markdown is cut from (texttrees.ModeOfKind): the latest one
 // for a document's block, and the body mode for a block of a comment's or a message's body or a
-// cut of one, which the batched reference read and the reference graph read draw too.
+// cut of one, which the batched reference read, the reference graph read and the proposed-node
+// read draw too.
 //
 // A markdown can leave open a block that its document closes: an edge's excerpt, read as its cut
 // stands, cut before the end of a fenced code block, or cut from one in a list item, whose stored
@@ -132,7 +135,8 @@ func withoutStandInDefinitions(tree json.RawMessage, count int) (json.RawMessage
 }
 
 // footnoteDocumentsMax is how many documents one request of the batched reference read
-// (blockTrees) or of the reference graph's read (readGraphFootnotes) reads and parses for the
+// (blockTrees), of the reference graph's read (readGraphFootnotes), of the decisions read
+// (entryFootnotes) or of the proposed-node read (proposedFootnotes) reads and parses for the
 // footnote definitions its texts call and the containers of its ambiguous and its unplaced blocks
 // (calledFootnotes, blockPlacement). The new issue page reads four documents of an issue - its
 // spec, its plan, its Verification document and its decisions document - so 16 holds the issue's
@@ -275,7 +279,7 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 		budget.read++
 		markdown, err := s.documentMarkdownAt(ctx, artifactID, version)
 		if err != nil {
-			slog.Warn("dispatch: read a document's footnote definitions and nested blocks for its blocks' trees", "artifact", artifactID, "error", err)
+			slog.Warn("dispatch: read a document's footnote definitions and nested blocks for its blocks' trees", "artifact", artifactID, "error", docs.LoggedError(err))
 			continue
 		}
 		parse := footnoteParseOf(markdown, artifactID, version != 0 || len(ranged[artifactID]) > 0)
@@ -296,7 +300,8 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 // a pin names among them, which give the containers of a pin at a version older than the graph
 // store's parent tuples: the document as it stands for version 0 (TextWithToken), and for any
 // other the markdown that version stored (versionsMarkdown), which the block index cut that
-// version's texts of its blocks from. A version the document does not hold is an error.
+// version's texts of its blocks from. A version the document does not hold, or that stores no
+// Markdown, is an error naming the version.
 func (s *server) documentMarkdownAt(ctx context.Context, artifactID string, version int) (string, error) {
 	if version == 0 {
 		markdown, _, err := s.deps.Docs.TextWithToken(ctx, artifactID)
@@ -306,18 +311,22 @@ func (s *server) documentMarkdownAt(ctx context.Context, artifactID string, vers
 	if err != nil {
 		return "", fmt.Errorf("read version %d: %w", version, err)
 	}
-	markdown, held := stored[version]
+	row, held := stored[version]
 	if !held {
 		return "", fmt.Errorf("the document holds no version %d", version)
 	}
-	return markdown, nil
+	if row.markdown == nil {
+		return "", fmt.Errorf("version %d of the document stores no Markdown", version)
+	}
+	return *row.markdown, nil
 }
 
 // drawnText is the text of a document's block that a read draws a tree of, as calledFootnotes and
 // footnotesCalledIn read the footnotes it calls: block, where the block stands, the id of its
 // document and its own block id; text, the text itself, a block's stored text, a decision's
-// `decision` block's content, or a text of a document's block the reference graph's read draws,
-// an edge's excerpt among them; ambiguous, whether text is a block's whole stored text whose bytes
+// `decision` block's content, a text of a document's block the reference graph's read draws,
+// an edge's excerpt among them, or a proposed node's excerpt cut from a document's block
+// (proposedFootnotes); ambiguous, whether text is a block's whole stored text whose bytes
 // stand at two or more starts that container syntax allows in its outermost container's text,
 // where two of those starts write different prefixes; and unplaced, whether text is a block's
 // whole stored text whose prefix its placement leaves to its document's parse with no answer of
@@ -436,7 +445,7 @@ func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
 	var parse footnoteParse
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
-		slog.Warn("dispatch: parse a document's footnote definitions for its blocks' trees", "artifact", artifactID, "error", err)
+		slog.Warn("dispatch: parse a document's footnote definitions for its blocks' trees", "artifact", artifactID, "error", docs.LoggedError(err))
 	} else {
 		parse = footnoteParse{Read: true, Called: map[string][]string{}, Defined: pmdoc.FootnoteDefinitionLabels(tree)}
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -519,12 +528,12 @@ type footnoteParseKey struct {
 	ranged bool
 }
 
-// footnoteParses is the footnoteParse of each markdown that calledFootnotes has read, for a
-// read of reference targets, of the graph or of the decisions' entries (entryFootnotes), by its
-// SHA-256 and by whether the parse worked out the ranges of
-// its nested blocks (footnoteParseKey). What an entry holds is read from the markdown its key
-// hashes under the block schema installed when it was read: whether the parser refuses the
-// markdown, which of its nodes are typed blocks, and how the renderer writes its blocks back,
+// footnoteParses is the footnoteParse of each markdown that calledFootnotes has read, for a read
+// of reference targets, of the graph, of the decisions' entries (entryFootnotes) or of an issue's
+// proposed nodes (proposedFootnotes), by its SHA-256 and by whether the parse worked out the
+// ranges of its nested blocks (footnoteParseKey). What an entry holds is read from the markdown
+// its key hashes under the block schema installed when it was read: whether the parser refuses
+// the markdown, which of its nodes are typed blocks, and how the renderer writes its blocks back,
 // follow that schema. The server can install the schema again while it runs (pmdoc/manifest.go),
 // and an entry read under the earlier schema stays until it is dropped to make room for another,
 // as the display trees' cache keeps its trees (pmdoc's displayCache).

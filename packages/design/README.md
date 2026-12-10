@@ -26,10 +26,13 @@ The twelve control families, each entry under `@legion/design/components/` excep
 | Segmented controls | `SegmentedControl` |
 | Chips | `Chip`, `CappedGroup` |
 | Badges | `Badge` (`AttentionBadge`), `Pill` (`Pill`, `LabelPill`, `StatusPill`) |
-| Buttons | `StepButton`, `RefusableButton`, `CopyButton`, `BarAction` (`BarAction`, `PanelAction`), `copy-button-classes` |
+| Buttons | `StepButton`, `RefusableButton`, `CopyButton`, `SplitButton`, `BarAction` (`BarAction`, `PanelAction`), `copy-button-classes` |
 | Selection bars | `SelectionBar` |
 | Empty states | `EmptyState` |
 | Dialogs | `ConfirmDialog`, and the dialog hook `@legion/design/shell/useDialog` (`useDialog`, `useCloseOnNavigation`, `useMediaQuery`) |
+
+`SplitButton` is a shared package control.
+`PeoplePicker` stays in Dispatch, under `DISPATCH_CONTROL` in `packages/dispatch/web/src/components/dispatch-controls.ts`.
 
 The other entries:
 
@@ -110,7 +113,7 @@ Dispatch activates the face only on its new issue page (`html:has([data-issue-pa
 ## Host configuration
 
 An app calls `configureDesign` (`@legion/design/config`) once in each browser realm before its first render, and once in each test preload.
-The package has no default for any value: before the call, `designConfig()` throws `DesignNotConfigured`, so a control that reads a value fails.
+The package has no default configuration: before the call, `designConfig()` throws `DesignNotConfigured`, so a control that reads a value fails.
 
 - `actionBounds`: `{ sendMs, requestMs }`, the app's write and read deadlines in milliseconds.
   The focus hand-off of a press (`components/focus-place.ts`) reads them at each press.
@@ -122,6 +125,15 @@ The package has no default for any value: before the call, `designConfig()` thro
 - `hoverCard`, optional: `{ contains(target), openedIn(row) }`, which say whether an event target is inside the app's hover card and whether the card was opened from a row.
   While the pointer is on the card a row opened, `ViewportAnchor` keeps that row as the row under the pointer.
   Without `hoverCard`, no hover card holds a row.
+
+- `selectionKeys`, optional: `() => readonly KeyBinding[]`, the shortcuts of the app's selected-words bar.
+  The innermost open dialog registers these bindings in its own scope for words selected inside it.
+  Without `selectionKeys`, a dialog registers no selection bindings.
+
+- `folds`, optional: `{ anchor(element), hiddenAttribute }`, the app's document-fold adapter.
+  `anchor` returns the element whose box represents an element hidden by a fold, and `hiddenAttribute` names the attribute on each hidden block.
+  The reader's place stays outside folded blocks.
+  Without `folds`, nothing is folded.
 
 Dispatch passes its own constants and its reference preview's predicates (`packages/dispatch/web/src/main.tsx`):
 
@@ -159,7 +171,7 @@ A unit test builds a registry of its own with `createKeymap`.
 ## Surface looks
 
 `SurfaceProvider` (`@legion/design/components/surface`) gives the controls under it the host's looks, a `SurfaceLooks` value.
-`SurfaceLooks` has one member for each of the six controls that read it: `chip`, `copyButton`, `multiSelect`, `pill`, `refusableButton` and `searchBox`, each holding class strings.
+`SurfaceLooks` has one member for each of the seven controls that read it: `chip`, `copyButton`, `multiSelect`, `pill`, `refusableButton`, `searchBox` and `splitButton`, each holding class strings.
 Under the provider, those controls draw with the host's class strings, keep full values visible and draw no pointer tooltip (`useTooltips()` is `false`).
 Without a provider, they draw with their own classes and may carry tooltips.
 Dispatch builds its value in `packages/dispatch/web/src/features/issue-page/page-looks.ts`, and `features/issue-page/NoTooltips.tsx` mounts the provider with it.
@@ -233,18 +245,16 @@ A command runs from the directory the table names.
 
 | Directory | Command | CI step | Needs |
 | --- | --- | --- | --- |
-| `packages/design` | `bun run test` | `dispatch-ui / dispatch-ui`, "Test design" | No build: the tests run under happy-dom, in random order, with test root `./tests`. |
-| `packages/design` | `bun run typecheck` | `dispatch-ui / dispatch-ui-harness`, "Typecheck design" | No build. |
-| `packages/design/consumer` | `bun run build` | `dispatch-ui / dispatch-ui`, "Build the design consumer" | Writes `consumer/dist`. |
-| `packages/design/consumer` | `bun run test` | `dispatch-ui / dispatch-ui`, "Check the design consumer" | No build: it runs `families.test.tsx`, one row for each control family, and `design-checks.test.ts`, each check of the consumer's source and stylesheet. |
-| `packages/design/consumer` | `bun run check:classes` | `dispatch-ui / dispatch-ui`, "Check the design consumer" | The consumer's build. |
-| `packages/design/consumer` | `bun run check:font-hash` | `dispatch-ui / dispatch-ui`, "Check the design consumer" | The consumer's build. |
-| `packages/design/consumer` | `bun run copy-search` | `dispatch-ui / dispatch-ui`, "Search the dashboard and the design consumer for copies of the design package" | No build. |
-| `packages/design/consumer` | `bun run typecheck` | `dispatch-ui / dispatch-ui-harness`, "Typecheck the design consumer" | No build. |
-| `packages/dispatch` | `bun run check:font-hash` | `dispatch-ui / dispatch-ui`, "Check the dashboard's font" | Dispatch's build (`bun run build:web`). |
-| `packages/dispatch` | `bun run check:classes` | `dispatch-ui / dispatch-ui`, "Check dispatch dashboard CSS classes" | Dispatch's build. |
-| `packages/dispatch` | `bun run copy-search` | `dispatch-ui / dispatch-ui`, "Search the dashboard and the design consumer for copies of the design package" | No build. |
-| `packages/dispatch` | `bun run check:programs` | `dispatch-ui / dispatch-ui-harness`, "Check every TypeScript file is a root of exactly one program" | No build. |
+| `packages/design` | `bun run test tests` | `dispatch-ui / dispatch-ui-share`, `//packages/design:bun_test` | No build: the tests run under happy-dom, in random order, with test root `./tests`. |
+| `packages/design` | `bun run typecheck` | `dispatch-ui / dispatch-ui-harness-share`, `//packages/design:typecheck` | No build. |
+| `packages/design/consumer` | `bun run build:checks` | `dispatch-ui / dispatch-ui-share`, `//packages/design:consumer_build` | Builds once, then runs `bun run check:classes` and `bun run check:font-hash` in the same sandbox. |
+| `packages/design/consumer` | `bun run test` | `dispatch-ui / dispatch-ui-share`, `//packages/design:bun_test_consumer` | No build: it runs `families.test.tsx`, one row for each control family, and `design-checks.test.ts`, each check of the consumer's source and stylesheet. |
+| `packages/design/consumer` | `bun run copy-search` | `dispatch-ui / dispatch-ui-share`, `//packages/design:consumer_copy_search` | No build. |
+| `packages/design/consumer` | `bun run typecheck` | `dispatch-ui / dispatch-ui-harness-share`, `//packages/design:consumer_typecheck` | No build. |
+| `packages/dispatch` | `bun run check:font-hash` | `dispatch-ui / dispatch-ui-share`, `//packages/dispatch:build` through `scripts/build-checks.sh` | Dispatch's build (`bun run build:web`). |
+| `packages/dispatch` | `bun run check:classes` | `dispatch-ui / dispatch-ui-share`, `//packages/dispatch:build` through `scripts/build-checks.sh` | Dispatch's build. |
+| `packages/dispatch` | `bun run copy-search` | `dispatch-ui / dispatch-ui-share`, `//packages/dispatch:copy_search` | No build. |
+| `packages/dispatch` | `bun run check:programs` | `dispatch-ui / dispatch-ui-harness-share`, `//packages/dispatch:check_programs` | No build. |
 
 No command in the table needs a browser.
 `bun run check:programs` holds each tracked TypeScript file of the package to exactly one program: the package's own (`tsconfig.json`) or the consumer's (`consumer/tsconfig.json`).
