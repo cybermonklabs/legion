@@ -128,16 +128,16 @@ func (s *Store) migrateTransactionalOn(ctx context.Context, run pgmigrate.Lockin
 	return pending, nil
 }
 
-func (s *Store) migrateAll(ctx context.Context, fsys fs.FS) (resultErr error) {
+func (s *Store) migrateAll(ctx context.Context, fsys fs.FS) (report PendingMembershipReport, resultErr error) {
 	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {
-		return fmt.Errorf("migrations refused, none applied: %w", err)
+		return report, fmt.Errorf("migrations refused, none applied: %w", err)
 	}
 	// Take the session class before even the transactional prefix can write
 	// versions. A competing explicit command does no migration work while waiting.
 	runner, release, err := s.migrationRunnerConnection(ctx)
 	if err != nil {
-		return err
+		return report, err
 	}
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), pgmigrate.LockTimeout)
@@ -157,13 +157,16 @@ func (s *Store) migrateAll(ctx context.Context, fsys fs.FS) (resultErr error) {
 	run := s.locking.ForRun()
 	for {
 		pending, err := s.migrateTransactionalOn(ctx, run, runner.Conn(), migrations)
-		if err != nil || pending == nil {
-			return err
+		if err != nil {
+			return report, err
+		}
+		if pending == nil {
+			return initializePendingMembership(ctx, run, runner.Conn())
 		}
 		if err := run.RetryLockTimeouts(ctx, pending.Name, func(ctx context.Context) error {
 			return s.applyNonTransactional(ctx, run, runner.Conn(), migrations, *pending)
 		}); err != nil {
-			return err
+			return report, err
 		}
 	}
 }

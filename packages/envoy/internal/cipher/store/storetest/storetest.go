@@ -399,7 +399,7 @@ func migrateTemplate(ctx context.Context, server *url.URL, build string) error {
 		return fmt.Errorf("open the template build: %w", err)
 	}
 	defer st.Close()
-	if err := st.MigrateAll(ctx); err != nil {
+	if _, err := st.MigrateAll(ctx); err != nil {
 		return fmt.Errorf("migrate the template build: %w", err)
 	}
 	return nil

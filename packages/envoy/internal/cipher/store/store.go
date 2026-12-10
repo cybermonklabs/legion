@@ -238,8 +238,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 }
 
 // MigrateAll applies every pending migration, including non-transactional index
-// builds. It is the explicit migrate command's runner, not the serving boot's.
-func (s *Store) MigrateAll(ctx context.Context) error {
+// builds, then initializes pending membership and returns its readback even on
+// failure. It is the explicit migrate command's runner, not the serving boot's.
+func (s *Store) MigrateAll(ctx context.Context) (PendingMembershipReport, error) {
 	return s.migrateAll(ctx, migrationFiles)
 }
 
