@@ -39,7 +39,7 @@ func TestReadPrefixKeepsValidEventsOnFailure(t *testing.T) {
 		suffix []byte
 		err    error
 	}{
-		// This is a cut of the captured next event, not a fictitious cut/bep.json fixture.
+		// A cut of the captured next event.
 		{name: "truncated captured suffix", suffix: lines[end][:len(lines[end])/2]},
 		{name: "invalid suffix before later valid events", suffix: append([]byte("not JSON\n"), data...)},
 		{name: "synthetic missing event id", suffix: []byte("{}\n" + string(data))},

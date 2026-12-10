@@ -272,10 +272,10 @@ func gitKit(t *testing.T) *prepushKit {
 // PREPUSH_HARNESS_GIT names. With `merge-base` it hangs in the consumer's git merge-base, and with
 // `rev-parse` in the step's git rev-parse that peels a pushed object (TestPushStepBoundsItsOwnGit);
 // with `worktree-remove` it ignores SIGTERM and hangs in any git worktree remove of the step's
-// cleanup or the consumer's (TestPushStepEndsEveryProcessOfTheSession), after it appends the
-// command of its parent and its own arguments to the file PREPUSH_HARNESS_GIT_LOG names. A hang is
-// a sleep that ends at the first signal it does not ignore, as a git that waits on its network or
-// disk does.
+// cleanup or the consumer's (TestPushStepEndsEveryProcessOfTheSession and
+// TestPushStepBoundsItsOwnGit), after it appends the command of its parent and its own arguments
+// to the file PREPUSH_HARNESS_GIT_LOG names. A hang is a sleep that ends at the first signal it
+// does not ignore, as a git that waits on its network or disk does.
 func gitStandIn(real string) string {
 	return "#!/bin/sh\n" +
 		"if [ -n \"${PREPUSH_DIR:-}${PREPUSH_SCRATCH_PARENT:-}\" ]; then\n" +
@@ -308,10 +308,11 @@ func gitStandIn(real string) string {
 // files of the head for the build.
 type kitBuild struct{ deadline, prefix, overlay string }
 
-// buildKit builds a kit in dir: legion, in the checkout (testcheckout), with the list's and the
-// script's paths linked to files of dir, and the link flags cmd/legion's tests link
-// (leakguardtest.NoCurlLinked, and a role state and TLS stamps directory of dir's), so the built
-// legion runs no curl of the machine's and reaches no state of the pod's, and the rest as b says.
+// buildKit builds a kit in dir: legion, in the checkout (testcheckout), with the link flags
+// cmd/legion's tests link into the `legion` they build (leakguardtest.LegionLinkFlags): a role
+// state and a TLS stamps directory of dir's, and the list's and the script's paths files of dir,
+// so the built legion runs no curl of the machine's and reaches no state of the pod's; and the
+// rest as b says.
 func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	t.Helper()
 	k := &prepushKit{
@@ -327,12 +328,7 @@ func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	if err := os.WriteFile(k.list, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ldflags := leakguardtest.NoCurlLinked +
-		" -X main.ghRoleStateBase=" + filepath.Join(dir, "role-state") +
-		" -X main.tlsTimeoutCurl=" + leakguardtest.NoCurl +
-		" -X main.tlsTimeoutStampDir=" + filepath.Join(dir, "tls-stamps") +
-		" -X main.prepushRepositoriesFile=" + k.list +
-		" -X main.prepushCheckPath=" + filepath.Join(k.hooks, "prepush-check")
+	ldflags := leakguardtest.LegionLinkFlags(filepath.Join(dir, "role-state"), filepath.Join(dir, "tls-stamps"), k.list, filepath.Join(k.hooks, "prepush-check"))
 	if b.deadline != "" {
 		ldflags += " -X github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=" + b.deadline
 	}
@@ -354,37 +350,18 @@ func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	if b.prefix != "" {
 		execs = b.prefix + "\n" + execs
 	}
-	repointed(t, "githooks/pre-push", filepath.Join(k.hooks, "pre-push"), [2]string{"exec '/opt/legion/bin/legion'", execs})
-	repointed(t, "git", filepath.Join(k.bin, "git"),
+	leakguard.RepointedCopy(t, "githooks/pre-push", filepath.Join(k.hooks, "pre-push"), 0o755, [2]string{"exec '/opt/legion/bin/legion'", execs})
+	leakguard.RepointedCopy(t, "git", filepath.Join(k.bin, "git"), 0o755,
 		[2]string{"real=/usr/bin/git", "real=" + k.git},
 		[2]string{"hooks=/opt/legion/githooks", "hooks=" + k.hooks},
 		[2]string{"legion=/opt/legion/bin/legion", "legion=" + k.legion},
 	)
-	repointed(t, "jj", filepath.Join(k.bin, "jj"),
+	leakguard.RepointedCopy(t, "jj", filepath.Join(k.bin, "jj"), 0o755,
 		[2]string{"real=/usr/local/bin/jj", "real=" + k.jj},
 		[2]string{"wrapper=/opt/legion/bin/git", "wrapper=" + filepath.Join(k.bin, "git")},
 		[2]string{"legion=/opt/legion/bin/legion", "legion=" + k.legion},
 	)
 	return k
-}
-
-// repointed writes to path the file of packages/daemon/docker named name with each of pairs'
-// replacements made once, as wrappers_test.go's wrapperCopy does, failing the test where one
-// matches nothing, so no copy still names a pod's path.
-func repointed(t *testing.T, name, path string, pairs ...[2]string) {
-	t.Helper()
-	read, err := os.ReadFile(filepath.Join("../../docker", name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := string(read)
-	for _, pair := range pairs {
-		if !strings.Contains(script, pair[0]) {
-			t.Fatalf("docker/%s holds no %q to repoint", name, pair[0])
-		}
-		script = strings.Replace(script, pair[0], pair[1], 1)
-	}
-	writeExecutable(t, path, []byte(script))
 }
 
 // writeExecutable writes body to path as a program under the fork lock (testexec.WriteFile), since
@@ -524,6 +501,14 @@ func (r *prepushRig) pinMaintenance(t *testing.T, repos ...string) {
 	}
 }
 
+// bare makes a bare repository at path whose HEAD names main (fixturegit.InitBare), with git's
+// automatic maintenance off (pinMaintenance).
+func (r *prepushRig) bare(t *testing.T, path string) {
+	t.Helper()
+	r.git(t, r.root, fixturegit.InitBare(path, "main")[1:]...)
+	r.pinMaintenance(t, path)
+}
+
 // tree is the fixture with files beside it, each a path in the tree to its content.
 func (r *prepushRig) tree(files map[string]string) map[string]string {
 	tree := maps.Clone(r.standIn)
@@ -597,7 +582,7 @@ func (r *prepushRig) gitIn(t *testing.T, dir, stdin string, args ...string) stri
 func (r *prepushRig) repo(t *testing.T, name, url string, head bool) string {
 	t.Helper()
 	dir := filepath.Join(r.root, name)
-	r.setup.Run(r.root, append([]string{r.kit.jj}, fixturegit.JJInit(dir, true)[1:]...)...)
+	r.jj(t, r.root, fixturegit.JJInit(dir, true)[1:]...)
 	r.pinMaintenance(t, dir)
 	r.jj(t, dir, "git", "remote", "add", "origin", url)
 	r.jj(t, dir, "git", "fetch")
@@ -899,12 +884,12 @@ var prepushStarted = regexp.MustCompile(`prepush: started at ([0-9]+), bound 240
 
 // environment is the environment of a push of p through kit whose own directory is dir, which it
 // makes: the rig's home, a TMPDIR (dir/tmp) of the push's own, git's identity and no configuration
-// file but the repository's, the runtime's git settings (sandbox.GitConfigPairs, as
-// GIT_CONFIG_COUNT, GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n) and GIT_TERMINAL_PROMPT=0, its
-// transports, the rig's rule file and shared check, the stand-in's log (dir/stand-in), the push's
-// mark, and a PATH of p's directories, the wrappers and the system's programs: nothing more of the
-// test process's, so a stand-in run's environment shows what the step added. p's own variables
-// come last.
+// file but the repository's, the runtime's git settings as the runtime renders them
+// (sandbox.GitConfigEnv: GIT_CONFIG_COUNT, GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n) and
+// GIT_TERMINAL_PROMPT=0, its transports, the rig's rule file and shared check, the stand-in's log
+// (dir/stand-in), the push's mark, and a PATH of p's directories, the wrappers and the system's
+// programs: nothing more of the test process's, so a stand-in run's environment shows what the
+// step added. p's own variables come last.
 func (r *prepushRig) environment(t *testing.T, kit *prepushKit, dir string, p prepushPush) []string {
 	t.Helper()
 	for _, sub := range []string{filepath.Join(dir, "tmp"), filepath.Join(dir, "stand-in")} {
@@ -926,10 +911,9 @@ func (r *prepushRig) environment(t *testing.T, kit *prepushKit, dir string, p pr
 		"GIT_AUTHOR_NAME=Legion test", "GIT_AUTHOR_EMAIL=legion-test@example.invalid",
 		"GIT_COMMITTER_NAME=Legion test", "GIT_COMMITTER_EMAIL=legion-test@example.invalid",
 		"JJ_USER=Legion test", "JJ_EMAIL=legion-test@example.invalid",
-		"GIT_CONFIG_COUNT=" + strconv.Itoa(len(r.pairs)),
 	})
-	for i, pair := range r.pairs {
-		env = append(env, "GIT_CONFIG_KEY_"+strconv.Itoa(i)+"="+pair[0], "GIT_CONFIG_VALUE_"+strconv.Itoa(i)+"="+pair[1])
+	for _, setting := range sandbox.GitConfigEnv() {
+		env = append(env, setting.Name+"="+setting.Value)
 	}
 	env = append(env,
 		"GIT_TERMINAL_PROMPT=0",
@@ -957,6 +941,8 @@ type prepushProcess struct {
 // is left.
 func processesOf(dir string) ([]prepushProcess, error) {
 	mark := []byte(prepushPushMark + "=" + dir + "\x00")
+	// The mark as an entry after another, whose NUL byte comes before it.
+	afterEntry := append([]byte{0}, mark...)
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil, fmt.Errorf("read the process table: %w", err)
@@ -968,7 +954,7 @@ func processesOf(dir string) ([]prepushProcess, error) {
 			continue
 		}
 		environ, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "environ"))
-		if err != nil || !bytes.HasPrefix(environ, mark) && !bytes.Contains(environ, append([]byte{0}, mark...)) {
+		if err != nil || !bytes.HasPrefix(environ, mark) && !bytes.Contains(environ, afterEntry) {
 			continue
 		}
 		stat, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "stat"))
@@ -1861,8 +1847,7 @@ func TestPushStepRunsNothingForALocalPush(t *testing.T) {
 	eachClient(t, func(t *testing.T, client prepushClient) {
 		r := newPrepushRig(t, kit)
 		local := filepath.Join(r.root, "local.git")
-		r.setup.Run(r.root, append([]string{kit.git}, fixturegit.InitBare(local, "main")[1:]...)...)
-		r.pinMaintenance(t, local)
+		r.bare(t, local)
 		kit.trust(t, local)
 
 		t.Run("a push by path to the listed local repository", func(t *testing.T) {
@@ -1914,14 +1899,14 @@ func TestPushStepRunsNothingForALocalPush(t *testing.T) {
 	})
 }
 
-// A clean push with all eight Git context variables exported by the caller, six of them naming the
-// checkout, GIT_ALTERNATE_OBJECT_DIRECTORIES naming an empty objects directory and
-// GIT_CONFIG_PARAMETERS naming user.name, reaches Q, and no stand-in run saw any of them
-// (checkRuns), while each saw the runtime's GIT_CONFIG_COUNT, GIT_CONFIG_KEY_n,
-// GIT_CONFIG_VALUE_n and GIT_TERMINAL_PROMPT as the push set them. The recorder shows where they
-// went: the environment the step started the commit's bazel/prepush.sh with, `bash <the commit's
-// own directory>/prepush.sh <commit> <ref>`, holds none of the eight, where the hook's own holds
-// each one the push carried to it.
+// A clean push with all eight Git context variables and PREPUSH_EVIDENCE_DIR exported by the
+// caller, six of the eight naming the checkout, GIT_ALTERNATE_OBJECT_DIRECTORIES naming an empty
+// objects directory and GIT_CONFIG_PARAMETERS naming user.name, reaches Q, and no stand-in run saw
+// any of them (checkRuns, and PREPUSH_EVIDENCE_DIR here), while each saw the runtime's
+// GIT_CONFIG_COUNT, GIT_CONFIG_KEY_n, GIT_CONFIG_VALUE_n and GIT_TERMINAL_PROMPT as the push set
+// them. The recorder shows where the eight went: the environment the step started the commit's
+// bazel/prepush.sh with, `bash <the commit's own directory>/prepush.sh <commit> <ref>`, holds none
+// of them, where the hook's own holds each one the push carried to it.
 func TestPushStepGivesTheChecksNoCallerGitContext(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
@@ -1948,9 +1933,13 @@ func TestPushStepGivesTheChecksNoCallerGitContext(t *testing.T) {
 			}
 			env = append(env, name+"="+value)
 		}
+		env = append(env, "PREPUSH_EVIDENCE_DIR="+filepath.Join(r.root, "caller-evidence"))
 		res := r.push(t, repo, prepushPush{args: client.push("n"), env: env, record: true})
 		r.landed(t, res, r.q, "n", clean)
 		r.checkRuns(t, repo, res, clean)
+		if value, ok := res.runs[0].env["PREPUSH_EVIDENCE_DIR"]; ok {
+			t.Errorf("the stand-in run saw PREPUSH_EVIDENCE_DIR=%q, which the step takes out of the environment it starts bazel/prepush.sh with", value)
+		}
 		var hook, consumer []prepushExec
 		for _, program := range res.programs {
 			switch {
@@ -2021,7 +2010,10 @@ func TestPushStepGivesEachCommitItsMergeBase(t *testing.T) {
 // FAIL, before any ref reaches Q, by the step naming FAIL or by the jj wrapper's setup error: git's
 // own `-c core.hooksPath`, each spelling git reads as --no-verify, a GIT_CONFIG_COUNT entry that
 // sets core.hooksPath, jj's --config naming the real git, and a jj configuration file whose
-// [[--scope]] table names the real git for `git push`.
+// [[--scope]] table names the real git for `git push`. So does a PREPUSH_DIR the caller exports
+// naming a directory, through either client: the step reads PREPUSH_DIR as the mark of its own
+// work, which has no bound, no kill and no recovery and always exits 0, so the hook's command
+// hands the step no PREPUSH_DIR.
 func TestPushStepCannotBeSkippedThroughTheWrappers(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
@@ -2035,6 +2027,11 @@ func TestPushStepCannotBeSkippedThroughTheWrappers(t *testing.T) {
 			"GIT_CONFIG_KEY_" + strconv.Itoa(len(r.pairs)) + "=core.hooksPath",
 			"GIT_CONFIG_VALUE_" + strconv.Itoa(len(r.pairs)) + "=/dev/null",
 		}
+		callerDir := filepath.Join(r.root, "caller-prepush-dir")
+		if err := os.Mkdir(callerDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		callerPrepushDir := []string{"PREPUSH_DIR=" + callerDir}
 		type attempt struct {
 			name string
 			args []string
@@ -2052,12 +2049,14 @@ func TestPushStepCannotBeSkippedThroughTheWrappers(t *testing.T) {
 				{name: "--no-verif", args: []string{"git", "push", "--no-verif", "origin", "a"}},
 				{name: "--no-verify", args: []string{"git", "push", "--no-verify", "origin", "a"}},
 				{name: "a GIT_CONFIG_COUNT entry that sets core.hooksPath", args: client.push("a"), env: hooksPath},
+				{name: "a PREPUSH_DIR of the caller's naming a directory", args: client.push("a"), env: callerPrepushDir},
 			}
 		} else {
 			attempts = []attempt{
 				{name: "a GIT_CONFIG_COUNT entry that sets core.hooksPath", args: client.push("a"), env: hooksPath},
 				{name: "jj --config git.executable-path naming the real git", args: []string{"jj", "--config", "git.executable-path=" + kit.git, "git", "push", "-b", "a"}, setup: true},
 				{name: "a jj configuration file whose [[--scope]] names the real git for git push", args: client.push("a"), scope: true},
+				{name: "a PREPUSH_DIR of the caller's naming a directory", args: client.push("a"), env: callerPrepushDir},
 			}
 		}
 		for _, tc := range attempts {
@@ -2158,8 +2157,7 @@ type prepushGitHub struct {
 func (r *prepushRig) serveGitHub(t *testing.T) *prepushGitHub {
 	t.Helper()
 	g := &prepushGitHub{path: filepath.Join(r.root, "g.git"), bin: filepath.Join(r.root, "github-bin"), sshLog: filepath.Join(r.root, "ssh.log")}
-	r.setup.Run(r.root, append([]string{r.kit.git}, fixturegit.InitBare(g.path, "main")[1:]...)...)
-	r.pinMaintenance(t, g.path)
+	r.bare(t, g.path)
 	r.git(t, g.path, "config", "http.receivepack", "true")
 	r.git(t, g.path, "fetch", r.q, "refs/heads/main:refs/heads/main")
 	standIn := fixturegit.NewGitHubStandIn(t, g.path, false, prepushGitHubToken)
@@ -2284,8 +2282,7 @@ func (d prepushDestination) tracking(client prepushClient) string {
 func (r *prepushRig) untrustedDestinations(t *testing.T) []prepushDestination {
 	t.Helper()
 	local := filepath.Join(r.root, "local.git")
-	r.setup.Run(r.root, append([]string{r.kit.git}, fixturegit.InitBare(local, "main")[1:]...)...)
-	r.pinMaintenance(t, local)
+	r.bare(t, local)
 	byPath := r.repo(t, "by-path", r.qURL, false)
 	r.jj(t, byPath, "git", "remote", "add", "local", local)
 	dests := []prepushDestination{{
@@ -2629,12 +2626,7 @@ func TestPushStepKeepsAFailItHoldsAtTheBound(t *testing.T) {
 // (SIGNALME), 0 for none yet: the check's own group, which the stand-in bazel/prepush.sh that ran
 // it gave it and the run's "process" names.
 func waitingCheck(log string) int {
-	index, err := os.ReadFile(filepath.Join(log, "runs"))
-	if err != nil {
-		return 0
-	}
-	for line := range strings.Lines(string(index)) {
-		dir := strings.TrimSuffix(line, "\n")
+	for _, dir := range standInRunsSoFar(log) {
 		if _, err := os.Stat(filepath.Join(dir, "signal-me")); err != nil {
 			continue
 		}
@@ -2733,7 +2725,11 @@ func TestPushStepReadsAnEndedCheckAsAFail(t *testing.T) {
 // of the step is gone within 240 s after its first line (push). The merge base is
 // bazel/prepush.sh's to compute: the stand-in computes it under a timeout of its own, so that hang
 // leaves the commit incomplete with the stand-in's reason; the peeling is the step's, under the
-// work's bound.
+// work's bound. And once with two worktrees left at the bound, a clean commit's and a stalled
+// one's, while that git ignores SIGTERM in git worktree remove and an rm first on the path ignores
+// it in the removal of a worktree's registration, so each cleanup command runs to its timeout's
+// kill: the push reaches G, the step ends within 240 s after its first line, as the first line's
+// whole seconds read it, and no process of the step is left.
 func TestPushStepBoundsItsOwnGit(t *testing.T) {
 	t.Parallel()
 	kit := gitKit(t)
@@ -2759,6 +2755,59 @@ func TestPushStepBoundsItsOwnGit(t *testing.T) {
 			})
 		})
 	}
+	t.Run("a git that ignores SIGTERM in git worktree remove, with two worktrees left at the bound", func(t *testing.T) {
+		t.Parallel()
+		eachClient(t, func(t *testing.T, client prepushClient) {
+			r, g, repo := newGitHubRig(t, kit)
+			// The clean commit's bazel/prepush.sh leaves its worktree, its own git worktree remove
+			// killed, and the stalled one's is left by the bound; the clean commit's ref comes
+			// first, so its run ends before the other's starts.
+			clean := r.commit(t, repo, r.tree(nil), "a clean commit whose worktree is left", r.main[2])
+			stall := r.commit(t, repo, r.tree(map[string]string{"STALL": "x\n"}), "a commit that stalls to the bound", r.main[2])
+			r.branch(t, repo, "left-1", clean)
+			r.branch(t, repo, "left-2", stall)
+			bin := filepath.Join(r.root, "cleanup-bin")
+			if err := os.Mkdir(bin, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			realRM, err := exec.LookPath("rm")
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeExecutable(t, filepath.Join(bin, "rm"), []byte("#!/bin/sh\n"+
+				"# An rm that ignores SIGTERM and hangs in the step's removal of a worktree's registration.\n"+
+				"if [ -n \"${PREPUSH_DIR:-}\" ]; then\n"+
+				"  for last; do :; done\n"+
+				"  case $last in */.git/worktrees/*) trap '' TERM; exec sleep 300 ;; esac\n"+
+				"fi\n"+
+				"exec "+shellprefix.Literal(realRM)+" \"$@\"\n"))
+			status := filepath.Join(r.root, "hook-status")
+			p := g.pushing(client.push("left-1", "left-2"), prepushHarnessGit+"=worktree-remove",
+				prepushHarnessGitLog+"="+filepath.Join(r.root, "git-worktree-remove"), prepushHarnessHookStatus+"="+status)
+			p.path = append(p.path, bin)
+			// The worktrees the cleanup could not remove stay registered under the push's own
+			// directory.
+			p.others = filepath.Join(r.root, "pushes", strconv.Itoa(r.pushes+1))
+			res := r.push(t, repo, p)
+			r.landed(t, res, g.path, "left-1", clean, "left-2", stall)
+			saysLine(t, res, "prepush "+clean+": pass", prepushBoundLine(stall))
+			if left := leftOf(t, res.dir, res.ended); len(left) > 0 {
+				t.Errorf("processes the push started are still there after its cleanup:\n%s", strings.Join(left, "\n"))
+			}
+			if res.started.IsZero() {
+				t.Fatal("the push's output holds no first line of the step, `prepush: started at <epoch seconds>, bound 240 s`")
+			}
+			hook, err := os.Stat(status)
+			if err != nil {
+				t.Fatalf("the hook wrote no exit status: %v", err)
+			}
+			// The hook writes its status just before exiting, before git's transfer. The first
+			// line floors the start to whole seconds, which can hide up to one more second.
+			if took := hook.ModTime().Sub(res.started); took > 241*time.Second {
+				t.Errorf("the step ended %s after its first line, want within 240 s plus one floored second:\n%s", took, res.out)
+			}
+		})
+	})
 }
 
 // prepushHandRun is bazel/prepush.sh run by hand in a repository beside a push, as a second run of
@@ -2829,12 +2878,6 @@ func (r *prepushRig) handRun(t *testing.T, repo, commit string) *prepushHandRun 
 	}
 }
 
-// The hand-run case also observes the work, identified before the bound by its pid and start time,
-// still alive after its bound record appears. A setsid observer waits for the real setsid, with
-// the original arguments, and records its native return code: timeout's group-wide SIGKILL kills
-// timeout too (-9), whereas a work that exits at the first SIGTERM lets timeout return 124. The
-// observer stays outside the work's session and changes neither signal nor timeout.
-//
 // A commit whose stand-in check starts a child that ignores SIGTERM and then ends at once on
 // SIGTERM itself, under STALL, so bazel/prepush.sh and the work's own child end before that child
 // does. The child, in the process group bazel/prepush.sh gave the check, which no kill of the
@@ -2854,9 +2897,16 @@ func (r *prepushRig) handRun(t *testing.T, repo, commit string) *prepushHandRun 
 // process of the push is left, while the intact worktree's files and both other runs'
 // registrations are unchanged. Two reruns keep those registrations unchanged too: an rm first on
 // the cleanup's path sleeps 60 s when removing the push's directory, yet the step ends within 240 s
-// and names the directory it left; a date first on the path answers the exit trap with 239 s after
-// the start, and an rm records each start, so the trap must start no rm and print the same
-// left-directory line.
+// and names the directory it left; a date first on the path answers the cleanup and the exit trap
+// with 239 s after the start, and an rm records each start, so the cleanup must start no command,
+// leaving the push's own worktree and its registration with the line that says so, and the trap
+// must start no rm and print the same left-directory line.
+//
+// The hand-run case observes the work, identified before the bound by its pid and start time,
+// still alive after its bound record appears. A setsid observer waits for the real setsid, with
+// the original arguments, and records its native return code: timeout's group-wide SIGKILL kills
+// timeout too (-9), whereas a work that exits at the first SIGTERM lets timeout return 124. The
+// observer stays outside the work's session and changes neither signal nor timeout.
 func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 	t.Parallel()
 	stubborn := map[string]string{"STUBBORN": "x\n", "STALL": "x\n"}
@@ -3020,6 +3070,11 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			status := filepath.Join(r.root, "hook-status")
 			p := g.pushing(client.push("session"), prepushHarnessHookStatus+"="+status)
 			p.others = scratch
+			if cleanup == "no second left" {
+				// The push's own worktree stays registered too, which the cleanup had no second to
+				// remove.
+				p.others = r.root
+			}
 			// The link is outside the push's directory and names its real TMPDIR, which push makes.
 			tmp := filepath.Join(r.root, "pushes", strconv.Itoa(r.pushes+1), "tmp")
 			link := filepath.Join(r.root, "push-tmp")
@@ -3103,16 +3158,20 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			}
 			if cleanup == "no second left" {
 				read, err := os.ReadFile(calls)
-				if err != nil {
-					t.Fatalf("the cleanup recorded no rm calls: %v", err)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
 				}
-				if slices.Contains(strings.Split(string(read), "\n"), given) {
-					t.Errorf("the exit trap started rm on %s with no second left", given)
+				for _, call := range strings.Split(string(read), "\n") {
+					if call == given || strings.Contains(call, "/.git/worktrees/") {
+						t.Errorf("the cleanup started rm on %s with no second left", call)
+					}
 				}
-			}
-			for _, worktree := range r.worktrees(t, repo) {
-				if strings.HasPrefix(worktree, physical+"/") || strings.HasPrefix(worktree, given+"/") {
-					t.Errorf("git worktree list names %s, the push's own worktree, after the push, want its registration gone", worktree)
+				saysLine(t, res, "prepush: worktree cleanup stopped at the bound; 1 of this push's worktrees left, with their registrations")
+			} else {
+				for _, worktree := range r.worktrees(t, repo) {
+					if strings.HasPrefix(worktree, physical+"/") || strings.HasPrefix(worktree, given+"/") {
+						t.Errorf("git worktree list names %s, the push's own worktree, after the push, want its registration gone", worktree)
+					}
 				}
 			}
 			if after, err := files(); err != nil || !maps.EqualFunc(after, held, bytes.Equal) {
@@ -3359,13 +3418,18 @@ func TestPushStepLeavesNoProcessWhenStopped(t *testing.T) {
 	}
 }
 
-// standInRunsSoFar is each stand-in run log records so far, in the order the runs came.
+// standInRunsSoFar is the directory of each stand-in run log records so far, one a line, in the
+// order the runs came, as standInRuns reads them; none where log records none yet.
 func standInRunsSoFar(log string) []string {
 	index, err := os.ReadFile(filepath.Join(log, "runs"))
 	if err != nil {
 		return nil
 	}
-	return strings.Fields(string(index))
+	var runs []string
+	for line := range strings.Lines(string(index)) {
+		runs = append(runs, strings.TrimSuffix(line, "\n"))
+	}
+	return runs
 }
 
 // A push with no working tree: a push from a bare repository through the git wrapper, whose
@@ -3377,8 +3441,7 @@ func TestPushStepChecksNothingWithoutAWorkingTree(t *testing.T) {
 	kit := harnessKit(t)
 	r := newPrepushRig(t, kit)
 	bare := filepath.Join(r.root, "bare.git")
-	r.setup.Run(r.root, append([]string{kit.git}, fixturegit.InitBare(bare, "main")[1:]...)...)
-	r.pinMaintenance(t, bare)
+	r.bare(t, bare)
 	r.git(t, bare, "remote", "add", "origin", r.qURL)
 	r.git(t, bare, "fetch", "origin")
 	r.git(t, bare, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")

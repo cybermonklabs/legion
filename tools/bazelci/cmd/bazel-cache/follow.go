@@ -66,35 +66,35 @@ func (o *nativeFailureObserver) observe(s *bep.Stream) error {
 	for o.completed < len(s.Completed) {
 		b := &s.Completed[o.completed]
 		o.completed++
-		if o.selected[b.Label] && !o.recorded[nativeFailureIdentity{b.Label, b.Configuration}] {
-			if err := o.record(b.Label, b.Configuration, b.Event, judgeNativeCompleted(b)); err != nil {
-				return err
-			}
+		if err := o.record(b.Label, b.Configuration, b.Event, func() nativeJudgment { return judgeNativeCompleted(b) }); err != nil {
+			return err
 		}
 	}
 	for o.results < len(s.TestResults) {
 		r := &s.TestResults[o.results]
 		o.results++
-		if o.selected[r.ID.Label] && !o.recorded[nativeFailureIdentity{r.ID.Label, r.ID.Configuration}] {
-			if err := o.record(r.ID.Label, r.ID.Configuration, r.Event, judgeNativeResult(r)); err != nil {
-				return err
-			}
+		if err := o.record(r.ID.Label, r.ID.Configuration, r.Event, func() nativeJudgment { return judgeNativeResult(r) }); err != nil {
+			return err
 		}
 	}
 	for o.summaries < len(s.TestSummaries) {
 		ts := &s.TestSummaries[o.summaries]
 		o.summaries++
-		if o.selected[ts.Label] && !o.recorded[nativeFailureIdentity{ts.Label, ts.Configuration}] {
-			if err := o.record(ts.Label, ts.Configuration, ts.Event, judgeNativeSummary(ts)); err != nil {
-				return err
-			}
+		if err := o.record(ts.Label, ts.Configuration, ts.Event, func() nativeJudgment { return judgeNativeSummary(ts) }); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func (o *nativeFailureObserver) record(label, config string, event int, judgment nativeJudgment) error {
+// record judges a terminal event of a requested label whose identity holds no record yet, and
+// appends the record of a confirmed failure; any other event it passes over unjudged.
+func (o *nativeFailureObserver) record(label, config string, event int, judge func() nativeJudgment) error {
 	id := nativeFailureIdentity{label, config}
+	if !o.selected[label] || o.recorded[id] {
+		return nil
+	}
+	judgment := judge()
 	if judgment.Outcome != nativeFail {
 		return nil
 	}

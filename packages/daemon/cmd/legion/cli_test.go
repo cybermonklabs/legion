@@ -37,29 +37,39 @@ var legionBuild = sync.OnceValues(func() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	build := exec.Command("go", "build", "-ldflags", legionLinkFlags(), "-o", binary, ".")
-	build.Dir = dir
-	if out, err := build.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("go build: %v\n%s", err, out)
+	if err := goBuildLegion(dir, binary, legionLinkFlags()); err != nil {
+		return "", err
 	}
 	return binary, nil
 })
 
+// goBuildLegion builds this package's `legion` at binary, linking ldflags, with go build run in
+// dir, the checkout's directory of this package (testcheckout), and answers the build's failure
+// with what go build printed.
+func goBuildLegion(dir, binary, ldflags string) error {
+	build := exec.Command("go", "build", "-ldflags", ldflags, "-o", binary, ".")
+	build.Dir = dir
+	if out, err := build.CombinedOutput(); err != nil {
+		return fmt.Errorf("go build: %v\n%s", err, out)
+	}
+	return nil
+}
+
 // legionLinkFlags is what every `legion` these tests build links, legionBuild's and each build of a
-// test's own that links more beside it. It links leakguardtest.NoCurl as its guards' curl
-// (leakguardtest.NoCurlLinked), as TestMain gives this binary's own: the built binary reads no
-// LEGION_CMD_TEST_CURL, and without the link its guards would run the system's /usr/bin/curl, with
-// a token of the test's bundle, wherever their REST read through a stand-in gh fails on its
-// connection or is stopped by its bound (INFRA-3904). It links the same path as its record's curl
-// and tlsTimeoutStamps as its record's stamps directory, so no record of a TLS handshake timeout it
-// makes probes a host or keeps a stamp of the machine's, as TestMain gives this binary's own
-// (testTLSStampsEnv). It links noRoleState as its role state volume (ghRoleStateBase), so neither
-// its guards' kept answers nor its copies of gh's help reach the pod's real /var/run/legion/state,
-// as TestMain gives a run of this binary that names none (testRoleStateEnv). It links
-// noPrepushList as its trusted list (prepushRepositoriesFile) and noPrepushCheck as its push step
-// (prepushCheckPath), as TestMain gives every run of this binary as `legion`, so no built binary
-// reads the pod's real /var/run/legion/gh/prepush-repositories.txt or execs the image's
-// /opt/legion/githooks/prepush-check.
+// test's own that links more beside it: leakguardtest.LegionLinkFlags, with these tests' paths.
+// It links leakguardtest.NoCurl as its guards' curl (leakguardtest.NoCurlLinked), as TestMain
+// gives this binary's own: the built binary reads no LEGION_CMD_TEST_CURL, and without the link its
+// guards would run the system's /usr/bin/curl, with a token of the test's bundle, wherever their
+// REST read through a stand-in gh fails on its connection or is stopped by its bound. It links the
+// same path as its record's curl and tlsTimeoutStamps as its record's stamps directory, so no
+// record of a TLS handshake timeout it makes probes a host or keeps a stamp of the machine's, as
+// TestMain gives this binary's own (testTLSStampsEnv). It links noRoleState as its role state
+// volume (ghRoleStateBase), so neither its guards' kept answers nor its copies of gh's help reach
+// the pod's real /var/run/legion/state, as TestMain gives a run of this binary that names none
+// (testRoleStateEnv). It links noPrepushList as its trusted list (prepushRepositoriesFile) and
+// noPrepushCheck as its push step (prepushCheckPath), as TestMain gives every run of this binary as
+// `legion`, so no built binary reads the pod's real /var/run/legion/gh/prepush-repositories.txt or
+// execs the image's /opt/legion/githooks/prepush-check.
 // It also links in this test binary's deadline (programbound's linkedDeadline, from
 // testDeadlineEnv), so each wait the built binary bounds on a program it starts takes what is left
 // of that deadline, as this binary's own runs as `legion` do; under -timeout 0 it links none, and
@@ -67,9 +77,7 @@ var legionBuild = sync.OnceValues(func() (string, error) {
 // since go build takes only the last, and an -X of a name already here wins, the linker taking
 // the last -X of a name (prepushLegion).
 func legionLinkFlags() string {
-	ldflags := leakguardtest.NoCurlLinked + " -X main.ghRoleStateBase=" + noRoleState +
-		" -X main.tlsTimeoutCurl=" + leakguardtest.NoCurl + " -X main.tlsTimeoutStampDir=" + tlsTimeoutStamps +
-		" -X main.prepushRepositoriesFile=" + noPrepushList + " -X main.prepushCheckPath=" + noPrepushCheck
+	ldflags := leakguardtest.LegionLinkFlags(noRoleState, tlsTimeoutStamps, noPrepushList, noPrepushCheck)
 	if deadline, ok := os.LookupEnv(testDeadlineEnv); ok {
 		ldflags += " -X github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=" + deadline
 	}

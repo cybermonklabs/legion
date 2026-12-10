@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,15 +41,12 @@ exit ` + strconv.Itoa(prepushStandInStatus) + `
 // prepushLegion is a `legion` built with legionLinkFlags and the push step's two paths moved, as
 // only a build moves them (-ldflags -X): the script it execs to script, and the trusted list it
 // reads to list. The exec replaces the process, so the command runs as a process of its own. The
-// build runs in the checkout's directory of this package, as legionBuild's does (testcheckout).
+// build runs in the checkout's directory of this package, as legionBuild's does (goBuildLegion).
 func prepushLegion(t *testing.T, script, list string) string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "legion")
-	ldflags := legionLinkFlags() + " -X main.prepushCheckPath=" + script + " -X main.prepushRepositoriesFile=" + list
-	build := exec.Command("go", "build", "-ldflags", ldflags, "-o", binary, ".")
-	build.Dir = testcheckout.Dir(t)
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
+	if err := goBuildLegion(testcheckout.Dir(t), binary, legionLinkFlags()+" -X main.prepushCheckPath="+script+" -X main.prepushRepositoriesFile="+list); err != nil {
+		t.Fatal(err)
 	}
 	return binary
 }
@@ -268,31 +264,22 @@ exec `+shellprefix.Literal(fixturegit.CompiledGit(t))+` "$@"
 			if tc.refuses {
 				cmd.Env = append(cmd.Env, leakguard.RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()))
 			}
-			var stdout, stderr bytes.Buffer
-			cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(r.lines), &stdout, &stderr
-			code := 0
-			if err := cmd.Run(); err != nil {
-				exit, ok := err.(*exec.ExitError)
-				if !ok {
-					t.Fatalf("legion leak-check pre-push %s %s: %v", remote, url, err)
-				}
-				code = exit.ExitCode()
-			}
-			if stdout.Len() > 0 {
-				t.Errorf("printed %q on standard output, want nothing", stdout.String())
+			code, stdout, stderr := runLegionCommand(t, cmd, r.lines)
+			if stdout != "" {
+				t.Errorf("printed %q on standard output, want nothing", stdout)
 			}
 			args, pid, stdin := readRecord(t, filepath.Join(record, "args")), readRecord(t, filepath.Join(record, "pid")), readRecord(t, filepath.Join(record, "stdin"))
 			if !tc.ran {
 				if args != "" || pid != "" || stdin != "" {
 					t.Errorf("the push step ran: argv %q, standard input %q", args, stdin)
 				}
-				if code != tc.code || !regexp.MustCompile(`^(?s:`+tc.printed+`)$`).MatchString(stderr.String()) {
-					t.Errorf("legion leak-check pre-push %s %s = exit %d, stderr %q; want exit %d and stderr matching %q", remote, url, code, stderr.String(), tc.code, tc.printed)
+				if code != tc.code || !regexp.MustCompile(`^(?s:`+tc.printed+`)$`).MatchString(stderr) {
+					t.Errorf("legion leak-check pre-push %s %s = exit %d, stderr %q; want exit %d and stderr matching %q", remote, url, code, stderr, tc.code, tc.printed)
 				}
 				return
 			}
-			if code != prepushStandInStatus || !regexp.MustCompile(`^(?s:`+tc.printed+regexp.QuoteMeta("the stand-in ran\n")+`)$`).MatchString(stderr.String()) {
-				t.Errorf("legion leak-check pre-push %s %s = exit %d, stderr %q; want the step's exit %d and its line after stderr matching %q", remote, url, code, stderr.String(), prepushStandInStatus, tc.printed)
+			if code != prepushStandInStatus || !regexp.MustCompile(`^(?s:`+tc.printed+regexp.QuoteMeta("the stand-in ran\n")+`)$`).MatchString(stderr) {
+				t.Errorf("legion leak-check pre-push %s %s = exit %d, stderr %q; want the step's exit %d and its line after stderr matching %q", remote, url, code, stderr, prepushStandInStatus, tc.printed)
 			}
 			if want := strings.Join([]string{script, remote, url, tc.ref}, "\x00") + "\x00"; args != want {
 				t.Errorf("the push step got argv %q, want %q", args, want)

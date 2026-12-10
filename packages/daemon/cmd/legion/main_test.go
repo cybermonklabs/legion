@@ -81,10 +81,10 @@ const tlsTimeoutStamps = "/nonexistent/legion-test-names-no-tls-timeout-stamps"
 const noRoleState = "/nonexistent/legion-test-names-no-role-state"
 
 // noPrepushList and noPrepushCheck are the push step's trusted list (prepushRepositoriesFile) and
-// script (prepushCheckPath) of every run of this binary as `legion` (TestMain) and of every
-// `legion` these tests build (legionLinkFlags): paths with no directory, so no such run reads the
-// pod's real /var/run/legion/gh/prepush-repositories.txt or execs the image's
-// /opt/legion/githooks/prepush-check, which a pod that ships them holds.
+// script (prepushCheckPath) of every in-process test and every run of this binary as `legion`
+// (TestMain), and of every `legion` these tests build (legionLinkFlags): paths with no directory,
+// so no such run reads the pod's real /var/run/legion/gh/prepush-repositories.txt or execs the
+// image's /opt/legion/githooks/prepush-check, which a pod that ships them holds.
 const (
 	noPrepushList  = "/nonexistent/legion-test-names-no-prepush-repositories.txt"
 	noPrepushCheck = "/nonexistent/legion-test-names-no-prepush-check"
@@ -369,9 +369,9 @@ func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.
 type sharedTransport struct{ http.RoundTripper }
 
 // runWithoutTheOperatorsJJConfig runs the package's tests with a jj configuration directory of
-// their own, a directory for the one `legion` the command-line tests build (legionBuild), a role
-// state directory and a directory that holds the push step's paths and no file, and removes each
-// afterwards. The removal is deferred, so it also runs when the setup below panics.
+// their own, a directory for the one `legion` the command-line tests build (legionBuild) and a role
+// state directory, and removes each afterwards. The removal is deferred, so it also runs when the
+// setup below panics.
 // A run killed by a signal still keeps the directories, which nothing here can help.
 func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	// Every test below starts isolated from the operator's own jj configuration — in particular
@@ -406,20 +406,13 @@ func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	}
 	defer os.RemoveAll(roleStateDir)
 	ghRoleStateBase = roleStateDir
-	// The push step's trusted list and script of every in-process test: paths in a directory of
-	// TestMain's own that hold no file, so no test reads the pod's real
-	// /var/run/legion/gh/prepush-repositories.txt or execs the image's
+	// The push step's trusted list and script of every in-process test are the paths of no
+	// directory a run as `legion` takes (noPrepushList, noPrepushCheck), so no test reads the pod's
+	// real /var/run/legion/gh/prepush-repositories.txt or execs the image's
 	// /opt/legion/githooks/prepush-check, whose exec would replace this process. A test that needs
 	// either sets it itself (TestTheListReaderReadsOnlyTheFixedPath), or builds a `legion` that
 	// links its own (prepushLegion).
-	prepushDir, err := os.MkdirTemp("", "legion-test-prepush")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "TestMain:", err)
-		return 1
-	}
-	defer os.RemoveAll(prepushDir)
-	prepushRepositoriesFile = filepath.Join(prepushDir, "no-prepush-repositories.txt")
-	prepushCheckPath = filepath.Join(prepushDir, "no-prepush-check")
+	prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
 	return m.Run()
 }
 

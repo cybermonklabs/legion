@@ -59,14 +59,14 @@ func readPrepushRepositories(value *yaml.Node, key string) ([]string, error) {
 // that are not empty. A local path is none: a push to one never reaches the push step, which runs
 // after the leak check cleared it as local.
 func prepushURL(entry string) bool {
-	if entry == "" || strings.IndexFunc(entry, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+	if entry == "" || strings.ContainsFunc(entry, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
 		return false
 	}
 	scheme, host, path, ok := leakguard.SplitRemoteURL(entry)
 	if !ok || (scheme != "" && (!urlScheme.MatchString(scheme) || strings.EqualFold(scheme, "file"))) || host == "" || strings.Trim(path, "/") == "" {
 		return false
 	}
-	if portless, _, _ := strings.Cut(host, ":"); strings.EqualFold(portless, "github.com") {
+	if leakguard.IsGitHub(host) {
 		return leakguard.RepoFromURL(entry) != ""
 	}
 	return true

@@ -5,18 +5,19 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
 // prepushRepositoriesFile is the one place the push step reads the deployment's trusted list
 // from: the role's gh bundle's prepush-repositories.txt (ghconfig.PrepushRepositoriesFile) at the
-// fixed root every role's own gh bundle is bound at, /var/run/legion/gh, the read-only projection
-// of the role's Secret that no role can write. A build moves it only at link time, with
-// `-ldflags "-X main.prepushRepositoriesFile=<path>"`, as the push step's harness does. No
-// environment variable, configuration home, git setting or remote name names it: each of those
-// is the role's own to set, and the list must be the deployment's.
-var prepushRepositoriesFile = launcher.FixedRoot + "/" + launcher.RoleGHDir + "/" + ghconfig.PrepushRepositoriesFile
+// fixed root every role's own gh bundle is bound at, /var/run/legion/gh (sandbox.GHConfigDir), the
+// read-only projection of the role's Secret that no role can write. A build moves it only at link
+// time, with `-ldflags "-X main.prepushRepositoriesFile=<path>"`, as the push step's harness does,
+// which is why its value is a constant expression. No environment variable, configuration home,
+// git setting or remote name names it: each of those is the role's own to set, and the list must
+// be the deployment's.
+var prepushRepositoriesFile = sandbox.GHConfigDir + "/" + ghconfig.PrepushRepositoriesFile
 
 // readPrepushRepositories is the trusted list the file at prepushRepositoriesFile holds, and read
 // from nowhere else (ghconfig.ReadPrepushRepositories): a missing file and an empty one trust no

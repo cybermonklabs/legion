@@ -2,29 +2,33 @@ kind: Added
 body: |-
   `legion leak-check pre-push` runs the push step: after the leak check clears a push that is not
   local to a destination on the trusted list (`/var/run/legion/gh/prepush-repositories.txt`), it
-  execs `/opt/legion/githooks/prepush-check` in its own place with git's update lines on standard
-  input, byte for byte, and the remote's name, the URL and the remote-tracking ref of the
-  destination's default branch as arguments, so the hook's status is the script's. The ref is
-  `refs/remotes/<remote>/HEAD` for a push by a remote's name, for a push to a URL that ref of the
-  first remote in `git remote` order whose URL names the same listed repository, and empty for
-  none; its git reads share one 5-second bound, and a read that fails or reaches it prints one
-  `prepush:` line and leaves the ref empty. An unlisted destination runs nothing and prints
-  nothing. A list that cannot be read trusts no repository, with one line that says so, and a
-  step that cannot start prints `prepush: the push step could not start (<what failed>), not
-  checked` and lets the push go on.
+  execs `/opt/legion/githooks/prepush-check` in its own place, with its environment less any
+  `PREPUSH_DIR`, git's update lines on standard input, byte for byte, and the remote's name, the
+  URL and the remote-tracking ref of the destination's default branch as arguments, so the hook's
+  status is the script's. The ref is `refs/remotes/<remote>/HEAD` for a push by a remote's name,
+  for a push to a URL that ref of the first remote in `git remote` order whose URL names the same
+  listed repository, and empty for none; its git reads share one 5-second bound, a `git remote`
+  that fails or a read the bound stops prints one `prepush:` line and leaves the ref empty, and a
+  remote whose `git remote get-url` fails is passed over with nothing printed. An unlisted
+  destination runs nothing and prints nothing. A list that cannot be read trusts no repository,
+  with one line that says so, and a step that cannot start prints `prepush: the push step could
+  not start (<what failed>), not checked` and lets the push go on.
   The step runs each pushed commit's own `bazel/prepush.sh <commit> <ref>`, read out of that
   commit, once on each pushed commit, all of them under one 240-second bound and their work under
   215 seconds, in a session of its own whose every process it kills at the end. The verdict is
-  the script's exit status alone: 0 a pass, 1 a FAIL, which refuses the push, and any other status
+  the script's exit status: 0 a pass, 1 a FAIL, which refuses the push, and any other status
   incomplete, which lets the push go on; a commit whose tree holds no `bazel/prepush.sh` is
-  incomplete, with that reason. After it kills the work's session, the step reads each commit's
-  native failure records before it removes anything, so a check that failed before a kill still
-  refuses the push. A SIGINT, SIGTERM or SIGHUP gets the same kill, reading and cleanup, and the
-  status 128 plus the signal.
+  incomplete, with that reason. Once the work has ended, on every path, the step kills the work's
+  session and reads each commit's native failure records before it removes anything, and a
+  nonempty record makes the commit a FAIL whatever its script's exit status, so a check that
+  failed before a kill still refuses the push. A SIGINT, SIGTERM or SIGHUP gets the same kill,
+  reading and cleanup, and the status 128 plus the signal.
   Cleanup removes only this push's worktrees and leftover registrations, matching both the given
-  and physical paths. Its directory removal uses only the time left in the 240-second bound,
-  leaving one second for the kill. When no time remains, it starts no directory removal and
-  prints the path it left. Failed or empty temporary-directory creation starts no cleanup.
+  and physical paths. Each of its commands, and its directory removal, uses only the time left in
+  the 240-second bound, at most 3 seconds for a worktree command, leaving one second for the
+  kill. When no time remains, it starts no further command and prints what it left: the
+  worktrees or registrations, or the path of its directory. Failed or empty temporary-directory
+  creation starts no cleanup.
 time: 2026-12-07T12:32:22Z
 custom:
     Issue: INFRA-6606

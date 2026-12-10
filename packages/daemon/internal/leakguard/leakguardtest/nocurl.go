@@ -6,8 +6,7 @@ package leakguardtest
 // on as a guard with no curl does. A `legion` that runs the system's /usr/bin/curl sends the read's
 // token to api.github.com. That happens where the guard's REST read through a test's stand-in gh
 // fails on its connection, or where the guard's own bound stops it, which a loaded machine could
-// do before that bound took the test's deadline. GitHub's answer then decides the row
-// (INFRA-3904).
+// do before that bound took the test's deadline. GitHub's answer then decides the row.
 //
 // Two kinds of `legion` take it:
 //   - cmd/legion's test binary, in its own process and in each run of it as `legion`, takes it in
@@ -22,3 +21,17 @@ const NoCurl = "/nonexistent/legion-test-names-no-curl"
 // <NoCurlLinked>`. The linker applies only the last -ldflags of a build, so a build that links
 // other values passes them in the same -ldflags.
 const NoCurlLinked = "-X main.leakguardCurl=" + NoCurl
+
+// LegionLinkFlags is the -X flags that cmd/legion's tests (legionLinkFlags) and the push step's
+// harness in internal/leakguard (buildKit) link into each `legion` they build to run: NoCurlLinked,
+// NoCurl as the curl of its record of a TLS handshake timeout (tlsTimeoutCurl) and stamps as that
+// record's stamps directory (tlsTimeoutStampDir), so no record probes a host or keeps a stamp of
+// the machine's; roleState as its role state volume (ghRoleStateBase), so it reaches no state of
+// the pod's; and list as its trusted list (prepushRepositoriesFile) and check as its push step
+// (prepushCheckPath), so it reads no list and execs no push step of the pod's. A caller appends
+// its own -X to them, its deadline among them, in the same -ldflags.
+func LegionLinkFlags(roleState, stamps, list, check string) string {
+	return NoCurlLinked + " -X main.ghRoleStateBase=" + roleState +
+		" -X main.tlsTimeoutCurl=" + NoCurl + " -X main.tlsTimeoutStampDir=" + stamps +
+		" -X main.prepushRepositoriesFile=" + list + " -X main.prepushCheckPath=" + check
+}

@@ -92,6 +92,8 @@ func TestNativeVerdictsPreserveFailuresAndMissingResults(t *testing.T) {
 		complete bool
 		targets  map[string]string
 		reason   string
+		// configurations is how many configurations each target's verdict keeps apart, where set.
+		configurations int
 	}
 	rows := []row{
 		{name: "captured complete pass", data: cold, labels: []string{"//:gen", passLabel, "//:reports_test", "@@ext+//:ext_test"}, outcome: nativePass, complete: true},
@@ -192,19 +194,19 @@ func TestNativeVerdictsPreserveFailuresAndMissingResults(t *testing.T) {
 				id["configuration"] = map[string]any{"id": "other"}
 			}
 			return true
-		}), labels: []string{passLabel}, outcome: nativeIncomplete, reason: "do not cover TestSummary"},
+		}), labels: []string{passLabel}, outcome: nativeIncomplete, reason: "do not cover TestSummary", configurations: 2},
 		{name: "synthetic failed configuration survives missing original configuration", data: alterNative(t, failure, func(e map[string]any) bool {
 			if id := nativeID(e, "testResult"); id != nil {
 				id["configuration"] = map[string]any{"id": "other"}
 			}
 			return true
-		}), labels: []string{failLabel}, outcome: nativeFail},
+		}), labels: []string{failLabel}, outcome: nativeFail, configurations: 2},
 		{name: "synthetic announced configuration has no completion", data: alterNative(t, cold, func(e map[string]any) bool {
 			if id := nativeID(e, "targetConfigured"); id != nil && id["label"] == "//:gen" {
 				e["children"] = append(e["children"].([]any), map[string]any{"targetCompleted": map[string]any{"label": "//:gen", "configuration": map[string]any{"id": "other"}}})
 			}
 			return true
-		}), labels: []string{"//:gen"}, outcome: nativeIncomplete, reason: "missing announced TargetCompleted"},
+		}), labels: []string{"//:gen"}, outcome: nativeIncomplete, reason: "missing announced TargetCompleted", configurations: 2},
 		{name: "synthetic attempt gap cannot pass", data: alterNative(t, cold, func(e map[string]any) bool {
 			if id := nativeID(e, "testResult"); id != nil && id["label"] == passLabel {
 				id["attempt"] = 2
@@ -285,7 +287,7 @@ func TestNativeVerdictsPreserveFailuresAndMissingResults(t *testing.T) {
 				if target.Outcome != want {
 					t.Errorf("%s outcome = %s, want %s:\n%s", target.Label, target.Outcome, want, out)
 				}
-				if strings.Contains(tc.name, "configuration") && len(target.Configurations) != 2 {
+				if tc.configurations != 0 && len(target.Configurations) != tc.configurations {
 					t.Errorf("configuration distinctions lost: %s", out)
 				}
 			}

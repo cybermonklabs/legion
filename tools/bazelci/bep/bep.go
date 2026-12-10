@@ -434,6 +434,7 @@ func (s *Stream) event(line []byte) error {
 	}
 	n := s.Events
 	id := e.ID
+	aborted := (*Aborted)(e.Aborted)
 	switch {
 	case id.Started != nil:
 		if e.Started == nil {
@@ -450,20 +451,14 @@ func (s *Stream) event(line []byte) error {
 		}
 		s.Configured = append(s.Configured, c)
 	case id.TargetCompleted != nil:
-		c := Completed{Event: n, Label: id.TargetCompleted.Label, Configuration: id.TargetCompleted.Configuration.id(), Aspect: id.TargetCompleted.Aspect, HasPayload: e.Completed != nil}
+		c := Completed{Event: n, Label: id.TargetCompleted.Label, Configuration: id.TargetCompleted.Configuration.id(), Aspect: id.TargetCompleted.Aspect, HasPayload: e.Completed != nil, Aborted: aborted}
 		if e.Completed != nil {
 			c.Success = e.Completed.Success
-		}
-		if e.Aborted != nil {
-			c.Aborted = &Aborted{Reason: e.Aborted.Reason, Description: e.Aborted.Description}
 		}
 		s.Completed = append(s.Completed, c)
 	case id.TestResult != nil:
 		tid := id.TestResult
-		r := TestResult{Event: n, ID: ResultID{Label: tid.Label, Configuration: tid.Configuration.id(), Run: tid.Run, Shard: tid.Shard, Attempt: tid.Attempt}, Status: "NO_STATUS", HasPayload: e.TestResult != nil}
-		if e.Aborted != nil {
-			r.Aborted = &Aborted{Reason: e.Aborted.Reason, Description: e.Aborted.Description}
-		}
+		r := TestResult{Event: n, ID: ResultID{Label: tid.Label, Configuration: tid.Configuration.id(), Run: tid.Run, Shard: tid.Shard, Attempt: tid.Attempt}, Status: "NO_STATUS", HasPayload: e.TestResult != nil, Aborted: aborted}
 		if p := e.TestResult; p != nil {
 			if p.Status != "" {
 				r.Status = p.Status
@@ -482,10 +477,7 @@ func (s *Stream) event(line []byte) error {
 		}
 		s.TestResults = append(s.TestResults, r)
 	case id.TestSummary != nil:
-		t := TestSummary{Event: n, Label: id.TestSummary.Label, Configuration: id.TestSummary.Configuration.id(), HasPayload: e.TestSummary != nil}
-		if e.Aborted != nil {
-			t.Aborted = &Aborted{Reason: e.Aborted.Reason, Description: e.Aborted.Description}
-		}
+		t := TestSummary{Event: n, Label: id.TestSummary.Label, Configuration: id.TestSummary.Configuration.id(), HasPayload: e.TestSummary != nil, Aborted: aborted}
 		if p := e.TestSummary; p != nil {
 			t.OverallStatus, t.TotalRunCount, t.RunCount, t.AttemptCount, t.ShardCount, t.TotalNumCached = p.OverallStatus, p.TotalRunCount, p.RunCount, p.AttemptCount, p.ShardCount, p.TotalNumCached
 		}

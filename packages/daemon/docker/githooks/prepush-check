@@ -2,9 +2,10 @@
 # The push step of a pod's push: /opt/legion/githooks/prepush-check, root's, beside the pre-push
 # hook in the root-owned directory no role can write (worker.Dockerfile). `legion leak-check
 # pre-push` (packages/daemon/cmd/legion/leak_check.go) execs it for a push that the leak check
-# cleared and whose destination is on the deployment's trusted list, with git's update lines on
-# standard input as git gave them and three arguments: $1 the remote's name, $2 the URL, and $3 the
-# remote-tracking ref of the destination's default branch, empty for none. It is git's pre-push
+# cleared and whose destination is on the deployment's trusted list, with its own environment less
+# every PREPUSH_DIR, which this file reads as the mark of its own work (below), git's update lines
+# on standard input as git gave them and three arguments: $1 the remote's name, $2 the URL, and $3
+# the remote-tracking ref of the destination's default branch, empty for none. It is git's pre-push
 # pattern (githooks(5), git's pre-push.sample): once on each pushed commit it runs that commit's own
 # direct check, `bazel/prepush.sh <commit> <ref>`, which it reads out of the commit with git, and it
 # prints one line for each commit: pass, FAIL, or why it was not checked or is incomplete.
@@ -19,7 +20,7 @@
 #   - It runs `bash <copy> <commit> <ref>`: <copy> is the commit's bazel/prepush.sh, written to the
 #     commit's own directory $PREPUSH_DIR/scratch/<commit>; <commit> is the pushed commit, peeled
 #     from git's update line; <ref> is $3, the remote-tracking ref of the destination's default
-#     branch, which it has checked names a commit here. Its working directory is the root of the
+#     branch, which it has checked names an object here. Its working directory is the root of the
 #     working tree and its standard input /dev/null, so that no check reads the list of commits.
 #   - Its environment is the caller's less PREPUSH_DIR, PREPUSH_EVIDENCE_DIR and the eight Git
 #     context variables (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_OBJECT_DIRECTORY,
@@ -28,8 +29,9 @@
 #     native-failures in it. So each commit's native evidence takes its own default place, and the
 #     script keeps whatever must outlive the push (its tools and caches) outside PREPUSH_DIR, which
 #     this step removes.
-#   - The verdict is the script's exit status alone, and none of its output: 0 is a pass, 1 a FAIL,
-#     3 incomplete, and any other status incomplete with that status named. A commit whose tree
+#   - The verdict is the script's exit status, and none of its output: 0 is a pass, 1 a FAIL, 3
+#     incomplete, and any other status incomplete with that status named; a nonempty native
+#     failure record (below) makes the commit a FAIL whatever that status. A commit whose tree
 #     holds no bazel/prepush.sh is incomplete, with that reason, and the push goes on.
 #   - The script makes its worktrees of the commit under PREPUSH_SCRATCH_PARENT, each as
 #     <PREPUSH_SCRATCH_PARENT>/prepush.<random>/worktrees/<name>, and removes them itself when it
@@ -37,17 +39,24 @@
 #     worktree of the repository.
 #   - The script writes a native failure record for each check that failed: a nonempty
 #     PREPUSH_FAILURE_MARKER, or first a nonempty <PREPUSH_SCRATCH_PARENT>/prepush.<random>/groups/
-#     <n>/native-failures of the group of checks it ran, which it then joins into the marker. A
-#     nonempty record this step finds after a kill makes the commit a FAIL (recover_failures).
+#     <n>/native-failures of the group of checks it ran, which it then joins into the marker. This
+#     step reads every commit's records once the work has ended, on every path, after it kills the
+#     work's session (kill_session), and a nonempty record makes the commit a FAIL whatever its
+#     script's exit status (recover_failures).
 #   - The script may start programs in process groups of their own; this step ends every process of
 #     its session (kill_session).
 #
 # It runs in two parts. The outer part, which the exec runs, prints the clock, makes the push's own
 # directory PREPUSH_DIR, and runs the work, this file again with PREPUSH_DIR set, in a session of
-# its own under one `timeout -k 10 215`: the bound's TERM comes at 215 s and timeout's KILL by 225 s,
-# so the kill and the cleanup after it end by the bound, 240 s. timeout signals its own process group
-# alone, and bazel/prepush.sh and its checks can start processes in groups of their own, so after
-# the work the outer part kills every process of the work's session (pkill -s).
+# its own under one `timeout -k 10 215`: the bound's TERM comes at 215 s and timeout's KILL by
+# 225 s. The kill and the cleanup after it end by the bound, 240 s after the start as `date +%s`
+# reads both: each command of the worktree cleanup (remove_worktrees) runs under a timeout of the
+# seconds left before 239 s, at most 3, and the exit trap's rm under one of all the seconds left
+# before 239 s, each with a second for timeout's kill. With no second left the cleanup starts no
+# further command and prints what it left.
+# timeout signals its own process group alone, and bazel/prepush.sh and its checks can start
+# processes in groups of their own, so after the work the outer part kills every process of the
+# work's session (pkill -s).
 # The work writes that session's id from inside it as its first act, since setsid can fork and $!
 # need not be that id. The outer part then reads the native failure records of each commit
 # (recover_failures) and only after that removes this push's own worktrees, which bazel/prepush.sh
@@ -106,20 +115,45 @@ if [ -z "${PREPUSH_DIR:-}" ]; then
     done <"$PREPUSH_DIR/commits"
   }
 
+  # The seconds the cleanup's next command may take, in budget: what is left before 239 s after
+  # the start, at most 3, so that the command and its timeout's second for the kill end by the
+  # bound. It fails once no second is left, since timeout reads 0 as no bound.
+  cleanup_budget() {
+    budget=$((start + 239 - $(date +%s)))
+    [ "$budget" -gt 3 ] && budget=3
+    [ "$budget" -gt 0 ]
+  }
+
   # Removes this push's own worktrees, which a kill left behind (bazel/prepush.sh names each
-  # <PREPUSH_SCRATCH_PARENT>/prepush.<random>/worktrees/head, and that parent is
+  # <PREPUSH_SCRATCH_PARENT>/prepush.<random>/worktrees/<name>, and that parent is
   # $PREPUSH_DIR/scratch/<commit>), so each git process is the direct child of a timeout and no
   # other run's worktree is touched. The second --force removes one that a kill stopped while
-  # `git worktree add` still held it locked ("initializing").
+  # `git worktree add` still held it locked ("initializing"). Each command runs under the seconds
+  # cleanup_budget gives it; once no second is left it starts no further command and prints one
+  # line of what it left.
   remove_worktrees() {
+    unremoved=0
     for w in "$PREPUSH_DIR"/scratch/*/prepush.*/worktrees/*; do
-      [ -d "$w" ] && timeout -k 1 3 git worktree remove --force --force "$w"
+      [ -d "$w" ] || continue
+      if [ "$unremoved" -eq 0 ] && cleanup_budget; then
+        timeout -k 1 "$budget" git worktree remove --force --force "$w"
+      else
+        unremoved=$((unremoved + 1))
+      fi
     done
+    if [ "$unremoved" -gt 0 ]; then
+      echo "prepush: worktree cleanup stopped at the bound; $unremoved of this push's worktrees left, with their registrations"
+      return
+    fi
     # A removal that a kill stopped part way can leave a worktree whose .git file git has deleted,
     # which git worktree remove refuses, and its registration would outlive the exit trap's rm -rf.
     # So each registration in the repository's worktrees/ whose gitdir is under a worktrees/ of
     # this push's own scratch, as given or as git resolved it, goes too, and no other entry does.
-    common=$(timeout -k 1 3 git rev-parse --path-format=absolute --git-common-dir) || return
+    if ! cleanup_budget; then
+      echo "prepush: worktree cleanup stopped at the bound; this push's worktree registrations left unread"
+      return
+    fi
+    common=$(timeout -k 1 "$budget" git rev-parse --path-format=absolute --git-common-dir) || return
     physical=$(cd "$PREPUSH_DIR" && pwd -P) || return
     [ -n "$physical" ] || return
     for entry in "$common"/worktrees/*; do
@@ -127,10 +161,15 @@ if [ -z "${PREPUSH_DIR:-}" ]; then
       IFS= read -r gitdir <"$entry/gitdir" || continue
       case $gitdir in
         "$PREPUSH_DIR"/scratch/*/worktrees/* | "$physical"/scratch/*/worktrees/*)
-          timeout -k 1 3 rm -rf "$entry"
+          if [ "$unremoved" -eq 0 ] && cleanup_budget; then
+            timeout -k 1 "$budget" rm -rf "$entry"
+          else
+            unremoved=$((unremoved + 1))
+          fi
           ;;
       esac
     done
+    [ "$unremoved" -eq 0 ] || echo "prepush: worktree cleanup stopped at the bound; $unremoved of this push's worktree registrations left"
   }
 
   # A SIGINT, SIGTERM or SIGHUP: the same kill, recovery and cleanup, and 128 plus the signal. A
@@ -175,8 +214,7 @@ if [ -z "${PREPUSH_DIR:-}" ]; then
   touch "$PREPUSH_DIR/commits" "$PREPUSH_DIR/started" "$PREPUSH_DIR/ended"
   cat >"$PREPUSH_DIR/lines" # git's update lines; an asynchronous command would read /dev/null
   setsid -w timeout -k 10 215 "$0" "$@" <"$PREPUSH_DIR/lines" &
-  t=$!
-  wait "$t"
+  wait "$!"
   st=$?
   kill_session
   if [ "$st" -eq 124 ] || [ "$st" -eq 137 ]; then

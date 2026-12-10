@@ -1228,7 +1228,7 @@ func afterHost(url string) (string, bool) {
 	if !ok || (scheme != "" && !gitSchemes[strings.ToLower(scheme)]) {
 		return "", false
 	}
-	return path, isGitHub(host)
+	return path, IsGitHub(host)
 }
 
 // SplitRemoteURL cuts a git remote URL into its scheme, its host and its path, and reports whether
@@ -1262,8 +1262,9 @@ func SplitRemoteURL(url string) (scheme, host, path string, ok bool) {
 // urls.adoc, "GIT URLS"): a file URL, whatever host it names, is a path on this machine.
 var gitSchemes = map[string]bool{"https": true, "http": true, "ssh": true, "git": true, "git+ssh": true, "ssh+git": true}
 
-// isGitHub is whether host is github.com, port and case aside.
-func isGitHub(host string) bool {
+// IsGitHub is whether host, a URL's host as SplitRemoteURL cuts it, is github.com, port and case
+// aside.
+func IsGitHub(host string) bool {
 	if portless, _, ok := strings.Cut(host, ":"); ok {
 		host = portless
 	}

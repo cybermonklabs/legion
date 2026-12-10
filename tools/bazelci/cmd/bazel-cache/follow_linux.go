@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -49,7 +50,8 @@ func followNativeVerdict(ctx context.Context, control io.Reader, stdout io.Write
 	if os.SameFile(info, bepInfo) {
 		return errors.New("failure marker and BEP must be separate files")
 	}
-	return readNativeFollow(ctx, f, labels, command, sink, stdout, sink.Close)
+	// One file read for each 64 KiB of BEP, where bufio's default would read 4 KiB at a time.
+	return readNativeFollow(ctx, bufio.NewReaderSize(f, 64<<10), labels, command, sink, stdout, sink.Close)
 }
 
 // nativeFollower reads only one inode. Its inotify fd is nonblocking and registered
@@ -349,29 +351,28 @@ func watchNativeProducer(input io.Reader, wake func()) (*nativeProducerCompletio
 		syscall.Close(epfd)
 		syscall.Close(fd)
 	}
-	stopFD := int(stopRead.Fd())
-	err = syscall.EpollCtl(epfd, syscall.EPOLL_CTL_ADD, stopFD, &syscall.EpollEvent{Events: syscall.EPOLLIN | syscall.EPOLLHUP | syscall.EPOLLERR, Fd: int32(stopFD)})
-	if err != nil {
+	fail := func(err error) (*nativeProducerCompletion, error) {
 		cleanup()
 		stopWrite.Close()
 		return nil, err
+	}
+	stopFD := int(stopRead.Fd())
+	err = syscall.EpollCtl(epfd, syscall.EPOLL_CTL_ADD, stopFD, &syscall.EpollEvent{Events: syscall.EPOLLIN | syscall.EPOLLHUP | syscall.EPOLLERR, Fd: int32(stopFD)})
+	if err != nil {
+		return fail(err)
 	}
 	err = syscall.EpollCtl(epfd, syscall.EPOLL_CTL_ADD, fd, &syscall.EpollEvent{Events: syscall.EPOLLIN | syscall.EPOLLHUP | syscall.EPOLLERR, Fd: int32(fd)})
 	// Regular files and always-ready devices such as /dev/null cannot join epoll.
 	// Their reads do not wait for a producer; EOF can be consumed directly.
 	direct := errors.Is(err, syscall.EPERM)
 	if err != nil && !direct {
-		cleanup()
-		stopWrite.Close()
-		return nil, err
+		return fail(err)
 	}
 	if direct {
 		info, statErr := file.Stat()
 		null, nullErr := os.Stat("/dev/null")
 		if statErr != nil || (!info.Mode().IsRegular() && (nullErr != nil || !os.SameFile(info, null))) {
-			cleanup()
-			stopWrite.Close()
-			return nil, errors.New("--follow control stdin must support readiness notifications, be a regular file, or be /dev/null")
+			return fail(errors.New("--follow control stdin must support readiness notifications, be a regular file, or be /dev/null"))
 		}
 	}
 	c := &nativeProducerCompletion{

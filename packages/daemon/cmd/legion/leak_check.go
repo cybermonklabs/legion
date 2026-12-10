@@ -195,8 +195,9 @@ type prepushStep struct {
 // read; a list that cannot be read trusts no repository, with one line that says so. For a listed
 // destination it reads the ref (leakguard's Guard.DefaultBranchRef), through the guard's own git,
 // for a push to a URL from the first remote whose URL names a listed repository that the URL
-// names too (prepushSameRepository). A read that fails or outlasts its bound prints one line and
-// leaves the ref empty, so the step runs and says that it checked nothing.
+// names too (prepushSameRepository). A `git remote` that fails, or a read the bound stops, prints
+// one line and leaves the ref empty, so the step runs and says that it checked nothing; a remote
+// whose `git remote get-url` fails is passed over, with nothing printed.
 func prepushStepOf(ctx context.Context, guard *leakguard.Guard, dir, remote, url string, lines []byte, stderr io.Writer) *prepushStep {
 	list, err := readPrepushRepositories()
 	if err != nil {
@@ -218,12 +219,12 @@ func prepushStepOf(ctx context.Context, guard *leakguard.Guard, dir, remote, url
 }
 
 // run execs the push step in place of this process: prepushCheckPath with argv
-// [prepushCheckPath, remote, URL, ref], the process's own environment, and git's update lines on
-// its standard input, from a temporary file that is unlinked before the exec, so nothing is left
-// of it once the step ends. The hook's exit status is then the step's. It returns only when the
-// step could not start, its standard input or the exec failing: the push step then ran no check,
-// which is an incomplete check and no FAIL, so it prints one line that says what failed and
-// answers 0, the leak check having cleared the push.
+// [prepushCheckPath, remote, URL, ref], the process's own environment less every PREPUSH_DIR
+// entry (exec), and git's update lines on its standard input, from a temporary file that is
+// unlinked before the exec, so nothing is left of it once the step ends. The hook's exit status is
+// then the step's. It returns only when the step could not start, its standard input or the exec
+// failing: the push step then ran no check, which is an incomplete check and no FAIL, so it prints
+// one line that says what failed and answers 0, the leak check having cleared the push.
 func (s *prepushStep) run(stderr io.Writer) int {
 	if err := s.exec(); err != nil {
 		fmt.Fprintf(stderr, "prepush: the push step could not start (%v), not checked\n", err)
@@ -231,7 +232,11 @@ func (s *prepushStep) run(stderr io.Writer) int {
 	return leakguard.StatusClean
 }
 
-// exec is run's exec, and why it failed where it returns.
+// exec is run's exec, and why it failed where it returns. The step gets this process's
+// environment less every PREPUSH_DIR entry: the step tells its own work from its outer part by
+// PREPUSH_DIR (prepush-check), and its work runs with no bound, no kill of its session and no
+// recovery of a native failure record, and always exits 0, so a caller's PREPUSH_DIR would skip
+// all of them and let a push of a FAIL go on.
 func (s *prepushStep) exec() error {
 	keepFailure := func(err error) error {
 		return fmt.Errorf("keep git's update lines for it: %w", err)
@@ -254,7 +259,8 @@ func (s *prepushStep) exec() error {
 	if err := dupOnto(int(file.Fd()), 0); err != nil {
 		return fmt.Errorf("hand it git's update lines: %w", err)
 	}
-	err = syscall.Exec(prepushCheckPath, []string{prepushCheckPath, s.remote, s.url, s.ref}, os.Environ())
+	env := slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "PREPUSH_DIR=") })
+	err = syscall.Exec(prepushCheckPath, []string{prepushCheckPath, s.remote, s.url, s.ref}, env)
 	return fmt.Errorf("run %s: %w", prepushCheckPath, err)
 }
 

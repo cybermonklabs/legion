@@ -1551,9 +1551,16 @@ func readable(path string) string {
 // succeeded though no sibling showed, and `no-namespace: …` when the nested namespace could not be
 // made at all, which proves nothing about the cover.
 func uncover(rolesDir, sibling string, cloneflags uintptr) string {
-	script := `if umount "$1" 2>/dev/null || umount -l "$1" 2>/dev/null; then unmounted=yes; else unmounted=no; fi
-if [ -e "$1/$2" ]; then echo uncovered; elif [ "$unmounted" = yes ]; then echo unmounted; else echo refused; fi`
-	nested := exec.Command("/bin/sh", "-c", script, "sh", rolesDir, sibling)
+	return nestedShell(cloneflags, `if umount "$1" 2>/dev/null || umount -l "$1" 2>/dev/null; then unmounted=yes; else unmounted=no; fi
+if [ -e "$1/$2" ]; then echo uncovered; elif [ "$unmounted" = yes ]; then echo unmounted; else echo refused; fi`, rolesDir, sibling)
+}
+
+// nestedShell runs script in /bin/sh with args, in a further namespace of cloneflags (with the
+// caller's uid and gid as root where they hold CLONE_NEWUSER), and answers its standard output,
+// trimmed, or `no-namespace: …` where it could not run, a nested namespace that could not be made
+// among the causes.
+func nestedShell(cloneflags uintptr, script string, args ...string) string {
+	nested := exec.Command("/bin/sh", append([]string{"-c", script, "sh"}, args...)...)
 	nested.SysProcAttr = &syscall.SysProcAttr{Cloneflags: cloneflags}
 	if cloneflags&syscall.CLONE_NEWUSER != 0 {
 		nested.SysProcAttr.UidMappings = []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}}
@@ -1564,6 +1571,23 @@ if [ -e "$1/$2" ]; then echo uncovered; elif [ "$unmounted" = yes ]; then echo u
 		return "no-namespace: " + err.Error()
 	}
 	return strings.TrimSpace(string(output))
+}
+
+// shellTry is the shell function try of a nested shell's script: it runs its arguments and prints
+// `allowed` when they went through, word when their error matches pattern (a case pattern), and
+// the error's own text, on one line, otherwise.
+func shellTry(pattern, word string) string {
+	return `try() {
+	if err=$("$@" 2>&1); then
+		echo allowed
+		return
+	fi
+	case $err in
+	` + pattern + `) echo ` + word + ` ;;
+	*) printf '%s' "$err" | tr '\n' ' ' ;;
+	esac
+}
+`
 }
 
 // swapLog is what a further namespace of the role's own (a user and a mount namespace, as an
@@ -1580,17 +1604,7 @@ if [ -e "$1/$2" ]; then echo uncovered; elif [ "$unmounted" = yes ]; then echo u
 func swapLog(fixedRoot string) (remount, swap, after string) {
 	script := `log=$1 planted=$2
 if mount -o remount,bind,rw "$log" 2>/dev/null; then echo allowed; else echo refused; fi
-try() {
-	if err=$("$@" 2>&1); then
-		echo allowed
-		return
-	fi
-	case $err in
-	*[Bb][Uu][Ss][Yy]*) echo busy ;;
-	*) printf '%s' "$err" | tr '\n' ' ' ;;
-	esac
-}
-: > "$planted"
+` + shellTry("*[Bb][Uu][Ss][Yy]*", "busy") + `: > "$planted"
 rename=$(try mv -f "$planted" "$log")
 unlink=$(try rm -f "$log")
 : > "$planted"
@@ -1657,36 +1671,13 @@ func stagePrepushList(role string) string { return "https://github.com/acme/" + 
 // `write=… rename=… delete=… mode=…`. A nested namespace that could not be made answers
 // `no-namespace: …`.
 func changeList(fixedRoot string, cloneflags uintptr) string {
-	script := `list=$1 other=$2
-try() {
-	if err=$("$@" 2>&1); then
-		echo allowed
-		return
-	fi
-	case $err in
-	*[Rr]ead-only*) echo read-only ;;
-	*) printf '%s' "$err" | tr '\n' ' ' ;;
-	esac
-}
-write=$(try sh -c 'printf planted >>"$1"' sh "$list")
+	script := "list=$1 other=$2\n" + shellTry("*[Rr]ead-only*", "read-only") + `write=$(try sh -c 'printf planted >>"$1"' sh "$list")
 rename=$(try mv -f "$other" "$list")
 delete=$(try rm -f "$list")
 mode=$(try chmod 0666 "$list")
 echo "write=$write rename=$rename delete=$delete mode=$mode"`
 	gh := filepath.Join(fixedRoot, RoleGHDir)
-	nested := exec.Command("/bin/sh", "-c", script, "sh", filepath.Join(gh, ghconfig.PrepushRepositoriesFile), filepath.Join(gh, ghconfig.PairsFile))
-	if cloneflags != 0 {
-		nested.SysProcAttr = &syscall.SysProcAttr{
-			Cloneflags:  cloneflags,
-			UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
-			GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
-		}
-	}
-	output, err := nested.Output()
-	if err != nil {
-		return "no-namespace: " + err.Error()
-	}
-	return strings.TrimSpace(string(output))
+	return nestedShell(cloneflags, script, filepath.Join(gh, ghconfig.PrepushRepositoriesFile), filepath.Join(gh, ghconfig.PairsFile))
 }
 
 // oneLine is a report as one line of the test's output carries it: its lines, each trimmed and
