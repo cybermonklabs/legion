@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt(t *testing.T) {
@@ -91,7 +92,7 @@ func newOwnDismissFixture(t *testing.T) *ownDismissFixture {
 	live := true
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
 		envoyURL: listener.URL, parentStatusRule: true,
 	})

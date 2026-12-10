@@ -209,6 +209,7 @@ export type {
   IssueReferencesAnswer,
   IssueSteps,
   IssueSummary,
+  IssueSummaryPage,
   ItemBlock,
   ItemBlocks,
   KnownSession,
