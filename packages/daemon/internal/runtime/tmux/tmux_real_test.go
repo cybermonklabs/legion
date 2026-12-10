@@ -86,7 +86,7 @@ func requireTmux(t *testing.T) {
 // `omp`), once per run. The `legion` links leakguardtest.NoCurl as its guards' curl
 // (leakguardtest.NoCurlLinked): a pane's `legion gh` here runs a stand-in gh, and a guard whose
 // bound stopped that gh's REST read would otherwise read through the system's /usr/bin/curl, with
-// a token of the rig's bundle (INFRA-3904).
+// a token of the rig's bundle.
 func standins(t *testing.T) (legion, omp string) {
 	t.Helper()
 	standinOnce.Do(func() {
@@ -162,7 +162,7 @@ type bootClaim struct {
 	generation uint64
 }
 
-// fakeDaemon serves POST /legion/v1/claims/register and /ready as the real routes will: the boot
+// fakeDaemon serves POST /legion/v1/claims/register and /ready as the real routes do: the boot
 // token resolves to a claim or the registration is refused, and each registration gets a secret
 // of its own, which its agent's ready carries back.
 type fakeDaemon struct {
@@ -534,14 +534,8 @@ func newRig(t *testing.T, adjust ...func(*Options)) *rig {
 	if err := os.WriteFile(r.instructions, []byte("# Deployment instructions (demo)\n\nRun the checks.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// The daemon's HOME is an empty directory of the rig's own. tmux reads ~/.tmux.conf from the
-	// HOME of the client that starts its server, and the runtime hands every tmux client the
-	// daemon's HOME (PaneEnvironment), so the operator's own configuration ran in each rig's
-	// server, and the new-session that starts it returned only once that file had run: a `run`
-	// line in it (tpm's, which calls tmux again for each option of each plugin) took 4 to 13 s
-	// on a loaded machine, against 0.1 s with no file, and past the CommandTimeout below the
-	// new-session of a Spawn or a Resume failed. What an operator configures is no part of what
-	// these tests prove.
+	// The rig gives the daemon a HOME directory of its own. newSessionArgv starts tmux with
+	// -f /dev/null, so the server reads no tmux configuration.
 	home := filepath.Join(dir, "home")
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
@@ -819,7 +813,7 @@ func (h *hungServer) returning(t *testing.T, r *rig, what string, call func()) {
 
 // awaitGone re-probes loc until it reads Gone, and fails if the process is ever Alive again. A stop
 // returns once its process no longer runs, and the pane then passes through states a single probe
-// cannot call Gone (LEGION-274): the exited process not yet reaped, whose pane still lists its pid
+// cannot call Gone: the exited process not yet reaped, whose pane still lists its pid
 // with an empty command line (NotRecordedProcess), and, for the server's last pane, the server
 // exiting under the probe's own list-panes. Both converge on Gone.
 func awaitGone(t *testing.T, rt *Runtime, loc runtime.Locator, after string) {
@@ -1011,7 +1005,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 
 	// The pane ran `sh -c`, and its OMP runs under the environment the runtime promises, from OMP's
 	// start: Oh My Pi copies its own environment once for every `gh` it runs to resolve a pr:// or
-	// issue:// read (LEGION-262), so GH_CONFIG_DIR and the `legion gh` wrapper's two variables must
+	// issue:// read, so GH_CONFIG_DIR and the `legion gh` wrapper's two variables must
 	// be there before its first.
 	pid := panePid(t, loc)
 	if argv := procCmdline(pid); len(argv) < 2 || argv[0] != "/bin/sh" || argv[1] != "-c" {
@@ -1186,9 +1180,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	// The search is the same search either way, and a session no folder holds is the same fact
 	// however the daemon is configured (spawn.go's launch), so the runtime reports the fact and
 	// the claim's machine decides what to do with it: it starts a fresh agent in its place,
-	// charged nothing and reported. Before R8 this host refused the launch outright unless the
-	// takeover key was set, which left a claim whose session file had gone relaunching into the
-	// same refusal for ever.
+	// charged nothing and reported.
 	missing := r.spec("LEGION-1", "LEGION-1", claim.RoleArchitect)
 	missing.ResumeSessionFile = filepath.Join(r.dir, "no-such-session.jsonl")
 	before = len(r.recorded())
@@ -1205,9 +1197,9 @@ func TestRealTmuxLifecycle(t *testing.T) {
 
 // Spawn hands out a locator only once its pane runs the pane's own command. tmux reports a new
 // pane's pid at fork, and until that child execs its command it is a copy of the tmux server: its
-// /proc names the server, its argv included. A probe in that window read a starting agent as not
-// running OMP, which supervision takes for a death, relaunching the claim over its still-starting
-// process (LEGION-274, window 1). Here every pane reads as the server's copy for the runtime's
+// /proc names the server, its argv included. A probe in that window would read a starting agent as not
+// running OMP, which supervision takes for a death.
+// Here every pane reads as the server's copy for the runtime's
 // first forkReads reads of it once it has exec'd, as a pane does on a loaded host for as long as
 // its exec waits: a count of the runtime's own reads rather than a span of the clock, so the window
 // holds as many reads at any load.
@@ -1599,9 +1591,9 @@ func TestRealTmuxScrubRemovesAPlantedVariableAndKeepsTheAllowList(t *testing.T) 
 	}
 }
 
-// A crash between new-window creating its pane and the daemon recording that pane's locator leaves
-// the pane running but no runtime record. The pane must mark its own window before the report gets
-// back to the daemon, so a restarted runtime can reap it at boot (grace zero).
+// A lost new-window report leaves no recorded locator. The pane marks its window before it starts
+// the shim, but that marker need not precede the report. The test waits for the marker before
+// reconciling with grace zero.
 func TestRealTmuxReconcilesAWindowWhoseReportWasLost(t *testing.T) {
 	r := newRig(t)
 	ctx := testwait.Context(t)
@@ -1623,9 +1615,8 @@ func TestRealTmuxReconcilesAWindowWhoseReportWasLost(t *testing.T) {
 	panes := func() string {
 		return r.mustTmux("list-panes", "-a", "-F", "#{pane_id}\t#{window_id}\t#{@legion_owner}\t#{pane_start_command}")
 	}
-	// The pane marks its window as this runtime's from its own shell, after tmux has started it, and
-	// reconciliation reaps only a marked window: the start command names the worker-shim from the
-	// pane's creation, so waiting for that alone let a loaded host reconcile before the mark was set.
+	// The pane marks its window from its own shell. Reconciliation reaps only marked windows,
+	// so the test waits for the marker rather than only the start command.
 	testwait.Until(t, "the unrecorded worker-shim pane to mark its window", paced(costlyPace, func() (string, bool) {
 		listing := panes()
 		for _, line := range strings.Split(listing, "\n") {
@@ -1725,15 +1716,15 @@ func TestRealTmuxObserveReportsGoneOnce(t *testing.T) {
 		t.Fatalf("first sweep = %+v, want alive", obs)
 	}
 	r.mustTmux("kill-pane", "-t", loc.Tmux.Pane)
-	// The kill leaves states a single probe cannot call Gone (LEGION-274, LEGION-370): Alive, from a
+	// The kill leaves states a single probe cannot call Gone: Alive, from a
 	// probe that read /proc before the process died; and Uncertain, a listing that failed without
 	// proving the pane gone — the server's last session destroyed while the server has not yet
 	// exited ("no current target"). The sweep keeps both on watch, so they converge on a final
 	// verdict: Gone once the pane or the server is provably gone, or NotRecordedProcess when the
 	// probe straddled the kill — the pane listed the recorded pid, and its /proc had emptied or
 	// vanished by the time it was read. The supervisor takes either for the same death
-	// (internal/supervise/machine.go:806), and the sweep untracks on either, so it reports either
-	// once (observe.go:58-60). Each wait names the last observation, since a classifier stuck on
+	// (`Machine.judge` in internal/supervise/machine.go), and the sweep untracks on either, so it reports either
+	// once (`Observe`'s doc in observe.go). Each wait names the last observation, since a classifier stuck on
 	// Uncertain or Alive and a sweep gone silent would otherwise fail alike. Each later sweep starts
 	// once the rig's clock passes the period (nextSweep).
 	var last runtime.Observation
@@ -1983,10 +1974,11 @@ func TestRealTmuxProviderKeysReachOMPAndNothingElse(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(ompEnv["XDG_CONFIG_HOME"], "sops", "age", "keys.txt")); !os.IsNotExist(err) {
 		t.Errorf("an age identity is readable under the pane's XDG_CONFIG_HOME (stat: %v)", err)
 	}
+	providerNeedle := "--provider-env-dir " + shellprefix.Word(dir) + " --"
 	flagged := false
 	for _, argv := range r.recorded() {
 		for _, word := range argv {
-			if strings.Contains(word, "--provider-env-dir "+dir+" --") {
+			if strings.Contains(word, providerNeedle) {
 				flagged = true
 			}
 			if strings.Contains(word, "stub-provider-value") {
@@ -1999,7 +1991,7 @@ func TestRealTmuxProviderKeysReachOMPAndNothingElse(t *testing.T) {
 	}
 }
 
-// A Go pane must reach the Dispatch server its daemon is configured for. Without these two
+// A pane must reach the Dispatch server its daemon is configured for. Without these two
 // variables, OMP's Dispatch client reads the envoy.json of the pane's omp profile, which can name
 // the operator's own Dispatch (a profile such as `legion` shared with the operator's sessions), and
 // a scratch proof writes to that deployment instead.
@@ -2049,8 +2041,8 @@ func TestRealTmuxOMPGetsTheConfiguredDispatchURLAndTokenFile(t *testing.T) {
 	}
 }
 
-// A Go pane's bash tool must run this daemon's `legion`, not whichever `legion` the operator's PATH
-// holds (a TypeScript CLI has no `handoff complete`): the launcher directory leads the pane's PATH.
+// A pane's bash tool must run this daemon's `legion`, not whichever `legion` the operator's PATH
+// holds: the launcher directory leads the pane's PATH.
 // Its gh is the launcher directory's too, the `legion gh` wrapper, which runs the real gh the pane
 // is told (LEGION_GH_PATH). The relay's hosts.yml links to the owner directory a command names:
 // sjawhar's for `gh api repos/sjawhar/…`, the issue owner's default for a command naming none.
@@ -2224,8 +2216,7 @@ func TestRealTmuxAPanesGitWrapperTrailsACommit(t *testing.T) {
 // command in a pane, and answers what it printed. what names the call in a failure. The shell and
 // every process it starts run in a process group of their own, which is killed once the test's
 // waits give up (testwait.Context: the test binary's deadline less testwait's margin), so a call
-// that never returns fails the test by name instead of holding the package until go test's alarm,
-// which names nothing: one such call ran 17 minutes under load and was killed with no stack.
+// that never returns fails the test by name before the package reaches go test's alarm.
 func paneShell(t *testing.T, what, dir, script string, env []string) []byte {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -2251,7 +2242,9 @@ func paneShell(t *testing.T, what, dir, script string, env []string) []byte {
 // could be stopped: the daemon retires a worker whose agent reported its exit even when its pane
 // could not be stopped, and ends a tree's root with a Release of no locator even when the root's
 // exit Suspend failed. Either pane is then the orphan sweep's, never kept alive by the watch until
-// it ends itself. A claim still known keeps its pane: an in-flight launch has no locator yet.
+// it ends itself. An unreleased pane this runtime opened remains in its local watch. That watch
+// protects the pane while its claim has no locator. A known claim without a locator does not
+// protect a pane by itself.
 func TestRealTmuxAReleasedClaimsPaneIsTheSweeps(t *testing.T) {
 	r := newRig(t)
 	ctx := testwait.Context(t)

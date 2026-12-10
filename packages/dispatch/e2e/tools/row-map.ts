@@ -72,10 +72,9 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 // own stderr when that child ends (`e2e/__tests__/bounded-subprocess.ts`).
 //
 // The second names the clock, on-demand view timing and bus projects (`outOfDefaultProjectNames`
-// in e2e/configurations.ts), in one listing. They carry `default: false`, the three wall-clock
-// projects among them, so a listing that names no project holds none of the 53 clock rows in
-// five files, including `inbox-dismissed-timing.e2e.ts`, neither row of
-// `issue-page-view-ack.e2e.ts`, and no row of `answer-parties.bus.e2e.ts`. With only the default
+// in e2e/configurations.ts), in one listing. They carry `default: false`, so a listing that names
+// no project holds none of their rows: no clock row, no row of `issue-page-view-ack.e2e.ts` and
+// no row of `answer-parties.bus.e2e.ts`. With only the default
 // listing, this tool originally refused with "the listing names no real-stack row in them:
 // heavy-bodies.e2e.ts, nested-directive.e2e.ts", when those two were the whole clock set.
 // Neither listing names a process count, so both run

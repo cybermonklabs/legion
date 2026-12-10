@@ -1389,6 +1389,7 @@ func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	taskA, _ := newTestServiceInstance(t, database)
+	holdRoomsResident(t, taskA)
 	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
 	sh := watchRenders(t, taskA, artifactID)
 	seedServiceText(t, taskA, artifactID, renderReuseDocument())

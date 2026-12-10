@@ -42,7 +42,10 @@ export function DetailsSlot({ issue }: SlotProps): ReactNode {
   return <DetailsContents issue={issue} />;
 }
 
-/** Keep the panel's React parent and stage through address changes, without redrawing its owners. */
+/**
+ * When `DetailsSlot` renders with the same `issue`, as on an address change, `DetailsContents`
+ * skips that render. A change in what its own hooks read still renders it.
+ */
 const DetailsContents = memo(function DetailsContents({
   issue,
 }: Pick<SlotProps, "issue">): ReactNode {

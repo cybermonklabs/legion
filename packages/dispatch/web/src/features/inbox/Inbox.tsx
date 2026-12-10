@@ -47,6 +47,7 @@ import {
 } from "../../components/SelectionBar";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
+import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
 import {
   capSearchQuery,
   loadWholePage,
@@ -1154,6 +1155,12 @@ export type InboxHeader =
 
 /** The Inbox page's header line, which an Inbox given none draws. */
 const PAGE_HEADER: InboxHeader = { kind: "page" };
+
+/** Inbox owns the settled state. A failure beside a pending read must not end that read's watch. */
+function InboxWithoutFirstScreenContent(): ReactNode {
+  useLayoutEffect(() => holdFirstScreenWithoutContent("inbox"), []);
+  return null;
+}
 
 /**
  * `filter`/`onFilterChange`/`keymapScope` exist for `InboxDrawer` (LEGION-547): a peek
@@ -3182,6 +3189,7 @@ function InboxBody({
       <>
         {headerLineOf(false)}
         <p className={dangerText}>Could not load your inbox.</p>
+        {header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
     );
   }
@@ -3892,11 +3900,14 @@ function InboxBody({
       }}
     />
   );
-  const aboveList = (
+  const aboveList = (credentialElementTiming: string | undefined) => (
     <div className={phonePage ? undefined : "space-y-4"}>
       <div hidden={phonePage && bulkBarShown}>{listControls}</div>
       {markAllFailure}
-      <CredentialRequestsSection credentials={credentials} />
+      <CredentialRequestsSection
+        credentials={credentials}
+        elementTiming={credentialElementTiming}
+      />
     </div>
   );
   // What the reader's own writes left to say: a dismiss the server refused - the rows are back
@@ -3943,7 +3954,11 @@ function InboxBody({
   // above hands the selection on - and a root that changed shape there would have React
   // unmount the whole list, taking the keyboard's focus, the bulk bar and every row's state
   // with it and mounting a fresh one a commit later.
-  const page = (listColumn: ReactNode, subject: InboxListRow | undefined): ReactNode => {
+  const page = (
+    listColumn: ReactNode,
+    subject: InboxListRow | undefined,
+    credentialElementTiming?: string
+  ): ReactNode => {
     const readingView = mode === "reading" && subject !== undefined;
     // The row's reading pane: the same one beside the list and in the reading view. Its head's
     // approval chip tells this list of a review from its press (`reviewedHere`).
@@ -3988,7 +4003,7 @@ function InboxBody({
                 it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
                 region's spacing off the fixed bar without adding a layout box. */}
             <div className="contents">{selectionBar}</div>
-            <div hidden={readingView}>{aboveList}</div>
+            <div hidden={readingView}>{aboveList(credentialElementTiming)}</div>
             {/* Leave the phone header mounted: its navigation button tells the shell
                 not to draw a second header. */}
             {notices}
@@ -4122,10 +4137,21 @@ function InboxBody({
       </section>
     );
     const emptySubject = paneSelection.showing([]);
+    // Only the supplementary section remains once every read has answered and no list content
+    // or pane is drawn. A refusal replaces the empty state, but never a pending skeleton.
+    const onlyCredentialSection =
+      !threadRowsPending &&
+      (threads.refused || emptyMessage === undefined) &&
+      emptySubject === undefined &&
+      credentials.status !== "loading";
+    const credentialElementTiming =
+      onlyCredentialSection && credentials.requests.length > 0 ? "inbox-content" : undefined;
+    const failureOnly = onlyCredentialSection && credentials.requests.length === 0;
     return (
       <>
         {headerLineOf(mode === "reading" && emptySubject !== undefined)}
-        {page(empty, emptySubject)}
+        {page(empty, emptySubject, credentialElementTiming)}
+        {failureOnly && header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
     );
   }
