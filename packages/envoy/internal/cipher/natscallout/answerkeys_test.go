@@ -154,8 +154,8 @@ func TestTheServiceKeysRemainCompatibleAcrossConcurrentRequestsAndEviction(t *te
 	accountPublic, err := account.PublicKey()
 	require.NoError(t, err)
 
-	// Drive concurrent Open/Seal on the resident server alongside churn across >16 distinct
-	// servers so repeated clear(k.shared) events overlap with in-flight encryption/decryption.
+	// Drive concurrent Open/Seal on the resident server alongside churn across more than curveSharedBound
+	// distinct servers so repeated clear(k.shared) events overlap with in-flight encryption/decryption.
 	const workers = 8
 	const rounds = 20
 	errs := make(chan error, workers)

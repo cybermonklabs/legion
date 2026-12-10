@@ -69,9 +69,9 @@ type Process struct {
 	shutdownErr  error
 }
 
-// processOutput captures every byte written by a helper process (including lines longer than any
-// scanner token limit and partial lines without a trailing newline) in its logtest.Buffer, which
-// String reads while the helper still writes, and signals the first ProcessReady line on ready.
+// processOutput captures every byte a helper process writes, a last line with no trailing newline
+// included, in its logtest.Buffer, which String reads while the helper still writes, and signals
+// the first ProcessReady line on ready.
 // Its one writer is StartProcess's output reader, so partial and readySent are that writer's
 // alone; the buffer's own mutex guards the bytes, and nothing holds it while waiting for process
 // exit.

@@ -1,5 +1,0 @@
-kind: Fixed
-body: The NATS authorization service's cached issuer and curve keys answer as nkeys' own keys after Wipe. A wiped issuer key no longer signs or reports its old public key and answers nkeys' errors, and a wiped curve key seals and opens as the new key nkeys' Wipe leaves, for server keys it met before Wipe and new ones.
-time: 2026-12-10T00:00:00Z
-custom:
-    Issue: natscallout-key-cache

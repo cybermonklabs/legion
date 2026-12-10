@@ -494,7 +494,7 @@ type decidedNonces struct {
 func newDecidedNonces() *decidedNonces { return &decidedNonces{nonces: map[string]bool{}} }
 
 // add keeps nonce as one a service decided with no error, for a service whose decide is no wrap of
-// this process: a stand-in, or a service in a process of its own.
+// this process: a service in a process of its own (stormService.decisions).
 func (d *decidedNonces) add(nonce string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -835,13 +835,13 @@ func requireEveryClientHeardInsideTheHubsTimeout(t *testing.T, server *testnats.
 // The verdict must show the waiting bound was crossed and the hub gave up on no request.
 //
 // With two decision slots and two waiting, an admitted request has at most one preceding
-// 100 ms decision wave plus its own 100 ms wave (200 ms nominal after delivery). Sixteen
-// waiting allow eight preceding waves plus its own (900 ms). A 1450 ms first-delivery hold
-// gives nominal totals of 1.65 s and 2.35 s, before other costs, against the hub's 2 s timeout.
-// In three measured fixture runs with two waiting and that hold, the slowest client returned
-// within 1.724 s, at least 276 ms below 2 s. Client time includes setup; the verdict is the
-// hub's zero give-ups in those runs, not a client stopwatch assertion. Neither the arithmetic
-// nor the measured margin guarantees scheduling under load.
+// 100 ms decision wave plus its own 100 ms wave (200 ms nominal after delivery); sixteen
+// waiting would allow eight preceding waves plus its own (900 ms). This test holds no delivery:
+// under an outside forcing that holds the first delivery 1450 ms, the nominal totals are 1.65 s
+// and 2.35 s, before other costs, against the hub's 2 s timeout. Three runs under that forcing
+// with two waiting had their slowest client return within 1.724 s, at least 276 ms below 2 s;
+// client time includes setup, and the verdict is the hub's zero give-ups. Neither the
+// arithmetic nor the measured margin guarantees scheduling under load.
 func TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout(t *testing.T) {
 	// Not parallel: the hub must receive an answer to every request within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	keys := testnats.NewCalloutKeys(t)
