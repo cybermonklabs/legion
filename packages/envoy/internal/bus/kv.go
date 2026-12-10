@@ -1053,17 +1053,17 @@ type Sent interface {
 // marker sends no delete and counts none; a key the read refuses counts the delete at no revision
 // that removes it; and DeleteAt counts its own (DeleteAt).
 func (kv KeyValue) DeleteAtRead(ctx context.Context, key string, sent Sent) (LeaderEntry, error) {
+	kv.sentDelete(sent, key)
 	leader, err := kv.ReadFromLeader(ctx, key)
 	switch {
 	case errors.Is(err, ErrRefused):
-		kv.sentDelete(sent, key)
 		return LeaderEntry{}, kv.Delete(key)
 	case err != nil:
 		return LeaderEntry{}, err
 	case leader.Kind == LeaderAbsent || leader.Kind == LeaderMarker:
 		return LeaderEntry{}, nil
 	}
-	revision, err := kv.DeleteAt(ctx, key, leader.Revision, sent)
+	revision, err := kv.DeleteAt(ctx, key, leader.Revision, nil)
 	if revision != leader.Revision {
 		// DeleteAt's fallback took a record the server wrote since the read, at its own sequence:
 		// the record read is gone, and what was deleted names nothing a caller removes.
