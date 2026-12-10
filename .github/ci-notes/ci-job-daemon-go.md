@@ -206,15 +206,15 @@ A shorter test span alone does not prove a faster job.
 
 ## Reading the daemon jobs' evidence
 
-All four `bazel-test` calls (`legs`, `race-daemon`, `race` and `merge-order`) pass `.github/scripts/go-cpu-exec.py`.
-The wrapper writes each Go test binary's wall seconds and its own and waited-for descendants' user and system CPU seconds under `cpu/`.
-The wrapper does not record a non-Go test target.
-Each of the three jobs uploads that directory and the per-target `*.jsonl` events as `go-test-events-<job id>`, including after failure, using `.github/actions/go-test-events-upload`.
+No `bazel-test` call of the daemon jobs (`legs`, `race-daemon`, `race` or `merge-order`) passes `go-cpu-exec`, so their tests run under no CPU wrapper and no `cpu/` rows are written.
+The envoy-go jobs record those rows (`.github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary`).
+`bazel-test` converts each Go test target's `test.log` into one `*.jsonl` file of `go test -json` events, whose name holds the unit, leg, package and target.
+A non-Go test target gets no such file.
+Each of the three jobs uploads those files as `go-test-events-<job id>`, including after failure, using `.github/actions/go-test-events-upload`.
 Here `<job id>` is the check-run id in the job URL.
 See `docs/testing/which-tests-a-ci-job-ran.md` for downloading and reading those events.
 
-The `cpu/` rows measure whole test binaries, not an individual test or the job's setup and Bazel compilation.
-For group targets in the same package, the artifact and Bazel target identify the share: their CPU rows use the same package directory and binary name.
+For group targets in the same package, the events name the same package; the artifact and the target in the file name identify the share.
 Read `testbuild: built ./cmd/<command> in <duration>` output events for the tests' own command-build durations, and the warm report for whether its build finished and how long it took.
 The JSONL events are converted from `test.log` after execution; their conversion timestamps do not date the original build output.
 Compare complete job durations, not just those test-build durations, when assessing the warm build.
@@ -222,5 +222,5 @@ Compare complete job durations, not just those test-build durations, when assess
 Keep the other artifacts with the events.
 `bazel-reached` records each unit and leg's selected target list, including a `whole` marker where the unit ran whole.
 `bazel-bep-daemon-go-<unit>-<leg>` holds the BEP file, actual target list and each target's `test.xml`, `test.log` and outputs.
-These distinguish the tests a change selected from the tests that actually ran, and show target failures and compilation time alongside the CPU record.
+These distinguish the tests a change selected from the tests that actually ran, and show target failures and compilation time.
 The rest job has separate `race` and `merge-order` BEP artifacts but one events upload.

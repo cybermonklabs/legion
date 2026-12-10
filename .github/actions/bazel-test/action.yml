@@ -77,8 +77,7 @@ inputs:
   go-cpu-exec:
     description: >-
       The CPU record's wrapper, .github/scripts/go-cpu-exec.py, from the workspace's root, for the
-      envoy-go jobs (.github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary) and the
-      daemon-go jobs, whose test binaries' wall times the rows give; empty for
+      envoy-go jobs (.github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary); empty for
       none. Bazel runs each test under it (`--run_under=<wrapper> --bazel`), which writes a row of
       each Go test binary's CPU into `$RUNNER_TEMP/go-test-events/cpu`, where a sandboxed test may
       write it (`--sandbox_writable_path`); the test gets GO_CPU_DIR, GITHUB_JOB and GITHUB_ACTION.

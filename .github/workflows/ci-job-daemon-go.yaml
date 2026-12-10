@@ -253,10 +253,8 @@ jobs:
 
       # Runs this leg's share of the daemon's plain Go packages, the launcher's !race test,
       # ompsessions' left-settings test, the daemon's forced-order tests on the two hooked
-      # nats-servers (the one the module links and v2.15.3) and the Stage 1 proof. go-cpu-exec runs
-      # each test under that wrapper (--run_under), which writes the CPU row of each Go test binary,
-      # and bazel-test keeps each Go test target's events beside it: the go-test-events artifact
-      # the step after it uploads.
+      # nats-servers (the one the module links and v2.15.3) and the Stage 1 proof. bazel-test keeps
+      # each Go test target's events: the go-test-events artifact the step after it uploads.
       - name: Test the Go daemon
         uses: ./.github/actions/bazel-test
         with:
@@ -264,10 +262,9 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs
           leg: ${{ matrix.leg }}
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=900 --test_env=LEGION_RUN_FUZZ_ITERS --test_env=LEGION_E2E_PG_DSN
-      # The CPU record (cpu/) and each Go test target's events, which bazel-test read back from its
-      # test.log (*.jsonl), as the artifact go-test-events-<job id>, including on failure.
+      # Each Go test target's events, which bazel-test read back from its test.log (*.jsonl), as
+      # the artifact go-test-events-<job id>, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()
@@ -450,8 +447,7 @@ jobs:
           job: daemon-go
           export-go-env: 'true'
 
-      # Runs this leg's share of internal/daemon's three race-test groups under --config=race, each
-      # test under go-cpu-exec (--run_under), as daemon-go-legs' step does.
+      # Runs this leg's share of internal/daemon's three race-test groups under --config=race.
       - name: Test internal/daemon under the race detector
         uses: ./.github/actions/bazel-test
         with:
@@ -460,7 +456,6 @@ jobs:
           unit: race-daemon
           leg: ${{ matrix.leg }}
           startup-flags: --host_jvm_args=-Xmx1g
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --config=race --test_timeout=1800 --test_env=LEGION_KEPT_PROPERTY_RUNS
       # why: .github/ci-notes/ci-job-daemon-go.md#why-the-race-legs-warm-the-build-of-the-dispatch-and-listener-commands
       - name: Report the Dispatch and listener cache warm builds
@@ -493,8 +488,8 @@ jobs:
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
 
-      # The CPU record (cpu/) and each Go test target's events, which bazel-test read back from its
-      # test.log (*.jsonl), as the artifact go-test-events-<job id>, including on failure.
+      # Each Go test target's events, which bazel-test read back from its test.log (*.jsonl), as
+      # the artifact go-test-events-<job id>, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()
@@ -669,8 +664,6 @@ jobs:
         with:
           job: daemon-go
           export-go-env: 'true'
-      # Each test of the two units below runs under go-cpu-exec (--run_under), as daemon-go-legs'
-      # step does.
       - name: Test intake, launcher, sessionproxy and shimwire under the race detector
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/bazel-test
@@ -679,7 +672,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: race
           startup-flags: --host_jvm_args=-Xmx1g
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --config=race --test_timeout=900 --test_env=LEGION_KEPT_PROPERTY_RUNS
       # why: .github/ci-notes/ci-job-daemon-go.md#why-the-race-legs-warm-the-build-of-the-dispatch-and-listener-commands
       - name: Report the Dispatch and listener cache warm builds
@@ -721,10 +713,9 @@ jobs:
           job: daemon-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: merge-order
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --stamp --workspace_status_command=bazel/go/contract-order-status.sh --test_timeout=60
-      # The CPU record (cpu/) and each Go test target's events, which bazel-test read back from its
-      # test.log (*.jsonl), as the artifact go-test-events-<job id>, including on failure.
+      # Each Go test target's events, which bazel-test read back from its test.log (*.jsonl), as
+      # the artifact go-test-events-<job id>, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()
