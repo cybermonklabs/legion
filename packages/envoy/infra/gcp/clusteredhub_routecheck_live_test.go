@@ -582,6 +582,9 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		}
 	}
 	// awaitLine waits until s's output holds line as a line of its own.
+	// nats-server v2.15.3 appends ", Host: <host>:<port>" after a route's remote name
+	// (client.go:2146-2153). The name fixtures below end with a newline so that this tag
+	// occupies a continuation, leaving the lines these rows judge whole.
 	awaitLine := func(t *testing.T, s *stagedServer, line string) {
 		t.Helper()
 		within(t, 10*time.Second, s.name+" logging a forged line", func() error {
@@ -600,7 +603,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		now := time.Now().UTC()
 		otherPID := serverLine("4141", now, "INF", removedRouteLine("notThePassword"))
 		stale := serverLine(strconv.Itoa(s.proc.Cmd.Process.Pid), now.Add(-time.Hour), "INF", removedRouteLine("notThePassword"))
-		f := dialFakeRoute(t, "127.0.0.5", s.route, "", "", "x\n"+otherPID+"\n"+stale)
+		f := dialFakeRoute(t, "127.0.0.5", s.route, "", "", "x\n"+otherPID+"\n"+stale+"\n")
 		f.awaitPong(t)
 		f.close()
 		awaitLine(t, s, otherPID)
@@ -624,7 +627,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 			h.servers[1].name: serverLine(strconv.Itoa(h.servers[1].proc.Cmd.Process.Pid), time.Now().UTC(), "INF", "Starting nats-server"),
 		}
 		for _, s := range h.servers[:2] {
-			f := dialFakeRoute(t, "127.0.0.3", s.route, "route", password, "x\n"+forged[s.name])
+			f := dialFakeRoute(t, "127.0.0.3", s.route, "route", password, "x\n"+forged[s.name]+"\n")
 			f.awaitPong(t)
 			f.close()
 			awaitLine(t, s, forged[s.name])
@@ -756,7 +759,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		rec := record(t, h)
 		s := h.servers[0]
 		name := "x [INF] 10.66.6.6:6222 - rid:1 - Route connection created"
-		f := dialFakeRoute(t, "127.0.0.9", s.route, "", "", name)
+		f := dialFakeRoute(t, "127.0.0.9", s.route, "", "", name+"\n")
 		f.awaitPong(t)
 		defer f.close()
 		h.reload(t, "routes")

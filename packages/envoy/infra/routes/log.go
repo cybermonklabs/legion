@@ -132,10 +132,9 @@ var routeCreated = regexp.MustCompile(`^(\S+) - rid:(\d+) - Route connection cre
 var routeAuthError = regexp.MustCompile(`^(\S+) - rid:(\d+) - authentication error(?: - .*)?$`)
 
 // routeClosed finds the message a server logs, at INF, when a route connection closes, with the
-// connection's id and its reason (client.go:2128-2130). The reason ends with "- Remote: <name>"
-// once the peer's INFO named a server with a name that is not empty; a login the credential
-// refused, a peer that waited out the auth timeout or closed at once, and a peer that named itself
-// with an empty name end without it.
+// connection's id and its reason (v2.15.3 client.go:2129-2155). The reason carries
+// "- Remote: <name>" when the peer's INFO gave a nonempty server name. Version 2.15.3 appends
+// ", Host: <host>:<port>" when the route's URL is known, including when no Remote tag is present.
 var routeClosed = regexp.MustCompile(`^\S+ - rid:(\d+) - Router connection closed: (.+)$`)
 
 // remoteTag is in a route's close line once its peer named a server.

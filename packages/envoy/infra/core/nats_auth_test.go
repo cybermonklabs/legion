@@ -71,19 +71,21 @@ func TestStartScriptMatchesTheReferenceGolden(t *testing.T) {
 	require.Equal(t, golden(t, "start-script.golden"), script)
 }
 
-// lenientKeys are three strings nkeys.IsValidPublicUserKey accepts that are not a user public key
-// (U and 55 base32 characters with a valid checksum): the base32 decoder skips line breaks, nkeys
-// reads a key of any length, and it masks the prefix byte's low three bits. Each is built here with
-// a valid checksum, so only the shape refuses it.
-func lenientKeys(t *testing.T) map[string]string {
+// nonCanonicalKeys have valid nkeys checksums but are not canonical user public keys
+// (U and 55 base32 characters with a valid checksum). nkeys.Decode skips line breaks, reads a key
+// of any length and masks the prefix byte's low three bits. IsValidPublicUserKey in v0.4.17
+// refuses the last two (strkey.go:232-258), but still accepts the line break.
+func nonCanonicalKeys(t *testing.T) map[string]string {
 	t.Helper()
 	user, err := nkeys.CreateUser()
 	require.NoError(t, err)
 	public, err := user.PublicKey()
 	require.NoError(t, err)
+	raw, err := nkeys.Decode(nkeys.PrefixByteUser, []byte(public))
+	require.NoError(t, err)
 	short, err := nkeys.Encode(nkeys.PrefixByteUser, make([]byte, 16))
 	require.NoError(t, err)
-	masked := append([]byte{byte(nkeys.PrefixByteUser) | 1}, make([]byte, 32)...)
+	masked := append([]byte{byte(nkeys.PrefixByteUser) | 1}, raw...)
 	masked = binary.LittleEndian.AppendUint16(masked, crc16XMODEM(masked))
 	keys := map[string]string{
 		"a line break inside the key": public[:28] + "\n" + public[28:],
@@ -91,15 +93,18 @@ func lenientKeys(t *testing.T) map[string]string {
 		"a prefix byte with low bits": base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(masked),
 	}
 	for name, key := range keys {
-		require.True(t, nkeys.IsValidPublicUserKey(key), "nkeys must accept %s for the row to mean anything", name)
+		_, err := nkeys.Decode(nkeys.PrefixByteUser, []byte(key))
+		require.NoError(t, err, "nkeys.Decode must read %s so its checksum does not cause the refusal", name)
+		require.Equal(t, name == "a line break inside the key", nkeys.IsValidPublicUserKey(key),
+			"nkeys v0.4.17 accepts only the line-break row as a user public key: %s", name)
 	}
 	return keys
 }
 
 // crc16XMODEM is the nkeys checksum, written out here so a test can build a key nkeys would make
-// no other way. It stays independent of core's own, which is unexported: lenientKeys checks every
-// key it builds against nkeys itself, so this copy is held to nkeys rather than to the code under
-// test.
+// no other way. It stays independent of core's own, which is unexported: nonCanonicalKeys checks
+// every key it builds with nkeys.Decode, so this copy is held to nkeys rather than to the code
+// under test.
 func crc16XMODEM(data []byte) uint16 {
 	var crc uint16
 	for _, b := range data {
@@ -195,8 +200,8 @@ func TestValidateRefuses(t *testing.T) {
 		{"a pending fallback", func(a *core.Authorization) { a.NoAuthUser = "example-pending" }, `noAuthUser "example-pending"`},
 		{"a fallback with a seed", func(a *core.Authorization) { a.Users[2].HasSeed = true }, `noAuthUser "example-fallback"`},
 	}
-	for name, key := range lenientKeys(t) {
-		rows = append(rows, row{"nkeys accepts " + name, nkey(key), `users[0] "example-listener": nkey`})
+	for name, key := range nonCanonicalKeys(t) {
+		rows = append(rows, row{name, nkey(key), `users[0] "example-listener": nkey`})
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
