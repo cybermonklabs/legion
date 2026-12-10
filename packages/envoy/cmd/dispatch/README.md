@@ -10235,7 +10235,12 @@ Each item below names a path with its method and identity, then its purpose.
     The public text check refuses a host below `.internal.` everywhere, and one ending in `.internal` only in a pull request's own text, where it still lets `metadata.google.internal` and `host.docker.internal` pass: over the whole repository such names are well known, while the line is pasted into public text with no reader in between and drops them too.
     A key counts in any case, at the start of a word or after a character that is neither a letter nor a digit, and up to the end of its number: `ACME-12's`, `(ACME-12)` and `fix/acme-12-lines` each hold one.
     `UTF-8`, `SHA-256` and `TEST-1` hold none while no project is called UTF, SHA or TEST, and `kernel-6.8` holds none even where KERNEL is a project, since a number that runs on into a decimal part is a version.
-    What is left, when it is longer than 80 runes, is cut at the last blank within its first 80 runes, or, where those runes hold no blank, at the limit itself, with `…` where it was cut; a cut text is judged again, since a cut at the limit can fall inside a word and leave a key the whole word did not hold; a reading of which nothing is left, before the cut or after that second judging, says `The reading holds only words this line leaves out.`, and a result with no reading says `The role recorded no reading.`
+    Each run of consecutive words the line leaves out, whether a word holds a rune outside those plain ones or is a plain word that holds `://`, a private or Dispatch host or an issue key, leaves one `…` in its place.
+    What is left, including those marks, when it is longer than 80 runes, is cut at the last blank within its first 80 runes, or, where those runes hold no blank or only the one after a leading `…`, at the limit itself.
+    The cut leaves `…` unless a mark already ends the text.
+    A cut text is judged again, since a cut at the limit can fall inside a word and leave a key the whole word did not hold.
+    That judging keeps existing mark words and marks any newly dropped run, collapsing adjacent marks.
+    A reading of which only marks or nothing remain, before the cut or after that second judging, says `The reading holds only words this line leaves out.`, and a result with no reading says `The role recorded no reading.`
     Words are judged only until what is kept passes 80 runes, since the cut reads no further.
     No line is stored: each is written when it is answered, from the projects Dispatch holds then.
 
