@@ -72,7 +72,6 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	}
 	if err := b.finishStagings(ctx, repo); err != nil {
 		b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
-		return
 	}
 	cache := causeCache{}
 	budget := outcomeState{budget: outcomeReadBudget{left: OutcomeReadsPerStep}}
@@ -443,21 +442,18 @@ func splitStaging(members []Member) [][]int {
 	return halves
 }
 func (b *Bot) finishStagings(ctx context.Context, repo string) error {
+	var pending error
 	if b.Teller != nil {
 		left, err := b.Store.UntoldLeft(ctx, repo, 100)
-		if err != nil {
-			return err
-		}
+		pending = errors.Join(pending, err)
 		for _, l := range left {
 			if _, err := b.Teller.Tell(ctx, l); err != nil {
-				return err
+				pending = errors.Join(pending, fmt.Errorf("tell #%d in staging %s: %w", l.Number, l.Staging, err))
 			}
 		}
 	}
 	ended, err := b.Store.StagingRefsToDelete(ctx, repo, StagingRefsKeep)
-	if err != nil {
-		return err
-	}
+	pending = errors.Join(pending, err)
 	for _, s := range ended {
 		var refs []string
 		for _, push := range s.Pushes {
@@ -469,15 +465,17 @@ func (b *Bot) finishStagings(ctx context.Context, repo string) error {
 			token, err := b.Tokens.ContentsWriteToken(ctx, repo)
 			if err != nil {
 				b.logTokenRefusal(repo, err)
-				return err
+				pending = errors.Join(pending, err)
+				continue
 			}
 			if err := b.Builder.DeleteStagingRefs(ctx, conflicts.DeleteRefsRequest{Repo: repo, Token: token, Refs: refs}); err != nil {
-				return err
+				pending = errors.Join(pending, fmt.Errorf("delete refs of staging %s: %w", s.ID, err))
+				continue
 			}
 		}
 		if err := b.Store.RecordStagingRefsDeleted(ctx, repo, s.ID); err != nil {
-			return err
+			pending = errors.Join(pending, fmt.Errorf("record deleted refs of staging %s: %w", s.ID, err))
 		}
 	}
-	return nil
+	return pending
 }
