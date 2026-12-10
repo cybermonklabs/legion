@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/pmezard/go-difflib/difflib"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -29,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
-	"github.com/sjawhar/envoy/pgdsn"
 )
 
 // subcommand is an argument envoy-dispatch takes in place of serving. run gets the arguments
@@ -333,10 +331,10 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 }
 
 // openUnmigrated opens the database a dry run works on without writing to it: where this
-// binary's migrations are not all applied (store.UnappliedMigrations in a read-only transaction),
-// it refuses on out under the subcommand's label, since applying them is a write;
-// otherwise it opens the store and installs its block schema, as openMigrated does after
-// its migration run. The caller closes the returned store's pool.
+// binary's migrations are not all applied (store.CheckVersions, which migrates nothing and reads
+// in a read-only transaction), it refuses on out under the subcommand's label, since applying
+// them is a write; otherwise it opens the store and installs its block schema, as openMigrated
+// does after its migration run. The caller closes the returned store's pool.
 //
 // kept for one release: decisions-step
 func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
@@ -344,35 +342,18 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
 		return nil, false
 	}
-	if err := pgdsn.Refusal(store.DSNSetting, databaseURL); err != nil {
-		fmt.Fprintf(out, "%s: configure database: %v\n", label, err)
-		return nil, false
-	}
-	config, err := store.ConnConfig(databaseURL)
-	if err != nil {
-		fmt.Fprintf(out, "%s: configure database: %v\n", label, err)
-		return nil, false
-	}
-	conn, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		fmt.Fprintf(out, "%s: connect database: %v\n", label, pgdsn.ConnectError(store.DSNSetting, databaseURL, err))
-		return nil, false
-	}
-	defer conn.Close(context.WithoutCancel(ctx))
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		fmt.Fprintf(out, "%s: read pending migrations: %v\n", label, err)
-		return nil, false
-	}
-	pending, err := store.UnappliedMigrations(ctx, tx)
-	_ = tx.Rollback(context.WithoutCancel(ctx))
+	check, err := store.CheckVersions(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(out, "%s: read which migrations the database has still to apply: %v\n", label, err)
 		return nil, false
 	}
-	if len(pending) > 0 {
-		fmt.Fprintf(out, "%s: --dry-run writes nothing, and the database has migrations %v still to apply; run %s without --dry-run, or boot a server of this build, first\n",
-			label, pending, label)
+	if len(check.Pending) > 0 {
+		owed := "every migration of this build"
+		if check.Recorded > 0 {
+			owed = strings.Join(check.Pending, ", ")
+		}
+		fmt.Fprintf(out, "%s: --dry-run writes nothing, and the database has %s still to apply; run %s without --dry-run, or boot a server of this build, first\n",
+			label, owed, label)
 		return nil, false
 	}
 	database, err := store.Open(ctx, databaseURL)

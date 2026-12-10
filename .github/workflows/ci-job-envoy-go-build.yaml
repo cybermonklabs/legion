@@ -276,14 +276,15 @@ jobs:
       # holds (.github/scripts/squawk-migrations.sh says which files and in which transaction mode;
       # .squawk.toml names each rule it turns off and why). The image is .github/ci-images.yaml's
       # squawk row by digest, assigned in the script, where .github/scripts/check-ci-images.sh reads
-      # it, with the checkout at /data; a finding fails the pooled command.
+      # it, with no network and the checkout mounted read-only at /data, since the lint only reads
+      # the files; a finding fails the pooled command.
       - name: Lint the migrations this change adds with Squawk
         env:
           BASE: ${{ steps.migration-base.outputs.base }}
         run: |
           pooled_squawk_migrations() {
             image=ghcr.io/cybermonklabs/legion/ci@sha256:5c1fddeee26b652888ab773080539962ee39376a40b427be50109d973d167261
-            SQUAWK="docker run --rm -v $GITHUB_WORKSPACE:/data $image" .github/scripts/squawk-migrations.sh
+            SQUAWK="docker run --rm --network none -v $GITHUB_WORKSPACE:/data:ro $image" .github/scripts/squawk-migrations.sh
           }
           export -f pooled_squawk_migrations
           .github/scripts/harness-pool.sh start --minutes 3 squawk-migrations bash -e -c pooled_squawk_migrations

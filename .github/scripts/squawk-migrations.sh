@@ -8,7 +8,9 @@
 # <base> HEAD` lists under `packages/envoy/**/migrations/`, read NUL-delimited so that git quotes
 # no name (a non-ASCII one among them). It lints no `.down.sql`, a rollback script an operator runs
 # by hand and no runner applies (internal/pgmigrate/set.go), and nothing under a `testdata`
-# directory, which holds fixtures the go tool ignores and no runner applies.
+# directory, which holds fixtures the go tool ignores and no runner applies. It prints each name
+# it lints shell-quoted (printf %q) on the line that announces the call: a name read so can hold a
+# newline, and a log line that starts with `::` is a GitHub workflow command.
 #
 # It runs from the repository root that git names, whatever directory it is called from, since a
 # pathspec is read from the working directory and .squawk.toml is the root's.
@@ -22,7 +24,8 @@
 #   BASE     the commit the change lands onto, as the edited-migrations check takes it
 #            (.github/scripts/edited-migrations-base.sh).
 #   SQUAWK   the Squawk command, split on spaces (default `squawk`). CI runs the image of
-#            .github/ci-images.yaml's squawk row through `docker run`, with the checkout at /data.
+#            .github/ci-images.yaml's squawk row through `docker run`, with no network and the
+#            checkout mounted read-only at /data.
 # Exit 0: no added migration, or no finding. Exit 1: a finding, with Squawk's own report, which
 # names each rule. Exit 2: the script could not run (no BASE, no repository, or git could not list
 # the change).
@@ -65,11 +68,11 @@ fi
 
 status=0
 if ((${#transactional[@]} > 0)); then
-  echo "squawk-migrations: linting ${#transactional[@]} transactional migration(s): ${transactional[*]}"
+  echo "squawk-migrations: linting ${#transactional[@]} transactional migration(s):$(printf ' %q' "${transactional[@]}")"
   "${squawk[@]}" --config .squawk.toml --assume-in-transaction "${transactional[@]}" || status=1
 fi
 if ((${#non_transactional[@]} > 0)); then
-  echo "squawk-migrations: linting ${#non_transactional[@]} non-transactional migration(s): ${non_transactional[*]}"
+  echo "squawk-migrations: linting ${#non_transactional[@]} non-transactional migration(s):$(printf ' %q' "${non_transactional[@]}")"
   "${squawk[@]}" --config .squawk.toml --no-assume-in-transaction "${non_transactional[@]}" || status=1
 fi
 exit "$status"

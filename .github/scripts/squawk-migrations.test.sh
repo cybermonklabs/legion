@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Tests for `squawk-migrations.sh`: which migrations the CI lint hands Squawk, and in which mode.
+# Tests for `squawk-migrations.sh`: which migrations the CI lint hands Squawk, in which mode, and
+# how its log lines name them.
 #
 # Each case builds a fixture repository with a base commit and a head commit and runs the script
 # there with SQUAWK set to a stub, which records each call's arguments and fails for an unreadable
 # file or one whose text holds the word FINDING, as Squawk fails for a finding. The stub stands in
-# for Squawk, since what is under test is the file selection and the transaction mode, not Squawk's
-# rules.
-# The migration lint's acceptance check runs the real image.
+# for Squawk, since what is under test is the file selection, the transaction mode and the
+# script's own log lines, not Squawk's rules.
 #
 # Run from anywhere: .github/scripts/squawk-migrations.test.sh
 set -euo pipefail
@@ -127,6 +127,18 @@ check "it exits 1 for a finding in a non-ASCII filename" "$(is "$status" 1)"
 check "it prints the non-ASCII file's finding" "$(contains "$out" 'stub-finding')"
 check "it hands Squawk the unquoted non-ASCII filename" \
   "$(is "$calls" "transaction $store/20261209120000_café.up.sql")"
+
+echo "case: an added migration whose filename holds a newline starts no line of the log"
+dir=$(repo newline)
+newline_file=$store/$'20261231000006_x\n::warning::x.up.sql'
+printf 'select 1;\n' >"$dir/$newline_file"
+git_fixture -C "$dir" add -A && git_fixture -C "$dir" commit -q -m head
+run "$dir"
+check "it exits 0 for a filename that holds a newline" "$(is "$status" 0)"
+check "it hands Squawk the filename as git lists it" "$(is "$calls" "transaction $newline_file")"
+check "it prints the filename shell-quoted on the line that announces the call" \
+  "$(is "$out" "squawk-migrations: linting 1 transactional migration(s): \$'$store/20261231000006_x\\n::warning::x.up.sql'")"
+check "no line of its output starts with ::" "$(is "$(contains "$out" '^::')" false)"
 
 echo "case: invocation from a subdirectory still lints an added migration"
 dir=$(repo subdirectory)
