@@ -540,9 +540,10 @@ printf '%s\\n' "$peer_problem"
 /* `whole_seconds VALUE DEFAULT` of outside-agent-lib.sh reads the legs' four seconds inputs
  * (peer_prompt_draw_s, OUTSIDE_CODEX_LIST_SECONDS, OUTSIDE_CODEX_START_SECONDS and
  * OUTSIDE_GITHUB_EVENT_SECONDS): a value of digits from 1 to 999999 is whole seconds in base 10,
- * and any other value is DEFAULT. The public leg has no stand-in of its own, so this row is the
- * test of OUTSIDE_GITHUB_EVENT_SECONDS's reading, with that input's default of 900. A value is
- * printed, never evaluated, so one that holds a command runs nothing. */
+ * whatever leading zeros it has, and any other value is DEFAULT. The public leg has no stand-in
+ * of its own, so this row is the test of OUTSIDE_GITHUB_EVENT_SECONDS's reading, with that
+ * input's default of 900. A value is printed, never evaluated, so one that holds a command runs
+ * nothing. */
 describe.skipIf(skipWithout("bash", "tr"))("the legs' whole-seconds reader", () => {
   test(
     "whole_seconds reads 1 to 999999 in base 10 and any other value as the default, running nothing",
@@ -553,6 +554,9 @@ describe.skipIf(skipWithout("bash", "tr"))("the legs' whole-seconds reader", () 
         ["999999", "999999"],
         ["08", "8"],
         ["010", "10"],
+        ["0000005", "5"],
+        ["0000999999", "999999"],
+        ["0001000000", "900"],
         ["0", "900"],
         ["000", "900"],
         ["1000000", "900"],
