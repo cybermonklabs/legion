@@ -45,14 +45,14 @@ type Store struct {
 	// whether it held a transaction around it. Nil, as Open leaves it, runs nothing.
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	// locking is the store's lock discipline. A migration run uses its ForRun copy, sharing one
-	// retry budget and attempt cut across its steps; a test's census uses the same bounds. Timeout
-	// bounds transactional lock waits, closeAndDrop and the search index watch's pool wait;
-	// IndexBuildTimeout bounds concurrent index build and drop lock waits. RetryBudget bounds time
-	// spent in timed-out attempts and pauses. Clock drives those pauses, budget and cut, the watch,
-	// holder diagnosis, build settings restore, advisory-key polling, the search index watch's
-	// pool wait and the fill timers. closeAndDrop instead uses the wall clock. A store returned by
-	// Open uses pgmigrate's zero Locking: LockTimeout, IndexBuildLockTimeout, retries within
-	// LockTimeoutRetryBudget and the real clock. Tests can change the bounds and run the
+	// retry budget and attempt cut across its steps. Timeout bounds transactional lock waits,
+	// closeAndDrop and the search index watch's pool wait; IndexBuildTimeout bounds concurrent
+	// index build and drop lock waits. RetryBudget bounds time spent in timed-out attempts and
+	// pauses. Clock drives the runner's timers, watch, diagnosis and build settings restore, the
+	// advisory-key polling, the search index watch's pool wait and the fill timers. closeAndDrop
+	// instead uses the wall clock. A store returned by Open uses pgmigrate's zero Locking:
+	// LockTimeout, IndexBuildLockTimeout, retries within LockTimeoutRetryBudget and the real clock.
+	// Only a test changes the bounds or runs the
 	// timers on a clocktest.Fake that it moves past the timer it waits out, so how long the machine
 	// takes decides nothing.
 	locking pgmigrate.Locking
@@ -168,7 +168,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes) (*Store, err
 // its startup message (applySessionSettings): every pool PoolConfig configures, Open's shared pool
 // among them, and so every pool Pool.separate copies from its configuration and every connection
 // opened from Pool.Config (the server process registry's pool, the migration runner's lock watch,
-// the test helpers' pools), and every connection opened from ConnConfig (Census, CheckVersions,
+// the test helpers' pools), and every connection opened from ConnConfig (CheckVersions,
 // the measurements of benchtime, the reads of horizontest.Dialed). Sent at startup, a setting is
 // the session's default rather than a SET: `discard all` (pgmigrate.ResetSession) and `reset all`
 // keep it, and it replaces whatever the connection string sets for the same name.
@@ -210,7 +210,7 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 
 // ConnConfig is the configuration of one connection of its own on the Dispatch database
 // databaseURL names, carrying sessionSettings as every connection of a PoolConfig pool does: for a
-// connection that is not opened from a Store's Pool.Config, as Census's and CheckVersions' are.
+// connection that is not opened from a Store's Pool.Config, as CheckVersions' is.
 func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
@@ -717,12 +717,12 @@ func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key 
 // The callback pins its transaction first (the store's Locking's Pin), as applyMigrationOnce's
 // does, so every statement the runner sends on its version table runs under one set of values:
 // session_authorization, role and search_path at the values that RESET gives them, under which
-// schema_migrations and information_schema.columns resolve as the version check and the census
-// resolve them, and lock_timeout at the store's Timeout. A lock wait that outlasts it rolls the
+// schema_migrations and information_schema.columns resolve as the version check resolves them, and
+// lock_timeout at the store's Timeout. A lock wait that outlasts it rolls the
 // transaction back and tries it again after a pause on the store's clock, as a migration is tried
-// (pgmigrate.Locking.RetryVersionTableLockTimeouts), so a boot that starts while a pg_dump or a
-// census holds the table waits it out within the run's retry budget
-// (pgmigrate.LockTimeoutRetryBudget in production) rather than fail on its first wait.
+// (pgmigrate.Locking.RetryVersionTableLockTimeouts), so a boot that starts while a pg_dump holds
+// the table waits it out within the run's retry budget (pgmigrate.LockTimeoutRetryBudget in
+// production) rather than fail on its first wait.
 func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.Migration) (map[int]bool, error) {
 	return s.prepareVersionTableWith(ctx, s.locking, migrations)
 }
@@ -819,11 +819,10 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 	err := s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// The check below and the insert of the version name schema_migrations without its
 		// schema. Pin gives the transaction the values that RESET gives session_authorization,
-		// role and search_path, under which the census reads, whatever session the pooled
-		// connection brings, so the check reads the version table that the census read, and bounds
-		// it by the store's Timeout. Exec pins the transaction again after the migration's
-		// statements, so the insert runs under the same values whatever the migration's own stored
-		// code set.
+		// role and search_path, whatever session the pooled connection brings, so the check reads
+		// the version table on the reset search_path, and bounds it by the store's Timeout.
+		// Exec pins the transaction again after the migration's statements, so the insert runs
+		// under the same values whatever the migration's own stored code set.
 		if err := locking.Pin(ctx, tx); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)
 		}
@@ -898,10 +897,10 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	}()
 	// The check below and the version insert name schema_migrations without its schema.
 	// PinSession gives the session the values that RESET gives session_authorization, role and
-	// search_path, under which the census reads, whatever session the pooled connection brings,
-	// and bounds the check and the insert by the store's Timeout, as Pin bounds the transactional
-	// runner's. No restore follows: freeKeyThenClose closes the connection once the migration is
-	// recorded, so no later caller meets the pinned session.
+	// search_path, whatever session the pooled connection this one was hijacked from brings, and
+	// bounds the check and the insert by the store's Timeout, as Pin
+	// bounds the transactional runner's. No restore follows: freeKeyThenClose closes the connection
+	// once the migration is recorded, so no later caller meets the pinned session.
 	// ExecNonTransactional gives the session back the values it found on return, which are these,
 	// so the insert after it runs under them too, whatever the build's own code set.
 	if err := locking.PinSession(ctx, conn); err != nil {

@@ -179,7 +179,8 @@ select count(*) from ` + source
 	t.Run("short exact scope reads distance once", func(t *testing.T) {
 		parameters := searchParameters{text: "unmatchedlexeme", project: fixture.projects[0], status: "todo",
 			limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << 3)} // Ask windows only.
-		arguments := searchMeaningQueryArguments(parameters, fixture.embedder.vectors["quokka"], fixture.embedder.Identity())
+		arguments := presentMeaningArguments(t, ctx, fixture.database, parameters,
+			fixture.embedder.vectors["quokka"], fixture.embedder.Identity())
 		statement := parameters.kinds.statements().meaningScoped
 		var raw []byte
 		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+statement, arguments, exactSettings,

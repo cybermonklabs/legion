@@ -216,7 +216,7 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 	const build = "-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);"
 	for _, row := range []struct {
 		name string
-		// last is the set's 0002, after censusBase's 0001, which the database already records.
+		// last is the set's 0002, after thingsBase's 0001, which the database already records.
 		last string
 		// failBuild fails the concurrent build once its statement has returned
 		// (afterNonTransactionalStatement), before its version is recorded.
@@ -238,7 +238,7 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 			ctx := context.Background()
 			store, _ := migratedToOne(t)
 			set := fstest.MapFS{
-				"migrations/0001_things.up.sql": censusBase["migrations/0001_things.up.sql"],
+				"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"],
 				"migrations/0002_last.up.sql":   {Data: []byte(row.last)},
 			}
 			var buildsMu sync.Mutex
@@ -525,7 +525,7 @@ func TestABootCancelledWaitingForTheKeyClosesItsConnectionOutOfThePool(t *testin
 	}
 	booting, cancel := context.WithCancel(ctx)
 	defer cancel()
-	set := fstest.MapFS{"migrations/0001_things.up.sql": censusBase["migrations/0001_things.up.sql"]}
+	set := fstest.MapFS{"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"]}
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(booting, set) }()
 	pid := waitForPollingBackend(t, store)
@@ -642,7 +642,7 @@ func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
 	fake := underLocking(store, 0)
 	logs := captureLogs(t)
 	set := fstest.MapFS{
-		"migrations/0001_things.up.sql": censusBase["migrations/0001_things.up.sql"],
+		"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"],
 		"migrations/0002_things_kind.up.sql": {Data: []byte(
 			"-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);")},
 	}
@@ -900,7 +900,7 @@ func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testin
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	set := fstest.MapFS{
-		"migrations/0001_things.up.sql": censusBase["migrations/0001_things.up.sql"],
+		"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"],
 		"migrations/0002_things_kind.up.sql": {Data: []byte(
 			"-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);")},
 	}

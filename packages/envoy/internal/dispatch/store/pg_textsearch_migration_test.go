@@ -10,7 +10,6 @@ import (
 
 // pgTextsearchVersion creates the extension pg_textsearch and holds no other statement.
 // Search's keyword half will rank by BM25 using its bm25 index access method.
-// The indexes ship in a later release.
 const pgTextsearchVersion = 20261208053027
 
 // Every migration, run on a new database, leaves pg_extension holding pg_textsearch, and records
@@ -39,8 +38,7 @@ func TestEveryMigrationLeavesANewDatabaseHoldingPgTextsearch(t *testing.T) {
 // The migration's one statement is create extension if not exists pg_textsearch, comments and
 // white space aside. A version clause would name a version that a server may not ship. A schema
 // clause would name a schema of its own, where the migrations create every other object in the
-// first schema of the search_path the runner pins. Any other statement can name a table, which the
-// pre-deploy census refuses above its limit.
+// first schema of the search_path the runner pins.
 func TestThePgTextsearchMigrationIsOneCreateExtensionStatement(t *testing.T) {
 	t.Parallel()
 	const want = "create extension if not exists pg_textsearch"

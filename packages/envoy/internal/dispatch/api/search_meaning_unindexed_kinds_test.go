@@ -216,21 +216,18 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRunsItsKeywordStatemen
 
 // TestASearchOfCommentsOrDocumentsAloneTakesNoMeaningSlot holds runSearch's keyword route for a
 // search of the present naming comments, documents or both and no other kind
-// (searchKinds.readsMeaning) to taking no meaning slot and asking the embedder for nothing: while
-// every meaning slot is held by a search waiting in the embedder (holdMeaningSlots), each such
-// search answers its kinds' keyword hits, unmarked, and the embedder is called no more
-// (embedderCalls) and asked for no query embedding. The corpus is written through a server of
-// its own over the same database, since an issue create runs the related-item check, which waits
-// on the held server's embedder. The control is a search naming no kind, which has meaning arms:
-// under the same hold it is refused 503 SEARCH_BUSY, so every slot was held.
+// (searchKinds.readsMeaning) to taking no meaning slot and asking the embedder for nothing.
+// The control holds every slot and searches all kinds: matching keywords answer marked degraded,
+// while a query with no keyword hits is refused as busy. Neither calls the embedder.
 func TestASearchOfCommentsOrDocumentsAloneTakesNoMeaningSlot(t *testing.T) {
-	// Not parallel: the held searches give their slots back by themselves at searchEmbedTimeout,
-	// so the test must finish inside it.
+	t.Parallel()
 	seeding := &fakeEmbedder{vectors: map[string][]float32{}}
 	seed, database, _ := newTestServer(t, testServerOptions{embedder: seeding})
 	corpus := seedKindSearchCorpus(t, seed, "BUSY", "Astrolabe survey")
-	hold := holdMeaningSlotsOn(t, database)
-	before := embedderCalls(&hold.embedder.fakeEmbedder)
+	embedder := newPassingSearchEmbedder()
+	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: embedder, store: database, slotWait: busySlotWait})
+	holdEverySlot(t, srv)
+	before := embedderCalls(&embedder.fakeEmbedder)
 	for _, row := range []struct {
 		target string
 		want   map[string][]string
@@ -240,20 +237,28 @@ func TestASearchOfCommentsOrDocumentsAloneTakesNoMeaningSlot(t *testing.T) {
 		{"/api/v2/search-results?q=astrolabe&kind=comment&kind=document",
 			map[string][]string{"comment": {corpus.commentID}, "document": {corpus.primaryArtifactID}}},
 	} {
-		answer := searchUnindexedKinds(t, hold.handler, row.target)
+		answer := searchUnindexedKinds(t, handler, row.target)
 		if answer.degraded != "" || !maps.EqualFunc(answer.hits, row.want, slices.Equal[[]string]) {
 			t.Errorf("%s, every meaning slot held, answered %v, degraded %q, want %v and no mark", row.target, answer.hits, answer.degraded, row.want)
 		}
 	}
 	select {
-	case text := <-hold.embedder.entered:
+	case text := <-embedder.entered:
 		t.Errorf("a search of comments or documents alone asked the embedder for a query embedding of %q", text)
 	default:
 	}
-	if calls := embedderCalls(&hold.embedder.fakeEmbedder) - before; calls != 0 {
+	if calls := embedderCalls(&embedder.fakeEmbedder) - before; calls != 0 {
 		t.Errorf("the searches of comments or documents alone called the embedder %d times, want none", calls)
 	}
-	requireBusy(t, "a search naming no kind, every meaning slot held", searchRequest(t, hold.handler, "q=astrolabe"))
+	busyHit := searchUnindexedKinds(t, handler, "/api/v1/search?q=astrolabe")
+	if busyHit.degraded != contracts.SearchDegradedEmbedderUnavailable || len(busyHit.hits["issue"]) == 0 {
+		t.Errorf("a search of all kinds with every meaning slot held answered %v, degraded %q; want keyword hits marked %q", busyHit.hits, busyHit.degraded, contracts.SearchDegradedEmbedderUnavailable)
+	}
+	requireKeywordBusyRecord(t, srv, database, "a search of all kinds with keyword hits", busyHit.record, searchOutcomeOK)
+	requireBusy(t, "a search of all kinds with no keyword hits", searchRequest(t, handler, "q=unfindablequasar"))
+	if calls := embedderCalls(&embedder.fakeEmbedder) - before; calls != 0 {
+		t.Errorf("the busy controls called the embedder %d times, want none", calls)
+	}
 }
 
 // searchAnswerWithoutRun is a search's 200 answer to target as alice, as JSON, less the members
@@ -727,12 +732,10 @@ func TestNoMeaningStatementOfThePresentReadsACommentOrDocumentWindow(t *testing.
 	catalog := newPlanIndexCatalog(fixture.database)
 
 	until := time.Now().Add(time.Hour)
-	arguments := func(project string, projects []string, end *time.Time) []any {
-		subject := searchParameters{text: documentSearchWord, project: project, projects: projects, until: end, limit: searchDefaultLimit}
-		return searchMeaningQueryArguments(subject, queryVector(), fixture.embedder.Identity())
-	}
-	every, one, several := arguments("", nil, nil), arguments(fixture.project, nil, nil), arguments("", []string{fixture.project, "OPS"}, nil)
-	oneUntil, severalUntil := arguments(fixture.project, nil, &until), arguments("", []string{fixture.project, "OPS"}, &until)
+	// The frozen main control takes the pre-BM25 arguments. Live statements take the BM25 read's
+	// answer through the same builder runMeaningSearch uses, for the exact set and scope tested.
+	controlArguments := mainAt4975Arguments(searchMeaningQueryArguments(
+		searchParameters{text: documentSearchWord, limit: searchDefaultLimit}, queryVector(), fixture.embedder.Identity()), true)
 
 	type statement struct {
 		name, text string
@@ -755,6 +758,14 @@ func TestNoMeaningStatementOfThePresentReadsACommentOrDocumentWindow(t *testing.
 			}
 			continue
 		}
+		arguments := func(project string, projects []string, end *time.Time) []any {
+			subject := searchParameters{text: documentSearchWord, project: project, projects: projects, until: end, limit: searchDefaultLimit, kinds: set}
+			return presentMeaningArguments(t, ctx, fixture.database, subject, queryVector(), fixture.embedder.Identity())
+		}
+		every, one := arguments("", nil, nil), arguments(fixture.project, nil, nil)
+		several := arguments("", []string{fixture.project, "OPS"}, nil)
+		oneUntil := arguments(fixture.project, nil, &until)
+		severalUntil := arguments("", []string{fixture.project, "OPS"}, &until)
 		for _, form := range []struct {
 			field, text string
 			arguments   []any
@@ -803,7 +814,7 @@ func TestNoMeaningStatementOfThePresentReadsACommentOrDocumentWindow(t *testing.
 	}
 
 	control := mainAt4975Statements(0).meaningEvery
-	for _, plan := range searchStatementPlans(t, connection, "present_meaning_reads_control", control, every) {
+	for _, plan := range searchStatementPlans(t, connection, "present_meaning_reads_control", control, controlArguments) {
 		problems, tested := presentMeaningReadProblems(t, newSearchPlanTree(t, plan.plan), catalog)
 		explaintest.RequireControlFails(t, "main's meaningEvery at 497581c7, "+plan.mode+" plan", "the control",
 			"a statement that reads comment or document windows from one that does not", plan.plan, func(tb testing.TB) {

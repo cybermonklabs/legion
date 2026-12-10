@@ -2,11 +2,9 @@ kind: Added
 body: |-
   Dispatch's migrations create the extension `pg_textsearch` (`20261208053027_pg_textsearch`).
   Search's keyword half will rank by BM25 using its index access method.
-  The `search_items` indexes ship in a later release.
   The database server must ship the extension and load it in `shared_preload_libraries`.
   On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` does this, and setting it restarts the instance.
   A server without it fails the migration, and the boot names what the server needs.
-  Release the extension before the indexes because a pending extension change removes the census's size exemptions from later migrations.
 time: 2026-12-08T05:30:27Z
 custom:
     Issue: pr8162
