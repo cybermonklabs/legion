@@ -330,16 +330,16 @@ func (s *runSegments) shift(at, by int) {
 	}
 }
 
-// digest names written, the markdown of group or segment index, with where each of cuts, the cuts
-// inside it, stands in it.
-func digest(index int, cuts []int, written []byte) segmentKey {
+// digest names written, the markdown of group or segment index, with where each cut inside it
+// stands in it: each of at, where the writing put a cut, less base, where written begins.
+func digest(index int, at []int, base int, written []byte) segmentKey {
 	key := segmentKey{index: index}
 	var number [8]byte
 	for which, seed := range segmentSeeds {
 		var sum maphash.Hash
 		sum.SetSeed(seed)
-		for _, cut := range cuts {
-			binary.LittleEndian.PutUint64(number[:], uint64(cut))
+		for _, cut := range at {
+			binary.LittleEndian.PutUint64(number[:], uint64(cut-base))
 			sum.Write(number[:])
 		}
 		sum.Write(written)
@@ -350,15 +350,13 @@ func digest(index int, cuts []int, written []byte) segmentKey {
 
 // groupKey names group's markdown in written, a writing of the run, by the group, where the writing
 // put its inner cuts and its bytes, and answers where the group begins and ends in written and
-// where its inner cuts stand in it.
-func (s *runSegments) groupKey(group int, written []byte) (key segmentKey, start, end int, cuts []int) {
+// inner, where the writing put the group's inner cuts in the renderer's markdown (s.at, which the
+// next writing overwrites): each stands at its offset less s.from and start in the group.
+func (s *runSegments) groupKey(group int, written []byte) (key segmentKey, start, end int, inner []int) {
 	first, last := s.groupSegments(group)
 	start, end = s.span(first, last, len(written))
-	cuts = make([]int, 0, last-first-1)
-	for cut := first; cut < last-1; cut++ {
-		cuts = append(cuts, s.at[cut]-s.from-start)
-	}
-	return digest(group, cuts, written[start:end]), start, end, cuts
+	inner = s.at[first : last-1]
+	return digest(group, inner, s.from+start, written[start:end]), start, end, inner
 }
 
 // read reads written, the writing of the run in spelling just made, back a group at a time,
@@ -389,7 +387,7 @@ func (s *runSegments) read(written []byte, spelling runSpelling, whole map[[sha2
 	}
 	least := readBackReaderCount
 	for group := range s.groups {
-		key, start, end, cuts := s.groupKey(group, written)
+		key, start, end, inner := s.groupKey(group, written)
 		index, seen := s.readingOf[key]
 		if !seen {
 			depth, read := 0, false
@@ -402,7 +400,10 @@ func (s *runSegments) read(written []byte, spelling runSpelling, whole map[[sha2
 			reading := segmentReading{depth: depth}
 			if depth < readBackReaderCount {
 				reading.written = append([]byte(nil), written[start:end]...)
-				reading.cuts = cuts
+				reading.cuts = make([]int, len(inner))
+				for cut, at := range inner {
+					reading.cuts[cut] = at - s.from - start
+				}
 			}
 			index = len(s.readings)
 			s.readings = append(s.readings, reading)
@@ -535,7 +536,7 @@ func (s *runSegments) segmentDepth(reading segmentReading, first, last, segment 
 		end = reading.cuts[segment-first]
 	}
 	written := reading.written[start:end]
-	key := digest(segment, nil, written)
+	key := digest(segment, nil, 0, written)
 	if depth, read := s.segmentReads[key]; read {
 		return depth
 	}
