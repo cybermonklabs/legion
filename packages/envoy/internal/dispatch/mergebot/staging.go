@@ -213,6 +213,21 @@ func stagingRequest(s Staging) conflicts.StageRequest {
 	return req
 }
 func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
+	group, found, err := b.Store.LastGroup(ctx, s.Repo)
+	if err != nil {
+		return false, err
+	}
+	if found && slices.ContainsFunc(group.LeftOut, func(left LeftOut) bool {
+		return (left.Reason == LeftOutHeld || left.Reason == LeftOutDraft) && slices.ContainsFunc(s.Members, func(m Member) bool { return m.Number == left.Number })
+	}) {
+		n, run := 0, int64(0)
+		if len(s.Pushes) > 0 {
+			latest := s.Pushes[len(s.Pushes)-1]
+			n, run = latest.N, latest.Run
+		}
+		// No staging-cancel writer exists. Ignore this run's eventual result.
+		return b.Store.EndStaging(ctx, s.Repo, s.ID, n, run, StagingNotReady, nil, nil)
+	}
 	if s.SHA == "" {
 		req := stagingRequest(s)
 		answer, err := b.Builder.Stage(ctx, req)

@@ -90,6 +90,7 @@ go_test(
         "staging_contract_fakes_test.go",
         "staging_export_test.go",
         "staging_head_intents_test.go",
+        "staging_readiness_test.go",
         "staging_recovery_test.go",
         "staging_resume_test.go",
         "staging_test.go",
