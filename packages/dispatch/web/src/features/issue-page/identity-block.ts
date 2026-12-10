@@ -239,6 +239,7 @@ export function useIdentityBlock(
         holder = parent;
       }
       const below = columns === null ? undefined : columns.getBoundingClientRect().top - band;
+      // This offset locates the sticky columns in page geometry; it records no reader's place.
       stuckFrom = below === undefined ? Number.POSITIVE_INFINITY : window.scrollY + below;
       const next = below === undefined ? undefined : Math.max(0, below);
       if (next === drop) return;
@@ -283,6 +284,7 @@ export function useIdentityBlock(
     // Once stuck, the columns keep their full height until the page scrolls back above the
     // sticking point. Read the scroll offset, but not the row's box, throughout that stretch.
     const followScroll = () => {
+      // This offset tests the columns' sticking point, not a reader's place in a document.
       if (drop === 0 && window.scrollY >= stuckFrom) return;
       placeColumns();
     };
