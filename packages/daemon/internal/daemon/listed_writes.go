@@ -34,11 +34,10 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error) bool {
 	if w.leftOutOfListing(key, err) {
 		return true
 	}
-	if fault.Dispatch(fault.DispatchListedEvents, err).Code != fault.DispatchLeftOutOfListing {
+	var answer *dispatch.Error
+	if !errors.As(err, &answer) || fault.Dispatch(fault.DispatchListedEvents, err).Code != fault.DispatchLeftOutOfListing {
 		return false
 	}
-	var answer *dispatch.Error
-	errors.As(err, &answer)
 	w.log.Error("workflow: the listing leaves out of admission an issue whose Dispatch event log read Dispatch answered with a server error; the retry after the boot reads it again",
 		"issue", key, "status", answer.Status, "code", answer.Code, "error", err)
 	return true

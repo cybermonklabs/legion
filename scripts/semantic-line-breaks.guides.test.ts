@@ -326,6 +326,7 @@ const HISTORICAL_HEADINGS = [
   "Rolling back the release that removes the project merge holds",
   "Rolling back the release whose controller acts on agents and whose daemon tells a held role of a merge hold",
   "Rolling back the release that reads a claim again after the store refuses its write",
+  "Rolling back the release that reports a permanent boundary refusal",
   "Rolling back the release that merges a conflicting head forward in its phase",
   "Rolling back the release that gives up on intake messages",
   "Rolling back the release that tells the controller of a start that waits for its pod",

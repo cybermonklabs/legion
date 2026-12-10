@@ -438,6 +438,7 @@ go_test(
         "//packages/daemon/internal/admit:hold_test.go",  # keep
         "//packages/daemon/internal/api:state.go",  # keep
         "//packages/daemon/internal/daemon:awaiting_catchup.go",  # keep
+        "//packages/daemon/internal/daemon:boundary_refused.go",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
         "//packages/daemon/internal/phase:phase.go",  # keep
         "//packages/daemon/internal/record:all_files",  # keep
