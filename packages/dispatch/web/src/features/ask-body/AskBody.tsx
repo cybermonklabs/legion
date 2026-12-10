@@ -115,7 +115,8 @@ type AnswerRefusalName = "answer" | "anyway" | "askBack";
  *  an answered one's while the reader changes the answer, while neither its answer nor its
  *  question back is out (`answerOut`, `questionBackOut`). A decision block's, like every other
  *  text inside a document, takes none. The body's own question and options quote into it, and so
- *  do the texts its caller draws around it, its thread's replies (`AskBodyProps.quote`). */
+ *  do the replies of the thread its caller hands it (`AskBodyProps.quote`, `AskBodyProps.thread`).
+ */
 export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean {
   return (
     form.completed === null &&
@@ -129,6 +130,11 @@ export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean 
 export interface AskBodyProps {
   /** How the body names agents (`ask-agent.tsx`): `live` on today's surfaces and in the Inbox. */
   agentNames: AgentNames;
+  /** Whether the options and the answer box stand above the thread the caller hands the body
+   *  (`thread`) rather than below it: `composerFirst` of the reader's thread order
+   *  (`threads/thread-layout.ts`), which puts a reply box next to the newest message, under the
+   *  root in Newest first and at the end in Oldest first. Without a thread it places nothing. */
+  answerFirst?: boolean;
   /** The document whose earlier version an orphaned anchor's "View original text" opens. */
   artifactSlug?: string;
   /** The ask as the caller holds it. An Inbox row's carries its document and its issue's
@@ -174,12 +180,13 @@ export interface AskBodyProps {
    *  every element of the body in the page's colours (dispatch://INFRA-3940 R13). The other
    *  hosts hand none, so every other surface draws the elements it always drew. */
   palette?: AskPalette;
-  /** Where the caller's texts around the body quote to (`threads/quote-reply.ts`): `answer` names
-   *  the body's answer box, which takes a quote handed
-   *  under that name (`quoteInto`) - of a reply in the open ask's thread the caller draws - as it
-   *  takes one of its own question and options; `record` is the settled record as a text of Quote
-   *  reply, which the caller says a quote of goes into its thread's reply box. Without it the
-   *  question and options still quote into the answer box, and the record quotes nowhere. */
+  /** Where the caller's texts quote to (`threads/quote-reply.ts`): `answer` names the body's
+   *  answer box, which takes a quote handed
+   *  under that name (`quoteInto`) - of a reply in the open ask's thread the caller hands the body
+   *  (`thread`) - as it takes one of its own question and options; `record` is the settled record
+   *  as a text of Quote reply, which the caller says a quote of goes into its thread's reply box.
+   *  Without it the question and options still quote into the answer box, and the record quotes
+   *  nowhere. */
   quote?: { readonly answer: MutationKey; readonly record: QuoteRef };
   /** The caller's renderer of every text of the ask the body draws (R17, `AskText`): the
    *  question, the options' labels and descriptions, and in the record the answer, the earlier
@@ -193,6 +200,16 @@ export interface AskBodyProps {
    *  the body draws neither: the card's coloured edge keeps the urgency, its name says it to a
    *  screen reader, and an approval request's question begins "Approve" and names its document. */
   kindWords: boolean;
+  /** The ask's thread, which the caller hands the body to draw while the ask takes an answer
+   *  (`AskCard`): its replies, the fold over the earlier ones and, under an answered ask whose
+   *  answer the reader changes, its reply box. A thread draws its root first, and an ask's root is
+   *  its question, so the body draws the thread under the question's own lines, beside the options
+   *  and the answer box, which stand where a reply box would: below them where the reader's
+   *  thread order puts a reply box under the root (`answerFirst`, Newest first), above them
+   *  where it puts the box at the end (Oldest first). Without it the body draws no thread:
+   *  Dashboard's bodies hand none, and the caller of a settled ask's record draws the thread
+   *  under the record itself. */
+  thread?: ReactNode;
 }
 
 /**
@@ -222,11 +239,15 @@ export interface AskBodyProps {
  * Define, Show diff, Hand this question to…, the asker's popover), but the read of a decision
  * block's question where the body draws it outside its block (`useBlockQuestion`): it draws from
  * the ask its caller hands it and the form (`useAskAnswerForm`). The caller draws what its
- * surface alone draws - the card's frame and notch, the edit history, the references and the
- * thread - above the body or below it, never between its parts.
+ * surface alone draws - the card's frame and notch, the edit history and the references - above
+ * the body or below it, never between its parts. The one thing of the caller's the body draws
+ * among its own parts is the thread of an ask that takes an answer (`AskBodyProps.thread`): the
+ * question is that thread's root, and the options and the answer box stand where its reply box
+ * would.
  */
 export function AskBody({
   agentNames,
+  answerFirst = false,
   artifactSlug,
   ask,
 
@@ -242,6 +263,7 @@ export function AskBody({
   quote,
   renderText,
   rewrite,
+  thread,
 }: AskBodyProps): ReactNode {
   // Every state the body draws is the form's, which lives as long as the form does: the card
   // draws one body for the form and another for its record, and each draws what the one before it
@@ -393,8 +415,8 @@ export function AskBody({
     root,
     uploading,
   });
-  // Quote reply into the answer box: of the question and the options, and of the texts the
-  // caller draws around the body (`AskBodyProps.quote`).
+  // Quote reply into the answer box: of the question and the options, and of the replies of the
+  // thread the caller hands the body (`AskBodyProps.quote`, `AskBodyProps.thread`).
   useAnswerQuote({
     actionsRef: menu.actionsRef,
     answerFieldRef,
@@ -705,6 +727,134 @@ export function AskBody({
     </>
   );
   const badge = isApproval ? null : <RewriteBadge {...rewriting.badge} />;
+  // The options, and under them the answer box.
+  const answerForm = (
+    <form
+      {...(inInbox ? ARM_ON_PRESS : undefined)}
+      className="mt-3 space-y-3"
+      data-ask-answer-at={displayedAsk.answer?.at}
+      data-ask-answer-form={displayedAsk.id}
+      key="answer"
+      onClickCapture={(event) => {
+        if (inInbox) ARM_ON_PRESS.onClickCapture(event);
+        answerPress.onClickCapture(event);
+      }}
+      onKeyDownCapture={(event) => {
+        if (inInbox) ARM_ON_PRESS.onKeyDownCapture(event);
+        answerPress.onKeyDownCapture(event);
+      }}
+      // While the body refuses a submit sends nothing: a press of Answer, or Enter in an
+      // option, still reaches it then (`refusing`). While the reader asks a question back, the
+      // form's submit sends that question.
+      onSubmit={(event) => {
+        const press = answerPress.take(event);
+        if (refusing) {
+          event.preventDefault();
+        } else if (menu.askingBack) {
+          event.preventDefault();
+          sendClarification();
+        } else {
+          submit(event, press);
+        }
+      }}
+      ref={trackForm}
+      {...marks?.authorText}
+    >
+      {(displayedAsk.options ?? []).length === 0 ? null : (
+        // While the body refuses, the options are refused by their group's `aria-disabled`,
+        // which ARIA passes to each option in it: an option row puts no attribute of its own on
+        // its input (`AskChoiceRow`).
+        <fieldset aria-disabled={refusedWhileOut} className="min-w-0 space-y-2">
+          <legend className="sr-only" {...marks?.pageChrome}>
+            {ASK_FORM_WORDS.options}
+          </legend>
+          {(displayedAsk.options ?? []).map((option) => (
+            <AskChoiceRow
+              checked={selected.includes(option.label)}
+              hotkey
+              key={option.label}
+              multiple={displayedAsk.multiple}
+              name={`ask-${displayedAsk.id}`}
+              onChange={() => {
+                if (refusing) return;
+                focusReasonOnShow.current = requiresReason(option.label);
+                selectRealOption(option.label);
+              }}
+              // The original wording keeps each option's label, which a rewrite never changes,
+              // with the description the agent wrote, or none (`originalOption`).
+              option={original === undefined ? option : originalOption(option, original)}
+              palette={palette}
+              renderText={renderText}
+              source={source}
+            />
+          ))}
+          {isApproval ? null : (
+            <AskChoiceRow
+              checked={otherSelected}
+              multiple={displayedAsk.multiple}
+              name={`ask-${displayedAsk.id}`}
+              onChange={() => {
+                if (!refusing) toggleOther();
+              }}
+              option={{ label: ASK_FORM_WORDS.other }}
+              palette={palette}
+              renderText={renderText}
+              source={source}
+            />
+          )}
+        </fieldset>
+      )}
+      {answerArea}
+      {mutation.late === undefined ? null : (
+        <LateStatus
+          live={mutation.late.live}
+          marks={marks?.pageChrome}
+          onStop={mutation.stop}
+          stopping={mutation.late.stopping}
+          text={ASK_FORM_WORDS.stopped.answer_late}
+          tone={tooltips ? textSecondaryOnSurface : pageMutedText}
+        />
+      )}
+      {answerFailure !== null ? (
+        <QueryError
+          message={answerFailure.message}
+          onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
+          retrying={answerOut}
+        />
+      ) : mutation.kept === undefined ? null : (
+        <KeptWriteNotice
+          alert={mutation.kept.alert}
+          message={keptNote(
+            mutation.kept,
+            ASK_FORM_WORDS.stopped.answer,
+            ASK_FORM_WORDS.stopped.answer_done
+          )}
+          onDiscard={mutation.kept.discard}
+          onRetry={mutation.kept.retry}
+        />
+      )}
+      {clarification.error === null ? (
+        keptClarification
+      ) : (
+        <QueryError
+          message={clarificationFailure(clarification)}
+          onRetry={() => submitGuard.retryLast(clarification)}
+          retrying={questionBackOut}
+        />
+      )}
+    </form>
+  );
+  // The caller's thread, kept off the question and the form above it. Its block hides while no
+  // element in it holds anything (every one `:empty`), as an open ask's thread with no replies
+  // holds nothing, so no gap stands under the form. `data-ask-body-thread` is the block Define
+  // refuses a selection in (`selectionInCard`, `useAskCardMenu.tsx`): the replies, and the
+  // collapsed thread's unsent reply beside them, are not the ask's own words.
+  const threadBlock =
+    thread === undefined ? null : (
+      <div className="mt-3 [&:not(:has(:not(:empty)))]:hidden" data-ask-body-thread="" key="thread">
+        {thread}
+      </div>
+    );
   // The question's first paragraph, the decision, in the card's question type, and every
   // paragraph after it a step down (`askQuestionProse`), so the decision reads first.
   const questionClass = `text-[15px] leading-relaxed font-medium ${tooltips ? `${textPrimaryOnSurface} ${askQuestionProse}` : `${ON_PAGE.ink} ${ON_PAGE.prose}`}`;
@@ -797,120 +947,12 @@ export function AskBody({
           {ASK_FORM_WORDS.changed}
         </p>
       ) : null}
-      {/* The options, and under them the answer box, which always stands in place. */}
-      <form
-        {...(inInbox ? ARM_ON_PRESS : undefined)}
-        className="mt-3 space-y-3"
-        data-ask-answer-at={displayedAsk.answer?.at}
-        data-ask-answer-form={displayedAsk.id}
-        onClickCapture={(event) => {
-          if (inInbox) ARM_ON_PRESS.onClickCapture(event);
-          answerPress.onClickCapture(event);
-        }}
-        onKeyDownCapture={(event) => {
-          if (inInbox) ARM_ON_PRESS.onKeyDownCapture(event);
-          answerPress.onKeyDownCapture(event);
-        }}
-        // While the body refuses a submit sends nothing: a press of Answer, or Enter in an
-        // option, still reaches it then (`refusing`). While the reader asks a question back, the
-        // form's submit sends that question.
-        onSubmit={(event) => {
-          const press = answerPress.take(event);
-          if (refusing) {
-            event.preventDefault();
-          } else if (menu.askingBack) {
-            event.preventDefault();
-            sendClarification();
-          } else {
-            submit(event, press);
-          }
-        }}
-        ref={trackForm}
-        {...marks?.authorText}
-      >
-        {(displayedAsk.options ?? []).length === 0 ? null : (
-          // While the body refuses, the options are refused by their group's `aria-disabled`,
-          // which ARIA passes to each option in it: an option row puts no attribute of its own on
-          // its input (`AskChoiceRow`).
-          <fieldset aria-disabled={refusedWhileOut} className="min-w-0 space-y-2">
-            <legend className="sr-only" {...marks?.pageChrome}>
-              {ASK_FORM_WORDS.options}
-            </legend>
-            {(displayedAsk.options ?? []).map((option) => (
-              <AskChoiceRow
-                checked={selected.includes(option.label)}
-                hotkey
-                key={option.label}
-                multiple={displayedAsk.multiple}
-                name={`ask-${displayedAsk.id}`}
-                onChange={() => {
-                  if (refusing) return;
-                  focusReasonOnShow.current = requiresReason(option.label);
-                  selectRealOption(option.label);
-                }}
-                // The original wording keeps each option's label, which a rewrite never changes,
-                // with the description the agent wrote, or none (`originalOption`).
-                option={original === undefined ? option : originalOption(option, original)}
-                palette={palette}
-                renderText={renderText}
-                source={source}
-              />
-            ))}
-            {isApproval ? null : (
-              <AskChoiceRow
-                checked={otherSelected}
-                multiple={displayedAsk.multiple}
-                name={`ask-${displayedAsk.id}`}
-                onChange={() => {
-                  if (!refusing) toggleOther();
-                }}
-                option={{ label: ASK_FORM_WORDS.other }}
-                palette={palette}
-                renderText={renderText}
-                source={source}
-              />
-            )}
-          </fieldset>
-        )}
-        {answerArea}
-        {mutation.late === undefined ? null : (
-          <LateStatus
-            live={mutation.late.live}
-            marks={marks?.pageChrome}
-            onStop={mutation.stop}
-            stopping={mutation.late.stopping}
-            text={ASK_FORM_WORDS.stopped.answer_late}
-            tone={tooltips ? textSecondaryOnSurface : pageMutedText}
-          />
-        )}
-        {answerFailure !== null ? (
-          <QueryError
-            message={answerFailure.message}
-            onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
-            retrying={answerOut}
-          />
-        ) : mutation.kept === undefined ? null : (
-          <KeptWriteNotice
-            alert={mutation.kept.alert}
-            message={keptNote(
-              mutation.kept,
-              ASK_FORM_WORDS.stopped.answer,
-              ASK_FORM_WORDS.stopped.answer_done
-            )}
-            onDiscard={mutation.kept.discard}
-            onRetry={mutation.kept.retry}
-          />
-        )}
-        {clarification.error === null ? (
-          keptClarification
-        ) : (
-          <QueryError
-            message={clarificationFailure(clarification)}
-            onRetry={() => submitGuard.retryLast(clarification)}
-            retrying={questionBackOut}
-          />
-        )}
-      </form>
+      {/* The options with the answer box under them, which always stands in place, and the thread
+          the caller hands the body beside them, on the side of them the reader's order puts a
+          reply box (`AskBodyProps.thread`). The two are one keyed list, so a change of order moves
+          the thread past the form rather than drawing either again: the thread's fold stays as
+          the reader left it. */}
+      {thread !== undefined && !answerFirst ? [threadBlock, answerForm] : [answerForm, threadBlock]}
       {menu.overlays}
     </>
   );

@@ -34,8 +34,10 @@ import type {
   CreateCommentInput,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { OrderPicker } from "../threads/order-picker-fixture";
+import { quotableSelection } from "../threads/quote-reply";
 import { replyRow, seedUnread } from "../threads/replies-fixture";
 import { AskCard } from "./AskCard";
 import { answerDraft } from "./answer-drafts";
@@ -1040,8 +1042,12 @@ for (const surface of ["inline", "collapsed"] as const) {
       expect(await scope.findByLabelText("Your answer")).toBeInTheDocument();
       expect(await scope.findByTestId("ask-unsent-reply")).toHaveTextContent(typed);
       expect(scope.queryByRole("textbox", { name: "Reply" })).not.toBeInTheDocument();
+      // The reader's own unsent words are no words of the ask's: Define is not offered over them.
+      selectWordsOf(scope.getByTestId("ask-unsent-reply"));
+      expect(quotableSelection()?.define).toBeUndefined();
     } finally {
       view.unmount();
+      window.getSelection()?.removeAllRanges();
     }
   });
 }
@@ -1509,8 +1515,8 @@ for (const order of ["oldest", "newest"] as const) {
 }
 
 // An order picked while an open ask's card is on screen moves the ask's thread to the other side
-// of its answer box. The thread is moved, not drawn again, so the fold the reader opened stays
-// open.
+// of its answer box, under the question in both orders. The thread is moved, not drawn again, so
+// the fold the reader opened stays open.
 test("an open ask's thread keeps its fold and its element when the thread order changes", async () => {
   const user = userEvent.setup();
   const open = answeredAsk({ answer: null, state: "open" });
@@ -1543,6 +1549,13 @@ test("an open ask's thread keeps its fold and its element when the thread order 
       "Reply reply-3",
     ]);
     expect(precedes(threadElement, view.getByLabelText("Your answer"))).toBe(true);
+    // The question stands above its thread, as every thread's root does.
+    const question = () => {
+      const element = view.container.querySelector("[data-ask-question]");
+      if (element === null) throw new Error("the card drew no question");
+      return element;
+    };
+    expect(precedes(question(), threadElement)).toBe(true);
 
     for (const [pick, bodies] of [
       ["Newest first", ["Reply reply-3", "Reply reply-2", "Reply reply-1"]],
@@ -1551,6 +1564,7 @@ test("an open ask's thread keeps its fold and its element when the thread order 
       await user.click(view.getByRole("button", { name: pick }));
       // The same section, not one drawn again, on the side of the answer box the order names.
       expect(view.getByTestId("thread-ask-1"), pick).toBe(threadElement);
+      expect(precedes(question(), threadElement), pick).toBe(true);
       expect(precedes(view.getByLabelText("Your answer"), threadElement), pick).toBe(
         pick === "Newest first"
       );
@@ -1566,6 +1580,238 @@ test("an open ask's thread keeps its fold and its element when the thread order 
   } finally {
     view.unmount();
     window.localStorage.removeItem(THREAD_ORDER_KEY);
+  }
+});
+
+/** Four replies to the ask, an hour apart. Where none is unread, the newest two show and the two
+ *  before them fold behind **Show 2 earlier replies**. */
+const FOUR_REPLIES = [1, 2, 3, 4].map((place) =>
+  askReply(`reply-${place}`, `2026-10-08T0${place}:00:00Z`)
+);
+
+const openQuestion = answeredAsk({ answer: null, state: "open" });
+
+/**
+ * Each host that draws, through `AskCard`, an ask the reader answers or an answer they change:
+ * the ask, the card as the host draws it (its callbacks and its snapshot's time aside), and the
+ * element that stands for the ask's question there: the question's own words, or, in a decision
+ * block, whose block draws the question, the card's first line, which names who asked
+ * (`AskHeader`).
+ */
+const ANSWERING_HOSTS: readonly {
+  readonly ask: Ask;
+  readonly draw: (ask: Ask, read: AskRead) => ReactNode;
+  readonly name: string;
+  readonly question: string;
+}[] = [
+  {
+    // `Inbox.tsx`, `InboxCardRow`.
+    ask: openQuestion,
+    draw: (ask, read) => <AskCard ask={ask} initialThread={read} />,
+    name: "the Inbox list's card",
+    question: "[data-ask-question]",
+  },
+  {
+    // `ReadingPane.tsx`, `QuestionCard`.
+    ask: openQuestion,
+    draw: (ask, read) => <AskCard ask={ask} initialThread={read} variant="full" />,
+    name: "the reading pane's card",
+    question: "[data-ask-question]",
+  },
+  {
+    // `ThreadBody.tsx`, `AskThreadBody`: a Reply row's ask, whose row holds its newest reply
+    // unread.
+    ask: openQuestion,
+    draw: (ask, read) => (
+      <AskCard
+        ask={ask}
+        initialThread={read}
+        thread="inline"
+        threadOn={{ issue: { key: "CORE-1", title: "Core" } }}
+        unread={new Set(["reply-4"])}
+        variant="full"
+      />
+    ),
+    name: "an Inbox Reply row's ask",
+    question: "[data-ask-question]",
+  },
+  {
+    // `ConversationTurns.tsx`, `ConversationTurn`.
+    ask: openQuestion,
+    draw: (ask, read) => (
+      <AskCard ask={ask} initialThread={read} markRead thread="collapsed" variant="compact" />
+    ),
+    name: "the Conversation tab's card",
+    question: "[data-ask-question]",
+  },
+  {
+    // `CommentsTab.tsx`, `MarginAskCard`, which hands the card no thread.
+    ask: openQuestion,
+    draw: (ask) => <AskCard ask={ask} documentLink={false} markRead variant="compact" />,
+    name: "the margin's card",
+    question: "[data-ask-question]",
+  },
+  {
+    // `AskBlockCard.tsx`, `AskBlockCard`, which hands the card no thread.
+    ask: openQuestion,
+    draw: (ask) => (
+      <AskCard ask={ask} frame="block" markRead thread="collapsed" variant="compact" />
+    ),
+    name: "a decision block's card",
+    question: "[data-ask-header]",
+  },
+  {
+    // `AnswersPage.tsx`, `ChangeAnswerCard`: the reader's own answer, which they change.
+    ask: answeredAsk(),
+    draw: (ask, read) => <AskCard ask={ask} initialThread={read} mode="change" />,
+    name: "the Answers page's Change answer",
+    question: "[data-ask-question]",
+  },
+  {
+    // `Inbox.tsx`, `InboxCardRow`, for an approval request.
+    ask: approvalAsk(),
+    draw: (ask, read) => <AskCard ask={ask} initialThread={read} />,
+    name: "the Inbox list's approval request",
+    question: "[data-ask-question]",
+  },
+];
+
+/** The parts of `card` that the thread order places, by name, in the order the card draws them:
+ *  the element that stands for the ask's question (`question`, its selector), the fold control by
+ *  its words, each reply of the thread on the page by its words, and the answer box. */
+function drawnOrder(card: HTMLElement, question: string): string[] {
+  const named = (name: string, element: Element | null): [string, Element] => {
+    if (element === null) throw new Error(`the card drew no ${name}`);
+    return [name, element];
+  };
+  const fold = within(card).getByRole("button", {
+    name: /^Show (\d+ earlier repl(y|ies)|fewer replies)$/,
+  });
+  const parts = [
+    named("question", card.querySelector(question)),
+    named(fold.textContent ?? "", fold),
+    ...Array.from(within(card).getByTestId("thread-ask-1").querySelectorAll("li"), (item) =>
+      named(item.querySelector(".dispatch-markdown")?.textContent ?? "", item)
+    ),
+    named("answer box", card.querySelector("[data-ask-answer]")),
+  ];
+  return parts
+    .sort(([, first], [, second]) => (precedes(first, second) ? -1 : 1))
+    .map(([name]) => name);
+}
+
+// Every host of an ask the reader answers, or whose answer they change, draws the ask's question
+// first, as every thread draws its root, then its thread and its answer box in the reader's
+// order: Oldest first the fold over the earlier replies, the replies oldest first, then the
+// options and the answer box, which sit where a reply box would; Newest first the answer box
+// under the question, the replies newest first, then the fold. An opened fold's replies follow
+// its control.
+for (const host of ANSWERING_HOSTS) {
+  for (const order of ["oldest", "newest"] as const) {
+    test(`${host.name}, with ${order} first, draws the question, then the thread and the answer box in that order`, async () => {
+      const user = userEvent.setup();
+      window.localStorage.setItem(THREAD_ORDER_KEY, order);
+      const read: AskRead = { ...thread(host.ask), replies: FOUR_REPLIES };
+      // A host that hands the card no thread has the card read it.
+      const getAsk = spyOn(api, "getAsk").mockResolvedValue(read);
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          mutations: { retry: false },
+          queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+        },
+      });
+      // The reader, whose order the card reads, and the ask's unread set, which a card that
+      // marks its thread read reads: nothing in it, so that card folds by count.
+      seedUnread(queryClient, { issue: "CORE-1" }, []);
+      const { view } = renderCard(host.draw(host.ask, read), queryClient);
+      const shown =
+        order === "oldest"
+          ? ["Reply reply-3", "Reply reply-4"]
+          : ["Reply reply-4", "Reply reply-3"];
+      const folded =
+        order === "oldest"
+          ? ["Reply reply-1", "Reply reply-2"]
+          : ["Reply reply-2", "Reply reply-1"];
+      try {
+        const card = await view.findByTestId("ask-ask-1");
+        await waitFor(() =>
+          expect(threadReplyBodies(within(card).getByTestId("thread-ask-1"))).toEqual(shown)
+        );
+        expect(drawnOrder(card, host.question)).toEqual(
+          order === "oldest"
+            ? ["question", "Show 2 earlier replies", ...shown, "answer box"]
+            : ["question", "answer box", ...shown, "Show 2 earlier replies"]
+        );
+        await user.click(within(card).getByRole("button", { name: "Show 2 earlier replies" }));
+        expect(drawnOrder(card, host.question)).toEqual(
+          order === "oldest"
+            ? ["question", "Show fewer replies", ...folded, ...shown, "answer box"]
+            : ["question", "answer box", ...shown, "Show fewer replies", ...folded]
+        );
+      } finally {
+        view.unmount();
+        getAsk.mockRestore();
+        window.localStorage.removeItem(THREAD_ORDER_KEY);
+      }
+    });
+  }
+}
+
+/** Selects every word under `element`, as a reader's drag over it would. */
+function selectWordsOf(element: Element): void {
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  window.getSelection()?.removeAllRanges();
+  window.getSelection()?.addRange(range);
+}
+
+// Define is offered over the ask's own words alone, its question and its options. A reply of its
+// thread is another author's text, though the card draws the thread inside the ask's body: a
+// selection of it leaves the menu's item refused, as with nothing selected, and `d` defines
+// nothing, while Quote reply takes it into the answer box. The question's words are defined.
+test("Define is not offered over a reply in an open ask's thread, and is over its question", async () => {
+  const user = userEvent.setup();
+  const defineWords = spyOn(api, "defineWords").mockImplementation(() => new Promise(() => {}));
+  const { view } = renderCard(
+    <KeymapProvider>
+      <AskCard
+        ask={openQuestion}
+        initialThread={{ ...thread(openQuestion), replies: FOUR_REPLIES }}
+      />
+    </KeymapProvider>
+  );
+  try {
+    const reply = await view.findByText("Reply reply-4");
+    const chevron = view.getByRole("button", { name: "More actions" });
+    const defineItem = () =>
+      within(document.body).getByRole("menuitem", { name: "Define selected words" });
+    act(() => chevron.focus());
+    selectWordsOf(reply);
+    await user.click(chevron);
+    expect(defineItem()).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Escape}");
+    await user.keyboard("d");
+    expect(defineWords).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-define-popover]")).toBeNull();
+    expect(quotableSelection()?.define).toBeUndefined();
+    await user.keyboard("q");
+    expect(view.getByRole("textbox", { name: "Your answer" })).toHaveValue("> Reply reply-4\n\n");
+
+    const question = view.container.querySelector<HTMLElement>("[data-ask-question]");
+    if (question === null) throw new Error("the card drew no question");
+    act(() => chevron.focus());
+    selectWordsOf(within(question).getByText(openQuestion.question));
+    await user.click(chevron);
+    expect(defineItem()).toHaveAttribute("aria-disabled", "false");
+    await user.keyboard("{Escape}");
+    await user.keyboard("d");
+    expect(defineWords.mock.calls.map(([input]) => input)).toEqual([
+      { ask_id: openQuestion.id, words: [openQuestion.question] },
+    ]);
+  } finally {
+    view.unmount();
+    window.getSelection()?.removeAllRanges();
+    defineWords.mockRestore();
   }
 });
 

@@ -661,8 +661,9 @@ export function AskThread({
     <section
       aria-label="Replies"
       className={embedded ? "space-y-3" : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`}
-      // The handle the card holding this thread tells its replies' words from the question's by:
-      // Define is offered over the question and the options alone (`AskBody`).
+      // The handle that tells the ask's replies from its question and its record wherever the
+      // thread is drawn. Define, which is the ask's own words' alone, refuses the block the ask
+      // body draws this thread in (`data-ask-body-thread`, `AskBody`), which holds more than it.
       data-ask-thread=""
       data-testid={`thread-${ask.id}`}
       ref={quote?.ref}
