@@ -24,6 +24,10 @@ on:
           every model's when empty.
         type: string
         default: ''
+      deep-scope:
+        description: "For formal-models-deep: daily, weekly, dispatch or all parts (ci.md#what-formal-models-deep-runs)."
+        type: string
+        default: 'daily'
       ref-is-main:
         description: >-
           For formal-models-deep: `.github/workflows/ci.yaml#ref_is_main`, 'true' on a run of
@@ -344,6 +348,10 @@ jobs:
         name: Typecheck sim_deep.qnt
         if: *fast-checks
         run: ../../../.github/scripts/quint-check.sh typecheck sim_deep.qnt
+      - id: check-plan-workflow-checks-typecheck-family-data
+        name: Typecheck family_data.qnt
+        if: *fast-checks
+        run: ../../../.github/scripts/quint-check.sh typecheck family_data.qnt
       # The family module and the three corpus modules of the deep run, in a leg of their own.
       - id: check-plan-workflow-checks-typecheck-family-infra1232-normal-approved
         name: Typecheck family_1232_approved.qnt
@@ -422,7 +430,7 @@ jobs:
           STEPS: ${{ toJSON(steps) }}
           CHECKS: >-
             ${{ fromJSON('{
-            "checks-typecheck": "plan-workflow-checks-typecheck-plan-workflow plan-workflow-checks-typecheck-deep plan-workflow-checks-typecheck-sim-deep",
+            "checks-typecheck": "plan-workflow-checks-typecheck-plan-workflow plan-workflow-checks-typecheck-deep plan-workflow-checks-typecheck-sim-deep plan-workflow-checks-typecheck-family-data",
             "checks-typecheck-facades": "plan-workflow-checks-typecheck-family-infra1232-normal-approved plan-workflow-checks-typecheck-corpus-infra4681-normal-approved plan-workflow-checks-typecheck-corpus-infra3193-normal-approved plan-workflow-checks-typecheck-corpus-infra3585-normal-approved"
             }')[format('{0}', matrix.leg)] }}
         run: .github/scripts/model-outcomes.sh plan-workflow 'model-plan-workflow / model-plan-workflow' ${{ (matrix.leg == 'checks-typecheck' || matrix.leg == 'checks-typecheck-facades') && '--checks "$CHECKS"' || format('--leg plan-workflow-{0}', matrix.leg) }}
@@ -855,12 +863,6 @@ jobs:
       - *fast-results
       - *fast-ci-ok
 
-  # The fixture's and the airlock's deep parts, each a leg of this job's matrix, whose check run is
-  # `formal-models-deep / formal-models-deep (<part>)`; plan-workflow's are the plan-workflow jobs below.
-  # Each model's README names its parts and gives each check step's commands, line for line. ci.yaml's
-  # formal-models-deep runs these jobs on its daily schedule and on a deep dispatch, and no merge waits
-  # for them. A part that fails fails its leg, and one that reaches its timeout-minutes is cancelled,
-  # never passed: either ends the run without success, and that run is the alert.
   # why: .github/ci-notes/ci.md#what-formal-models-deep-runs
   formal-models-deep:
     if: inputs.job == 'formal-models-deep' && (inputs.models == '' || contains(format(' {0} ', inputs.models), ' fixture ') || contains(format(' {0} ', inputs.models), ' airlock '))
@@ -1006,8 +1008,6 @@ jobs:
         run: .github/scripts/formal-models-deep-outcomes.sh
       - *fast-results
 
-  # plan-workflow's deep parts: one compile of family_data.qnt, which each TLC part checks with its own plans as data
-  # (tests/models/plan-workflow/README.md, "The deep run's parts"). A runner route's label is &tlc-runner here.
   # why: .github/ci-notes/ci.md#what-formal-models-deep-runs
   plan-workflow-compile:
     if: inputs.job == 'formal-models-deep' && (inputs.models == '' || contains(format(' {0} ', inputs.models), ' plan-workflow '))
@@ -1041,14 +1041,15 @@ jobs:
   plan-workflow-tlc:
     needs: plan-workflow-compile
     # A part runs where the compile failed too, and fails on the missing module: it is never skipped.
-    if: &tlc-parts ${{ !cancelled() && inputs.job == 'formal-models-deep' && (inputs.models == '' || contains(format(' {0} ', inputs.models), ' plan-workflow ')) }}
+    if: ${{ !cancelled() && inputs.job == 'formal-models-deep' && (inputs.models == '' || contains(format(' {0} ', inputs.models), ' plan-workflow ')) }}
     runs-on: *tlc-runner
     strategy:
       fail-fast: false
       matrix:
-        part: [plan-workflow-setups-approved, plan-workflow-corpus-INFRA-4681-normal-approved, plan-workflow-corpus-INFRA-3193-normal-approved,
-          plan-workflow-corpus-INFRA-3585-normal-approved, plan-workflow-simulator-approved, plan-workflow-equal-shard-approved-0,
-          plan-workflow-equal-corpus-INFRA-1232-normal-approved]
+        part: >-
+          ${{ inputs.deep-scope == 'daily' && fromJSON('["plan-workflow-setups-approved","plan-workflow-corpus-INFRA-4681-normal-approved","plan-workflow-corpus-INFRA-3193-normal-approved","plan-workflow-corpus-INFRA-3585-normal-approved","plan-workflow-simulator-approved"]')
+          || inputs.deep-scope == 'weekly' && fromJSON('["plan-workflow-equal-shard-approved-0","plan-workflow-equal-corpus-INFRA-1232-normal-approved"]')
+          || fromJSON('["plan-workflow-setups-approved","plan-workflow-corpus-INFRA-4681-normal-approved","plan-workflow-corpus-INFRA-3193-normal-approved","plan-workflow-corpus-INFRA-3585-normal-approved","plan-workflow-simulator-approved","plan-workflow-equal-shard-approved-0","plan-workflow-equal-corpus-INFRA-1232-normal-approved"]') }}
     timeout-minutes: 360
     env: &tlc-env
       SHA256: ${{ needs.plan-workflow-compile.outputs.sha256 }}
@@ -1127,13 +1128,11 @@ jobs:
       - *deep-outcomes
       - *fast-results
 
-  # The 512 shard parts: two matrices of 256 legs, the leg (first, x, y) shard first + x + y. The matrix layout and
-  # max-parallel, 16 a job and 32 in all, are the standard route's.
   # why: .github/ci-notes/ci.md#what-formal-models-deep-runs
   plan-workflow-shards-0:
     name: plan-workflow-shards
     needs: plan-workflow-compile
-    if: *tlc-parts
+    if: &shard-parts ${{ !cancelled() && inputs.job == 'formal-models-deep' && (inputs.models == '' || contains(format(' {0} ', inputs.models), ' plan-workflow ')) && (inputs.deep-scope == 'weekly' || inputs.deep-scope == 'all') }}
     runs-on: *tlc-runner
     strategy:
       fail-fast: false
@@ -1148,7 +1147,7 @@ jobs:
   plan-workflow-shards-256:
     name: plan-workflow-shards
     needs: plan-workflow-compile
-    if: *tlc-parts
+    if: *shard-parts
     runs-on: *tlc-runner
     strategy:
       fail-fast: false

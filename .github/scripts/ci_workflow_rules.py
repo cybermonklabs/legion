@@ -30,8 +30,8 @@ import yaml
 
 from ci_router_outputs import EMBEDDED, Evaluator, Refused, input_enabled, interpolate, matrix_rows, runs, text_of
 
-from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
-                            merge_group_check_name, one_line)
+from workflow_paths import (MERGE_GROUP_CHECKS, NOT_WEEKLY_DEEP_SCHEDULE, REQUIRED_CHECKS, UniqueKeyLoader, events,
+                            has_weekly_deep_schedule, merge_group_check_job_if, merge_group_check_name, one_line)
 
 WORKFLOW = ".github/workflows/ci.yaml"
 # The workflow that fills, on a push to main, the Go and Bazel cache families WORKFLOW's jobs restore.
@@ -1603,8 +1603,15 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 #
 # A MERGE_GROUP_CHECKS check (workflow_paths.py) is posted on a pull request's head by another
 # workflow, so its ci.yaml job runs on a merge group's first attempt and on a scheduled run
-# (MERGE_GROUP_CHECK_JOB_IF) and carries merge_group_check_name's expression, which is the check on
+# (merge_group_check_job_if) and carries merge_group_check_name's expression, which is the check on
 # that attempt alone.
+#
+# A router that declares the weekly run (workflow_paths.py, WEEKLY_DEEP_CRON) runs none of the
+# three on it: that run tests one model's deep parts and says nothing about the commit
+# (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), so pr-title
+# (pr_title_if), ci-ok (verdict_if) and each MERGE_GROUP_CHECKS job carry
+# NOT_WEEKLY_DEEP_SCHEDULE, and a job the run skips posts its name expression's text, never a
+# required check's name.
 VERDICT_JOB = "ci-ok"
 REF_OUTPUT = "ref_is_main"
 REF_OUTPUT_VALUE = "${{ steps.ref.outputs.is_main }}"
@@ -1634,6 +1641,18 @@ def dispatch_name(job_id: str, limited: str) -> str:
 # pr-title's one `if:`: every event this file runs on, a draft's pull request apart, so its name is
 # evaluated on a dispatch and a scheduled run too.
 PR_TITLE_IF = "${{ !github.event.pull_request.draft }}"
+
+
+def pr_title_if(weekly_deep: bool) -> str:
+    """pr-title's `if:`: PR_TITLE_IF, and off the weekly run in a router that declares it."""
+    return f"${{{{ !github.event.pull_request.draft && {NOT_WEEKLY_DEEP_SCHEDULE} }}}}" if weekly_deep else PR_TITLE_IF
+
+
+def verdict_if(weekly_deep: bool) -> str:
+    """ci-ok's `if:`: every run, and every run but the weekly one in a router that declares it."""
+    return f"${{{{ always() && {NOT_WEEKLY_DEEP_SCHEDULE} }}}}" if weekly_deep else "${{ always() }}"
+
+
 # The verdict job's step that sets every other ci-ok on the head to its conclusion, and the one
 # `if:` it carries (reconcile_condition): it runs after a failed verdict (always()), on no limited
 # dispatch, since every other ci-ok on such a head is a pull request's or the queue's, and
@@ -1687,6 +1706,7 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     document = documents[WORKFLOW]
     dispatch = events(document).get("workflow_dispatch") or {}
     deep_dispatch = "formal-models-deep" in ((dispatch.get("inputs") or {}) if isinstance(dispatch, dict) else {})
+    weekly_deep = has_weekly_deep_schedule(document)
     limited = limited_dispatch(deep_dispatch)
     reconcile_if = reconcile_condition(limited)
     jobs = document.get("jobs") or {}
@@ -1726,7 +1746,7 @@ def check_ci_ok(documents: dict, problems: list) -> None:
         named = str((job or {}).get("name", job_id))
         if job_id in REQUIRED_CHECKS:
             merge_group = job_id in MERGE_GROUP_CHECKS
-            want_name = merge_group_check_name(job_id) if merge_group else dispatch_name(job_id, limited)
+            want_name = merge_group_check_name(job_id, weekly_deep) if merge_group else dispatch_name(job_id, limited)
             if named != want_name:
                 carried = f"carries `name: {named}`" if "name" in (job or {}) else "carries no `name:`"
                 kind = " that another workflow posts on a pull request's head" if merge_group else ""
@@ -1795,16 +1815,18 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                                             f"requires: its own check run is that check on a pull request and on a merge group, "
                                             f"and the queue cannot merge a group nothing reports it on"))
     title = jobs.get("pr-title")
-    if isinstance(title, dict) and str(title.get("if", "")) != PR_TITLE_IF:
+    want_title_if = pr_title_if(weekly_deep)
+    if isinstance(title, dict) and str(title.get("if", "")) != want_title_if:
         problems.append(error(WORKFLOW, f"job pr-title carries `if: {squash(str(title.get('if', '')))}`: give it "
-                                        f"`if: {PR_TITLE_IF}`, so that it runs on a dispatch too and its check run is "
+                                        f"`if: {want_title_if}`, so that it runs on a dispatch too and its check run is "
                                         f"named pr-title (dispatch), not the name expression's literal text, which "
                                         f"GitHub writes for a job it skips"))
     for check in MERGE_GROUP_CHECKS:
         merge_job = jobs.get(check)
-        if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != MERGE_GROUP_CHECK_JOB_IF:
+        want_merge_if = merge_group_check_job_if(weekly_deep)
+        if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != want_merge_if:
             problems.append(error(WORKFLOW, f"job {check} carries `if: {squash(str(merge_job.get('if', '')))}`: "
-                                            f"give it `if: {MERGE_GROUP_CHECK_JOB_IF}`, the conditions its name "
+                                            f"give it `if: {want_merge_if}`, the conditions its name "
                                             f"holds, so it runs on a merge group's first attempt and on a scheduled "
                                             f"run, and nowhere else"))
     verdict = jobs.get(VERDICT_JOB)
@@ -1814,6 +1836,10 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                                         f"is failure, and so carries that verdict in this run's own check suite, where a posted "
                                         f"check run joins the first suite at the commit"))
     else:
+        if weekly_deep and str(verdict.get("if", "")).strip() != verdict_if(True):
+            problems.append(error(WORKFLOW, f"job {VERDICT_JOB} carries `if: {squash(str(verdict.get('if', '')))}`: "
+                                            f"give it `if: {verdict_if(True)}`, so that it runs on every run except "
+                                            f"the weekly deep-only schedule"))
         needed = verdict.get("needs") or []
         needed = [needed] if isinstance(needed, str) else [str(job_id) for job_id in needed]
         want = set(jobs) - {VERDICT_JOB} - set(exempt)

@@ -292,7 +292,7 @@ module workflow {
   }
   pure val noProbe: ProbeBack = { phase: Wait, pos: -1, base: Set(), readOnly: Set() }
   pure def arg(id: int): Args = { id: id, push: false, targets: Set(), ret: -1, res: "", parent: -1 }
-  // The run's text, from the state's constant part: `approved` states root spec version 44 and applies every rule of
+  // The run's text, from the state's constant part: `approved` states root spec version 47 and applies every rule of
   // RULES (plan_form.qnt, `isV40`); `v37` states version 37, which only the tests of findings 1 to 7 run
   // (workflow_test.qnt; README.md, "Findings"): it applies none of the rules that version 40 adds, and takes version
   // 37's path in their place. `v40Rule` is a rule that only the approved text applies.

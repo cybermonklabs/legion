@@ -41,11 +41,12 @@
 #         two-builds   TWO_BUILDS_ALONE is set (a workflow_dispatch naming two-builds-previous):
 #                      the two-build job alone, whole, and no Bazel at all.
 #         formal-models-deep
-#                      FORMAL_MODELS_ALONE is set (a workflow_dispatch with formal-models-deep):
-#                      only the deep model job runs, with no Bazel step. Its own if: selects it
+#                      FORMAL_MODELS_ALONE is set (a workflow_dispatch with formal-models-deep, and
+#                      the weekly schedule): only the deep model job runs, with no Bazel step. Its
+#                      own if: selects it
 #                      (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth).
-#         every-job    EVERY_JOB is set (schedule, a dispatch of main, every-job, a dispatch of a
-#                      ref that is no branch): every job, whole, and no Bazel at all.
+#         every-job    EVERY_JOB is set (the daily schedule, a dispatch of main, every-job, a
+#                      dispatch of a ref that is no branch): every job, whole, and no Bazel at all.
 #         no-workspace the base holds no MODULE.bazel (a base older than the Bazel workspace):
 #                      every job, whole, no query, and no selector_failed.
 #         bazel-version
@@ -611,7 +612,7 @@ def plan():
 
 
 # ------------------------------------------------------------------ answer
-# A deep dispatch selects no fast job through an output: the deep job's own if: runs it.
+# A deep dispatch and the weekly schedule select no fast job through an output: the deep job's own if: runs it.
 # The two-build mode selects its job through dispatch_two_builds.
 ALONE = {"two-builds": "dispatch_two_builds", "formal-models-deep": None}
 

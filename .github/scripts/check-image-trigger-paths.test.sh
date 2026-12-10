@@ -915,13 +915,17 @@ check "always() is read as ungated" "$(is "$status" 0)"
 echo "case: an if: this check does not model is refused, never read as ungated"
 shape_index=0
 # The three after the first four are a positive draft test and an == 'closed' test, which would
-# skip every pinnable build (the next case's comment says why). The last four are the attempt
+# skip every pinnable build (the next case's comment says why). The next four are the attempt
 # guard's neighbours: only `github.run_attempt == '1'`, which skips no first attempt, is
-# neutral, and an event exclusion is read beside a neutral term alone.
+# neutral, and an event exclusion is read beside a neutral term alone. The last four are the
+# schedule exclusion's: against a literal GitHub reads as 0 (`''`, `'0'`) the term is false on
+# every path event, a literal of fewer fields is no cron, and `==` skips them all.
 for shape in "false" "vars.RUN_IT == 'true'" "needs.changes.outputs.img == 'true' && vars.RUN_IT" "needs.changes.outputs.img == 'true' && false" \
   "github.event.pull_request.draft" "github.event.pull_request.draft == true" "github.event.action == 'closed'" \
   "github.run_attempt" "github.run_attempt == '2'" "github.run_attempt != '1'" \
-  "github.event_name != 'merge_group' || github.actor == 'dependabot'"; do
+  "github.event_name != 'merge_group' || github.actor == 'dependabot'" \
+  "github.event.schedule != ''" "github.event.schedule != '0'" "github.event.schedule != '7 0'" \
+  "github.event.schedule == '7 0 * * 1'"; do
   shape_index=$((shape_index + 1))
   root=$(fixture "gate-unmodelled-$shape_index")
   gate_probe "$root" "  docker:
@@ -948,7 +952,9 @@ for shape in "success()" '"!cancelled()"' "always() && needs.changes.outputs.img
   "github.event.action != 'closed' && needs.changes.outputs.img == 'true'" \
   "github.run_attempt == '1'" \
   "github.run_attempt == '1' && needs.changes.outputs.img == 'true'" \
-  "\${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && needs.changes.outputs.img == 'true' }}"; do
+  "\${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && needs.changes.outputs.img == 'true' }}" \
+  "github.event.schedule != '7 0 * * 1'" \
+  "needs.changes.outputs.img == 'true' && github.event.schedule != '7 0 * * 1'"; do
   shape_index=$((shape_index + 1))
   root=$(fixture "gate-neutral-$shape_index")
   gate_probe "$root" "  docker:

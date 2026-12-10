@@ -237,9 +237,10 @@ copy_with() {
   mkdir -p "$dir/.github/workflows"
   cp "$repo/.github/workflows/ci.yaml" "$repo/.github/workflows/ci-job-lint.yaml" \
     "$repo/.github/workflows/ci-job-dispatch-two-builds.yaml" "$repo/.github/workflows/ci-job-daemon-go.yaml" \
-    "$repo/.github/workflows/ci-job-text-checks.yaml" "$dir/.github/workflows/"
+    "$repo/.github/workflows/ci-job-text-checks.yaml" "$repo/.github/workflows/ci-job-models.yaml" \
+    "$dir/.github/workflows/"
   if [ ! -f "$dir/.github/workflows/$file" ]; then
-    echo "copy_with: $file is none of ci.yaml, ci-job-lint.yaml, ci-job-dispatch-two-builds.yaml, ci-job-daemon-go.yaml and ci-job-text-checks.yaml, so there is nothing to change" >&2
+    echo "copy_with: $file is none of ci.yaml, ci-job-lint.yaml, ci-job-dispatch-two-builds.yaml, ci-job-daemon-go.yaml, ci-job-text-checks.yaml and ci-job-models.yaml, so there is nothing to change" >&2
     return 1
   fi
   python3 - "$dir/.github/workflows/$file" "$@" <<'PY'
@@ -750,6 +751,13 @@ for refused in "--ref refs/tags/v1" \
   check "$refused: refused" "$(is "$status" 2)"
   check "$refused: naming why" "$(contains "$said" 'step scope exited 1: ::error::formal-models-deep runs alone')"
 done
+for ref in refs/heads/feature refs/heads/main; do
+  status=0
+  said=$("$script_dir/ci_router_outputs.py" "$ci" --event workflow_dispatch --ref "$ref" \
+    --input formal-models-shards=true 2>&1) || status=$?
+  check "formal-models-shards without formal-models-deep on $ref: refused" "$(is "$status" 2)"
+  check "  naming why" "$(contains "$said" 'step scope exited 1: ::error::formal-models-shards requires formal-models-deep')"
+done
 
 echo "case: formal-models-deep runs on a scheduled run and on a deep dispatch, and on no other run"
 # The job's if: (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth): the
@@ -775,13 +783,13 @@ for row in "schedule|-|-|false|success|true" \
   check "$row" "$(is "$(deep_job_if "$ci" "$row")" "runs=${row##*|}")"
 done
 broken=$(copy_with "$work/deep-no-schedule-term" ci.yaml \
-  "(github.event_name == 'schedule' && needs.changes.outputs.formal_models_deep == 'true' || inputs.formal-models-deep)" \
+  "(github.event_name == 'schedule' && (needs.changes.outputs.formal_models_deep == 'true' || github.event.schedule == '7 0 * * 1') || inputs.formal-models-deep)" \
   "(needs.changes.outputs.formal_models_deep == 'true' || inputs.formal-models-deep)")
 check "a copy without the schedule term runs it on a pull request whose filters say yes" \
   "$(is "$(deep_job_if "$broken" "pull_request|-|-|true|success|true")" runs=true)"
 broken=$(copy_with "$work/deep-no-input-term" ci.yaml \
-  "(github.event_name == 'schedule' && needs.changes.outputs.formal_models_deep == 'true' || inputs.formal-models-deep)" \
-  "(github.event_name == 'schedule' && needs.changes.outputs.formal_models_deep == 'true')")
+  "(github.event_name == 'schedule' && (needs.changes.outputs.formal_models_deep == 'true' || github.event.schedule == '7 0 * * 1') || inputs.formal-models-deep)" \
+  "(github.event_name == 'schedule' && (needs.changes.outputs.formal_models_deep == 'true' || github.event.schedule == '7 0 * * 1'))")
 check "a copy without the input term skips it on a deep dispatch" \
   "$(is "$(deep_job_if "$broken" "workflow_dispatch|refs/heads/feature|formal-models-deep=true|false|success|false")" runs=false)"
 
@@ -910,7 +918,7 @@ check "a dispatch of main then selects only its native baseline" \
   "$(is "$(selecting "$got")" "$(selecting "$native_baseline")")"
 
 echo "case: a scope step without its schedule arm fails the scheduled-run case"
-broken=$(copy_with "$work/scope-no-schedule" ci.yaml $'\n          [ "$GITHUB_EVENT_NAME" != schedule ] || v=true' '')
+broken=$(copy_with "$work/scope-no-schedule" ci.yaml $'\n          if [ "$GITHUB_EVENT_NAME" = schedule ]; then\n            if [ "$SCHEDULE" = "7 0 * * 1" ]; then d=true; else v=true; fi\n          fi' '')
 got=$(outputs_of "$broken" --event schedule --verdicts false)
 check "a scheduled run then selects only its native baseline" \
   "$(is "$(selecting "$got")" "$(selecting "$native_baseline")")"
@@ -1706,5 +1714,116 @@ for result in skipped failure cancelled absent; do
 done
 image_verdict merge_group "$(outputs_json "$(outputs --event merge_group --verdicts false)")" skipped dispatch-browser-pr
 check "ci-ok accepts its non-PR event skip" "$(is "$verdict_status" 0)"
+
+echo "case: formal-models-deep four-mode truth table (daily, weekly 7 0 * * 1, dispatch, dispatch+shards) and c-deep-schedule controls"
+daily_parts='["plan-workflow-setups-approved","plan-workflow-corpus-INFRA-4681-normal-approved","plan-workflow-corpus-INFRA-3193-normal-approved","plan-workflow-corpus-INFRA-3585-normal-approved","plan-workflow-simulator-approved"]'
+weekly_parts='["plan-workflow-equal-shard-approved-0","plan-workflow-equal-corpus-INFRA-1232-normal-approved"]'
+all_parts='["plan-workflow-setups-approved","plan-workflow-corpus-INFRA-4681-normal-approved","plan-workflow-corpus-INFRA-3193-normal-approved","plan-workflow-corpus-INFRA-3585-normal-approved","plan-workflow-simulator-approved","plan-workflow-equal-shard-approved-0","plan-workflow-equal-corpus-INFRA-1232-normal-approved"]'
+
+# Daily schedule (default and explicit 37 16 * * *): every ordinary job, fixture/airlock + 5 daily plan-workflow parts, NO shards.
+for sched_args in "" "--schedule|37 16 * * *"; do
+  args=(--event schedule)
+  if [ -n "$sched_args" ]; then
+    args+=(--schedule "${sched_args#*|}")
+  fi
+  daily_out=$(outputs "${args[@]}" --verdicts false)
+  check "daily (${sched_args:-default}): every ordinary output is true" "$(is "$(off_of "$daily_out")" "")"
+  daily_ci=$(outputs "${args[@]}" --verdicts false --ci-jobs)
+  check "daily (${sched_args:-default}): formal-models-deep, lint, priority-conflicts, pr-title, private-names and ci-ok all run" \
+    "$(is "$(value "$daily_ci" formal-models-deep)/$(value "$daily_ci" lint)/$(value "$daily_ci" priority-conflicts)/$(value "$daily_ci" pr-title)/$(value "$daily_ci" private-names)/$(value "$daily_ci" ci-ok)" "true/true/true/true/true/true")"
+  daily_models=$(jobs_of "$ci" formal-models-deep "${args[@]}" --verdicts false)
+  check "daily (${sched_args:-default}): fixture/airlock and compile+tlc run, shards skipped" \
+    "$(is "$(value "$daily_models" formal-models-deep)/$(value "$daily_models" plan-workflow-compile)/$(value "$daily_models" plan-workflow-tlc)/$(value "$daily_models" plan-workflow-shards-0)/$(value "$daily_models" plan-workflow-shards-256)" "true/true/true/false/false")"
+  check "daily (${sched_args:-default}): plan-workflow-tlc runs exactly the 5 daily parts (no equality)" \
+    "$(is "$(value "$daily_models" plan-workflow-tlc.matrix.part)" "$daily_parts")"
+done
+
+# The weekly run (7 0 * * 1) starts the changes job and formal-models-deep alone: plan-workflow's compile, its two
+# equality parts and both shard jobs. No other job starts where the answer step answers false, answers true or
+# fails, or where the changes job fails.
+weekly_args=(--event schedule --schedule "7 0 * * 1")
+weekly_out=$(outputs "${weekly_args[@]}" --verdicts false)
+check "weekly: selects no ordinary output and no native fallback" "$(is "$(on_of "$weekly_out")" "")"
+check "weekly: ref_is_main is true" "$(is "$(value "$weekly_out" ref_is_main)" true)"
+check "weekly: skips the Bazel query step even if plan says query" \
+  "$(is "$(step_runs "$ci" "$query_step" "${weekly_args[@]}" --step-outputs plan="$work/plan-query.out")" skipped)"
+check "weekly: skips the slow-suite statement step" \
+  "$(is "$(step_runs "$ci" "$statement" "${weekly_args[@]}")" skipped)"
+for scenario in "verdicts-false|--verdicts|false" \
+  "verdicts-true|--verdicts|true" \
+  "selector-failed|--verdicts|true|--verdict|selector_failed=true"; do
+  IFS='|' read -r label a1 a2 a3 a4 <<<"$scenario"
+  sargs=("${weekly_args[@]}" "$a1" "$a2")
+  [ -z "${a3:-}" ] || sargs+=("$a3" "$a4")
+  started_jobs=$(outputs "${sargs[@]}" --ci-jobs | sed -n 's/=true$//p' | sort | tr '\n' ' ')
+  check "weekly ($label): only changes and formal-models-deep execute" \
+    "$(is "$started_jobs" "changes formal-models-deep ")"
+done
+weekly_fail_jobs=$(outputs "${weekly_args[@]}" --verdicts true --changes-result failure --ci-jobs | sed -n 's/=true$//p' | sort | tr '\n' ' ')
+check "weekly (changes failure): only changes executes; no fail-open, always-run, or required-check job runs" \
+  "$(is "$weekly_fail_jobs" "changes ")"
+weekly_models=$(jobs_of "$ci" formal-models-deep "${weekly_args[@]}" --verdicts false)
+check "weekly: skips fixture/airlock and runs compile, tlc and both shard jobs" \
+  "$(is "$(value "$weekly_models" formal-models-deep)/$(value "$weekly_models" plan-workflow-compile)/$(value "$weekly_models" plan-workflow-tlc)/$(value "$weekly_models" plan-workflow-shards-0)/$(value "$weekly_models" plan-workflow-shards-256)" "false/true/true/true/true")"
+check "weekly: plan-workflow-tlc runs exactly the 2 equality parts (no setups/corpus/simulator)" \
+  "$(is "$(value "$weekly_models" plan-workflow-tlc.matrix.part)" "$weekly_parts")"
+
+# Deep dispatch default (formal-models-shards=false): 7 plan-workflow-tlc parts, NO shards; honors formal-models-models.
+disp_models=$(jobs_of "$ci" formal-models-deep --event workflow_dispatch --ref refs/heads/feature --input formal-models-deep=true --verdicts false)
+check "deep dispatch default (all models): fixture/airlock and compile+tlc run, shards skipped" \
+  "$(is "$(value "$disp_models" formal-models-deep)/$(value "$disp_models" plan-workflow-compile)/$(value "$disp_models" plan-workflow-tlc)/$(value "$disp_models" plan-workflow-shards-0)/$(value "$disp_models" plan-workflow-shards-256)" "true/true/true/false/false")"
+check "deep dispatch default: plan-workflow-tlc runs all 7 parts (5 daily + 2 equality)" \
+  "$(is "$(value "$disp_models" plan-workflow-tlc.matrix.part)" "$all_parts")"
+disp_pw=$(jobs_of "$ci" formal-models-deep --event workflow_dispatch --ref refs/heads/feature --input formal-models-deep=true --input formal-models-models=plan-workflow --verdicts false)
+check "deep dispatch default (models=plan-workflow): skips fixture/airlock, runs compile+tlc (7 parts), skips shards" \
+  "$(is "$(value "$disp_pw" formal-models-deep)/$(value "$disp_pw" plan-workflow-compile)/$(value "$disp_pw" plan-workflow-tlc)/$(value "$disp_pw" plan-workflow-shards-0)/$(value "$disp_pw" plan-workflow-shards-256)" "false/true/true/false/false")"
+disp_fix=$(jobs_of "$ci" formal-models-deep --event workflow_dispatch --ref refs/heads/feature --input formal-models-deep=true --input formal-models-models=fixture --verdicts false)
+check "deep dispatch default (models=fixture): runs fixture/airlock only, skips plan-workflow jobs" \
+  "$(is "$(value "$disp_fix" formal-models-deep)/$(value "$disp_fix" plan-workflow-compile)/$(value "$disp_fix" plan-workflow-tlc)/$(value "$disp_fix" plan-workflow-shards-0)/$(value "$disp_fix" plan-workflow-shards-256)" "true/false/false/false/false")"
+
+# Deep dispatch with shards (formal-models-shards=true): 7 plan-workflow-tlc parts + BOTH shard jobs when plan-workflow is selected.
+shards_models=$(jobs_of "$ci" formal-models-deep --event workflow_dispatch --ref refs/heads/feature --input formal-models-deep=true --input formal-models-shards=true --verdicts false)
+check "deep dispatch+shards (all models): runs fixture/airlock, compile, tlc and both shard jobs" \
+  "$(is "$(value "$shards_models" formal-models-deep)/$(value "$shards_models" plan-workflow-compile)/$(value "$shards_models" plan-workflow-tlc)/$(value "$shards_models" plan-workflow-shards-0)/$(value "$shards_models" plan-workflow-shards-256)" "true/true/true/true/true")"
+check "deep dispatch+shards: plan-workflow-tlc runs all 7 parts" \
+  "$(is "$(value "$shards_models" plan-workflow-tlc.matrix.part)" "$all_parts")"
+shards_pw=$(jobs_of "$ci" formal-models-deep --event workflow_dispatch --ref refs/heads/feature --input formal-models-deep=true --input formal-models-shards=true --input formal-models-models=plan-workflow --verdicts false)
+check "deep dispatch+shards (models=plan-workflow): skips fixture/airlock, runs compile+tlc+shards" \
+  "$(is "$(value "$shards_pw" formal-models-deep)/$(value "$shards_pw" plan-workflow-compile)/$(value "$shards_pw" plan-workflow-tlc)/$(value "$shards_pw" plan-workflow-shards-0)/$(value "$shards_pw" plan-workflow-shards-256)" "false/true/true/true/true")"
+shards_air=$(jobs_of "$ci" formal-models-deep --event workflow_dispatch --ref refs/heads/feature --input formal-models-deep=true --input formal-models-shards=true --input formal-models-models=airlock --verdicts false)
+check "deep dispatch+shards (models=airlock): runs fixture/airlock only, skips compile/tlc/shards" \
+  "$(is "$(value "$shards_air" formal-models-deep)/$(value "$shards_air" plan-workflow-compile)/$(value "$shards_air" plan-workflow-tlc)/$(value "$shards_air" plan-workflow-shards-0)/$(value "$shards_air" plan-workflow-shards-256)" "true/false/false/false/false")"
+
+# Shard cardinality (512 legs, 0..511) and max-parallel sum <= 32, plus negative controls for c-deep-schedule.
+shard_budget() {
+  python3 - "$1" <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1]))
+jobs = doc["jobs"]
+ids, cap = [], 0
+for name in ("plan-workflow-shards-0", "plan-workflow-shards-256"):
+    strat = jobs[name]["strategy"]
+    cap += int(strat["max-parallel"])
+    m = strat["matrix"]
+    for f in m["first"]:
+        for x in m["x"]:
+            for y in m["y"]:
+                ids.append(int(f) + int(x) + int(y))
+print(f"count={len(ids)} exact={ids == list(range(512))} cap={cap} within_32={cap <= 32}")
+PY
+}
+check "shard matrices cover shards 0..511 (512 legs) with max-parallel sum 32 (<= 32)" \
+  "$(is "$(shard_budget "$repo/.github/workflows/ci-job-models.yaml")" "count=512 exact=True cap=32 within_32=True")"
+broken=$(copy_with "$work/daily-admits-shards" ci-job-models.yaml \
+  "(inputs.deep-scope == 'weekly' || inputs.deep-scope == 'all')" \
+  "(inputs.deep-scope == 'daily' || inputs.deep-scope == 'weekly' || inputs.deep-scope == 'all')")
+broken_daily=$(jobs_of "$broken" formal-models-deep --event schedule --schedule "37 16 * * *" --verdicts false)
+check "negative control: daily schedule admitting shards is caught" \
+  "$(is "$(value "$broken_daily" plan-workflow-shards-0)/$(value "$broken_daily" plan-workflow-shards-256)" "true/true")"
+broken=$(copy_with "$work/shards-over-32" ci-job-models.yaml \
+  "max-parallel: &shard-parallel 16" \
+  "max-parallel: &shard-parallel 17")
+check "negative control: shard max-parallel sum > 32 is caught" \
+  "$(is "$(shard_budget "${broken%/ci.yaml}/ci-job-models.yaml")" "count=512 exact=True cap=34 within_32=False")"
 
 summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target alone"

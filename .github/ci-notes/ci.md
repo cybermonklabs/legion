@@ -454,27 +454,30 @@ and it reports under names of its own
 release-envoy-listener.yaml's release_publish dispatches it at each legion-envoy-v* tag it pushes,
 naming the release before that one, and that run selects the two-build job alone
 (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
-`schedule` starts one run a day at main's tip that selects every job a merge group can run,
-with no Bazel selection: the audit of Bazel selection
+`schedule` starts two runs at main's tip: one daily run (`37 16 * * *`) that selects every job a
+merge group can run with no Bazel selection (the audit of Bazel selection) plus daily deep models,
+and one weekly run (`7 0 * * 1`) that runs only the router and plan-workflow's deep compile,
+equality and shard parts
 (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 workflow_call is .github/workflows/large-pr-lanes.yaml's: it calls this file on an approval's
 pull_request_review event, which the called run keeps as its own event, so `changes` selects as
 on a merge group (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
-It passes no input. The `migration-base`, `every-job`, `two-builds-previous`, `formal-models-deep`
-and `formal-models-models` inputs belong to a dispatch.
+It passes no input. The `migration-base`, `every-job`, `two-builds-previous`, `formal-models-deep`,
+`formal-models-shards`, `formal-models-models` and `round-trips` inputs belong to a dispatch.
 
 ## The daily run: every job a merge group can run, at main's tip
 
-The `schedule` trigger starts this workflow once a day. GitHub starts a scheduled run on the
+The `schedule` trigger starts two runs on main: the daily run (`37 16 * * *`) and the weekly run of
+plan-workflow's shards (`7 0 * * 1`, Monday 00:07 UTC). GitHub starts a scheduled run on the
 latest commit of the default branch, main, with main's copy of this file: a schedule starts from
 the default branch alone (GitHub's "Events that trigger workflows", `schedule`), so a change to
 the trigger, or to what a scheduled run selects, takes effect once it is on main, and no pull
 request's run shows it. The trigger is this file's, and no workflow of its own calls this one: the
 deployment reads the scheduled runs by workflow file and event.
 
-What it runs, and why. A merge group runs only the jobs and targets Bazel reaches from the queue's
+What the daily run runs, and why. A merge group runs only the jobs and targets Bazel reaches from the queue's
 base, so a test with a missing Bazel dependency or `data` entry passes a merge group that changed
-that input, and fails later in a group that did not. The scheduled run selects every job a merge
+that input, and fails later in a group that did not. The daily run selects every job a merge
 group can run, whole and with no Bazel selection, so any test selection missed still runs at main's
 tip within a day: it is the audit of Bazel selection, and a job it fails that the merge groups
 before it skipped points at a missing dependency or `data` input in that target's `BUILD.bazel`.
@@ -482,10 +485,32 @@ What it does not run: cancel-started, which cancels the runs of the groups the q
 while a scheduled run replaces none, and worker-image, which runs on a merge group's first attempt
 alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 
-What it runs that no merge group runs: formal-models-deep, every model's deep parts, which the
-schedule starts once a day on main's tip and no verdict waits for (#what-formal-models-deep-runs).
+What it runs that no merge group runs: formal-models-deep, with `deep-scope: daily`: the fixture's
+and the airlock's deep parts, and plan-workflow's compile and its five daily parts, with no shard
+part and no equality part. No verdict waits for it (#what-formal-models-deep-runs).
 
-Its hour, 16:37 UTC, and the reading it rests on: 2,564 merge-group runs of ci.yaml were created in
+What the weekly run runs: the changes job and formal-models-deep alone, with `models: plan-workflow`
+and `deep-scope: weekly`, which is plan-workflow's compile, its two equality parts and its 512 shard
+parts, at most 32 shard parts at once (#what-formal-models-deep-runs). The family's shards take
+hours of runner time that the daily run cannot give them, so they run once a week, in the hour the
+repository's runners are least used. The changes job's scope step reads the cron of the run
+(`github.event.schedule`) and writes `formal_models_deep=true` with no `every_job` for that cron,
+as for a deep dispatch, so the run has no base step, no Bazel query and no slow-suite statement.
+Every other job of this file carries `github.event.schedule != '7 0 * * 1'` in its `if:`: lint and
+priority-conflicts, which no output selects; each fail-open job, which would start where the
+changes job fails; each job an output selects, since the answer step writes every output true where
+it cannot answer; and pr-title, private-names and ci-ok. So the weekly run starts no other job
+whatever the changes job answers, and posts no verdict on main's tip: a run that tests one model
+says nothing about the commit, and a job the run skips posts its name expression's text, never a
+required check's name. Its failed run is its alert, as a failed part of the daily run is. GitHub
+compares the null `github.event.schedule` of every other event with the cron as numbers, 0 and
+NaN, so the term is true on a pull request, a merge group and a dispatch, and the daily run's cron
+is another string. Rule 16 of check-workflow-files.sh holds the term on pr-title, private-names and
+ci-ok (`.github/scripts/workflow_paths.py#NOT_WEEKLY_DEEP_SCHEDULE`), and
+ci-router-outputs.test.sh holds which jobs each of the two schedules starts, where the answer step
+answers false, answers true and fails, and where the changes job fails.
+
+The daily run's hour, 16:37 UTC, and the reading it rests on: 2,564 merge-group runs of ci.yaml were created in
 one week before this trigger was added (`gh api
 repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=merge_group&created=…`, one query
 per half day, since the API returns at most 1,000 runs for a query). Per UTC hour of creation:
@@ -497,6 +522,13 @@ main took 45 min (run 46386407029), 56 min (46239011106) and 117 min (4427391299
 started at 16:37 ends well before any other schedule starts. Minute 37 is off the hour: GitHub's
 documentation of `schedule` says "High load times include the start of every hour"
 (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
+
+The weekly run's hour, Monday 00:07 UTC, and the reading it rests on: the runs of this repository
+that were queued or in progress in each hour of the week, over the three weeks from 2026-11-16
+(`gh api repos/cybermonklabs/legion/actions/runs?created=…`, each run counted in every hour it was
+open in). The hour from Monday 00:00 UTC had the fewest, a mean of 36.4 at once and at most 95,
+and the six hours from Monday 00:00 are the six lowest of the week; the busiest hour, from Sunday
+18:00, had a mean of 242.5 and at most 476. Minute 7 is off the hour, as minute 37 is.
 
 Its group. The workflow's group of a scheduled run is `ci-schedule-<run id>`, and its
 cancel-in-progress is false, so no run cancels it and it cancels none
@@ -516,7 +548,7 @@ schedule arm, which keys a scheduled run on its commit.
 A `formal-models-deep` dispatch is the exception to the dispatch rule above: of main or of another
 branch, it uses `ci-formal-models-deep-<run id>`.
 
-Its verdict, on main's tip. The changes job's ref step reads refs/heads/main on a scheduled run,
+The daily run's verdict, on main's tip. The changes job's ref step reads refs/heads/main on a scheduled run,
 so ref_is_main is true, the ci-ok job is named `ci-ok`, and its step "Set every other ci-ok on this
 head to this job's conclusion" runs, exactly as on the bypass check's dispatch of main
 (#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion): the verdict stands on main's
@@ -529,15 +561,15 @@ check-workflow-files.sh (`.github/scripts/ci_workflow_rules.py#dispatch_name`) h
 and ci-router-outputs.test.sh holds the scope step's schedule arm, with a copy of this file
 without it, which selects no job on a scheduled run when `steps.select.outputs` are all false.
 
-private-names (#the-private-names-job-on-a-merge-group) runs on a scheduled run too, over main's
+private-names (#the-private-names-job-on-a-merge-group) runs on the daily run too, over main's
 tip, and is named `private-names (schedule)` there, which no ruleset reads: the plain name, a
 check main's ruleset requires, stays off every run a merge group did not start, as pr-title's
-`(schedule)` name keeps the plain pr-title off a scheduled run. What the job runs on that run is
+`(schedule)` name keeps the plain pr-title off the daily run. What the job runs on that run is
 main's own: a schedule runs main's copy of this file over main's tip, so no pull request changes
 it, and the job holds no list (PRIVATE_NAME_PUBLIC_ONLY=yes) and `contents: read` alone.
 check-workflow-files.sh rule 16 holds its name and its `if:`
 (`.github/scripts/workflow_paths.py#merge_group_check_name` and
-`.github/scripts/workflow_paths.py#MERGE_GROUP_CHECK_JOB_IF`).
+`.github/scripts/workflow_paths.py#merge_group_check_job_if`).
 
 What a scheduled run ran is the list `bazel/coverage-list.py --compare` holds the Bazel targets to:
 `bazel/coverage-list.py` lists every test a run ran, every test the head's targets hold, and each
@@ -726,13 +758,15 @@ dispatch-two-builds-same admits no dispatch, so the run skips it.
 ## A dispatch can run the formal models at deep depth
 
 `gh workflow run ci.yaml --ref <branch> -f formal-models-deep=true` runs every model's deep parts
-on that branch's head, and `-f formal-models-models='<id> ...'` limits them to the models it names
-(every model when it is empty): the formal-models-deep job (#what-formal-models-deep-runs), the
-job the daily schedule runs on main. So a branch's own deep parts run before it merges, through
-the copy of the workflow on that branch. The scope step writes
-`steps.scope.outputs.formal_models_deep` for such a dispatch of a branch, and refuses tags and
-combinations with `every-job` or `two-builds-previous`; a refusal fails the changes job, which
-formal-models-deep needs, so no part runs then.
+(excluding the 512 plan-workflow shards, `deep-scope: dispatch`) on that branch's head; adding
+`-f formal-models-shards=true` sets `deep-scope: all` to include the 512 shards as well, and
+`-f formal-models-models='<id> ...'` limits them to the models it names (every model when empty):
+the formal-models-deep job (#what-formal-models-deep-runs). So a branch's own deep parts run before
+it merges, through the copy of the workflow on that branch. The scope step writes
+`steps.scope.outputs.formal_models_deep` for such a dispatch of a branch, refuses
+`formal-models-shards=true` unless `formal-models-deep=true` (`formal-models-shards requires
+formal-models-deep`), and refuses tags and combinations with `every-job` or `two-builds-previous`;
+a refusal fails the changes job, which formal-models-deep needs, so no part runs then.
 A deep dispatch skips the base step, the Bazel query and the slow-suite statement, and no output
 of the changes job reads `steps.scope.outputs.formal_models_deep`, so it runs no job a change
 selects, including every model's fast check (#what-model-fixture-runs,
@@ -3561,7 +3595,7 @@ checkout, the restores of the corpus and the elan home, and the Go builds.
 
 ## What model-plan-workflow runs
 
-model-plan-workflow runs the fast check of the plan-workflow Quint model, tests/models/plan-workflow, on the approved plan-workflow text, which states root spec version 44.
+model-plan-workflow runs the fast check of the plan-workflow Quint model, tests/models/plan-workflow, on the approved plan-workflow text, which states root spec version 47.
 Five jobs of .github/workflows/ci-job-models.yaml run for it in parallel, each carrying `if: inputs.job == 'model-plan-workflow'`, and each runs in legs.
 The job of the caller's own id has five legs, `checks-typecheck`, `checks-typecheck-facades`, `checks-test`, `approved` and `gen`.
 `model-plan-workflow-tests` has three legs, `workflow`, `rules` and `faults`, and `model-plan-workflow-composition-tests` three, `workflow`, `continuation` and `faults`, one for each test module, since R4 runs each test module in one `quint test` call.
@@ -3569,7 +3603,7 @@ The job of the caller's own id has five legs, `checks-typecheck`, `checks-typech
 None of the five carries a `name:`, so GitHub names their check runs `model-plan-workflow / <job id> (<leg>)`.
 Each check step is one check, with the command line tests/models/plan-workflow/README.md gives.
 A check step runs after a failed check too, and only once its job's tools are installed: one that could not run reads skipped.
-The checks-typecheck leg typechecks plan_workflow.qnt, deep.qnt and sim_deep.qnt, and the checks-typecheck-facades leg the family module and the three corpus modules of the deep run, family_1232_approved.qnt, corpus_INFRA_4681_normal_approved.qnt, corpus_INFRA_3193_normal_approved.qnt and corpus_INFRA_3585_normal_approved.qnt: the two legs typecheck every main module but the fixtures' own.
+The checks-typecheck leg typechecks plan_workflow.qnt, deep.qnt, sim_deep.qnt and family_data.qnt, and the checks-typecheck-facades leg the family module and the three corpus modules of the deep run, family_1232_approved.qnt, corpus_INFRA_4681_normal_approved.qnt, corpus_INFRA_3193_normal_approved.qnt and corpus_INFRA_3585_normal_approved.qnt: the two legs typecheck every main module but the fixtures' own.
 The checks-test leg tests faults_deep_test.qnt and corpus/INFRA-1232-normal.qnt.
 model-plan-workflow-tests tests workflow_test.qnt in its workflow leg, workflow_rules_test.qnt in its rules leg and faults_test.qnt in its faults leg, each at seed 0x6542 and one sample.
 workflow_test.qnt and workflow_rules_test.qnt were one module, workflow_test.qnt, whose one `quint test` call took 261 s in run 48364514902: 59 s before its first test and 201 s for its 114 tests.
@@ -3624,7 +3658,7 @@ After the merge, the setups part of formal-models-deep checks each of these fixt
 The family, its shards and the corpus modules have no composition input and no later version, so no composition or disposition result rests on them.
 
 A leg's outcomes step takes the checks of its job whose ids begin with the leg's prefix (#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks), so two legs of one job whose ids share a prefix would each take both legs' checks, and each would write the other's skipped steps as could_not_run over the results of the leg that ran them.
-So each leg takes its checks in one of three ways: by a prefix that no other leg of its job has, `--leg`, as the checks-test, approved and gen legs of the caller's job and the legs of model-plan-workflow-tests and of model-plan-workflow-composition-tests do; by a suffix that sets its declarations apart, `--suffix`, as each fixture leg does, beside `--leg plan-workflow-fixtures` or, in a leg of one part, `--leg plan-workflow-fixtures-<part>`; or by the list of its check ids, `--checks`, as each witness leg and each typecheck leg of the caller's job does, since the 43 witness ids share the one prefix `plan-workflow-witnesses-` and the seven typecheck ids the one prefix `plan-workflow-checks-typecheck-`.
+So each leg takes its checks in one of three ways: by a prefix that no other leg of its job has, `--leg`, as the checks-test, approved and gen legs of the caller's job and the legs of model-plan-workflow-tests and of model-plan-workflow-composition-tests do; by a suffix that sets its declarations apart, `--suffix`, as each fixture leg does, beside `--leg plan-workflow-fixtures` or, in a leg of one part, `--leg plan-workflow-fixtures-<part>`; or by the list of its check ids, `--checks`, as each witness leg and each typecheck leg of the caller's job does, since the 43 witness ids share the one prefix `plan-workflow-witnesses-` and the eight typecheck ids the one prefix `plan-workflow-checks-typecheck-`.
 With `--checks`, .github/scripts/model-outcomes.sh takes the listed steps and declarations alone and passes over each other check step of the job that the leg skipped, so that no leg writes another leg's result; it fails the job, after it writes the listed lines, where a check step outside the list ran, and it refuses a listed id that no step or no declaration of the job has.
 Each witness step names its group in its `if:`, and the outcomes step's CHECKS lists the ids of that group's steps, so a step that its group's list omits runs and fails its leg rather than losing its result.
 The two are not one list because each step's `if:` would then spell its own id, which takes .github/workflows/ci-job-models.yaml past its 64,000-byte limit.
@@ -3782,13 +3816,15 @@ The plan-workflow parts are the legs of the jobs plan-workflow-tlc, plan-workflo
 (#what-model-plan-workflow-runs and tests/models/plan-workflow/README.md, "The deep run's parts").
 Each model's README names its parts and gives each checker step's commands line for line, at the deep bounds.
 formal-models-deep carries no
-`name:`, so each of its legs' check run is `formal-models-deep / formal-models-deep (<part>)`. ci.yaml runs
-these jobs on the daily schedule, on main's tip (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip),
-and on a deep dispatch of a branch, where `formal-models-models` names the models whose parts run
-(#a-dispatch-can-run-the-formal-models-at-deep-depth): the called file's `models` input excludes
-the legs of every model it does not name, and skips a job none of whose models it names, so that no matrix is left with no leg; an ID that is no model's runs no part. No pull
-request or merge group runs them, and no verdict, gate or merge waits for them
-(#the-jobs-outside-ci-oks-accounting).
+`name:`, so each of its legs' check run is `formal-models-deep / formal-models-deep (<part>)`. ci.yaml's
+formal-models-deep runs these jobs in four ways, which the called file's `models` and `deep-scope` inputs select:
+
+- The daily schedule (`37 16 * * *`; `models` empty, `deep-scope: daily`), on main's tip (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip): the fixture's and the airlock's parts, plan-workflow-compile, and plan-workflow-tlc with its five daily parts, which are the setups part, the three corpus parts and the simulator part. It runs no shard part and no equality part.
+- The weekly schedule (`7 0 * * 1`; `models: plan-workflow`, `deep-scope: weekly`), on main's tip: plan-workflow-compile, plan-workflow-tlc with its two equality parts alone, and both shard jobs, 512 legs, at most 32 at once. It runs no other part.
+- A deep dispatch of a branch (#a-dispatch-can-run-the-formal-models-at-deep-depth; `deep-scope: dispatch`), where `formal-models-models` names the models whose parts run: the daily schedule's parts and the two equality parts, and no shard part.
+- A deep dispatch with `formal-models-shards=true` (`deep-scope: all`): those parts and both shard jobs.
+
+The called file's `models` input excludes the legs of every model it does not name, and skips a job none of whose models it names, so that no matrix is left with no leg; an ID that is no model's runs no part. No pull request or merge group runs them, and no verdict, gate or merge waits for them (#the-jobs-outside-ci-oks-accounting).
 
 - `fixture-simulate`: the hold properties in Quint's simulator, 200000 samples of 30 steps on one
   thread, through the `hold` kind of .github/scripts/quint-check.sh with no `--seed`: the script
@@ -3820,7 +3856,7 @@ request or merge group runs them, and no verdict, gate or merge waits for them
 - Each TLC part needs that job and runs where it failed too (`!cancelled()`), so that it is never skipped: it downloads the artifact, writes its data module with gen/families.ts, and runs the `tlc-data` kind on the downloaded module with the SHA-256 the compile job gave.
   That kind refuses a missing module and one of another SHA-256, so a part whose download or check fails fails and never passes.
   It writes the wrapper and its config with `CONSTANT FAMILY_PLANS <- PlansData`, and runs the tlc kind's TLC command with no Quint, no transpile and no Apalache server.
-- plan-workflow-tlc's legs, each a part named in its matrix, 360 minutes each:
+- plan-workflow-tlc's legs, each a part named in its matrix (selected by `inputs.deep-scope`: five daily parts on `daily`, two equality parts on `weekly`, all seven on `dispatch` or `all`), 360 minutes each:
   - `plan-workflow-setups-approved`: two TLC checks.
     The first holds all 33 properties in deep.qnt, from every setup, each of the fifteen disposition and composition fixtures among them at its own bounds, so it checks each of those fixtures exhaustively; family_data.qnt binds no setup, so this check compiles deep.qnt itself, with the patched compile.
     No check before the merge waits for it.
@@ -3834,6 +3870,7 @@ request or merge group runs them, and no verdict, gate or merge waits for them
 - `plan-workflow-shard-approved-0` through `plan-workflow-shard-approved-511`: one TLC check per shard of the family's 16,377 plans, 32 plans to shard 504 and 31 from 505.
   Each part first writes its shard with `bun tests/models/plan-workflow/gen/families.ts shards ci_shape_1232 512 <shard>`, then holds every property family_data.qnt declares.
   GitHub runs at most 256 legs of one matrix, so the shards are two jobs, plan-workflow-shards-0 and plan-workflow-shards-256, both named plan-workflow-shards; a leg is (first, x, y), the shard first + x + y.
+  Both shard jobs run only when `inputs.job == 'formal-models-deep'`, `models` is empty or names `plan-workflow`, and `inputs.deep-scope` is `weekly` or `all` (keeping `!cancelled()` so a failed compile still fails them on the missing artifact).
   Each job's max-parallel is 16, 32 in all, which leaves pull-request CI the runners it holds at busy hours.
   The values that differ between runner routes are each in one place in the file: the runner label, the anchor `tlc-runner` at plan-workflow-compile; the shard jobs' matrix layout; and their max-parallel, the anchor `shard-parallel`.
   A part that passes 4 hours is a finding that splits the family further.
