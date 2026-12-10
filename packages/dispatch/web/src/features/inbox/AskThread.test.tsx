@@ -627,10 +627,17 @@ test("a kept reply's refused own Retry is the composer's one alert, in Dispatch'
   const { client, writes } = reloadWith(key, kept);
   const second = render(replyPage(client));
   try {
-    const note = await screen.findByText(S3_REPLY);
-    const composer = screen.getByRole("textbox", { name: "Reply" }).closest("form");
+    const thread = second.getByTestId(`thread-${answeredAsk.id}`);
+    const composer = within(thread).getByRole("textbox", { name: "Reply" }).closest("form");
     if (composer === null) throw new Error("the reply composer draws no form");
-    expect(composer).toContainElement(note);
+    // Reply and its notice stand in this thread's footer, outside the form they belong to.
+    const controls = thread.nextElementSibling;
+    if (!(controls instanceof HTMLElement)) throw new Error("the reply thread draws no controls");
+    const send = within(controls).getByRole("button", { name: "Reply" });
+    expect(composer.id).not.toBe("");
+    expect(send).toHaveAttribute("form", composer.id);
+    const note = await screen.findByText(S3_REPLY);
+    expect(controls).toContainElement(note);
     expect(screen.queryByRole("alert")).toBeNull();
     const refused = Promise.withResolvers<never>();
     posted.mockImplementation(() => refused.promise);
@@ -638,6 +645,7 @@ test("a kept reply's refused own Retry is the composer's one alert, in Dispatch'
       .setup()
       .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+    expect(posted.mock.calls[1]?.[2].key).toBe(key);
     const words = "the reply cannot be posted";
     await act(async () => {
       refused.reject(new ApiError(422, { code: "COMMENT_INVALID", error: words }));
@@ -645,7 +653,7 @@ test("a kept reply's refused own Retry is the composer's one alert, in Dispatch'
     await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain(words);
-    expect(composer).toContainElement(alert);
+    expect(controls).toContainElement(alert);
     const corner = screen.getByTestId("pending-writes");
     expect(corner).not.toContainElement(alert);
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
