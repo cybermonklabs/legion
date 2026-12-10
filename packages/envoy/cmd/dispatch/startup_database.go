@@ -257,12 +257,11 @@ func defaultWebDistDir(configured string) (string, error) {
 // extension before this Dispatch ever boots against this database - a one-time ops dependency,
 // not a bug in the migration retried. Every other migration failure passes through unchanged.
 // Classified the same way the rest of this codebase classifies a specific Postgres failure
-// (api/issue_create.go's isUniqueViolation, internal/pgmigrate/lock.go and census.go's own
-// errors.As(..., &pgErr) checks): by the stable SQLSTATE code (42501, insufficient_privilege),
-// not by matching the fully wrapped error's text, which a locale or Postgres version could
-// change; pgErr.Message is Postgres's own unwrapped message, so the extension-name check still
-// narrows to this specific failure rather than every insufficient-privilege error any migration
-// could ever raise.
+// (api/issue_create.go's isUniqueViolation, internal/pgmigrate/lock.go's errors.As(..., &pgErr)
+// checks): by the stable SQLSTATE code (42501, insufficient_privilege), not by matching the fully
+// wrapped error's text, which a locale or Postgres version could change; pgErr.Message is
+// Postgres's own unwrapped message, so the extension-name check still narrows to this specific
+// failure rather than every insufficient-privilege error any migration could ever raise.
 func explainMigrateError(err error) error {
 	if err == nil {
 		return nil

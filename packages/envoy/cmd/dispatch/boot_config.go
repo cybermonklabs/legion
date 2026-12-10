@@ -56,9 +56,11 @@ type bootConfig struct {
 	// MergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL, the conflict worker the window's
 	// evaluator asks (mergeWindowWorkerURL); set whenever MergeWindowRepos names a repository.
 	MergeWindowWorkerURL string
-	// MergeWindowQueueCaps is DISPATCH_MERGE_WINDOW_QUEUE_CAPS, each repository's queue cap, the
-	// most entries its merge queue holds before the window's evaluator frees no more pull requests
-	// (mergeWindowQueueCaps); a repository it does not name has no cap.
+	// MergeWindowQueueCaps is DISPATCH_MERGE_WINDOW_QUEUE_CAPS, each repository's configured queue
+	// cap: the most entries its merge queue holds before the window's evaluator frees no more pull
+	// requests (mergeWindowQueueCaps). A cap applies only while the recorded base-branch required
+	// checks include the exact name merge-window; otherwise the effective cap is 0.
+	// A repository it does not name has no cap.
 	MergeWindowQueueCaps mergewindow.QueueCaps
 	// MergeGroupCancels is DISPATCH_MERGE_GROUP_CANCELS, the repositories and workflow files the
 	// merge-group cancel acts on (mergeGroupCancels); empty turns the cancel off, and builds no

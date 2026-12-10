@@ -189,6 +189,7 @@ go_test(
         "block_index_lease_test.go",
         "boot_repairs_multiprocess_test.go",
         "boot_repairs_test.go",
+        "census_removed_test.go",
         "change_outbox_boot_test.go",
         "change_set_no_markdown_test.go",
         "ci_reconcile_test.go",
@@ -561,21 +562,6 @@ filegroup(
     ),
     visibility = [
         "//packages/envoy/internal/textcheck:__pkg__",
-    ],
-)
-
-# Files the component's setting inventory parses, excluding tests.
-# keep
-filegroup(
-    name = "files_settings_any_go_but_all_any_test_go",
-    srcs = glob(
-        ["settings_*.go"],
-        exclude = [
-            "**/*_test.go",
-        ],
-    ),
-    visibility = [
-        "//packages/envoy/infra/gcp:__pkg__",
     ],
 )
 
