@@ -55,10 +55,13 @@ var (
 // sweepClosedIssueAsks begins and commits its own; writeIssue, the PATCH's write core, begins and
 // commits its own, and writeIssueAgainOnStale, through which every caller runs it, runs it again
 // only once its last attempt has rolled back, so what one call of either takes does not order its
-// caller's later calls; the pass of R25's boot fix under its lease (parentStatusFixPass.run) holds
-// no transaction and no ledger across its steps: its planning transaction rolls back before the
-// first step, each step commits its own in writeIssue, and its record is a statement of its own,
-// so the pass holds nothing when it returns and a later try of the lease is not ordered after it;
+// caller's later calls; writeIssuePrepared, one attempt of writeIssueAgainOnStale, runs writeIssue
+// under withPreparedWrite, whose every transaction - writeIssue's own - has committed or rolled
+// back, and whose wait for a list of terms holds none open, when it returns; the pass of R25's
+// boot fix under its lease (parentStatusFixPass.run) holds no transaction and no ledger across its
+// steps: its planning transaction rolls back before the first step, each step commits its own in
+// writeIssue, and its record is a statement of its own, so the pass holds nothing when it returns
+// and a later try of the lease is not ordered after it;
 // and the two boot one-shots that main runs before that fix (api.RunParentStatusFixAtBoot) and
 // that take a pending row or append an event hold nothing when they return, so main holds neither
 // when the fix runs: restoreDecidedWordings runs docs.Service.RestoreDecidedWordings, which begins
@@ -80,6 +83,7 @@ var ownTransactionFunctions = []string{
 	"api.server.sweepClosedIssueAsks",
 	"api.server.writeIssue",
 	"api.server.writeIssueAgainOnStale",
+	"api.server.writeIssuePrepared",
 	"api.parentStatusFixPass.run",
 	"main.restoreDecidedWordings",
 	"main.repairIssueAsks",

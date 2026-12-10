@@ -256,26 +256,37 @@ type issueWriteResult struct {
 //
 // A reopen's follow of the versions a settlement wrote while the issue was closed can carry an
 // approval (docs.FollowClosedIssueVersions), which takes the lock of a root's list of terms: each
-// attempt runs under withPreparedWrite, so that lock is only tried inside the transaction, and a
-// held lock is waited for with no transaction open before the attempt runs again.
+// attempt runs under withPreparedWrite (writeIssuePrepared), so that lock is only tried inside the
+// transaction, and a held lock is waited for with no transaction open before the attempt runs
+// again.
 func (s *server) writeIssueAgainOnStale(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return issueWriteResult{}, err
 	}
 	return store.RetryHeld(ctx, pool, func() (issueWriteResult, error) {
-		var written issueWriteResult
 		for attempt := 1; ; attempt++ {
-			err := s.withPreparedWrite(ctx, s.statusDocuments(ctx, call), func(ctx context.Context) error {
-				var err error
-				written, err = s.writeIssue(ctx, call)
-				return err
-			})
+			written, err := s.writeIssuePrepared(ctx, call)
 			if attempt == dependencyHoldAttempts || !(errors.Is(err, errDependencyHoldMoved) || errors.Is(err, store.ErrHoldIncomplete)) {
 				return written, err
 			}
 		}
 	})
+}
+
+// writeIssuePrepared is one attempt of writeIssueAgainOnStale: writeIssue on the documents its
+// write prepares before its transaction (statusDocuments), under withPreparedWrite, which prepares
+// them again where the transaction finds them stale and waits, with no transaction open, for the
+// lock of a root's list of terms that the transaction found held, before it writes again. Every
+// transaction it begins has committed or rolled back when it returns.
+func (s *server) writeIssuePrepared(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+	var written issueWriteResult
+	err := s.withPreparedWrite(ctx, s.statusDocuments(ctx, call), func(ctx context.Context) error {
+		var err error
+		written, err = s.writeIssue(ctx, call)
+		return err
+	})
+	return written, err
 }
 
 // statusDocuments is the documents call's write prepares before its transaction: the issue's
