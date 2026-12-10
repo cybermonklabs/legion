@@ -40,7 +40,6 @@ func TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds(t *tes
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Step, Generation: 1, Status: "in_progress", Rank: "U",
 		LastDispatchSeq: 1}
-	putOutboxIssue(t, pool, records, issue)
 	v := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 	agents := map[string]claim.Agent{"a": "check-a", "b": "crit-b"}
@@ -58,7 +57,13 @@ func TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds(t *tes
 				Agent: agents[task]})
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		if err := records.PutIssue(ctx, tx, issue); err != nil {
+			return err
+		}
+		if err := seedRunningPlan(ctx, tx, records, v, tasks, steps, nil, map[string]claim.Token{
+			"a": agentClaimToken(t, issue.Key, agents["a"]),
+			"b": agentClaimToken(t, issue.Key, agents["b"]),
+		}); err != nil {
 			return err
 		}
 		branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, issue.Key, 1, "b"))
@@ -72,6 +77,7 @@ func TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds(t *tes
 	}); err != nil {
 		t.Fatalf("seed the plan and b's pull request of %s: %v", issue.Key, err)
 	}
+	putOutboxIssue(t, pool, records, issue)
 	st := outboxTreeStore(t, pool, issue.Key)
 	// Each released claim as the idle release leaves it: suspended with the source `released`,
 	// serving the issue's generation.

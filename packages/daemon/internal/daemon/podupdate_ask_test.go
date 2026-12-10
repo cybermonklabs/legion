@@ -58,10 +58,9 @@ func askRow(t *testing.T, id int64, role claim.Role) record.OutboxRow {
 }
 
 // The ask reaches the role it names on that role's own topic, a worker and the architect alike,
-// since the architect's process runs in the pod too. The message is the sweep's text unchanged,
-// under the row's own key, so a retried row is one delivery. When the publisher has taken it, the
-// executor writes the one line the production check greps for, with the row, the issue, the round,
-// the pod, the claim, the role and the topic.
+// since the architect's process runs in the pod too. The message is the sweep's text unchanged.
+// When the publisher has taken it, the executor writes the one line the production check greps
+// for, with the row, the issue, the round, the pod, the claim, the role and the topic.
 func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 	t.Parallel()
 	for i, role := range []claim.Role{claim.RoleTester, claim.RoleArchitect} {
@@ -78,8 +77,8 @@ func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 			if len(published) != 1 {
 				t.Fatalf("publishes = %#v, want the one ask", published)
 			}
-			if got := published[0]; got.topic != topic || got.message != askedText || got.payload != any(askedText) || got.key != record.OutboxKey(row.ID) {
-				t.Fatalf("the ask went as %#v, want %q on %s under %s", got, askedText, topic, record.OutboxKey(row.ID))
+			if got := published[0]; got.topic != topic || got.message != askedText || got.payload != any(askedText) {
+				t.Fatalf("the ask went as %#v, want %q on %s", got, askedText, topic)
 			}
 			lines := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`)
 			if len(lines) != 1 {

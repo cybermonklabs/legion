@@ -81,7 +81,8 @@ func TestOpenPhaseWorkerReadsEachTasksStepsAgent(t *testing.T) {
 					{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"},
 					{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-b"},
 				}
-				if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+				if err := seedRunningPlan(ctx, tx, records, v, tasks, steps,
+					map[string]record.RunEntry{"a": {Entry: 2}, "b": {Entry: 1}}, map[string]claim.Token{"a": implA, "b": implB}); err != nil {
 					return err
 				}
 				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer,

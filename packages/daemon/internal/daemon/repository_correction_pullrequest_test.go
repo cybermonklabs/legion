@@ -68,8 +68,12 @@ type leftPullRequestRig struct {
 	token   claim.Token
 }
 
-func newLeftPullRequestRig(t *testing.T) *leftPullRequestRig {
+func newLeftPullRequestRig(t *testing.T, at ...phase.Phase) *leftPullRequestRig {
 	t.Helper()
+	from := phase.Implementing
+	if len(at) > 0 {
+		from = at[0]
+	}
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)
@@ -88,7 +92,7 @@ func newLeftPullRequestRig(t *testing.T) *leftPullRequestRig {
 		appOwners:  func(claim.Role) []string { return []string{"acme", "zeta"} },
 	}
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: leftPullRequestKey, Tree: leftPullRequestKey, Project: "LEGION", Title: "the issue that moved",
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true,
+		Phase: from, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true,
 		LastDispatchSeq: 1, Repo: leftRepo, DefaultBranch: "main", GitHubRepo: leftRepo})
 	return r
 }
@@ -126,7 +130,7 @@ func (r *leftPullRequestRig) task() string {
 
 func TestARepositoryCorrectionMovesEachTasksPullRequest(t *testing.T) {
 	t.Parallel()
-	r := newLeftPullRequestRig(t)
+	r := newLeftPullRequestRig(t, phase.Admitted)
 	ctx := t.Context()
 	const key = leftPullRequestKey
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {

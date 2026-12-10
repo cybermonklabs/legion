@@ -22,6 +22,11 @@ func TestAKeyedAgentsLookTaskEndsOnItsClaimWhenItsIssueRunsAgain(t *testing.T) {
 	base := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
 	r := newLookEndsRig(t, base)
 	r.seedChildCheck(base.Add(-time.Hour))
+	child := *readIssue(t, r.pool, lookEndsChild)
+	child.Phase = phase.Testing
+	putOutboxIssue(t, r.pool, r.records, child)
+	child.Phase = phase.Done
+	putOutboxIssue(t, r.pool, r.records, child)
 	worker := mustClaimToken(t, lookEndsChild, claim.RoleImplementer)
 	seedStepWorker(t, r.pool, lookEndsChild, claim.RoleTester, worker)
 
@@ -52,7 +57,8 @@ func TestAStepStopSuspendsTheAgentThatRanTheStoppedStep(t *testing.T) {
 			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}
 		step := record.PlanStep{Issue: key, Generation: 1, Task: "a", Position: 1, Role: string(role), Type: "implementation",
 			AgentKey: "a", Agent: "reviewer"}
-		return records.PutPlan(ctx, tx, v, []record.PlanTask{task}, []record.PlanStep{step})
+		return seedRunningPlan(ctx, tx, records, v, []record.PlanTask{task}, []record.PlanStep{step}, nil,
+			map[string]claim.Token{"a": worker})
 	}); err != nil {
 		t.Fatal(err)
 	}
