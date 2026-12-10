@@ -107,8 +107,9 @@ export interface FrameReading {
 }
 
 export interface WidthReading {
-  /** In-flow boxes at least 480 px wide inside the column. The key is a stable path across
-   *  loads. The selector is the name from `selectorOf`. Parts marked `data-keeps-width` are excluded. */
+  /** In-flow boxes at least 480 px wide inside the column (or `minWidth` inside `within`). The key
+   *  is a stable path across loads. The selector is the name from `selectorOf`. Parts marked
+   *  `data-keeps-width` are excluded. */
   readonly blocks: readonly {
     readonly key: string;
     readonly selector: string;
@@ -155,12 +156,19 @@ export interface WidthReadingOptions {
   readonly expectColumn?: boolean;
   /** The 2560 px block widths by key, supplied only for the 3840 px comparison. */
   readonly grownFrom?: Readonly<Record<string, number>>;
+  /** A part of the column to read in its place: the blocks inside it alone, for a part that keeps
+   *  its width beside the window (`data-keeps-width`) and is read as a reader widens it. */
+  readonly within?: string;
+  /** The narrowest block read, in CSS px: 480 inside the column. */
+  readonly minWidth?: number;
 }
 
 /** Reads the width rule inside the page. Like `measureLayout`, this closes over nothing. */
 export function measureWidths({
   expectColumn = false,
   grownFrom,
+  within,
+  minWidth = 480,
 }: WidthReadingOptions = {}): WidthReading {
   const viewport = window.innerWidth;
   const columnMarker = "[data-page-column]";
@@ -498,7 +506,9 @@ export function measureWidths({
   // that wraps it, which can still cap the column's content (as on Pipeline).
   const tableSelector = "table, [role~='table'], [role~='grid']";
   const excluded = new Set<Element>();
-  for (const el of column.querySelectorAll("*")) {
+  const walked = within === undefined ? column : column.querySelector(within);
+  if (walked === null) missing.push(within ?? columnMarker);
+  for (const el of walked?.querySelectorAll("*") ?? []) {
     const parent = el.parentElement;
     if (parent === null) continue;
     const style = getComputedStyle(el);
@@ -517,7 +527,7 @@ export function measureWidths({
     // prose span). A display: contents element has no box, but its children still count.
     if (style.display === "inline" || style.display === "contents") continue;
     const box = boxOf(el);
-    if (box === undefined || box.width < 480) continue;
+    if (box === undefined || box.width < minWidth) continue;
     const selector = selectorOf(el);
     const key = blockKeyOf(el);
     // A display:contents wrapper has no parent content box of its own.

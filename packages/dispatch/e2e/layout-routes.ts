@@ -213,6 +213,15 @@ export interface LayoutRoute {
   readonly minElements?: { readonly count: number; readonly reason: string };
   /** Why the page has no shell column to measure. */
   readonly noColumn?: { readonly reason: string };
+  /** A part of the column that keeps the width a reader sets (`data-keeps-width`), so the width
+   *  rule leaves it out of the 2560-to-3840 px reading: at 3840 px the row drags its divider, as
+   *  a reader does, to `width` and reads the rule inside the part from its width at load
+   *  (`readWidenedList`, `e2e/layout-check.ts`). The part's neighbour takes the rest of their grid. */
+  readonly widenedList?: {
+    readonly list: string;
+    readonly divider: string;
+    readonly width: number;
+  };
 }
 
 /** The Peek drawer, the Inbox over the page it is opened from: the compact header's Peek below
@@ -829,9 +838,13 @@ function shortPage(measured: number): NonNullable<LayoutRoute["minElements"]> {
   };
 }
 
-/** What a reviewed route adds here: its states, the groups it must mark and its floor. */
+/** What a reviewed route adds here: its states, the groups it must mark, its floor and a part it
+ *  reads widened. */
 const additions: Readonly<
-  Record<string, Pick<LayoutRoute, "minElements" | "requiredGroups" | "setup" | "states">>
+  Record<
+    string,
+    Pick<LayoutRoute, "minElements" | "requiredGroups" | "setup" | "states" | "widenedList">
+  >
 > = {
   "agent-workspace": { minElements: shortPage(7) },
   agents: {
@@ -865,7 +878,17 @@ const additions: Readonly<
   "issue-conversation": { states: [...ISSUE_STATES, referencePreview] },
   // Dashboard's tiles draw their lists only once pressed, beside the states of every issue tab.
   "issue-dashboard": { states: [...ISSUE_STATES, dashboardTilesOpen] },
-  inbox: { states: [inboxItemOpened, inboxBackToList, inboxApprovalOpened, inboxViewOpen] },
+  // Beside an open row the list keeps the width the reader set with the divider, and the reading
+  // pane takes the rest (`PaneDivider.tsx`): 1600 px is a width the reader can drag the list to
+  // at 3840 px, three times the 520 px it opens at, with the pane past its 480 px minimum.
+  inbox: {
+    states: [inboxItemOpened, inboxBackToList, inboxApprovalOpened, inboxViewOpen],
+    widenedList: {
+      divider: '[data-testid="inbox-pane-divider"]',
+      list: '[data-testid="inbox-list"]',
+      width: 1600,
+    },
+  },
   machine: { minElements: shortPage(46) },
   machines: { minElements: shortPage(15) },
   "not-found": { minElements: shortPage(4) },
