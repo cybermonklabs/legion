@@ -1,4 +1,5 @@
 import type { DOMSerializer, ProseMirrorNode } from "@legion/proof-editor/display";
+import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { drawMath } from "@legion/proof-editor/math";
 import {
   type ReactNode,
@@ -785,8 +786,9 @@ export function useRenderedMarkdown(
         notifyRendered();
       };
       const layoutBatch = (): void => {
-        // Pay layout for this batch, not for all batches on the next geometry read.
-        element.getBoundingClientRect();
+        // Pay layout for a visible batch, not for all batches on the next geometry read.
+        // A folded body owes no layout until it is shown.
+        if (element.closest(`[${OUTLINE_HIDDEN_ATTR}]`) === null) element.getBoundingClientRect();
       };
       if (retained === undefined) {
         blockPaint.current = undefined;

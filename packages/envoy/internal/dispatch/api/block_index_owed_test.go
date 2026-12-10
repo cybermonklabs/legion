@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // owedSpecFirstVersion is the spec an owedSpecRig's issue is created with: a decision, d0, and a
@@ -518,7 +519,7 @@ func TestTheReferencesReadOfAnOwedDecisionAnswersTheOwedVersionsWordsNotAnEditsA
 	const owedWords, editedWords = "The heavy spec decides once.", "The served spec decides otherwise."
 	documentService := rig.deps.Docs.(*docs.Service)
 	peer := connectBrowserPeer(t, documentService, rig.specID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		edited := false
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
