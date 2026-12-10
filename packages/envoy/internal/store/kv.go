@@ -263,8 +263,10 @@ func WithClock(now func() time.Time) OpenOption {
 }
 
 // WithTimerClock sets the clock the registry's own timers run on: the role reaper's interval,
-// each marker purge's request bound, and a claim's tries (claimTriesContext). The tries read
-// their caller's remaining deadline and arm their own on it, so both use one clock. It is a test seam:
+// each role marker purge's request bound, and a claim's tries (claimTriesContext). A purge's
+// RequestWithContext ends at that bound or the reaper's context ending, whichever comes first.
+// The tries read their caller's remaining deadline and arm their own on it, so both use one
+// clock. It is a test seam:
 // the listener passes none, and the default is clock.Real(), the clock the listener's routes arm their
 // budgets on. A test whose routes run on a clocktest fake (cmd/listener's listenerDeps.clock) hands
 // the registry the same fake, so a claim those routes make ends its tries only where the test moves

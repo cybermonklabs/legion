@@ -92,6 +92,7 @@ authorization { users: [ { user: listener, password: listener, permissions: {
 	t.Cleanup(func() { cancel(); testwait.Receive(t, "the role reaper and purge batch to end", done) })
 	started := timers.Now()
 	for pass := range 3 {
+		previousRefusal := client.Conn.LastError()
 		due := started.Add(time.Duration(pass+1) * time.Minute)
 		timers.AwaitArmedAt(t, "the next role reap", due)
 		timers.Set(due)
@@ -100,11 +101,28 @@ authorization { users: [ { user: listener, password: listener, permissions: {
 			trace := server.Log()
 			return trace, strings.Count(trace, fmt.Sprintf("Publish Violation - Subject %q", purge)) >= pass+1
 		})
+		testwait.Until(t, "this purge's permission violation on its connection", func() (error, bool) {
+			err := client.Conn.LastError()
+			if err == nil || err == previousRefusal {
+				return err, false
+			}
+			refused, ok := bus.RefusedPublishSubject(err)
+			return err, ok && refused == purge
+		})
 		timers.Advance(bus.RequestTimeout)
 		testwait.Until(t, "this batch's result line", func() (string, bool) {
 			lines := logs.String()
 			return lines, strings.Count(lines, `"msg":"role markers collected"`) == pass+1
 		})
+		var result string
+		for _, line := range strings.Split(logs.String(), "\n") {
+			if strings.Contains(line, `"msg":"role markers collected"`) {
+				result = line
+			}
+		}
+		if !strings.Contains(result, "context deadline exceeded") || !strings.Contains(result, "permissions violation") {
+			t.Fatalf("the fake-clock bound did not end this purge with its server refusal:\n%s", result)
+		}
 	}
 	cancel()
 	testwait.Receive(t, "the role reaper and purge batch to end", done)

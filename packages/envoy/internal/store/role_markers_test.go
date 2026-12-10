@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -106,8 +107,8 @@ func markerRigOn(t *testing.T, rig *repairRig) *markerRig {
 	kv := rig.reg.roles()
 	rig.reg.roleKV = bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), streams)
 	return &markerRig{t: t, repairRig: rig, js: js, server: server, loop: loop, streams: streams, logs: logs,
-		collector: &markerCollector{bucket: rig.reg.roles, name: "role", log: rig.reg.logger(), clock: loop,
-			purgeAge: roleMarkerPurgeAge, forms: markerPurgeForms{floor: true, subject: true}}}
+		collector: &markerCollector{bucket: rig.reg.roles, log: rig.reg.logger(), clock: loop,
+			purgeAge: roleMarkerPurgeAge}}
 }
 
 func (rig *markerRig) tick() {
@@ -678,7 +679,7 @@ func TestARoleMarkersAgeIsTheServersTimeOfThePassMinusItsStoredTime(t *testing.T
 				purges := &markerPurges{JetStreamContext: rig.js}
 				report := rig.collect(read, records, purges)
 				floor := read.LastSeq + 1
-				deciding := "last sequence plus one"
+				deciding := "scan prefix plus one"
 				if live {
 					floor, deciding = claimRevision, "live claim"
 				}
@@ -983,4 +984,147 @@ func TestRoleReaperShutdownWaitsForItsPurgeBatch(t *testing.T) {
 		}
 		rig.wantKeys("floor", "b")
 	})
+}
+
+// Read 1 is the leader's answer, while the reaper's saved scan stands for a consumer on a peer
+// that has not applied K's claim. The floor must not pass the revision that scan delivered.
+func TestARoleFloorKeepsAClaimItsScansPeerHasNotApplied(t *testing.T) {
+	t.Parallel()
+	rig := newMarkerRig(t)
+	rig.marker("below")
+	marker := rig.marker("k")
+	_, records := rig.scan("below", "k")
+	claim := rig.claim("k")
+	read, err := rig.reg.roles().ReadStreamState(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.LastSeq != claim || records.prefix != marker || len(records.claims) != 0 {
+		t.Fatalf("the forced lag was not established: read %+v, records %+v", read, records)
+	}
+	report := rig.collect(read, records, nil)
+	entry, err := rig.roles.Get("k")
+	if err != nil || entry.Revision() != claim {
+		t.Fatalf("the floor purged the unseen claim at %d: %v, %v", claim, entry, err)
+	}
+	if report.floor != marker+1 || report.deciding != "scan prefix plus one" {
+		t.Fatalf("the floor passed the scan's prefix: %+v", report)
+	}
+	rig.wantKeys("k")
+}
+
+func TestAMarkerBelowTheFreshFirstSequenceCostsNoSubjectRequest(t *testing.T) {
+	t.Parallel()
+	for _, history := range []int64{1, 2} {
+		t.Run(fmt.Sprint(history), func(t *testing.T) {
+			t.Parallel()
+			rig := newMarkerRig(t)
+			rig.marker("a")
+			rig.marker("b")
+			floor := rig.claim("live")
+			if history != 1 {
+				info, err := rig.js.StreamInfo("KV_" + bus.RoleClaimBucket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				info.Config.MaxMsgsPerSubject = history
+				if _, err := rig.js.UpdateStream(&info.Config); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read, records := rig.scan("a", "b")
+			// Another listener removes both markers after this scan, before its fresh check.
+			if err := rig.js.PurgeStream(read.Name, &natsgo.StreamPurgeRequest{Sequence: floor}); err != nil {
+				t.Fatal(err)
+			}
+			before := rig.streams.reads
+			purges := &markerPurges{JetStreamContext: rig.js}
+			report := rig.collect(read, records, purges)
+			if len(purges.requests) != 0 || rig.streams.reads != before+1 ||
+				report.floorPurged != 0 || report.subjectPurged != 0 {
+				t.Fatalf("history %d: requests %v, reads %d, report %+v", history, purges.requests, rig.streams.reads-before, report)
+			}
+			rig.wantKeys("live")
+		})
+	}
+}
+
+func TestEachRolePassLineCarriesItsPurgeError(t *testing.T) {
+	t.Parallel()
+	rig := newMarkerRig(t)
+	rig.claim("floor")
+	rig.marker("released")
+	read, records := rig.scan("released")
+	for _, reason := range []string{"first transport failure", "second transport failure"} {
+		failure := errors.New(reason)
+		purges := &markerPurges{JetStreamContext: rig.js,
+			before: func(int, string, *natsgo.StreamPurgeRequest) error { return failure }}
+		start := len(rig.logs.String())
+		_, err := rig.collector.collectRoleMarkers(t.Context(), rig.reg.roles(), read, records, purges)
+		if !errors.Is(err, failure) {
+			t.Fatalf("purge error: %v, want %v", err, failure)
+		}
+		lines := rig.logs.String()[start:]
+		var result string
+		for _, line := range strings.Split(lines, "\n") {
+			if strings.Contains(line, `"msg":"role markers collected"`) {
+				result = line
+			}
+		}
+		if !strings.Contains(result, `"error":`) || !strings.Contains(result, reason) {
+			t.Fatalf("this pass's line omitted its cause %q:\n%s", reason, lines)
+		}
+	}
+	if strings.Count(rig.logs.String(), `"msg":"role marker collection could not purge the bucket"`) != 1 {
+		t.Fatal(rig.logs.String())
+	}
+}
+
+// The connection and its silent purge stand-in live inside the bubble. After the fake bound
+// or parent ends, Wait settles every runnable goroutine without advancing bubble time.
+// A purge left on nats.go's five-second fallback is still waiting and fails the immediate read.
+func TestARolePurgeEndsAtItsClockBoundOrReaperContext(t *testing.T) {
+	t.Parallel()
+	for _, ending := range []string{"clock bound", "reaper context"} {
+		t.Run(ending, func(t *testing.T) {
+			t.Parallel()
+			testwait.Bubble(t, func(t testing.TB) {
+				sent := make(chan struct{}, 1)
+				conn, err := natsgo.Connect(natsgo.DefaultURL,
+					natsgo.InProcessServer(emptyKeyList{bucket: bus.RoleClaimBucket, purges: sent}),
+					natsgo.NoReconnect(), natsgo.Name(t.Name()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+				kv := bus.NewKeyValue(bucketNamed{name: bus.RoleClaimBucket}, nil, emptyStreams{conn: conn})
+				timers := clocktest.New(registryClockStart)
+				logs := &lockedBuffer{}
+				collector := &markerCollector{clock: timers, log: slog.New(slog.NewTextHandler(logs, nil))}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				returned := make(chan error, 1)
+				go func() {
+					returned <- collector.purgeRoleMarkers(ctx, kv, nil, &natsgo.StreamPurgeRequest{Sequence: 2})
+				}()
+				testwait.Receive(t, "the stand-in to take the purge", sent)
+				want := context.Canceled
+				if ending == "clock bound" {
+					timers.Advance(bus.RequestTimeout)
+					want = context.DeadlineExceeded
+				} else {
+					cancel()
+				}
+				synctest.Wait()
+				select {
+				case err := <-returned:
+					if !errors.Is(err, want) {
+						t.Fatalf("purge: %v, want %v", err, want)
+					}
+				default:
+					t.Fatalf("the purge still waited after its %s ended:\n%s", ending, logs)
+				}
+			})
+		})
+	}
 }

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -66,6 +67,7 @@ func TestARolePurgeTheServerRefusesIsLoggedOnceAndTheListenerServesOn(t *testing
 	rig.server.Advance(2 * roleMarkerPurgeAge)
 	for pass := range 3 {
 		read, records := rig.scan()
+		previousRefusal := granted.conn.LastError()
 		before := rig.streams.reads
 		returned := make(chan error, 1)
 		go func() {
@@ -78,9 +80,17 @@ func TestARolePurgeTheServerRefusesIsLoggedOnceAndTheListenerServesOn(t *testing
 			trace := granted.srv.Log()
 			return trace, strings.Count(trace, fmt.Sprintf("Publish Violation - Subject %q", subject)) >= pass+1
 		})
+		testwait.Until(t, "this purge's permission violation on its connection", func() (error, bool) {
+			err := granted.conn.LastError()
+			if err == nil || err == previousRefusal {
+				return err, false
+			}
+			refused, ok := bus.RefusedPublishSubject(err)
+			return err, ok && refused == subject
+		})
 		rig.loop.Advance(bus.RequestTimeout)
-		if err := testwait.Receive(t, "the unanswered purge", returned); err == nil {
-			t.Fatal("a refused purge was reported acknowledged")
+		if err := testwait.Receive(t, "the unanswered purge", returned); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, nats.ErrPermissionViolation) {
+			t.Fatalf("the fake-clock bound did not end the refused purge with its violation: %v", err)
 		}
 		if rig.streams.reads != before+1 {
 			t.Fatal("a refused purge did not end the subject batch at its first request")

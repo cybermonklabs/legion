@@ -81,9 +81,11 @@
 // putInterestAt) are judged on a copy too, but the bucket decides each: the delete, or the write,
 // is a compare-and-swap at the revision the judgement read, which the bucket refuses once another
 // write has landed since, and the chunks it leaves unnamed are deleted only once it has landed.
-// The marker collector's purges are decided from the stream itself, not a store's cache:
-// its own interest scan or the role reaper's scan, followed by a fresh stream-state check
-// immediately before each destructive request (store's markerCollector).
+// Marker collectors decide purges from their own scans, not a store's cache. A scan's consumer
+// can read a peer behind the leader. The role floor is therefore capped at one above the highest
+// revision its scan delivered; subject purges stop at the scanned marker's revision. Each purge
+// also has a fresh leader stream-state check, which checks identity and sequence monotonicity
+// but does not certify the scan's contents (store's markerCollector).
 
 package bus
 

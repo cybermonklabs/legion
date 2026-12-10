@@ -307,11 +307,11 @@ type RoleClaimSweep struct {
 // context (StartRoleClaimReaper): the listener's shutdown ends that context and then waits for
 // this loop to return, up to its shared 10 s shutdown bound, before it drains the bus, so a pass
 // that returns inside that bound fails each call it has left on the ended context alone, against
-// a bus that is still answering. The scan itself (roleRecordsUntil) is under that context too:
-// a cancelled scan stops and drains its consumer rather than retaining a partial snapshot. The
-// pass owns that scan's Stop, the delete of the consumer nats.go made for the scan's watch, and
-// waits for it before it reads the scan's records or returns its error (kvwatch.ScanStops), so a
-// loop that has returned leaves no such delete in flight for the drain to race.
+// a bus that is still answering. The scan (roleRecordsUntil) checks ctx at each record and
+// keeps its watch's context uncancelled until its explicit Stop returns, so nats.go cannot
+// start a consumer delete outside that Stop. The pass owns that scan's Stop, the delete of the
+// consumer nats.go made for the scan's watch, and waits for it before reading the records or error
+// (kvwatch.ScanStops). A loop that has returned leaves no such delete in flight for the drain.
 //
 // The delete of a key this build cannot read carries nats.LastRevision, the revision the pass's
 // scan saw the record at, as releaseReadRoleClaim and releaseReadExpiredRoleClaim do.
@@ -374,7 +374,7 @@ func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool
 }
 
 // reapRoleClaims keeps marker collection out of the public sweep result. The background reaper
-// supplies its one collector; callers that only reap retain the same result and no background work.
+// supplies its one collector; callers that only reap get the public result and no background work.
 func (r *Registry) reapRoleClaims(ctx context.Context, isAlive func(string) bool, sessionTTL, liveWindow time.Duration, collector *markerCollector) (RoleClaimSweep, error) {
 	r.renewalFailures.prune(r.now(), liveWindow)
 	kv := r.roles()
@@ -515,8 +515,8 @@ func (r *Registry) StartReaper(ctx context.Context, live func(sessionID string) 
 // the next reap. The done channel waits for the batch's last request, report and cleanup before
 // the listener drains NATS. Neither the scan nor the collector fills the role copy.
 func (r *Registry) StartRoleClaimReaper(ctx context.Context, isAlive func(string) bool, interval, sessionTTL, liveWindow time.Duration) <-chan struct{} {
-	collector := &markerCollector{bucket: r.roles, name: "role", log: r.logger(), clock: r.timerClock(),
-		purgeAge: roleMarkerPurgeAge, forms: markerPurgeForms{floor: true, subject: true}}
+	collector := &markerCollector{bucket: r.roles, log: r.logger(), clock: r.timerClock(),
+		purgeAge: roleMarkerPurgeAge}
 	pass := func() {
 		sweep, err := r.reapRoleClaims(ctx, isAlive, sessionTTL, liveWindow, collector)
 		if err != nil {

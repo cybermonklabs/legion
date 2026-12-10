@@ -111,8 +111,8 @@ func TestScanExistingRecordsHandsEveryRecordMarkersIncluded(t *testing.T) {
 				key, got, ok, wanted.op, wanted.revision)
 		}
 	}
-	if scan != (kvwatch.KeyScan{Puts: 1, Markers: 2}) {
-		t.Fatalf("the scan of every record counted %+v, want one live key and two markers", scan)
+	if scan != (kvwatch.KeyScan{Puts: 1, Markers: 2, Prefix: purged}) {
+		t.Fatalf("the scan of every record counted %+v, want one live key, two markers and prefix %d", scan, purged)
 	}
 
 	var live []string
@@ -120,7 +120,7 @@ func TestScanExistingRecordsHandsEveryRecordMarkersIncluded(t *testing.T) {
 		live = append(live, entry.Key)
 		return nil
 	}, kvwatch.ScanMetaOnly())
-	if err != nil || len(live) != 1 || live[0] != "put" || liveScan != scan {
+	if err != nil || len(live) != 1 || live[0] != "put" || liveScan.Puts != scan.Puts || liveScan.Markers != scan.Markers {
 		t.Fatalf("the scan of the live keys handed %v and counted %+v (%v), want put alone and the same counts %+v", live, liveScan, err, scan)
 	}
 

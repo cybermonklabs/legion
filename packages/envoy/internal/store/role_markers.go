@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -10,13 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 )
-
-// markerPurgeForms are the destructive forms this bucket's collector may use. Interests
-// retain their floor-only pass; roles also collect old markers above an unmoving floor.
-type markerPurgeForms struct {
-	floor   bool
-	subject bool
-}
 
 // roleMarkerReport counts acknowledged coverage, not additional stream reads: another listener
 // may already have removed a marker or a later claim may have replaced it. Neither form
@@ -77,11 +72,11 @@ func markerStreamCheck(read1, previous, current bus.StreamState) string {
 	return ""
 }
 
-// collectRoleMarkers uses only the reaper's completed scan and fresh stream infos. js is the
-// purge transport, when supplied; the running reaper opens it on this scan's connection with
-// a separate cancellable request bound for every purge (purgeRoleMarkers).
+// collectRoleMarkers uses only the reaper's completed scan and fresh stream infos. js is a
+// test purge transport, when supplied; the running reaper sends each purge on this scan's
+// connection with a separate cancellable request bound (purgeRoleMarkers).
 func (c *markerCollector) collectRoleMarkers(ctx context.Context, kv bus.KeyValue, read1 bus.StreamState, records roleRecords, js nats.JetStreamContext) (report roleMarkerReport, err error) {
-	report = roleMarkerReport{found: len(records.markers), live: len(records.claims), floor: read1.LastSeq + 1, deciding: "last sequence plus one"}
+	report = roleMarkerReport{found: len(records.markers), live: len(records.claims), floor: records.prefix + 1, deciding: "scan prefix plus one"}
 	for _, claim := range records.claims {
 		if claim.Claim.Revision < report.floor {
 			report.floor, report.deciding = claim.Claim.Revision, "live claim"
@@ -100,12 +95,13 @@ func (c *markerCollector) collectRoleMarkers(ctx context.Context, kv bus.KeyValu
 		if report.reason != "" && err == nil && ctx.Err() == nil {
 			level = slog.LevelWarn
 		}
-		c.log.LogAttrs(context.Background(), level, c.name+" markers collected",
+		c.log.LogAttrs(context.Background(), level, "role markers collected",
 			slog.String("bucket", kv.Bucket()), slog.Int("found", report.found),
 			slog.Int("purged_floor", report.floorPurged), slog.Int("purged_subject", report.subjectPurged),
 			slog.Int("young_kept", report.young), slog.Int("live", report.live),
 			slog.Uint64("floor", report.floor), slog.String("floor_deciding", report.deciding),
 			slog.String("reason", report.reason),
+			slog.Any("error", err),
 			slog.Time("read1_server_time", read1.TimeStamp), slog.Duration("purge_age", c.purgeAge))
 	}()
 	if read1.TimeStamp.IsZero() {
@@ -133,10 +129,10 @@ func (c *markerCollector) collectRoleMarkers(ctx context.Context, kv bus.KeyValu
 		}
 		return current, true
 	}
-	// Only an acknowledged floor supplies coverage. A skipped floor leaves every old marker
-	// eligible, including those below the computed F in a stream with a different history limit.
+	// Only an acknowledged floor supplies coverage. A skipped floor leaves old markers eligible
+	// unless the fresh stream read proves their revisions already gone.
 	var covered uint64
-	if c.forms.floor && read1.MaxMsgsPerSubject == 1 && report.floor > read1.FirstSeq {
+	if read1.MaxMsgsPerSubject == 1 && report.floor > read1.FirstSeq {
 		current, ok := check()
 		if !ok {
 			return report, nil
@@ -172,16 +168,16 @@ func (c *markerCollector) collectRoleMarkers(ctx context.Context, kv bus.KeyValu
 			report.floorPurged = floorMarkers
 		}
 	}
-	if !c.forms.subject {
-		return report, nil
-	}
 	for _, marker := range records.markers {
-		if marker.revision < covered || marker.created.IsZero() || read1.TimeStamp.Sub(marker.created) < c.purgeAge {
+		if marker.revision < covered || marker.revision < previous.FirstSeq || marker.created.IsZero() || read1.TimeStamp.Sub(marker.created) < c.purgeAge {
 			continue
 		}
 		current, ok := check()
 		if !ok {
 			return report, nil
+		}
+		if marker.revision < current.FirstSeq {
+			continue
 		}
 		if current.TimeStamp.IsZero() || current.TimeStamp.Sub(marker.created) < c.purgeAge {
 			report.reason = "the fresh server time does not prove the marker's purge age"
@@ -196,36 +192,62 @@ func (c *markerCollector) collectRoleMarkers(ctx context.Context, kv bus.KeyValu
 	return report, nil
 }
 
-// purgeRoleMarkers sends no lookup: the caller's immediately preceding STREAM.INFO is its
-// only check. PurgeStream ignores per-call context options in nats.go, so the context belongs
-// to a new local JetStream context. Each request has its own timeout and the reaper's parent;
-// cancelling that parent prevents another send and ends a request already waiting for an answer.
+// purgeRoleMarkers sends one request on the scan's connection, with no lookup: the caller's
+// immediately preceding STREAM.INFO is its only check. The request waits on a child of the
+// reaper's context whose bound runs on the collector's clock. Either end cancels an unanswered
+// request. Tests can supply js to record or hold a purge.
 func (c *markerCollector) purgeRoleMarkers(ctx context.Context, kv bus.KeyValue, js nats.JetStreamContext, request *nats.StreamPurgeRequest) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	var err error
 	if js == nil {
-		clk := c.clock
-		if clk == nil {
-			clk = clock.Real()
-		}
-		bounded, cancel := clock.WithShownTimeout(clk, ctx, bus.RequestTimeout)
+		bounded, cancel := clock.WithShownTimeout(c.clock, ctx, bus.RequestTimeout)
 		defer cancel()
-		var err error
-		js, err = kv.Conn().JetStream(nats.Context(bounded))
-		if err != nil {
-			return err
-		}
+		err = requestMarkerPurge(bounded, kv, request)
+	} else {
+		err = js.PurgeStream("KV_"+kv.Bucket(), request)
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := js.PurgeStream("KV_"+kv.Bucket(), request); err != nil {
+	if err != nil {
 		if !c.purgeRefused && ctx.Err() == nil {
 			c.purgeRefused = true
-			c.log.Warn(c.name+" marker collection could not purge the bucket", slog.String("error", err.Error()))
+			c.log.Warn("role marker collection could not purge the bucket", slog.String("error", err.Error()))
 		}
-		return fmt.Errorf("%s markers: purge %s: %w", c.name, kv.Bucket(), err)
+		return fmt.Errorf("role markers: purge %s: %w", kv.Bucket(), err)
+	}
+	return nil
+}
+
+// requestMarkerPurge sends the JetStream purge API request directly because nats.go's
+// PurgeStream does not use the context on its JetStream handle. A publish permission violation
+// is asynchronous, not an API answer: only a new violation naming this request's subject
+// distinguishes a refused publish from a request that drew no answer.
+func requestMarkerPurge(ctx context.Context, kv bus.KeyValue, request *nats.StreamPurgeRequest) error {
+	body, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
+	conn := kv.Conn()
+	subject := "$JS.API.STREAM.PURGE.KV_" + kv.Bucket()
+	before := conn.LastError()
+	message, err := conn.RequestWithContext(ctx, subject, body)
+	if err != nil {
+		refusal := conn.LastError()
+		if errors.Is(refusal, nats.ErrPermissionViolation) && refusal != before {
+			if refused, ok := bus.RefusedPublishSubject(refusal); ok && refused == subject {
+				return errors.Join(err, refusal)
+			}
+		}
+		return bus.Reconnecting(err)
+	}
+	var response struct {
+		Error *nats.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(message.Data, &response); err != nil {
+		return fmt.Errorf("decode the purge answer: %w", err)
+	}
+	if response.Error != nil {
+		return response.Error
 	}
 	return nil
 }

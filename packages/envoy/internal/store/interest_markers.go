@@ -30,10 +30,10 @@ import (
 // the marker: a pass runs as each listener starts and every five minutes after.
 const interestMarkerPurgeAge = 10 * bus.RequestTimeout
 
-// markerCollector collects markers from one bucket with its own age and allowed purge forms. An
-// interest pass scans the bucket's metadata and ages markers against the newest live write; every
-// paragraph below is about the interest bucket and its pass (pass). A role pass consumes the
-// reaper's completed scan, ages markers on fresh server time and may also purge by subject; it is
+// markerCollector collects markers from one bucket with its own purge age. An interest pass
+// scans the bucket's metadata and ages markers against the newest live write; every paragraph
+// below is about the interest bucket and its pass (pass). A role pass consumes the reaper's
+// completed scan, ages markers on fresh server time and may also purge by subject; it is
 // described where it is implemented (collectRoleMarkers).
 //
 // Every delete path leaves a marker: a reaper delete, an unsubscribe-all, the admin delete. A stop
@@ -64,15 +64,15 @@ const interestMarkerPurgeAge = 10 * bus.RequestTimeout
 // age older than the newest live write. The newest live write stands for the server's clock now
 // and is never later than it, so a bucket written seldom keeps its markers longer, never shorter.
 //
-// The creation time bounds the stream's identity and the sequences bound its space, and neither
-// alone bounds both. A bucket deleted and created again is a new stream with a new creation time,
-// and it does not always lower a sequence: when the original's first sequence was still 1 (a young
-// bucket), a replacement written as far as the original moves neither. A JetStream restore keeps
-// the snapshot's creation time, so only a sequence space that moved backward shows it. A creation
-// time can also move with no replacement -- nats-server 2.10 re-stamps it after an in-place config
-// update and a restart -- which refuses that one pass; a refusal costs
-// only the next five minutes, so the gate errs that way. A floor above LastSeq is the one value
-// that makes the server's unfiltered purge compact the whole stream.
+// Created and RaftGroup together identify the stream, and its sequences bound its space.
+// A bucket deleted and created again has a new creation time, but need not lower a sequence:
+// a replacement written as far as a young original whose first sequence was still 1 moves
+// neither sequence. A restore through the cluster allocates a new Raft group and can keep the
+// snapshot's creation time. Only a restore that keeps both identity fields depends on a sequence
+// space that moved backward to show it. A creation time can also move with no replacement --
+// nats-server 2.10 re-stamps it after an in-place config update and a restart -- which refuses
+// that one pass; a refusal costs only the next five minutes, so the gate errs that way.
+// A floor above LastSeq makes the server's unfiltered purge compact the whole stream.
 //
 // One window cannot be guarded: STREAM.PURGE at 2.10 takes no expected-stream precondition (its
 // request carries a subject, a sequence and a keep count, and nothing else), so a bucket deleted and
@@ -84,18 +84,17 @@ const interestMarkerPurgeAge = 10 * bus.RequestTimeout
 // with no lock and no leader.
 type markerCollector struct {
 	bucket   func() bus.KeyValue
-	name     string
-	forms    markerPurgeForms
 	interval time.Duration
 	log      *slog.Logger
-	// clock is the registry's timer clock (Registry.timerClock): the interest pass's ticks and its
-	// scan's idle bound, and the bound of each role purge request, run on it.
+	// clock is the registry's timer clock (Registry.timerClock): the interest pass's ticks and
+	// scan's idle bound run on it. Each role purge's RequestWithContext also ends at its bound
+	// on this clock or at the reaper's context ending, whichever comes first.
 	clock clock.Clock
 	// purgeAge is the bucket's youngest permitted marker age. Interest passes use their
 	// newest-live-write proxy; role passes use STREAM.INFO's fresh server timestamp.
 	purgeAge time.Duration
 	// purgeRefused reports a failed or unanswered purge once while the collector serves.
-	// The interest pass retains its existing reset after a successful purge.
+	// The interest pass clears it after a successful purge; the role batch never clears it.
 	purgeRefused bool
 	// batch is owned by the reaper loop. It closes after the asynchronous role batch's final
 	// report and cleanup, so the next pass never overlaps it and shutdown waits before NATS drains.
@@ -132,7 +131,7 @@ func (r *Registry) StartInterestMarkerCollector(ctx context.Context, js func() n
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		(&markerCollector{bucket: r.interests, name: "interest", forms: markerPurgeForms{floor: true},
+		(&markerCollector{bucket: r.interests,
 			interval: interval, log: r.logger(), clock: r.timerClock(), purgeAge: interestMarkerPurgeAge}).run(ctx, js)
 	}()
 	return done

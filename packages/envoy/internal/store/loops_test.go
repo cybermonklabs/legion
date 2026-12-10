@@ -213,6 +213,43 @@ func TestTheRoleClaimReaperWaitsForItsScansHeldStopBeforeItEnds(t *testing.T) {
 	})
 }
 
+// nats.go deletes a watch's consumer when the context it was created under ends. That context
+// must therefore stay live through the held explicit Stop, even after the reaper's parent ends.
+func TestTheRoleReaperCancelsItsWatchOnlyAfterItsScansStopReturns(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		roles := newHeldStopBucket(t, bus.RoleClaimBucket)
+		defer roles.end()
+		timers := clocktest.New(registryClockStart)
+		logs := &lockedBuffer{}
+		registry := &Registry{
+			roleKV: roles.kv,
+			log:    slog.New(slog.NewTextHandler(logs, nil)),
+			now:    timers.Now,
+			timers: timers,
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		returned := make(chan error, 1)
+		go func() {
+			_, err := registry.ReapRoleClaims(ctx, func(string) bool { return true }, time.Hour, time.Hour)
+			returned <- err
+		}()
+		testwait.Receive(t, "the reaper's explicit scan Stop", roles.entered)
+		cancel()
+		if err := roles.watchCtx.Err(); err != nil {
+			t.Fatalf("the watch's context ended with its explicit Stop still held: %v", err)
+		}
+		roles.releaseStop()
+		if err := testwait.Receive(t, "the reap after its explicit Stop", returned); err != nil {
+			t.Fatal(err)
+		}
+		if err := roles.watchCtx.Err(); err != context.Canceled {
+			t.Fatalf("the watch's context after Stop: %v, want canceled", err)
+		}
+	})
+}
+
 // heldStopBucket is a bucket with no key whose every read a scan makes is answered in memory, so
 // a loop whose pass scans it runs whole in a testing/synctest bubble and synctest.Wait says when
 // that loop has gone as far as it can. Its stream, read for its state
@@ -237,6 +274,7 @@ type heldStopBucket struct {
 	release   chan struct{}
 	releasing sync.Once
 	returned  atomic.Bool
+	watchCtx  context.Context
 }
 
 // newHeldStopBucket is the empty bucket named bucket, made inside the bubble t runs in: its
@@ -312,7 +350,8 @@ type heldStopWatch struct {
 	bucket *heldStopBucket
 }
 
-func (k heldStopWatch) Watch(context.Context, string, ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+func (k heldStopWatch) Watch(ctx context.Context, _ string, _ ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	k.bucket.watchCtx = ctx
 	updates := make(chan jetstream.KeyValueEntry, 1)
 	// The end of the bucket's existing keys: it holds none.
 	updates <- nil
@@ -338,11 +377,15 @@ func (w *heldStopWatcher) Stop() error {
 
 // emptyKeyList is the stand-in a heldStopBucket's connection is made to (natsgo.InProcessServer):
 // each connection is one end of a pipe whose other end serveEmptyKeyList serves.
-type emptyKeyList struct{ bucket string }
+type emptyKeyList struct {
+	bucket string
+	// purges receives each purge the stand-in takes without answering.
+	purges chan<- struct{}
+}
 
 func (s emptyKeyList) InProcessConn() (net.Conn, error) {
 	client, server := net.Pipe()
-	go serveEmptyKeyList(server, s.bucket)
+	go serveEmptyKeyList(server, s.bucket, s.purges)
 	return client, nil
 }
 
@@ -352,7 +395,7 @@ func (s emptyKeyList) InProcessConn() (net.Conn, error) {
 // bus.KeyValue.StoredKeys sends, is answered as the stream's leader would answer it for a stream
 // with no message: no subject. Any other request is answered with a JetStream error, so a pass
 // that sends one fails where it sends it. It returns once the client closes its end.
-func serveEmptyKeyList(conn net.Conn, bucket string) {
+func serveEmptyKeyList(conn net.Conn, bucket string, purges chan<- struct{}) {
 	defer conn.Close()
 	const (
 		info    = `INFO {"server_id":"stand-in","version":"2.10.29","proto":1,"headers":true,"max_payload":1048576}` + "\r\n"
@@ -388,6 +431,10 @@ func serveEmptyKeyList(conn net.Conn, bucket string) {
 			}
 			if _, err := io.ReadFull(lines, make([]byte, size+len("\r\n"))); err != nil {
 				return
+			}
+			if purges != nil && fields[1] == "$JS.API.STREAM.PURGE.KV_"+bucket {
+				purges <- struct{}{}
+				continue
 			}
 			if len(fields) != 4 {
 				continue

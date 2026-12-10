@@ -29,6 +29,10 @@ const ScanIdleTimeout = 10 * time.Second
 type KeyScan struct {
 	Puts    int
 	Markers int
+	// Prefix is the highest revision ScanExistingRecords' watch delivered, markers included,
+	// or zero when it delivered none. It is the scan's peer's prefix, not a leader stream read's
+	// LastSeq and not proof that the scan applied every record through that LastSeq.
+	Prefix uint64
 }
 
 // count adds entry to the scan and reports whether it is a live key. A delete, a purge and a
@@ -194,11 +198,12 @@ func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, fr
 // first delivery, delete and purge markers included, each with its key, revision, operation and the
 // time the server stored it (Entry.Created): what one watch of the bucket says of each key's last
 // record, the markers a live-key scan counts and never hands on among them. It is not a key scan:
-// it takes no list and makes no leader read, so a key written again while the watch runs can come
-// after the watch's nil entry and is then not handed over; its callers tolerate that, the role
-// claim reaper's collector because a record newer than its stream read is never purged, and the
-// role copy's check because a write the scan misses is one the watcher still delivers. Its idle
-// bound, its refusal of a watch that ends before its nil entry, ctx's end and its watcher's
+// it takes no list and makes no leader read. Its consumer can read a peer behind the stream's
+// leader, and a key written again while the watch runs can arrive after its nil entry.
+// Neither the nil nor a leader stream-state check proves which records the watch applied.
+// KeyScan.Prefix reports the highest revision this watch delivered. The role collector caps its
+// floor at Prefix+1; the role copy's check bounds its comparison by the scan's own evidence.
+// Its idle bound, its refusal of a watch that ends before its nil entry, ctx's end and its watcher's
 // retirement (and ScanStops) are those of ScanExistingKeys's first delivery (scanFirstDelivery),
 // with the idle bound on idleClock, as ScanExistingKeysOn's: the registry's timer clock, which a
 // test moves (internal/store). A nil idleClock is the real clock. A caller that needs no value
@@ -351,6 +356,9 @@ func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel
 			live := JetStreamEntry(entry)
 			if beforeCount != nil {
 				beforeCount(live)
+			}
+			if markers {
+				scan.Prefix = max(scan.Prefix, live.Revision)
 			}
 			if !scan.count(live) && !markers {
 				continue

@@ -737,11 +737,15 @@ type roleMarker struct {
 type roleRecords struct {
 	claims  []scannedRoleClaim
 	markers []roleMarker
+	// prefix is the highest revision this scan's own consumer delivered.
+	prefix uint64
 }
 
-// roleRecordsUntil is the reaper's one all-record scan. Deregistration and renewal retain
-// roleClaimsUntil's live-only listing. A marker or put delivered again replaces an older
-// record of either operation, and nothing read here is installed in the role copy.
+// roleRecordsUntil is the reaper's one all-record scan. Deregistration and renewal list with
+// roleClaimsUntil, which skips markers. A marker or put delivered again replaces an older record
+// of either operation, and nothing read here is installed in the role copy. The watch's context
+// outlasts ctx so only the scan's explicit Stop deletes its consumer; the visit ends a cancelled
+// caller's scan at its next record, as roleClaimsUntil does.
 func (r *Registry) roleRecordsUntil(ctx context.Context, kv bus.KeyValue) (roleRecords, error) {
 	type record struct {
 		claim  scannedRoleClaim
@@ -749,7 +753,7 @@ func (r *Registry) roleRecordsUntil(ctx context.Context, kv bus.KeyValue) (roleR
 		op     kvwatch.Op
 	}
 	records := map[string]record{}
-	_, err := kvwatch.ScanExistingRecords(ctx, kv, jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.timerClock(), r.logger(), func(entry kvwatch.Entry) error {
+	scan, err := kvwatch.ScanExistingRecords(context.WithoutCancel(ctx), kv, jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.timerClock(), r.logger(), func(entry kvwatch.Entry) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -768,7 +772,7 @@ func (r *Registry) roleRecordsUntil(ctx context.Context, kv bus.KeyValue) (roleR
 	if err != nil {
 		return roleRecords{}, err
 	}
-	var result roleRecords
+	result := roleRecords{prefix: scan.Prefix}
 	for _, scanned := range records {
 		if scanned.op == kvwatch.OpPut {
 			result.claims = append(result.claims, scanned.claim)
