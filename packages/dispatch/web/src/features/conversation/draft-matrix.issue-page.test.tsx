@@ -220,7 +220,13 @@ async function openIssuePage(
           : []
     ),
     spyOn(api, "listCommentThreads").mockImplementation(async (key) =>
-      commentThreadPage(key === issue.key ? [commentA, commentB] : [])
+      commentThreadPage(
+        key === issue.key
+          ? [commentA, commentB]
+          : ownerRedirect && key === otherIssue.key
+            ? [ownedComment]
+            : []
+      )
     ),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
