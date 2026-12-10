@@ -19,6 +19,9 @@ Settings → Agent tokens shows and edits the private projects each personal tok
 Settings → Groups is for full members and lets group owners manage their groups.
 Settings → Members lets administrators change member kinds and register emails before first sign-in.
 
+The issue outline keeps held content when a source refresh fails.
+A source read that fails before its first answer shows its own Retry.
+
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
 conversation and the Activity tab holds the issue's whole event history. The Spec document

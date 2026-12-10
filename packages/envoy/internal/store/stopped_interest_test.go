@@ -54,7 +54,7 @@ func requireNoInterest(t *testing.T, kv natsgo.KeyValue, id string) {
 // subscription to keep is deleted, and a stopped row is not stopped again on the next pass.
 func TestAStoppedRowKeepsTheSessionsSubscriptionsAndNothingElse(t *testing.T) {
 	t.Parallel()
-	clock := &manualClock{at: time.Now()}
+	clock := &manualClock{at: registryClockStart}
 	reg, kv := clockedRegistry(t, clock)
 	const (
 		issue      = "notifications.dispatch.issue.ACME.ACME-7.>"
@@ -69,8 +69,8 @@ func TestAStoppedRowKeepsTheSessionsSubscriptionsAndNothingElse(t *testing.T) {
 	}
 	putInterest(t, kv, Interest{SessionID: "ses_inbox_only", MachineID: "m1", UpdatedAt: live.UpdatedAt, Topics: []string{
 		"notifications.agent.ses_inbox_only", "notifications.role.acme-worker-2", "notifications.legion.ACME.controller",
-	}})
-	testwait.Eventually(t, "the copy to hold the inbox-only row", func() bool { _, ok := reg.Cached("ses_inbox_only"); return ok })
+	}}, reg.now)
+	testwait.Until(t, "the copy to hold the inbox-only row", func() (bool, bool) { _, ok := reg.Cached("ses_inbox_only"); return ok, ok })
 	clock.Set(clock.Now().Add(InterestReapAllowance(InterestReapGrace) + time.Millisecond))
 	reapGone(t, reg, InterestSweep{Stopped: 1, Reaped: 1})
 	requireStoppedInterest(t, reg, "ses_follower", live.UpdatedAt, live.Dir, issue, stoppedTestTopic, uncaptured)
@@ -83,7 +83,7 @@ func TestAStoppedRowKeepsTheSessionsSubscriptionsAndNothingElse(t *testing.T) {
 // unowned row without the stopped mark is not accepted into the copy.
 func TestAStoppedRowIsRoutedByNoListener(t *testing.T) {
 	t.Parallel()
-	clock := &manualClock{at: time.Now()}
+	clock := &manualClock{at: registryClockStart}
 	reg, kv := clockedRegistry(t, clock)
 	const review = "notifications.github.acme.widgets.pr.3370.review"
 	live := upsertOrFail(t, reg, "ses_follower", stoppedTestTopic)
@@ -101,8 +101,8 @@ func TestAStoppedRowIsRoutedByNoListener(t *testing.T) {
 	if _, err := kv.Put("ses_unowned", raw); err != nil {
 		t.Fatal(err)
 	}
-	putInterest(t, kv, Interest{SessionID: "ses_marker", MachineID: "m2", UpdatedAt: live.UpdatedAt})
-	testwait.Eventually(t, "the watcher to apply the row after the invalid one", func() bool { _, ok := reg.Cached("ses_marker"); return ok })
+	putInterest(t, kv, Interest{SessionID: "ses_marker", MachineID: "m2", UpdatedAt: live.UpdatedAt}, reg.now)
+	testwait.Until(t, "the watcher to apply the row after the invalid one", func() (bool, bool) { _, ok := reg.Cached("ses_marker"); return ok, ok })
 	if row, ok := reg.Cached("ses_unowned"); ok {
 		t.Fatalf("the copy holds an unowned row not marked stopped: %+v", row)
 	}
@@ -132,7 +132,7 @@ func TestAStoppedRowIsRoutedByNoListener(t *testing.T) {
 // remove, the pass keeps it at the exact lifetime boundary and deletes it a millisecond later.
 func TestAStoppedRowLastsUntilTheSessionUnsubscribesDeregistersOrEnds(t *testing.T) {
 	t.Parallel()
-	start := time.Now().Truncate(time.Millisecond)
+	start := registryClockStart
 	clock := &manualClock{at: start}
 	reg, kv := clockedRegistry(t, clock)
 	const extra = "notifications.team.extra"
@@ -170,13 +170,13 @@ func TestAStoppedRowLastsUntilTheSessionUnsubscribesDeregistersOrEnds(t *testing
 // stops only the row it judged.
 func TestAPassStopsNoRowItsSessionWroteDuringThePass(t *testing.T) {
 	t.Parallel()
-	clock := &manualClock{at: time.Now()}
+	clock := &manualClock{at: registryClockStart}
 	reg, _ := clockedRegistry(t, clock)
 	const id = "ses_back"
 	upsertOrFail(t, reg, id, stoppedTestTopic)
 	clock.Set(clock.Now().Add(InterestReapAllowance(InterestReapGrace) + time.Millisecond))
 	sweep, err := reg.Reap(func(id string) (bool, error) {
-		upsertWithin(t, reg, Interest{SessionID: id, MachineID: "m2"}, []string{"notifications.agent." + id})
+		upsertWhileReaping(t, reg, Interest{SessionID: id, MachineID: "m2"}, []string{"notifications.agent." + id})
 		return false, nil
 	}, InterestReapGrace)
 	if err != nil || sweep != (InterestSweep{}) {
@@ -192,10 +192,10 @@ func TestAPassStopsNoRowItsSessionWroteDuringThePass(t *testing.T) {
 func TestAGoneSessionsRowUnderAKeyNoBuildCanWriteIsDeletedRatherThanStopped(t *testing.T) {
 	t.Parallel()
 	readable, unreadable := testnats.LegacyKeys(bus.InterestBucket, "s")
-	stale := time.Now().Add(-time.Hour).UnixMilli()
+	stale := registryClockStart.Add(-time.Hour).UnixMilli()
 	reg, kv, _ := openRegistryOver(t, func(_ natsgo.JetStreamContext, interests, _ natsgo.KeyValue) {
 		for _, id := range []string{readable, unreadable} {
-			putInterest(t, interests, Interest{SessionID: id, MachineID: "earlier", Topics: []string{stoppedTestTopic}, UpdatedAt: stale})
+			putInterest(t, interests, Interest{SessionID: id, MachineID: "earlier", Topics: []string{stoppedTestTopic}, UpdatedAt: stale}, nil)
 		}
 	})
 	reapGone(t, reg, InterestSweep{Reaped: 2})
@@ -214,9 +214,9 @@ func TestAReaperPassDeletesAndLogsARowItCannotStop(t *testing.T) {
 	log := &lockedBuffer{}
 	reg.log = slog.New(slog.NewTextHandler(log, nil))
 	const refused, kept = "ses_stop_refused", "ses_stop_kept"
-	stale := time.Now().Add(-time.Hour).UnixMilli()
+	stale := reg.now().Add(-time.Hour).UnixMilli()
 	for _, id := range []string{refused, kept} {
-		putInterest(t, kv, Interest{SessionID: id, MachineID: "m1", UpdatedAt: stale, Topics: []string{stoppedTestTopic}})
+		putInterest(t, kv, Interest{SessionID: id, MachineID: "m1", UpdatedAt: stale, Topics: []string{stoppedTestTopic}}, reg.now)
 		if _, err := reg.Get(t.Context(), id); err != nil {
 			t.Fatalf("warm %s: %v", id, err)
 		}
@@ -257,15 +257,15 @@ func TestAStopKeepsARowWrittenAfterItsRead(t *testing.T) {
 	t.Cleanup(cleanup)
 	reg, kv := coldRegistry(t, conn)
 	const id = "ses_raced"
-	fresh := Interest{SessionID: id, MachineID: "m2", Topics: []string{stoppedTestTopic}, UpdatedAt: time.Now().UnixMilli()}
+	fresh := Interest{SessionID: id, MachineID: "m2", Topics: []string{stoppedTestTopic}, UpdatedAt: reg.now().UnixMilli()}
 	stale := fresh
-	stale.MachineID, stale.UpdatedAt = "m1", time.Now().Add(-time.Hour).UnixMilli()
-	putInterest(t, kv, stale)
+	stale.MachineID, stale.UpdatedAt = "m1", reg.now().Add(-time.Hour).UnixMilli()
+	putInterest(t, kv, stale, reg.now)
 	if _, err := reg.Get(t.Context(), id); err != nil {
 		t.Fatalf("warm %s: %v", id, err)
 	}
 	current := reg.watcher.KV()
-	raced := &racingUpdateKeyValue{KeyValue: kv, beforeFirstUpdate: func() { putInterest(t, kv, fresh) }}
+	raced := &racingUpdateKeyValue{KeyValue: kv, beforeFirstUpdate: func() { putInterest(t, kv, fresh, reg.now) }}
 	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(raced, current.WatchHandle(), current.Streams()), interestCache{reg})
 	reapGone(t, reg, InterestSweep{})
 	if raced.updates != 1 {
@@ -280,13 +280,12 @@ func TestAStopKeepsARowWrittenAfterItsRead(t *testing.T) {
 // its previous layout left in the bucket.
 func TestAChunkedRowIsStoppedWholeAndLeavesNoChunkOfItsOldLayout(t *testing.T) {
 	t.Parallel()
-	conn := kvchunktest.SmallPayloadNATS(t)
-	clock := &manualClock{at: time.Now()}
-	reg, err := Open(t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
+	conn := smallPayloadConn(t)
+	clock := &manualClock{at: registryClockStart}
+	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(reg.StopWatch)
 	if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -319,10 +318,11 @@ func TestAChunkedRowIsStoppedWholeAndLeavesNoChunkOfItsOldLayout(t *testing.T) {
 // subjects an earlier row could contain.
 func TestAStoppedRowKeepsNoPrivateStreamSubject(t *testing.T) {
 	t.Parallel()
-	clock := &manualClock{at: time.Now()}
+	clock := &manualClock{at: registryClockStart}
 	reg, kv := clockedRegistry(t, clock)
 	const team = "notifications.team.stopped-inventory"
 	for i, pattern := range bus.PrivateStreamSubjects() {
+		// Sequential: each row uses the parent's registry and moves its clock past the reap allowance.
 		t.Run(pattern, func(t *testing.T) {
 			public, privateForm := strings.CutPrefix(pattern, contracts.PrivateSubject("*", ""))
 			private := strings.TrimSuffix(public, ">") + "stopped-inventory"
@@ -334,8 +334,8 @@ func TestAStoppedRowKeepsNoPrivateStreamSubject(t *testing.T) {
 			}
 			id := "ses_inventory_" + strconv.Itoa(i)
 			at := clock.Now().UnixMilli()
-			putInterest(t, kv, Interest{SessionID: id, MachineID: "m1", Topics: []string{team, private}, UpdatedAt: at})
-			testwait.Eventually(t, "the private subject fixture to reach the cache", func() bool { _, ok := reg.Cached(id); return ok })
+			putInterest(t, kv, Interest{SessionID: id, MachineID: "m1", Topics: []string{team, private}, UpdatedAt: at}, reg.now)
+			testwait.Until(t, "the private subject fixture to reach the cache", func() (bool, bool) { _, ok := reg.Cached(id); return ok, ok })
 			clock.Set(clock.Now().Add(InterestReapAllowance(InterestReapGrace) + time.Millisecond))
 			reapGone(t, reg, InterestSweep{Stopped: 1})
 			requireStoppedInterest(t, reg, id, at, "", team)

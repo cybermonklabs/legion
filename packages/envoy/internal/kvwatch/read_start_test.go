@@ -43,7 +43,7 @@ func TestAReadStartPrecedesTheStreamReadAndSubscription(t *testing.T) {
 	}
 	testwait.Receive(t, "the subscription to receive its whole snapshot", held.scanned)
 	held.let()
-	if err := w.WaitFollowing(testContext(t)); err != nil {
+	if err := w.WaitFollowing(testwait.Context(t)); err != nil {
 		t.Fatalf("complete the read: %v", err)
 	}
 	done := into.completions()
@@ -73,7 +73,7 @@ func TestAFailedReadAttemptHasAStartButCannotComplete(t *testing.T) {
 				kvwatch.WithReadStart(func(number uint64) { started <- number }))
 			t.Cleanup(w.Stop)
 			w.Start()
-			if err := w.WaitReady(testContext(t)); err != nil {
+			if err := w.WaitReady(testwait.Context(t)); err != nil {
 				t.Fatalf("wait for the failed start: %v", err)
 			}
 			if number := testwait.Receive(t, "the failed attempt's start", started); number != 1 {
@@ -86,7 +86,7 @@ func TestAFailedReadAttemptHasAStartButCannotComplete(t *testing.T) {
 			if err := kvwatch.WatchOn(w, kv); err != nil {
 				t.Fatalf("repair the failed attempt: %v", err)
 			}
-			if err := w.WaitFollowing(testContext(t)); err != nil {
+			if err := w.WaitFollowing(testwait.Context(t)); err != nil {
 				t.Fatalf("complete the repaired read: %v", err)
 			}
 			if number := testwait.Receive(t, "the repaired attempt's start", started); number != 2 {
