@@ -68,7 +68,8 @@ func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
 // StoredMessageExists reads the one sequence it is given: true for a message the stream holds,
 // false for one a DeleteMsg removed from inside the stream, though the stream holds the message
 // after it, and false for a sequence past the stream's last. The stream's state counts that hole
-// (sessionStreamState.numDeleted), and counted none before the delete. A read the stream does not
+// (sessionStreamState.numDeleted), and counted none before the delete, and so does the read the
+// presence observer makes of it (SessionConsumers.StreamPresence). A read the stream does not
 // answer with a message or its absence proves nothing, and is an error: here, with no stream.
 func TestStoredMessageExistsReadsOneSequence(t *testing.T) {
 	t.Parallel()
@@ -85,6 +86,10 @@ func TestStoredMessageExistsReadsOneSequence(t *testing.T) {
 	}
 	if state := streamStateOf(t, consumers); state.numDeleted != 1 || state.firstSeq != stored[0] || state.lastSeq != stored[2] {
 		t.Fatalf("the stream's state after the delete = %+v, want %d to %d with one message deleted from inside it", state, stored[0], stored[2])
+	}
+	presence, err := consumers.StreamPresence(testwait.Context(t))
+	if err != nil || presence.StreamID == "" || presence.FirstSeq != stored[0] || presence.NumDeleted != 1 {
+		t.Fatalf("StreamPresence after the delete = %+v, %v; want the stream's identity, its first sequence %d and one message deleted from inside it", presence, err, stored[0])
 	}
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)

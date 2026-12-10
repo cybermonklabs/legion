@@ -808,7 +808,7 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 					delivered <- item
 				}
 				_ = message.Ack()
-			})
+			}, nil)
 			if err != nil {
 				t.Fatalf("start the durable subscription: %v", err)
 			}

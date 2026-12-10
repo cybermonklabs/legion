@@ -31,7 +31,8 @@ type censusRig struct {
 
 // newCensusRig starts the session relays of machine test-machine on client, under edge (nil for
 // every listener but an edge one), with the session-consumer connections on url, and the census
-// store beside them at replicas copies.
+// store beside them at replicas copies, its census reading the consumer list every 5 minutes, as
+// a deployment's does.
 func newCensusRig(t *testing.T, client *bus.Client, url string, replicas int, edge *edgeGrant) *censusRig {
 	t.Helper()
 	consumers := newSessionConsumerRigWithConnections(t, client, url, url, nil, nil)
@@ -47,7 +48,7 @@ func newCensusRig(t *testing.T, client *bus.Client, url string, replicas int, ed
 		defer cancel()
 		relays.stop(ctx)
 	})
-	census := startCensusStore(relays, replicas, metrics.New())
+	census := startCensusStore(relays, replicas, 5*time.Minute, metrics.New())
 	t.Cleanup(census.stopWatch)
 	return &censusRig{sessionConsumerRig: consumers, relays: relays, census: census}
 }

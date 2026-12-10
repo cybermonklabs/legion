@@ -126,6 +126,12 @@ type sessionDeliveryOutcome struct {
 	// heard is the registration's mark (sessionDelivery.mark), taken once its topics were stored
 	// and its consumer created or updated, when the session is relayed.
 	heard uint64
+	// toldResume is the registration's resume point whose gap this answer tells: its next sequence
+	// is below the stream's first, and the session's entry records no telling of it
+	// (consumerFor). The entry the registration writes records it (session.SessionEntry.ToldResumeGap),
+	// so the next registration with the same point is told no gap from it. nil for an answer that
+	// tells no resume point's gap.
+	toldResume *session.ToldResumePoint
 }
 
 // relayed reports whether the session's entry records consumer delivery (session.DeliveryConsumer):
@@ -186,6 +192,17 @@ type sessionDelivery struct {
 	// consumer delete took (deleteConsumer); nil, which counts nothing, unless main or a test sets
 	// it before the relays start (startSessionRelays has its gauges follow them).
 	outcomes *deliveryOutcomes
+	// gaps is the gap marks of the relay (sessionRelays.gaps), which each registration's answer
+	// settles (registrationGap); nil, which counts no gap, until startSessionRelays sets it.
+	gaps *gapNotices
+	// moves is the machine marks of the relay (sessionRelays.moves), which each registration whose
+	// previous entry named another machine id sets before its entry write (registrationMove); nil,
+	// which keeps no mark, until startSessionRelays sets it.
+	moves *relayMoveMarks
+	// registrations is the registrations under way the relay's start causes read
+	// (sessionRelays.registrations), which each registration begins and settles
+	// (registrationMove); nil, which keeps none, until startSessionRelays sets it.
+	registrations *relayRegistrations
 	// marks is the last mark taken (mark).
 	marks atomic.Uint64
 	// now is the clock of the no-grant backoff; time.Now unless a test sets it.
@@ -226,6 +243,12 @@ type sessionDelivery struct {
 	// once drives the first pass alone.
 	beforeRepairPlan func()
 	afterRepairPlan  func()
+	// beforeAnswer runs at the top of each answerRegistration, after the registration's entry is
+	// written and before its known-session record's write and its answer; nil unless a test sets
+	// it. The entry's write can start the session's relay run, whose first frame can go out before
+	// the answer, and only a test that holds this window can send that frame first, and prove the
+	// answer and the frame count the gap they both tell once (gapNotices).
+	beforeAnswer func()
 	// afterStoredRowRead runs in a write of the stored row's filter after the bucket's newest
 	// interest row is read and before the consumer call that writes it: every pass of one
 	// (storedFilterStep), and the relay restart's own first write, whose row the restart reads
@@ -731,11 +754,14 @@ func (m *sessionDelivery) drain(ctx context.Context) {
 // filter and its row. The lock (sessionLocks) is no re-entrant one, so the pass takes it once
 // and the caller releases it once, on every path out of the pass. A registration refused before
 // the lock was taken returns noUnlock, so the caller releases what it was given either way.
-func (m *sessionDelivery) register(ctx context.Context, body listenerwire.SubscribeRequest, topics []string, wasStopped bool) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
+//
+// told is the resume point the session's entry records as told (session.SessionEntry.ToldResumeGap),
+// which consumerFor tells no gap from again.
+func (m *sessionDelivery) register(ctx context.Context, body listenerwire.SubscribeRequest, topics []string, wasStopped bool, told *session.ToldResumePoint) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
 	if m != nil && m.beforeRegister != nil {
 		m.beforeRegister()
 	}
-	outcome, refusal, unlock := m.consumerFor(ctx, body, topics, wasStopped)
+	outcome, refusal, unlock := m.consumerFor(ctx, body, topics, wasStopped, told)
 	if refusal == nil && m != nil && m.afterRegisterFilter != nil {
 		m.afterRegisterFilter()
 	}
@@ -867,13 +893,24 @@ func versionPart(version string, i int) (int, bool) {
 // the repair that follows the session entry of a registration that is answered
 // (confirmRegistered), and the settle of one that is not (registerSession).
 //
+// The answer tells a gap (listenerwire.DeliveryAnswer.Gap) where the consumer call reports one
+// (bus.SessionConsumerStart.Gap), as when it creates the consumer below the stream's first
+// sequence, and where the registration's resume point names the current stream and the next
+// sequence that point is owed, its seq plus 1, is below the stream's first sequence, read with
+// the stream's identity in one read (bus.SessionConsumers.StreamIDAndFirstSequence), unless told,
+// the point the session's entry records as told already, is that point. Such an answer names the
+// point (sessionDeliveryOutcome.toldResume) for the entry to record, so a heartbeat that sends it
+// again is told no gap from it, while another point, or one on another stream, is compared again.
+// A registration with no resume point is told only the gap the consumer call reports: Ensure
+// reports none for a consumer that exists.
+//
 // It returns the session's lock held over that filter, which the caller releases (register); a
 // refusal decided before the lock was taken returns noUnlock. A refusal decided after the call
 // was sent says the filter may be on the consumer (deliveryRefusal.filtered).
 //
 // ctx bounds its calls: the route bounds every consumer call of one registration, and its store
 // work, from when it takes the request, by sendRequestBudget (subscribeHandler).
-func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.SubscribeRequest, topics []string, wasStopped bool) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
+func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.SubscribeRequest, topics []string, wasStopped bool, told *session.ToldResumePoint) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
 	var delivery listenerwire.SubscribeDelivery
 	if body.Delivery != nil {
 		delivery = *body.Delivery
@@ -911,14 +948,19 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	}
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, m.registrationCallBudgetOr())
 	defer cancel()
-	streamID, err := m.consumers.StreamID(ctx)
+	streamID, firstSeq, err := m.consumers.StreamIDAndFirstSequence(ctx)
 	if err != nil {
 		return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), noUnlock
 	}
 	var startSeq uint64
+	var toldResume *session.ToldResumePoint
 	epoch := delivery.Epoch
 	if resume := delivery.Resume; resume != nil && resume.Seq != nil && resume.StreamID == streamID {
 		startSeq = *resume.Seq + 1
+		point := session.ToldResumePoint{StreamID: streamID, Seq: *resume.Seq}
+		if startSeq < firstSeq && (told == nil || *told != point) {
+			toldResume = &point
+		}
 	}
 	unlock := m.locks.lock(body.SessionID)
 	ensure := m.consumers.Ensure
@@ -941,7 +983,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	// The session holds a consumer now, and one this call created for a session whose relay found
 	// none is a consumer made again after it was lost (sessionConsumerCounts.registered).
 	m.consumerCounts.registered(body.SessionID, start.Created)
-	gap := start.Gap
+	gap := start.Gap || toldResume != nil
 	// The lock the caller is handed is released once, on every path out of its pass
 	// (registerPass): a session lock held by nobody would stop every later call for that
 	// session, this listener's relay restarts among them.
@@ -957,6 +999,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 		consumerStart: start.StartSeq,
 		ackFloor:      start.AckFloor,
 		heard:         m.mark(),
+		toldResume:    toldResume,
 	}, nil, unlock
 }
 

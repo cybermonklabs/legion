@@ -43,13 +43,22 @@ type relayRecord struct {
 	// owner is the run that holds the relay now: its first run, then each run that replaced one.
 	owner *relayRun
 	// ending is set when apply or stopAll took the session from a live owner for a cause that ends
-	// the relay, which the owner's exit finishes (runExited); ended once the finisher ended it.
+	// the relay, endCause, which the owner's exit finishes (runExited); ended once the finisher
+	// ended it.
 	ending, ended bool
+	endCause      relayCancelReason
+	// cause is what made the relay, which its relay_start record names (relayStartCause).
+	cause relayStartCause
 	// started is set at the relay's first successful consumer start, which sets boundary, H: the
 	// stream's last sequence that start read. A later start that recreated the consumer raises it
 	// to its own reading where that is higher; one that kept the consumer leaves it.
 	started  bool
 	boundary uint64
+	// gain is the evidence of the bind whose gain started the relay (relayRun.gain), nil for a
+	// relay no gain started; move is the move judgment of the relay's first successful consumer
+	// start (judgeMove), which no later start of any of its runs makes again.
+	gain *bindEvidence
+	move relayMoveJudgment
 	// priorDelivered is the largest delivered position the relay's starts read from the consumer
 	// before they kept or recreated it (bus.SessionConsumerStart.PriorDelivered): a first send at or
 	// below it is a copy sent again.
@@ -168,39 +177,57 @@ func relayEndedBy(cause relayCancelReason) bool {
 }
 
 // relayFor makes run the owner of sessionID's relay: the relay of previous, the run it replaces,
-// unless the finisher ended that relay or is about to, and a new relay with a new id and record
-// otherwise.
-func (m *sessionRelays) relayFor(sessionID string, previous, run *relayRun) *relayRecord {
+// unless the finisher ended that relay or is about to, and a new relay with a new id and record,
+// made for cause, otherwise. It reports whether run joined a relay that had started, so that it
+// replaced a run of that relay (run_replaced); a run that joins a relay no start of which
+// succeeded replaces none that relayed anything, and writes no record.
+func (m *sessionRelays) relayFor(sessionID string, previous, run *relayRun, cause relayStartCause) (*relayRecord, bool) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	var record *relayRecord
 	if previous != nil && previous.relay != nil && !previous.relay.ended && !previous.relay.ending {
 		record = previous.relay
 	} else {
-		record = &relayRecord{id: nuid.Next(), sessionID: sessionID}
+		record = &relayRecord{id: nuid.Next(), sessionID: sessionID, gain: run.gain, cause: cause}
 		if m.records == nil {
 			m.records = map[*relayRecord]struct{}{}
 		}
 		m.records[record] = struct{}{}
 	}
+	joined := record.owner != nil && record.started
 	record.owner, run.relay = run, record
-	return record
+	return record, joined
 }
 
 // relayStarted takes a successful consumer start of run into its relay's record: the boundary H
 // and the largest prior delivered position, and the done ranges the consumer can no longer hand
 // back go: those at or below the floor the start read, and those of another stream. A message the
-// record has not settled stays whatever its sequence.
+// record has not settled stays whatever its sequence. The relay's first start judges its move
+// (judgeMove), from the session's machine mark, which it takes, the evidence of the bind whose
+// gain started the relay, and the consumer as the start read it before it kept or recreated it,
+// and counts the move it judged.
+//
+// Once framesMu is let go, the relay's first start writes its relay_start record, which it
+// captured with the judgment, and a start that recreated the consumer its consumer_recreated
+// record. A start a gain made reaches relay-start-after-judgment-before-record between the two
+// (startRecordHold), on the relays' own context, never the run's, so a record a test holds there
+// is written whole after a later bind, and after its run was cancelled, with the bind and the
+// judgment it committed.
 func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerStart) {
 	m.framesMu.Lock()
-	defer m.framesMu.Unlock()
 	record := run.relay
 	if record == nil || record.ended {
+		m.framesMu.Unlock()
 		return
 	}
+	first := !record.started
 	switch {
-	case !record.started:
+	case first:
 		record.started, record.boundary = true, start.LastSeq
+		record.move = judgeMove(m.moves.take(record.sessionID), record.gain, start)
+		if record.move.kind != "" {
+			m.outcomes().moved(record.move.kind)
+		}
 	case start.Created:
 		record.boundary = max(record.boundary, start.LastSeq)
 	}
@@ -211,6 +238,31 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 			continue
 		}
 		done.dropThrough(start.AckFloor)
+	}
+	captured := relayStartRecord{sessionID: record.sessionID, relayID: record.id, runID: run.id, cause: record.cause, lastSeq: start.LastSeq, move: record.move}
+	boundary := record.boundary
+	m.framesMu.Unlock()
+	if first {
+		if record.gain != nil {
+			m.startRecordHold(captured)
+		}
+		m.log.relayStart(captured)
+	}
+	if start.Created {
+		m.log.consumerRecreated(captured.sessionID, captured.relayID, captured.runID, start.LastSeq, boundary)
+	}
+}
+
+// startRecordHold is relay-start-after-judgment-before-record for r, a relay start a gain made
+// whose judgment is committed and record captured: the observation build holds it there, by the
+// session, the relay and run, the bind's id and its acquisition's ordinal, on the relays' own
+// context (the listener's stop), and a package test through beforeStartRecord. Every other build
+// passes at once. No mutex is held, so other relays, later binds and the loop go on.
+func (m *sessionRelays) startRecordHold(r relayStartRecord) {
+	point := observationPoint{SessionID: r.sessionID, RelayID: r.relayID, RunID: r.runID, BindID: r.move.bind.bindID, Acquisition: r.move.bind.acquisition}
+	observeRelayStartBeforeRecord(m.ctx, point)
+	if m.beforeStartRecord != nil {
+		m.beforeStartRecord(point)
 	}
 }
 
@@ -317,20 +369,14 @@ func (m *sessionRelays) stopAwaitingLocked(record *relayRecord, identity *relayI
 	}
 }
 
-// settleLocked lets identity go: its sequence joins the record's done ranges, and the tokens of
-// its forgotten copies go with it. An open receipt a listener's own answer settled stays open: no
-// completion of the session's closed it.
+// settleLocked lets identity go: it leaves the record (retireLocked), and its sequence joins the
+// record's done ranges, so a later copy of it counts no receipt again. An open receipt a
+// listener's own answer settled stays open: no completion of the session's closed it.
 func (m *sessionRelays) settleLocked(record *relayRecord, identity *relayIdentity) {
 	if identity.settled {
 		return
 	}
-	identity.settled = true
-	m.stopAwaitingLocked(record, identity)
-	for _, token := range identity.forgotten {
-		delete(m.forgotten, token)
-	}
-	identity.forgotten = nil
-	delete(record.identities, identity.key)
+	m.retireLocked(record, identity)
 	if record.done == nil {
 		record.done = map[string]*seqRanges{}
 	}
@@ -340,6 +386,19 @@ func (m *sessionRelays) settleLocked(record *relayRecord, identity *relayIdentit
 		record.done[identity.key.streamID] = done
 	}
 	done.add(identity.key.seq)
+}
+
+// retireLocked takes identity out of record: it is settled, leaves the messages awaiting a
+// receipt, and the tokens of its forgotten copies go with it. An open receipt stays open, as
+// settleLocked keeps it.
+func (m *sessionRelays) retireLocked(record *relayRecord, identity *relayIdentity) {
+	identity.settled = true
+	m.stopAwaitingLocked(record, identity)
+	for _, token := range identity.forgotten {
+		delete(m.forgotten, token)
+	}
+	identity.forgotten = nil
+	delete(record.identities, identity.key)
 }
 
 // replyCountedLocked counts reply, a reply to frame, in frame's relay's record. A received, or a
@@ -445,10 +504,10 @@ func (m *sessionRelays) forgottenLocked(token string, frame *relayFrame) {
 }
 
 // endRelayOf is the relay finisher's call from apply and stopAll, which have just cancelled run,
-// the session's current run, for a cause that ends its relay: a relay whose run has returned is
-// finished at once, and one whose run is live is marked ending and finished at that run's exit
-// (runExited), once the run has stopped taking receipts.
-func (m *sessionRelays) endRelayOf(run *relayRun) {
+// the session's current run, for cause, a cause that ends its relay: a relay whose run has
+// returned is finished at once, and one whose run is live is marked ending, for cause, and
+// finished at that run's exit (runExited), once the run has stopped taking receipts.
+func (m *sessionRelays) endRelayOf(run *relayRun, cause relayCancelReason) {
 	m.framesMu.Lock()
 	record := run.relay
 	if record == nil || record.ended {
@@ -456,19 +515,18 @@ func (m *sessionRelays) endRelayOf(run *relayRun) {
 		return
 	}
 	if record.owner == run && !run.returned {
-		record.ending = true
+		record.ending, record.endCause = true, cause
 		m.framesMu.Unlock()
 		return
 	}
-	open := m.finishLocked(record)
-	m.framesMu.Unlock()
-	m.outcomes().relayEnded(open)
+	m.finish(record, cause)
 }
 
 // runExited is the relay finisher's call from run's exit: run has returned for cause, the cause
 // its context carries or that its own check of the session gave. It finishes run's relay when run
-// still holds it and the relay was marked ending or cause ends it; a run a new run replaced leaves
-// the relay to that run, and a relay already finished counts nothing more.
+// still holds it and the relay was marked ending, for the cause it was marked for, or cause ends
+// it; a run a new run replaced leaves the relay to that run, and a relay already finished counts
+// nothing more.
 func (m *sessionRelays) runExited(run *relayRun, cause relayCancelReason) {
 	m.framesMu.Lock()
 	run.returned = true
@@ -477,9 +535,24 @@ func (m *sessionRelays) runExited(run *relayRun, cause relayCancelReason) {
 		m.framesMu.Unlock()
 		return
 	}
+	if record.ending {
+		cause = record.endCause
+	}
+	m.finish(record, cause)
+}
+
+// finish ends record for cause, once, under framesMu, which it lets go: it counts the open
+// receipts the end answers, and writes the relay's relay_end record where a start of the relay
+// succeeded, so a relay whose run was cancelled before any start writes no end of a relay that
+// never started.
+func (m *sessionRelays) finish(record *relayRecord, cause relayCancelReason) {
+	started, runID := record.started, record.owner.id
 	open := m.finishLocked(record)
 	m.framesMu.Unlock()
 	m.outcomes().relayEnded(open)
+	if started {
+		m.log.relayEnd(record.sessionID, record.id, runID, cause, open)
+	}
 }
 
 // finishLocked ends record, once: it answers the open receipts its end counts, takes them and its

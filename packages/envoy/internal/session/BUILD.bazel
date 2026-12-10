@@ -73,6 +73,7 @@ go_test(
         "session_timing_test.go",
         "state_test.go",
         "stopwatch_test.go",
+        "told_resume_gap_test.go",
     ],
     embed = [":session"],
     deps = [

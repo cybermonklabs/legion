@@ -21,7 +21,10 @@ go_library(
 
 go_test(
     name = "listenertest_test",
-    srcs = ["listenertest_test.go"],
+    srcs = [
+        "control_test.go",
+        "listenertest_test.go",
+    ],
     # Its tests build the listener with the host go in the checkout (testcheckout), with the
     # runner's module cache.
     tags = [

@@ -1,0 +1,215 @@
+// The count of the gap notices the listener sends a session (docs/architecture.md, "Gap
+// notices"): a notice that messages may be missing, told by a registration's answer (its
+// delivery.gap), by a frame that carries Envoy-Gap, and by the edge's repository mark, which is a
+// frame carrying Envoy-Gap too. A session that registers while its relay runs can be told one gap
+// twice, once by the answer and once by the run's next frame, in either order, so each session
+// keeps a mark between the two, and the gap outcome counts each notice once. No gap writes a log
+// line.
+
+package main
+
+import (
+	"log/slog"
+	"sync"
+
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
+)
+
+// gapMark is where a session's gap notice stands between a registration's answer and its relay's
+// next frame (gapNotices).
+type gapMark uint8
+
+const (
+	// gapNone: no notice waits on another; a frame with Envoy-Gap is a notice of its own.
+	gapNone gapMark = iota
+	// gapPending: a pass of a registration of the session computed an answer gap, and its answer
+	// is not written yet.
+	gapPending
+	// gapFrameTold: pending, and the session's run has sent a frame with Envoy-Gap since, which
+	// told the same notice before the answer could.
+	gapFrameTold
+	// gapAnswered: a 200 answer told the gap; the run's next frame, with or without Envoy-Gap, is
+	// the same notice and tells no new one.
+	gapAnswered
+)
+
+// gapNotices is each session's gap mark, which a relay set keeps (sessionRelays.gaps) and the
+// registrations of its listener reach through their delivery (sessionDelivery.gaps). A
+// registration's pass that computes an answer gap sets the mark before its entry write, since that
+// write can start the session's run, whose first frame can go out before the answer is written.
+// The table the marks follow, and what each event counts:
+//
+//	mark        event                                                 count  mark after
+//	none        a pass computes an answer gap                         0      pending
+//	pending     another pass of the same registration                 0      pending
+//	pending     the run sends a frame with Envoy-Gap                  0      frame told
+//	pending     the 200 answer is written                             +1     answered
+//	frame told  the 200 answer is written                             +1     none
+//	answered    the run sends its next frame, with or without the gap 0      none
+//	pending     the registration answers anything but 200             0      none
+//	frame told  the registration answers anything but 200             +1     none
+//	none        a frame with Envoy-Gap, or the edge's repository mark +1     none
+//
+// A frame with Envoy-Gap sent while the frame told mark stands is a further notice, which counts
+// at once. A mark that stands as answered waits for the session's next frame, however long. The
+// zero gapNotices counts on no delivery; delivery is set before any registration or relay run.
+type gapNotices struct {
+	mu    sync.Mutex
+	marks map[string]gapMark
+	// delivery's outcomes count each notice (deliveryOutcomes, outcomeGap).
+	delivery *sessionDelivery
+}
+
+// count counts one gap notice.
+func (n *gapNotices) count() {
+	if n.delivery != nil {
+		n.delivery.outcomes.count(outcomeGap)
+	}
+}
+
+// setLocked records mark as sessionID's, forgetting the session at gapNone.
+func (n *gapNotices) setLocked(sessionID string, mark gapMark) {
+	if mark == gapNone {
+		delete(n.marks, sessionID)
+		return
+	}
+	if n.marks == nil {
+		n.marks = map[string]gapMark{}
+	}
+	n.marks[sessionID] = mark
+}
+
+// answerFound is a pass of a registration of sessionID that computed an answer gap: the mark is
+// pending, unless a frame of the session told the gap already.
+func (n *gapNotices) answerFound(sessionID string) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if mark := n.marks[sessionID]; mark != gapPending && mark != gapFrameTold {
+		n.setLocked(sessionID, gapPending)
+	}
+}
+
+// answered is the answer of the registration that set sessionID's mark: ok for a 200, which tells
+// the gap, and false for any other, which tells none. Either way it counts a frame's notice the
+// mark holds.
+func (n *gapNotices) answered(sessionID string, ok bool) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	mark := n.marks[sessionID]
+	switch {
+	case mark == gapPending && ok:
+		n.setLocked(sessionID, gapAnswered)
+	case mark == gapPending, mark == gapFrameTold:
+		n.setLocked(sessionID, gapNone)
+	}
+	n.mu.Unlock()
+	if mark == gapFrameTold || (mark == gapPending && ok) {
+		n.count()
+	}
+}
+
+// frameSent is a frame the session's relay published, with Envoy-Gap where gap is set: the edge's
+// repository mark is such a frame too. A frame too large to send is never published, and tells
+// nothing (passTooLarge carries its gap on to the next frame).
+func (n *gapNotices) frameSent(sessionID string, gap bool) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	mark := n.marks[sessionID]
+	counts := false
+	switch mark {
+	case gapNone:
+		counts = gap
+	case gapPending:
+		if gap {
+			n.setLocked(sessionID, gapFrameTold)
+		}
+	case gapFrameTold:
+		counts = gap
+	case gapAnswered:
+		n.setLocked(sessionID, gapNone)
+	}
+	n.mu.Unlock()
+	if counts {
+		n.count()
+	}
+}
+
+// registrationGap is one registration's part in its session's gap mark (gapNotices): whether a
+// pass of it computed an answer gap, which set the mark, and the resume point its entry write
+// recorded as told (session.SessionEntry.ToldResumeGap). subscribeHandler makes one for each
+// registration and settles it once: answerRegistration where it writes the 200, and the handler's
+// deferred settle on every other answer.
+type registrationGap struct {
+	notices   *gapNotices
+	sessionID string
+	marked    bool
+	told      *session.ToldResumePoint
+	settled   bool
+}
+
+// registrationGap is the part of sessionID's registration in the session's gap mark, on the
+// marks of m's relay (sessionDelivery.gaps); a delivery with no relay counts none.
+func (m *sessionDelivery) registrationGap(sessionID string) *registrationGap {
+	g := &registrationGap{sessionID: sessionID}
+	if m != nil {
+		g.notices = m.gaps
+	}
+	return g
+}
+
+// found is a pass of the registration that computed an answer gap, before its entry write.
+func (g *registrationGap) found() {
+	if g == nil {
+		return
+	}
+	g.marked = true
+	g.notices.answerFound(g.sessionID)
+}
+
+// recorded is the registration's entry write, which recorded told as the resume point whose gap
+// its answer tells.
+func (g *registrationGap) recorded(told *session.ToldResumePoint) {
+	if g != nil && told != nil {
+		g.told = told
+	}
+}
+
+// answeredOK is the registration's 200, about to be written: its answer's gap counts here.
+func (g *registrationGap) answeredOK() {
+	if g == nil || g.settled {
+		return
+	}
+	g.settled = true
+	if g.marked {
+		g.notices.answered(g.sessionID, true)
+	}
+}
+
+// refused settles a registration that answered anything but 200: its mark clears, counting a
+// frame's notice it holds, and a resume point its entry write recorded as told is named in one
+// WARN, since the answer that would have told the session its gap was never written and the next
+// registration with that point is told none. The relay's start still tells a gap the consumer's
+// floor shows.
+func (g *registrationGap) refused(logger *logging.Logger) {
+	if g == nil || g.settled {
+		return
+	}
+	g.settled = true
+	if g.marked {
+		g.notices.answered(g.sessionID, false)
+	}
+	if g.told != nil {
+		logger.Warn("listener refused a registration whose entry records its resume point's gap as told; no answer told the session the gap",
+			slog.String("session_id", g.sessionID),
+			slog.String("resume_stream_id", g.told.StreamID),
+			slog.Uint64("resume_seq", g.told.Seq))
+	}
+}

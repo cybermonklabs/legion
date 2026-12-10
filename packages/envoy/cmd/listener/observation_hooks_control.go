@@ -13,9 +13,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/censusstate"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -25,10 +28,11 @@ import (
 // cmd/cipherd's cipher_test_time_unit): a control server on the loopback address
 // ENVOY_OBSERVATION_ADDR names, through which a test holds the listener at each named barrier
 // (observation_barriers.go) and releases it, reads the one ordered stream of the barriers' events,
-// the relay loop's passes and stops, the gains' starts and every pull request the relays send, and
-// reads and moves the listener's controlled clock. Settings, authentication, registration, the
-// NATS connections and metrics run the production code in this build as in every other. Events
-// go to the control stream alone, never to the log. internal/listenertest is the client.
+// the relay loop's passes and stops, the gains' starts, every pull request the relays send and
+// every batch the census settled, reads the census record the listener serves, and reads and moves
+// the listener's controlled clock. Settings, authentication, registration, the NATS connections and
+// metrics run the production code in this build as in every other. Events go to the control stream
+// alone, never to the log. internal/listenertest is the client.
 //
 // The routes, under /test/:
 //
@@ -39,6 +43,7 @@ import (
 //	GET  /test/events?after=N&wait=D  {"events": [...]}: the events numbered after N, waiting up to D for one
 //	GET  /test/clock               {"now", "armed"}: the controlled clock's present and pending deadlines
 //	POST /test/clock               {"advance": D} or {"set": time}: move the controlled clock, then answer as GET does
+//	GET  /test/census              the census record the listener serves now: {"served", "epoch", "bucket", "record"}
 
 // observationListeningLine is the message of the log line that names the control server's bound
 // address, as its addr field, which internal/listenertest reads.
@@ -51,8 +56,9 @@ const observationEventsWaitMax = 30 * time.Second
 var listenerObservation = newObservation()
 
 // observationClock is the listener's controlled clock: GET and POST /test/clock read and move it.
-// It drives only the presence observer; the API, the NATS deadlines, the pulls and every session's
-// timing keep the real clock.
+// It drives only the presence observer and the census's schedule of consumer-list reads; the API,
+// the NATS deadlines, the pulls, the census's fetches and every session's timing keep the real
+// clock.
 var observationClock = clocktest.New(time.Now())
 
 // observedRuns is each session's latest relay run, by the run id its context carries
@@ -74,6 +80,10 @@ var heldMoves struct {
 	sync.Mutex
 	bySession map[string][]func()
 }
+
+// observedCensusStore is the listener's census store (observeCensusStore), whose snapshot GET
+// /test/census reports; nil on a listener that runs none.
+var observedCensusStore atomic.Pointer[censusstate.Store]
 
 func init() {
 	session.BeforeMoveHeard = beforeMoveHeard
@@ -177,6 +187,12 @@ func observeRunStart(ctx context.Context, sessionID string) {
 	observedRuns.bySession[sessionID] = observedRun{id: origin.RunID, ctx: ctx}
 }
 
+// observeRunExit records that the run finished its relay accounting and exit bookkeeping.
+func observeRunExit(ctx context.Context, cause relayCancelReason) {
+	origin, _ := bus.PullOriginOf(ctx)
+	listenerObservation.record(observationEvent{Kind: observationRunExit, observationPoint: originPoint(origin), Reason: cause.String()})
+}
+
 // latestRun is sessionID's latest run, and false when no run of it started.
 func latestRun(sessionID string) (observedRun, bool) {
 	observedRuns.Lock()
@@ -204,6 +220,13 @@ func observeRelayAfterRestart(ctx context.Context, sessionID string, boundary ob
 	})
 }
 
+// observeRelayStartBeforeRecord holds a gain's relay start at
+// relay-start-after-judgment-before-record, for point, on ctx, the relays' own context, which the
+// listener's stop ends: never the run's, so a record held here outlives its run's cancellation.
+func observeRelayStartBeforeRecord(ctx context.Context, point observationPoint) {
+	listenerObservation.wait(ctx, barrierRelayStartAfterJudgmentBeforeRecord, point, nil)
+}
+
 func observeBeforeBind(ctx context.Context) {
 	listenerObservation.wait(ctx, barrierListenerBeforeBind, observationPoint{}, nil)
 }
@@ -227,6 +250,79 @@ func observeStopAll(reason relayCancelReason) {
 func observeGainStart(sessions int) {
 	listenerObservation.record(observationEvent{Kind: observationGainStart, Sessions: &sessions})
 }
+
+// observeCensus is the census at boundary, reporting census: census-batch-settled is recorded and
+// never held; each of the census's barriers waits on ctx while a hold catches it, and
+// census-before-fetch and census-after-start, reached with no hold, record a passed event.
+func observeCensus(ctx context.Context, boundary string, census observedCensus) {
+	describe := func(event *observationEvent) { event.Census = &census }
+	switch boundary {
+	case observationCensusBatchSettled:
+		listenerObservation.record(observationEvent{Kind: observationCensusBatchSettled, Census: &census})
+	case barrierCensusBeforeFetch, barrierCensusAfterStart:
+		if !listenerObservation.wait(ctx, boundary, observationPoint{}, describe) {
+			listenerObservation.record(observationEvent{Kind: observationPassed, Barrier: boundary, Census: &census})
+		}
+	default:
+		listenerObservation.wait(ctx, boundary, observationPoint{}, describe)
+	}
+}
+
+// observeCensusStore names store as the census store whose record GET /test/census reports.
+func observeCensusStore(store *censusstate.Store) {
+	observedCensusStore.Store(store)
+}
+
+// observedCensusRecord is the census record the listener serves, as GET /test/census reports it
+// from the census store's snapshot (censusstate.Store.Snapshot), with no request: Served says the
+// store serves a snapshot now, Epoch and Bucket name the bucket incarnation the snapshot was read
+// from, as the store's watcher counts them and by the creation time of its stream, and Record is
+// the census record that incarnation holds, nil where it holds none.
+type observedCensusRecord struct {
+	Served bool              `json:"served"`
+	Epoch  uint64            `json:"epoch,omitempty"`
+	Bucket *time.Time        `json:"bucket,omitempty"`
+	Record *observedFrontier `json:"record,omitempty"`
+}
+
+// observedFrontier is a census record as observedCensusRecord carries it (censusstate.Frontier),
+// with the revision it is stored at.
+type observedFrontier struct {
+	Revision          uint64    `json:"revision"`
+	Nonce             string    `json:"nonce"`
+	Stream            string    `json:"stream"`
+	BaselineSequence  uint64    `json:"baseline_sequence"`
+	BaselineWrittenAt time.Time `json:"baseline_written_at"`
+	Frontier          uint64    `json:"frontier"`
+	Awaited           []uint64  `json:"awaited"`
+	Uncounted         uint64    `json:"uncounted"`
+}
+
+// servedCensusRecord is the census record the listener serves now (observedCensusRecord).
+func servedCensusRecord() observedCensusRecord {
+	snapshot, ok := observedCensusStore.Load().Snapshot()
+	if !ok {
+		return observedCensusRecord{}
+	}
+	served := observedCensusRecord{Served: true, Epoch: snapshot.Epoch, Bucket: &snapshot.Bucket}
+	if committed := snapshot.Frontier; committed != nil {
+		record := committed.Frontier
+		served.Record = &observedFrontier{
+			Revision: committed.Revision, Nonce: record.Nonce, Stream: record.Stream,
+			BaselineSequence: record.BaselineSequence, BaselineWrittenAt: record.BaselineWrittenAt,
+			Frontier: record.Frontier, Awaited: append([]uint64{}, record.Awaited...), Uncounted: record.Uncounted,
+		}
+	}
+	return served
+}
+
+// presenceClock is the clock the presence observer's cycles run on: the controlled clock, which a
+// test moves through POST /test/clock to step a cycle.
+func presenceClock() clock.Clock { return observationClock }
+
+// censusListClock is the clock the census's schedule of consumer-list reads runs on: the
+// controlled clock, which a test moves through POST /test/clock to bring the next read due.
+func censusListClock() clock.Clock { return observationClock }
 
 // beforeMoveHeard is the session cache's relay-before-move-heard (session.BeforeMoveHeard): a
 // record of a session a hold catches, and every later record of that session, wait unapplied; a
@@ -391,6 +487,9 @@ func observationRoutes(o *observation) http.Handler {
 			return
 		}
 		writeObservationClock(w)
+	})
+	mux.HandleFunc("GET /test/census", func(w http.ResponseWriter, _ *http.Request) {
+		writeObservationJSON(w, http.StatusOK, servedCensusRecord())
 	})
 	return mux
 }

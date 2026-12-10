@@ -27,6 +27,10 @@ const (
 	BarrierListenerBeforeHealthCheck           = "listener-before-health-check"
 	BarrierListenerBeforeOwnershipDrain        = "listener-before-ownership-drain"
 	BarrierRelayStartAfterJudgmentBeforeRecord = "relay-start-after-judgment-before-record"
+	BarrierCensusBeforeFetch                   = "census-before-fetch"
+	BarrierCensusBeforeCommit                  = "census-before-commit"
+	BarrierCensusAfterCommit                   = "census-after-commit"
+	BarrierCensusAfterStart                    = "census-after-start"
 )
 
 // Barriers is every barrier, in the order cmd/listener lists them.
@@ -39,6 +43,10 @@ var Barriers = []string{
 	BarrierListenerBeforeHealthCheck,
 	BarrierListenerBeforeOwnershipDrain,
 	BarrierRelayStartAfterJudgmentBeforeRecord,
+	BarrierCensusBeforeFetch,
+	BarrierCensusBeforeCommit,
+	BarrierCensusAfterCommit,
+	BarrierCensusAfterStart,
 }
 
 // The kinds of the control stream's events (Event.Kind).
@@ -59,6 +67,34 @@ const (
 	EventGainStart = "gain-start"
 	// EventPullRequest: a relay's pull published a request, or tried to (Request).
 	EventPullRequest = "pull-request"
+	// EventPassed: a reach of census-before-fetch or census-after-start went on at once, since no
+	// hold caught it (Census).
+	EventPassed = "passed"
+	// EventCensusBatchSettled: the census is done with a batch it fetched (Census, whose End
+	// names the batch's end). It is a report, never a hold.
+	EventCensusBatchSettled = "census-batch-settled"
+	// EventRunExit: a run finished its relay accounting and exit bookkeeping (Reason).
+	EventRunExit = "run-exit"
+)
+
+// The ends of a batch the census fetched, as an EventCensusBatchSettled event's Census.End names
+// them.
+const (
+	// CensusEndAcknowledged: the batch is recorded, where it held a message to count, and
+	// acknowledged.
+	CensusEndAcknowledged = "acknowledged"
+	// CensusEndDroppedAtPinCheck: the durable's pinned client was not the batch's pin id, so nothing
+	// of the batch is counted or acknowledged.
+	CensusEndDroppedAtPinCheck = "dropped-at-pin-check"
+	// CensusEndDroppedAtRefusedCommit: the batch was counted, its commit was refused and the
+	// listener no longer held the pin, so nothing of it is recorded or acknowledged.
+	CensusEndDroppedAtRefusedCommit = "dropped-at-refused-commit"
+	// CensusEndRecordedInNewCount: the batch was counted, its commit found no record, and the new
+	// count the listener started records it; it is acknowledged.
+	CensusEndRecordedInNewCount = "recorded-in-new-count"
+	// CensusEndLeft: the batch is left unacknowledged for the server to deliver again, and nothing
+	// of it is recorded.
+	CensusEndLeft = "left-unacknowledged"
 )
 
 // Point is what a barrier is reached for, and Selector what a hold catches reaches by: each field a
@@ -107,6 +143,42 @@ type PullRequest struct {
 	Error    string `json:"error,omitempty"`
 }
 
+// CensusReport is what the census reports at one of its boundaries: Nonce the nonce of the census
+// record its engine holds there (at census-before-commit the record the commit writes over, at
+// census-after-commit and census-after-start the commit just made), FirstSeq and LastSeq the lowest
+// and highest stream sequence of the batch in hand (both 0 at census-before-fetch), and End the end
+// of a batch an EventCensusBatchSettled event reports.
+type CensusReport struct {
+	Nonce    string `json:"nonce,omitempty"`
+	FirstSeq uint64 `json:"first_seq,omitempty"`
+	LastSeq  uint64 `json:"last_seq,omitempty"`
+	End      string `json:"end,omitempty"`
+}
+
+// CensusRecord is the census record a listener serves, as the control server reads it from the
+// listener's census store with no request: Served says the store serves a snapshot, Epoch and
+// Bucket name the bucket incarnation it was read from, as the store's watcher counts them and by
+// the creation time of its stream, and Record is the census record that incarnation holds, nil
+// where it holds none.
+type CensusRecord struct {
+	Served bool            `json:"served"`
+	Epoch  uint64          `json:"epoch,omitempty"`
+	Bucket *time.Time      `json:"bucket,omitempty"`
+	Record *CensusFrontier `json:"record,omitempty"`
+}
+
+// CensusFrontier is a census record as CensusRecord carries it, with the revision it is stored at.
+type CensusFrontier struct {
+	Revision          uint64    `json:"revision"`
+	Nonce             string    `json:"nonce"`
+	Stream            string    `json:"stream"`
+	BaselineSequence  uint64    `json:"baseline_sequence"`
+	BaselineWrittenAt time.Time `json:"baseline_written_at"`
+	Frontier          uint64    `json:"frontier"`
+	Awaited           []uint64  `json:"awaited"`
+	Uncounted         uint64    `json:"uncounted"`
+}
+
 // Event is one event of the listener's control stream, numbered by Seq in the one order of the
 // whole process.
 type Event struct {
@@ -115,11 +187,12 @@ type Event struct {
 	Barrier string `json:"barrier,omitempty"`
 	Hold    string `json:"hold,omitempty"`
 	Point
-	Boundary *Boundary    `json:"boundary,omitempty"`
-	Request  *PullRequest `json:"request,omitempty"`
-	Owned    *bool        `json:"owned,omitempty"`
-	Reason   string       `json:"reason,omitempty"`
-	Sessions *int         `json:"sessions,omitempty"`
+	Boundary *Boundary     `json:"boundary,omitempty"`
+	Request  *PullRequest  `json:"request,omitempty"`
+	Census   *CensusReport `json:"census,omitempty"`
+	Owned    *bool         `json:"owned,omitempty"`
+	Reason   string        `json:"reason,omitempty"`
+	Sessions *int          `json:"sessions,omitempty"`
 }
 
 // Clock is the listener's controlled clock as the control server reads it: its present, and the
@@ -199,19 +272,31 @@ func (c *Control) Seq(t testing.TB) uint64 {
 // the wait read.
 func (c *Control) Await(t testing.TB, after uint64, what string, match func(Event) bool) Event {
 	t.Helper()
-	ctx := testwait.Context(t)
+	event, found := c.AwaitWithin(t, testwait.Context(t), after, what, match)
+	if !found {
+		t.Fatalf("listenertest: the listener never recorded %s", what)
+	}
+	return event
+}
+
+// AwaitWithin is Await under ctx, returning false instead of failing the test when ctx ends.
+// It logs the events it read on a timeout, so a test can collect several missing observations
+// without losing the evidence of an earlier wait.
+func (c *Control) AwaitWithin(t testing.TB, ctx context.Context, after uint64, what string, match func(Event) bool) (Event, bool) {
+	t.Helper()
 	var seen []string
 	for {
 		events := c.events(t, ctx, after, time.Second)
 		for _, event := range events {
 			if match(event) {
-				return event
+				return event, true
 			}
 			seen = append(seen, fmt.Sprintf("%+v", event))
 			after = event.Seq
 		}
 		if ctx.Err() != nil {
-			t.Fatalf("listenertest: the listener never recorded %s; the events it recorded meanwhile:\n%s", what, strings.Join(seen, "\n"))
+			t.Logf("listenertest: the listener never recorded %s; the events it recorded meanwhile:\n%s", what, strings.Join(seen, "\n"))
+			return Event{}, false
 		}
 	}
 }
@@ -271,6 +356,14 @@ func (c *Control) moveClock(t testing.TB, move map[string]any) Clock {
 	var clock Clock
 	c.call(t, http.MethodPost, "/test/clock", body, http.StatusOK, &clock)
 	return clock
+}
+
+// CensusRecord reads the census record the listener serves now.
+func (c *Control) CensusRecord(t testing.TB) CensusRecord {
+	t.Helper()
+	var record CensusRecord
+	c.call(t, http.MethodGet, "/test/census", nil, http.StatusOK, &record)
+	return record
 }
 
 // call sends one request to the control server within the shared wait and decodes its answer into

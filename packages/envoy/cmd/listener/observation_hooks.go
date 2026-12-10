@@ -7,6 +7,8 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/censusstate"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -35,12 +37,18 @@ func observeSessionConsumers(*bus.SessionConsumers) {}
 // observeRunStart records nothing.
 func observeRunStart(context.Context, string) {}
 
+// observeRunExit records nothing.
+func observeRunExit(context.Context, relayCancelReason) {}
+
 // observeRelayBeforeRestart passes relay-before-restart at once, and reports that nothing held it.
 func observeRelayBeforeRestart(context.Context, string) bool { return false }
 
 // observeRelayAfterRestart passes relay-after-restart-before-pull at once, and reports that
 // nothing held it.
 func observeRelayAfterRestart(context.Context, string, observedBoundary) bool { return false }
+
+// observeRelayStartBeforeRecord passes relay-start-after-judgment-before-record at once.
+func observeRelayStartBeforeRecord(context.Context, observationPoint) {}
 
 // observeBeforeBind passes listener-before-bind at once.
 func observeBeforeBind(context.Context) {}
@@ -59,3 +67,15 @@ func observeStopAll(relayCancelReason) {}
 
 // observeGainStart records nothing.
 func observeGainStart(int) {}
+
+// observeCensus passes each boundary of the census at once and records nothing.
+func observeCensus(context.Context, string, observedCensus) {}
+
+// observeCensusStore keeps nothing: this build serves no report of the census record.
+func observeCensusStore(*censusstate.Store) {}
+
+// presenceClock is the clock the presence observer's cycles run on: the real one.
+func presenceClock() clock.Clock { return clock.Real() }
+
+// censusListClock is the clock the census's schedule of consumer-list reads runs on: the real one.
+func censusListClock() clock.Clock { return clock.Real() }

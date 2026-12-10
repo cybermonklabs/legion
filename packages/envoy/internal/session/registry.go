@@ -145,12 +145,30 @@ type SessionEntry struct {
 	// over the mark of the entry it replaces (PutWithin). It is the registry's own record: no
 	// answer of the listener's API carries it.
 	RepositoryGap string `json:"repository_gap,omitempty"`
+	// ToldResumeGap is the resume point whose gap a registration's answer told the session, nil
+	// for none: the answer said that the next sequence that point is owed, its sequence plus 1, is
+	// below the stream's first sequence (cmd/listener's consumerFor). A later registration that
+	// sends the same point on the same stream, a heartbeat among them, is told no gap from it; one
+	// that sends another point, or names another stream, is compared again. The registration whose
+	// answer told the gap writes it, and every other write of the entry carries over the one of the
+	// entry it replaces (write), so a heartbeat keeps it. An older listener keeps it among the keys
+	// it does not know (unknown). It is the registry's own record: no answer of the listener's API
+	// carries it.
+	ToldResumeGap *ToldResumePoint `json:"told_resume_gap,omitempty"`
 
 	// unknown holds the JSON of every key a stored registration carries that SessionEntry does not
 	// name: a field a newer build writes. encodeSessionEntry writes it back beside the known fields,
 	// so a heartbeat through this build keeps it while pods of two builds take turns writing one
 	// session during a roll. It is never modified once decoded, so copies of an entry may share it.
 	unknown map[string]json.RawMessage
+}
+
+// ToldResumePoint names a session's resume point whose gap a registration's answer told
+// (SessionEntry.ToldResumeGap): the identity of the stream the point names, and the stream
+// sequence the session said it had taken.
+type ToldResumePoint struct {
+	StreamID string `json:"stream_id"`
+	Seq      uint64 `json:"seq"`
 }
 
 // sessionEntryKeys are SessionEntry's JSON keys; any other key of a stored registration is kept in
@@ -969,9 +987,10 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // the latest heartbeat on the registry's live/gone windows, whose defaults are LiveWindow and
 // GoneHorizon. It is written by compare-and-set (write), so the registration it ran on is the one
 // replaced. The entry written carries the gap mark of the registration it replaces
-// (SessionEntry.RepositoryGap), whatever entry's own field says (write), and the fields this build
-// does not know of a registration bound to sessionID (stampClaim). Every other field is entry's,
-// so against another listener's write it is last-writer-wins, as it always was.
+// (SessionEntry.RepositoryGap), whatever entry's own field says, and its told resume point
+// (SessionEntry.ToldResumeGap) where entry records none (write), and the fields this build does
+// not know of a registration bound to sessionID (stampClaim). Every other field is entry's, so
+// against another listener's write it is last-writer-wins, as it always was.
 //
 // The entry is written naming sessionID (SessionEntry.SessionID) and stamped with this moment, so
 // every reader reads it as sessionID's registration (DecodeEntry). A caller that writes back an
@@ -995,9 +1014,12 @@ func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry
 // ClearRepositoryGap raise and clear it, and PutClearingGap writes it empty over a record no
 // writer's stands for), so a registration written over an entry never clears a mark no frame has
 // carried, nor raises one no withheld event owes, and a mark another listener set since this one's
-// read refuses the write, which carries that mark on its next attempt. The value written names
-// sessionID (SessionEntry.SessionID), and one that names no machine is refused with
-// ErrEntryUnbound before anything is written, since DecodeEntry reads such a record as no
+// read refuses the write, which carries that mark on its next attempt. The value written carries
+// the stored registration's told resume point (SessionEntry.ToldResumeGap) too, where merge
+// answers none: only the registration whose answer told a resume point's gap records one, so
+// every other write, a heartbeat's among them, keeps the point its session was told. The value
+// written names sessionID (SessionEntry.SessionID), and one that names no machine is refused
+// with ErrEntryUnbound before anything is written, since DecodeEntry reads such a record as no
 // registration.
 // The first attempt merges onto the cache. A cache miss, or a write the bucket refuses because the
 // revision moved (another listener wrote, or MaxAge removed the key under a cached revision), reads
@@ -1049,6 +1071,9 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		entry.RepositoryGap = ""
 		if found {
 			entry.RepositoryGap = cur.RepositoryGap
+		}
+		if entry.ToldResumeGap == nil && found {
+			entry.ToldResumeGap = cur.ToldResumeGap
 		}
 		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision)
 		if err != nil {

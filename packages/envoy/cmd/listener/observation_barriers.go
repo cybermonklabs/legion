@@ -53,6 +53,20 @@ const (
 	// the bind id the record carries. It waits on the listener's stopping context, never the
 	// run's, so a record delayed here survives its run's cancellation.
 	barrierRelayStartAfterJudgmentBeforeRecord = "relay-start-after-judgment-before-record"
+	// barrierCensusBeforeFetch: in the census's batch loop, before each fetch of the census
+	// durable, between two batches. It waits on the census's own context, which the store's
+	// retirement ends. Reached with no hold, it records a passed event.
+	barrierCensusBeforeFetch = "census-before-fetch"
+	// barrierCensusBeforeCommit: the census has counted a batch in its series and has neither
+	// recorded nor acknowledged it. It waits on the census's own context.
+	barrierCensusBeforeCommit = "census-before-commit"
+	// barrierCensusAfterCommit: the batch is recorded in the census record and not yet
+	// acknowledged. It waits on the census's own context.
+	barrierCensusAfterCommit = "census-after-commit"
+	// barrierCensusAfterStart: the start rule's commit is done and nothing of the batch that
+	// brought the pin is counted yet. It waits on the census's own context. Reached with no
+	// hold, it records a passed event.
+	barrierCensusAfterStart = "census-after-start"
 )
 
 // observationBarrierNames is every barrier, in the order the docs above list them; processBarrier
@@ -67,6 +81,10 @@ var observationBarrierNames = []string{
 	barrierListenerBeforeHealthCheck,
 	barrierListenerBeforeOwnershipDrain,
 	barrierRelayStartAfterJudgmentBeforeRecord,
+	barrierCensusBeforeFetch,
+	barrierCensusBeforeCommit,
+	barrierCensusAfterCommit,
+	barrierCensusAfterStart,
 }
 
 // processBarrier reports whether barrier is one of the listener's process barriers, which
@@ -106,6 +124,35 @@ const (
 	observationGainStart = "gain-start"
 	// observationPullRequest: a pull published one of its requests, or tried to.
 	observationPullRequest = "pull-request"
+	// observationPassed: a reach of a barrier that reports every reach (census-before-fetch,
+	// census-after-start) went on at once, since no hold caught it.
+	observationPassed = "passed"
+	// observationCensusBatchSettled: the census is done with a batch it fetched, as the event's
+	// census report says (observedCensus.End). It is a report and never a hold.
+	observationCensusBatchSettled = "census-batch-settled"
+	// observationRunExit: a run finished its relay accounting and exit bookkeeping.
+	observationRunExit = "run-exit"
+)
+
+// The ends of a batch the census fetched, as a census-batch-settled event names them.
+const (
+	// censusEndAcknowledged: the batch is recorded, where it held a message to count, and
+	// acknowledged.
+	censusEndAcknowledged = "acknowledged"
+	// censusEndDroppedAtPinCheck: the durable's pinned client was not the batch's pin id, at the
+	// batch's pin check or at the start rule's read of the durable. Nothing of the batch is
+	// counted or acknowledged.
+	censusEndDroppedAtPinCheck = "dropped-at-pin-check"
+	// censusEndDroppedAtRefusedCommit: the batch was counted, its commit was refused, and the
+	// durable's pinned client was no longer its pin id. Nothing of it is recorded or acknowledged.
+	censusEndDroppedAtRefusedCommit = "dropped-at-refused-commit"
+	// censusEndRecordedInNewCount: the batch was counted, its commit found no record, and the new
+	// count this listener started records it; it is acknowledged.
+	censusEndRecordedInNewCount = "recorded-in-new-count"
+	// censusEndLeft: the batch is left unacknowledged for the server to deliver again, and nothing
+	// of it is recorded: its eligibility could not be judged whole, the start rule or a commit
+	// could not be completed, or the listener is stopping.
+	censusEndLeft = "left-unacknowledged"
 )
 
 // observationPoint is what a barrier is reached for, and what a hold selects reaches by: the
@@ -159,9 +206,22 @@ type observedPullRequest struct {
 	Error    string `json:"error,omitempty"`
 }
 
+// observedCensus is what the census reports at one of its boundaries: Nonce the nonce of the
+// census record its engine holds there (at census-before-commit the record the commit writes over,
+// at census-after-commit and census-after-start the commit just made, and empty while it holds
+// none), FirstSeq and LastSeq the lowest and highest stream sequence of the batch in hand (both 0
+// at census-before-fetch, which has none), and End a census-batch-settled event's end.
+type observedCensus struct {
+	Nonce    string `json:"nonce,omitempty"`
+	FirstSeq uint64 `json:"first_seq,omitempty"`
+	LastSeq  uint64 `json:"last_seq,omitempty"`
+	End      string `json:"end,omitempty"`
+}
+
 // observationEvent is one event of the control stream, in the one order Seq gives every event of
-// the process: a barrier's reach a hold caught and its end, each relay loop pass, each stopAll,
-// each gain's start and each pull request.
+// the process: a barrier's reach a hold caught and its end, a reach that passed where its barrier
+// reports each one, each relay loop pass, each stopAll, each gain's start, each pull request and
+// each batch the census settled.
 type observationEvent struct {
 	Seq     uint64 `json:"seq"`
 	Kind    string `json:"kind"`
@@ -170,6 +230,7 @@ type observationEvent struct {
 	observationPoint
 	Boundary *observedBoundary    `json:"boundary,omitempty"`
 	Request  *observedPullRequest `json:"request,omitempty"`
+	Census   *observedCensus      `json:"census,omitempty"`
 	// Owned is the relay loop's ownership at a loop-pass event.
 	Owned *bool `json:"owned,omitempty"`
 	// Reason is a stop-all event's cause (relayCancelReason).

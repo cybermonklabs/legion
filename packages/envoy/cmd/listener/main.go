@@ -433,7 +433,9 @@ func isUnrecoverableSelfHealthFailure(err error, client *bus.Client, caches []li
 // the server reports this listener bound, so the probe that follows a rebuild reads a settled
 // consumer rather than the gap in which the subscription is being replaced. rebound, when not nil,
 // is called once the server reports the durable bound to this listener again: the task holds its
-// machine's durable binding once more (sessionRelays.setOwned).
+// machine's durable binding once more (sessionRelays.setOwned). bindings is the listener's holder
+// of its binds' evidence: each rebind is an attempt of its acquisition (bindEvidenceHolder.acquire),
+// whose evidence the rebind publishes before it calls rebound; nil keeps none.
 func rebuildListenerDependencies(
 	ctx context.Context,
 	client *bus.Client,
@@ -442,6 +444,7 @@ func rebuildListenerDependencies(
 	consumer string,
 	handler nats.MsgHandler,
 	rebound func(),
+	bindings *bindEvidenceHolder,
 ) error {
 	if !client.Connected() {
 		return nats.ErrConnectionClosed
@@ -457,12 +460,14 @@ func rebuildListenerDependencies(
 	// The observation build's listener-before-bind holds a rebuild's bind here too, once the
 	// probe found the binding lost, on ctx, which the listener's shutdown ends.
 	observeBeforeBind(ctx)
-	if _, durableErr := startListenerSubscription(client, consumer, handler); durableErr != nil {
+	acquisition := bindings.acquire()
+	if _, durableErr := startListenerSubscription(client, consumer, handler, acquisition); durableErr != nil {
 		return errors.Join(err, fmt.Errorf("recreate durable consumer: %w", durableErr))
 	}
 	if boundErr := awaitDurableBound(ctx, clock.Real(), client, consumer, durableRebindInterval, durableRebindDeadline); boundErr != nil {
 		return errors.Join(err, fmt.Errorf("rebind durable consumer: %w", boundErr))
 	}
+	acquisition.bound(client.SubSubject())
 	if rebound != nil {
 		rebound()
 	}
@@ -1628,13 +1633,28 @@ func main() {
 	// starts, /healthz answers 200 "starting", so a rolling deploy waiting on it would take the task
 	// for healthy and stop the one it replaces. Nothing serves yet, so the start ends at once. A
 	// read the grant refuses ends it the same way (durableRefused); a lookup that fails otherwise
-	// is left to the bind, which retries it.
-	if _, err := listenerDurable(client, consumer); durableRefused(err) {
+	// is left to the bind, which retries it. The check is no attempt of the bind, so the holder it
+	// may find is no evidence of the bind's (bindAcquisition): the bind's own reads judge that.
+	if _, err := listenerDurable(client, consumer, nil); durableRefused(err) {
 		logger.Error(durableRefusedLine, slog.String("error", err.Error()))
 		client.Conn.Close()
 		os.Exit(1)
 	} else if err != nil {
 		logger.Warn("durable consumer check failed; the subscribe retries it", slog.String("consumer", consumer), slog.String("error", err.Error()))
+	}
+	// The process's start, by the server's clock: the time the server wrote on a stream info
+	// answer, read beside the durable check and before /v1 opens, so a session registered through
+	// this process has its consumer created after it. A first bind that found no other process
+	// holding the binding counts a relay's binding move when the session's consumer was created
+	// before it (bindEvidence.countsMove). No local time stands in for the server's. Each
+	// successful bind writes its record through the relay log, as the relays write theirs (nil,
+	// writing none, unless ENVOY_RELAY_LOG=1).
+	relayLog := newRelayLog(cfg.RelayLog, logger)
+	bindings := &bindEvidenceHolder{log: relayLog}
+	if at, err := client.StreamInfoTime(bus.Stream); err != nil {
+		log.Fatalf("read the server's time at the listener's start: %v", err)
+	} else {
+		bindings.started(at)
 	}
 	// CI-summary aggregation state. Its WatchAll cache warms asynchronously like the registries
 	// below; the summary loop tolerates an empty cache until it fills. It opens ahead of them, as the
@@ -2034,6 +2054,10 @@ func main() {
 		client.Conn.Close()
 		os.Exit(1)
 	}
+	// Each gain of the binding copies the evidence of the bind it came with into the relays it
+	// starts, which judge their binding moves by it; set before the first setOwned(true) below,
+	// with the relay log the relays write their records through.
+	relays.bindings, relays.log = bindings, relayLog
 	// An edge listener serves its sessions' relay sockets on a NATS connection of the sockets'
 	// own, as the main client's but for its name, whose slow consumers stay off the main
 	// connection's last error (confirmPublished reads it); every other listener serves none.
@@ -2077,10 +2101,13 @@ func main() {
 	// envoy_census. Like the task relay it opens the bucket only once this listener gives consumer
 	// delivery, the evidence of a listener grant that carries the bucket, and then registers the
 	// bucket with this client's keeper; nothing it meets ends the start or reaches the self-health
-	// monitor (startCensusStore). The same evidence registers every census series on met, so a
-	// listener whose grant lacks the session consumers' calls serves none of them. An edge listener
-	// runs none and serves none (census nil).
-	census := startCensusStore(relays, cfg.NATSReplicas, met)
+	// monitor (startCensusStore). The same evidence registers every census series on met and
+	// starts the census's frontier engine, which pulls the census durable, counts each stored
+	// message once while the server pins this listener, and reads the stream's consumer list every
+	// cfg.StreamCensusListInterval. So a listener whose grant lacks the session consumers' calls
+	// serves no census series and makes no census call. An edge listener runs none and serves none
+	// (census nil).
+	census := startCensusStore(relays, cfg.NATSReplicas, cfg.StreamCensusListInterval, met)
 	// The parts a shutdown ends, gathered once: every end of a start that serves /v1 passes them
 	// to shutdownListener.
 	parts := listenerParts{
@@ -2150,9 +2177,10 @@ func main() {
 	// after the connect could not read the durable (logged at WARN above), and it also catches a
 	// durable made refusable since that check.
 	// The observation build's listener-before-bind holds here, with /v1 open and before the first
-	// bind attempt.
+	// bind attempt. Every attempt belongs to one acquisition of the binding, whose evidence the bind
+	// publishes before it returns, so before the setOwned(true) below.
 	observeBeforeBind(stopping)
-	bind, err := bindListenerDurable(stopping, clock.Real(), client, consumer, jetStreamDeliveryHandler(deliveryConfig), logger, listenerDurableBindInterval, durableBindDeadline)
+	bind, err := bindListenerDurable(stopping, clock.Real(), client, consumer, jetStreamDeliveryHandler(deliveryConfig), logger, listenerDurableBindInterval, durableBindDeadline, bindings.acquire())
 	// A start the bind ends shuts down in order: /v1 and the role lane already serve, and no
 	// background loop has started yet. shutdownListener exits, so nothing below runs on an error.
 	if err != nil {
@@ -2331,6 +2359,14 @@ func main() {
 	// summaryCtx, which the shutdown cancels.
 	startLegacySubjectsLog(summaryCtx, logger, met, legacySubjectsLogInterval)
 
+	// Phase 6b5: Find the owed messages the stream removed before their sessions completed them,
+	// once a presenceInterval (presence_observer.go): each counts expired under stream_removed.
+	// A cycle reads the stream's state once, and where the stream holds a hole the owed
+	// messages' sequences, and changes no delivery and no acknowledgement. The observation build
+	// steps it on its controlled clock (presenceClock). It shares summaryCtx, which the shutdown
+	// cancels.
+	startPresenceObserver(summaryCtx, relays, streamPresenceReads{consumers: delivery.consumers, client: client}, presenceClock(), listenerPresenceInterval, logger)
+
 	// Phase 6c: Keep transient JetStream timeouts observable without restarting
 	// the listener. Terminal watcher/consumer failures are rebuilt immediately;
 	// after three failed recovery intervals, SIGTERM enters the bounded shutdown
@@ -2369,6 +2405,7 @@ func main() {
 					consumer,
 					jetStreamDeliveryHandler(deliveryConfig),
 					func() { relays.setOwned(true) },
+					bindings,
 				)
 			},
 			func() { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) },
@@ -2505,8 +2542,10 @@ type listenerParts struct {
 	// known is the known-session store, whose watcher is retired with the caches' but which is
 	// none of them (listenerDeps.known); nil on a listener with no store, which retires nothing.
 	known *session.KnownSessions
-	// census is the census store, whose watcher is retired with the known-session store's and
-	// which is no cache either (startCensusStore); nil on an edge listener, which retires nothing.
+	// census is the census store and the census's frontier engine. The engine stops pulling at
+	// the start of the stop and is drained before the session-consumer connection; the store's
+	// watcher is retired with the known-session store's, and it is no cache either
+	// (startCensusStore). nil on an edge listener, which stops and retires nothing.
 	census *censusStore
 	// stopWakes ends the wake reports still retrying (wakeReporter), nil on a shutdown reached
 	// before the reporter was built.
@@ -2518,13 +2557,14 @@ type listenerParts struct {
 // has to cover stopBudget, and a pod of this listener grants listenerGraceMargin above it;
 // TestListenerPodGracesCoverTheStopBudget holds the rendered pods to both.
 const (
-	// stopHTTPGrace bounds the first part of the stop: seven waits run under the one context it
+	// stopHTTPGrace bounds the first part of the stop: eight waits run under the one context it
 	// opens, in this order - an edge listener's relay sockets' close frames (relaySockets.stop,
 	// every socket at once, each write bounded at relaySocketCloseGrace), the relays' stop, the
-	// HTTP server's shutdown, the consumer deletes still in flight, the session-consumer drain,
-	// the wait for a self-health rebuild still running (loops.monitorDone) and the wait for each
-	// KV bucket pass still running (loops.kvLoopsDone). The last two are the ones that most
-	// plausibly spend it on a loaded node, so whoever sizes this number reads them too.
+	// HTTP server's shutdown, the consumer deletes still in flight, the census's commit and
+	// acknowledgement of a batch it counted (censusStore.drain), the session-consumer drain, the
+	// wait for a self-health rebuild still running (loops.monitorDone) and the wait for each KV
+	// bucket pass still running (loops.kvLoopsDone). The last two are the ones that most plausibly
+	// spend it on a loaded node, so whoever sizes this number reads them too.
 	stopHTTPGrace = 10 * time.Second
 	// stopLaneDrain is what roleLane.drain is given for the role lane's own client.
 	stopLaneDrain = 3 * time.Second
@@ -2563,6 +2603,10 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	if parts.stopWakes != nil {
 		parts.stopWakes()
 	}
+	// The census sends no fetch from here on. A fetch in flight takes no context and returns
+	// within a third of the durable's PinnedTTL and a second, so nothing below waits for it: it
+	// holds nothing the census counted, and the batch it returns is left for the next holder.
+	parts.census.stopCounting()
 
 	// Ordered shutdown:
 	// 1. Relay sockets — an edge listener closes each with 1012, on which its client opens it
@@ -2596,9 +2640,14 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	// consumer for the sweep, and one started after the drain below would reach a closed
 	// connection.
 	parts.delivery.awaitDeletes(shutdownCtx)
+	// A batch the census counted before the stop is committed and acknowledged before the
+	// connections that carry its acknowledgements and its commit drain, so the listener that takes
+	// the count next counts none of it. It waits within what is left of the HTTP stop's budget;
+	// past it the stop goes on, and that batch counts again through the next holder.
+	parts.census.drain(shutdownCtx)
 	// The session-consumer connection carries the consumer calls registrations make, which the HTTP
-	// server has stopped serving, and the relays' acks, which its drain lets reach the server,
-	// within what is left of the HTTP stop's budget.
+	// server has stopped serving, the relays' acks and the census's, which its drain lets reach the
+	// server, within what is left of the HTTP stop's budget.
 	parts.delivery.drain(shutdownCtx)
 
 	// 3. NATS — wait (within the HTTP deadline) for a self-health rebuild the monitor may still be

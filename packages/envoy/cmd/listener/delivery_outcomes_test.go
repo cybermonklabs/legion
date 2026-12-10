@@ -789,7 +789,31 @@ func stopOutcomeRelays(t *testing.T, rig *outcomeRig) {
 // whose run returned at once and one whose run is live at its exit, once.
 func TestARelayEndCountsItsOpenReceiptsAndARunEndDoesNot(t *testing.T) {
 	t.Parallel()
-	rows := []relayEndRow{
+	rows := relayEndRows()
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := relayEndCase{sessionID: "ses_outcome_end_" + id.New()}
+			if row.lapses {
+				c.rig, c.clock = sessionClockRig(t)
+			} else {
+				c.rig = newOutcomeRig(t)
+			}
+			c.rig.relays.setOwned(true)
+			c.standIn, c.open = c.rig.openReceipt(t, c.sessionID)
+			before, _ := c.rig.relayOf(c.sessionID)
+			row.end(t, c)
+			requireRelayEnd(t, c.rig, c.sessionID, before.id, row.ends)
+		})
+	}
+	relayEndRowsBeyondTheTable(t)
+}
+
+// relayEndRows is every run end of the run-end inventory that a row makes on a relay holding one
+// open receipt (relayEndCase): TestARelayEndCountsItsOpenReceiptsAndARunEndDoesNot reads each
+// one's counts, and TestEachRelayEventWritesItsRecordWhenTheSettingIsOn its relay_end record.
+func relayEndRows() []relayEndRow {
+	return []relayEndRow{
 		{name: "not_ours: the session moved to another machine while the run pulled", ends: true,
 			end: func(t *testing.T, c relayEndCase) {
 				run := c.rig.runOf(t, c.open)
@@ -854,23 +878,11 @@ func TestARelayEndCountsItsOpenReceiptsAndARunEndDoesNot(t *testing.T) {
 				requireFrames(t, c.standIn.receive(t, 2), c.open.item, unanswered.item)
 			}},
 	}
-	for _, row := range rows {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			c := relayEndCase{sessionID: "ses_outcome_end_" + id.New()}
-			if row.lapses {
-				c.rig, c.clock = sessionClockRig(t)
-			} else {
-				c.rig = newOutcomeRig(t)
-			}
-			c.rig.relays.setOwned(true)
-			c.standIn, c.open = c.rig.openReceipt(t, c.sessionID)
-			before, _ := c.rig.relayOf(c.sessionID)
-			row.end(t, c)
-			requireRelayEnd(t, c.rig, c.sessionID, before.id, row.ends)
-		})
-	}
+}
 
+// relayEndRowsBeyondTheTable is the run ends of the inventory that need a rig of their own: a
+// refused grant, the edge's refused admission, a pull restart and a cache notice with no run.
+func relayEndRowsBeyondTheTable(t *testing.T) {
 	t.Run("restartFailed's relayEnded: the grant refused", func(t *testing.T) {
 		t.Parallel()
 		// A refused grant returns the outcome a session with no consumer returns, relayEnded with the
@@ -1096,6 +1108,60 @@ func TestAReceiptForAForgottenTokenCountsOnceAndAcksNothing(t *testing.T) {
 	awaitAckState(t, rig.consumers, sessionID, 1, unanswered.seq-1)
 }
 
+// The record keeps the reply tokens of a message's newest four copies a restart's forget dropped,
+// and none older (relayForgottenTokensKept): after five forgets of one message, a done on its
+// oldest copy's token, which would be its receipt and its completion, counts nothing, and a
+// received on its newest forgotten copy's token counts the receipt once. The done after it counts
+// the completion and answers the server nothing.
+func TestAReplyOnACopyOlderThanTheNewestFourForgottenCountsNothing(t *testing.T) {
+	t.Parallel()
+	rig := startOutcomeRig(t)
+	const sessionID = "ses_outcome_forgotten_bound"
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+	rig.register(t, sessionID)
+	rig.awaitStarted(t, sessionID)
+	// Each pause forgets the copy it paused on, and the restart at the ack floor after its backoff,
+	// which doubles while the session answers nothing, sends the message again.
+	unanswered, deadline := rig.pauseOn(t, standIn, sessionID)
+	copies := []relayedFrame{unanswered}
+	backoff := relayPauseFirst
+	for len(copies) < 5 {
+		awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+		rig.fake.Set(deadline)
+		again := standIn.receive(t, 1)
+		requireFrames(t, again, unanswered.item)
+		copies = append(copies, again[0])
+		expireReceiptWait(t, rig.fake)
+		backoff = min(2*backoff, relayPauseMax)
+		deadline = rig.fake.Now().Add(backoff)
+		rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
+	}
+	kept := make([]bool, len(copies))
+	rig.relays.framesMu.Lock()
+	for i, copied := range copies {
+		_, kept[i] = rig.relays.forgotten[copied.msg.Reply[strings.LastIndexByte(copied.msg.Reply, '.')+1:]]
+	}
+	rig.relays.framesMu.Unlock()
+	if want := []bool{false, true, true, true, true}; !slices.Equal(kept, want) {
+		t.Fatalf("after five forgets the tokens of the message's copies, oldest first, are kept %v, want %v", kept, want)
+	}
+
+	// A done that counted would count the receipt and the completion in one step under framesMu,
+	// so no receipt would read open after it. The replies leave one connection, which the relay
+	// reads in order, so the open receipt is the newest copy's received, read after the oldest
+	// copy's done. The restarts recreated the consumer, which raised the boundary above the
+	// message: its receipt counts as a receipt after a hand-over.
+	oldest, newest := copies[0], copies[len(copies)-1]
+	standIn.reply(oldest, bus.RelayReplyDone)
+	standIn.reply(newest, bus.RelayReplyReceived)
+	awaitCounts(t, rig.met, outcomeCounts{handoverReceiptsMetric: 1, openReceiptsMetric: 1})
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 0, outcomeSeries(outcomeReceived): 0, awaitingReceiptMetric: 0})
+	standIn.reply(newest, bus.RelayReplyDone)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1, openReceiptsMetric: 0})
+	requireCounts(t, rig.met, outcomeCounts{handoverReceiptsMetric: 1, outcomeSeries(outcomeReceived): 0})
+	awaitAckState(t, rig.consumers, sessionID, 1, unanswered.seq-1)
+}
+
 // The edge answers nak again at each delay for a frame it withholds for want of a fresh
 // repository answer (relaySocket.withhold): the relay counts the message refused once, under its
 // first reason, and none of the marked naks as the session's nak.
@@ -1127,6 +1193,35 @@ func TestARepeatedRefusalOfOneMessageCountsOnce(t *testing.T) {
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeNak): 0, outcomeSeries(outcomeReceived): 0, outcomeSeries(outcomeDone): 0, handoverReceiptsMetric: 0,
 	})
+}
+
+// The socket bridge's withheld answer names its reason in Envoy-Relay-Answer-Reason, the reason
+// the relay counts its refusal under (relayAnswerOf). A reason the refusals' fixed list does not
+// hold, as a replica of another release can write, counts refused once under other, and the
+// refusals serve the series they served before it.
+func TestAWithheldAnswerForAReasonOutsideTheListCountsAsOther(t *testing.T) {
+	t.Parallel()
+	rig, _, frame := sentFrame(t)
+	served := func() []string {
+		var series []string
+		for line := range strings.Lines(string(rig.met.Text(deliveryRefusalsMetric))) {
+			if key, _, ok := strings.Cut(strings.TrimSpace(line), " "); ok && !strings.HasPrefix(key, "#") {
+				series = append(series, key)
+			}
+		}
+		return series
+	}
+	before := served()
+	const unlisted = "reason_of_another_release"
+	socket := socketOver(t, rig.relayRig, "ses_outcome_source", []string{"PRIV"})
+	socket.withhold(frame.msg, frame.msg.Header.Get(relayHeaderSubject), frameDrops(unlisted))
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(metrics.Other): 1})
+	requireCounts(t, rig.met, outcomeCounts{
+		outcomeSeries(outcomeReceived): 0, outcomeSeries(outcomeDone): 0, outcomeSeries(outcomeNak): 0, handoverReceiptsMetric: 0,
+	})
+	if after := served(); !slices.Equal(after, before) {
+		t.Fatalf("after a refusal under %q the relay serves %v, want the series it served before, %v", unlisted, after, before)
+	}
 }
 
 // socketOver is the edge's relay socket of sessionID on rig's connection, judging its frames by
@@ -1470,8 +1565,7 @@ func httptestDelete(t *testing.T, mux http.Handler, path string) int {
 
 // Every value of each fixed list of D1's delivery series has a row that makes its event at its
 // source and holds the series to it, the socket bridge's marked answer among them; a value with no
-// row fails, and so does a row of no value. gap and stream_removed are counted by the gap notices
-// and the presence observer, whose rows the parts that build them write.
+// row fails, and so does a row of no value.
 func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 	t.Parallel()
 	type sourceRow struct {
@@ -1517,7 +1611,16 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			met := keptHourRow(t)
 			requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeDeadLetter): 1})
 		}},
-		"outcome/" + outcomeGap: {"the gap notices (D2)", func(t *testing.T) { t.Skip("built by part C (gap notices)") }},
+		"outcome/" + outcomeGap: {"a registration answer that tells its resume point's gap (answerRegistration)", func(t *testing.T) {
+			rig := newOutcomeRig(t)
+			const sessionID = "ses_outcome_source_gap"
+			gone := purgedSession(t, rig, sessionID)
+			answer := rig.subscribe(t, consumerResumeRegistration(sessionID, "epoch-1", rig.streamID(t), gone[0]))
+			if answer.Delivery == nil || answer.Delivery.Gap == nil || !*answer.Delivery.Gap {
+				t.Fatalf("answer %s, want gap true", answer.raw)
+			}
+			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeGap): 1})
+		}},
 
 		"refusal/" + refusalTooLarge:        {"a frame too large to relay (passTooLarge)", tooLargeRow},
 		"refusal/" + withheldNotInProject:   {"the edge relay's verdict on a repository not in the project (acknowledgeWithheld)", edgeRefusalRow(withheldNotInProject)},
@@ -1538,7 +1641,16 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			met := keptHourRow(t)
 			requireCounts(t, met, outcomeCounts{expirySeries(expiryKeptHour): 1, outcomeSeries(outcomeExpired): 1})
 		}},
-		"expiry/" + expiryStreamRemoved: {"the presence observer (D3)", func(t *testing.T) { t.Skip("built by part D (presence observer)") }},
+		"expiry/" + expiryStreamRemoved: {"the presence observer's cycle (presenceObserver.cycle)", func(t *testing.T) {
+			rig, _, frame := sentFrame(t)
+			if err := rig.harness.client.JS().PurgeStream(bus.Stream, natsgo.Context(testwait.Context(t))); err != nil {
+				t.Fatalf("purge the stream of the framed message %d: %v", frame.seq, err)
+			}
+			observer := &presenceObserver{relays: rig.relays, logger: rig.harness.config.logger, present: map[uint64]struct{}{},
+				reads: streamPresenceReads{consumers: rig.deps.consumers.consumers, client: rig.harness.client}}
+			observer.cycle(testwait.Context(t))
+			requireCounts(t, rig.met, outcomeCounts{expirySeries(expiryStreamRemoved): 1, outcomeSeries(outcomeExpired): 1})
+		}},
 		"expiry/" + expirySessionGone: {"a consumer the clean stop deleted (deleteConsumer)", func(t *testing.T) {
 			met := sessionGoneRow(t)
 			requireCounts(t, met, outcomeCounts{expirySeries(expirySessionGone): 2})
@@ -1749,9 +1861,11 @@ func TestEveryNewListenerSeriesTakesItsLabelsFromAFixedList(t *testing.T) {
 		{Name: deliveryExpiriesMetric},
 		{Name: handoverReceiptsMetric},
 		{Name: openReceiptsTotalMetric},
+		{Name: relayMovesMetric},
 		{Name: openReceiptsMetric},
 		{Name: awaitingReceiptMetric},
 		{Name: owedOldestMetric},
+		{Name: presenceBacklogMetric},
 	}
 	if err := metricstest.CheckLabels(met, rows...); err != nil {
 		t.Fatal(err)
