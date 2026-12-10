@@ -17,7 +17,7 @@
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations"). The census answers 0.
+-- migrations").
 create table merge_bot_queue_reads (
     repo text not null,
     read_at timestamptz not null,
