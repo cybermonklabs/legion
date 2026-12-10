@@ -608,6 +608,7 @@ test("every write reports recipients", async () => {
           method !== "GET" &&
           !pathname.includes("/markdown/") &&
           !pathname.endsWith("/related") &&
+          !pathname.endsWith("/delivery-rank") &&
           !pathname.endsWith("/dry-run");
         if (!records) return answer;
         storesWork = true;

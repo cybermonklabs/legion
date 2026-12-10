@@ -13,7 +13,10 @@
 # embedded migration: no read at run time, so no plan row holds it, and migration time and its
 # tests prove it). internal/textcheck's TestEveryStatementThatReadsClaimsIsInTheInventory holds
 # this list to the statements and the migration sends the source sends; the plan rows of
-# internal/store and internal/record hold each line but the migration's to its index and bound.
+# internal/store and internal/record hold each of their lines but the migration's to its index and
+# bound. The internal/daemon line is the boot's replay of unapplied launches, which runs once a boot,
+# and no plan row holds it.
+internal/daemon workflowRuntime.replayLaunches 1 changed boot-database
 internal/record Postgres.ArchitectIssueOfSession 1 changed session
 internal/record Postgres.ArchitectLaunches 1 changed issues
 internal/record Postgres.ArchitectServed 1 changed issue
