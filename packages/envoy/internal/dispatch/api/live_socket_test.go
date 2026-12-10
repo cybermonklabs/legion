@@ -21,7 +21,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -772,11 +771,9 @@ func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 	}
 
 	upsertPR(t, rig.database, hubPR(2, now.Add(-2*time.Hour)))
-	head, err := delivery.ChangesHead(t.Context(), rig.database.Pool)
-	if err != nil {
-		t.Fatalf("read the newest delivery change after the merge: %v", err)
-	}
-	hub.waitChangeCursor(t, head.Seq)
+	// The merge's change waits in the outbox until a drain moves it (latestChange drains as the hub
+	// does), so the head read after it names the merge's change.
+	hub.waitChangeCursor(t, latestChange(t, rig.database))
 	if hub.count(0, noteIs("events seeded")) != 0 {
 		t.Fatal("the initial event feed was seeded while the event write was held. The hold did not outlast the merge's change mark")
 	}

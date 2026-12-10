@@ -19,10 +19,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// latestChange is the change log's newest seq, which a test reads after its setup so its
-// assertions see only what it did.
+// latestChange is the change log's newest seq once its outbox is drained, which a test reads after
+// its setup so its assertions see only what it did: this build's writes record their changes in
+// the outbox (store.ChangeLogSetting), and a reader of the log meets them once a drain has moved
+// them, as the live hub drains before each read.
 func latestChange(t *testing.T, ctx context.Context, pool *store.Pool) int64 {
 	t.Helper()
+	if _, err := DrainPending(ctx, pool); err != nil {
+		t.Fatalf("DrainPending: %v", err)
+	}
 	head, err := ChangesHead(ctx, pool)
 	if err != nil {
 		t.Fatalf("ChangesHead: %v", err)
@@ -30,8 +35,12 @@ func latestChange(t *testing.T, ctx context.Context, pool *store.Pool) int64 {
 	return head.Seq
 }
 
+// changesAfter is every change after seq once the outbox is drained (latestChange).
 func changesAfter(t *testing.T, ctx context.Context, pool *store.Pool, seq int64) []Change {
 	t.Helper()
+	if _, err := DrainPending(ctx, pool); err != nil {
+		t.Fatalf("DrainPending: %v", err)
+	}
 	changes, err := ChangesSince(ctx, pool, seq, 1000)
 	if err != nil {
 		t.Fatalf("ChangesSince(%d): %v", seq, err)
@@ -480,19 +489,23 @@ func TestEveryLoggedChangeNotifiesAtCommit(t *testing.T) {
 // TestADirectChangeWaitsForTheWriterBeforeItSoNoCursorSkipsIt: a second writer's change waits on
 // the change log's lock in its trigger until the first writer commits, so it cannot take a seq a
 // reader could pass before the first writer's lands: a reader's cursor never skips a change row.
-// B runs on a connection of its own, and the row commits A only once that backend has queued
-// behind A (storetest.WaitForQueuedBehind) and is then the one waiter on the change log's advisory
-// lock (classid 6900, objid 0, objsubid 2) in the test's database, read from pg_locks: no other
-// backend queued behind A ends the wait, and B queued on any other lock of A's fails it.
+// Both writers are a build before this one's, on connections that send no store.ChangeLogSetting
+// (previousBuildPool), whose change triggers insert into delivery_changes directly: the path the
+// shared function delivery_change_log keeps for them (migration 20261210105529). B runs on a
+// connection of its own, and the row commits A only once that backend has queued behind A
+// (storetest.WaitForQueuedBehind) and is then the one waiter on the change log's advisory lock
+// (classid 6900, objid 0, objsubid 2) in the test's database, read from pg_locks: no other backend
+// queued behind A ends the wait, and B queued on any other lock of A's fails it.
 func TestADirectChangeWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
+	previous := previousBuildPool(t, pool)
 	before := latestChange(t, ctx, pool)
 	insert := `
 		insert into delivery_pull_requests (repo, number, title, url, author, merged_at, partial)
 		values ('acme/widgets', $1::int, 'feat: ordered', 'https://github.com/acme/widgets/pull/' || $1::text, 'octocat', now(), true)`
 
-	a, err := pool.Begin(ctx)
+	a, err := previous.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin A: %v", err)
 	}
@@ -501,7 +514,7 @@ func TestADirectChangeWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 		t.Fatalf("A's insert: %v", err)
 	}
 
-	bPool, bPID := oneConnectionPool(t, pool)
+	bPool, bPID := oneConnectionPool(t, previous)
 	var wg sync.WaitGroup
 	bErr := make(chan error, 1)
 	wg.Add(1)

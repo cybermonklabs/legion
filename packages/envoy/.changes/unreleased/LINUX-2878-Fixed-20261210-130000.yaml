@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A write of a delivery table no longer waits inside its transaction for the change log's lock: on
+  this build's connections, the triggers record each change in the change log's outbox and take no
+  lock, and only the drain takes the lock, waiting for it before its transaction begins. A change
+  reaches the change log at the drain, which the live hub and the Legion facts consumer run on the
+  writer's commit notice. A connection of the release before keeps the direct insert. The session
+  groups' writes no longer take the change log's lock.
+time: 2026-12-10T13:00:00Z
+custom:
+    Issue: LINUX-2878

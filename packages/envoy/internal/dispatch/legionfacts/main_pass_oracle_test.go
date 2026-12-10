@@ -45,6 +45,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -81,6 +82,26 @@ var headStatements = []string{
 	`select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`,
 	`select issue_key, created_at, type, coalesce(payload->>'id', ''), coalesce(actor->>'id', ''), coalesce(actor->>'kind', '') from events where issue_key = any($1::text[]) and type in ('ask.opened', 'ask.handed_back', 'ask.answered', 'ask.resolved') order by created_at, id`,
 	`select issue_key, created_at, payload->>'status' from events where issue_key = any($1::text[]) and type like 'issue.%' and payload->>'status' is not null order by created_at, id`,
+}
+
+// drainStatements are the statements one batch of delivery.DrainPending sends, through a pool's
+// own statements, that main's drain, the one statement select delivery_changes_drain($1), did not:
+// since migration 20261210105529 the drain reads whether a row is pending, and where one is it moves
+// the batch in a transaction of its own, begun once its connection holds the change log's lock
+// (delivery's drainOneBatch; the lock's tries and its take-over go in batches, which the recorder
+// does not see). The narrow pass drains once, after its write, with the row it changed pending.
+var drainStatements = []string{`select exists (select 1 from delivery_changes_pending)`, `begin`, `commit`}
+
+// statementsLessOnce is statements with one occurrence of each of taken removed, sorted.
+func statementsLessOnce(statements, taken []string) []string {
+	rest := slices.Clone(statements)
+	for _, statement := range taken {
+		if index := slices.Index(rest, statement); index >= 0 {
+			rest = slices.Delete(rest, index, index+1)
+		}
+	}
+	slices.Sort(rest)
+	return rest
 }
 
 // oneTreeNow is the moment SeedOneTree's history ends and the whole read runs at. The narrow pass
@@ -135,6 +156,12 @@ func newOneTree(t *testing.T) (*consumer, legiontest.OneTreeCases) {
 	database := storetest.Open(t)
 	fixture := legiontest.SeedOneTree(t, database.Pool, oneTreeNow)
 	cases := legiontest.WriteOneTreeCases(t, database.Pool, fixture)
+	// The history's delivery rows record their changes in the change log's outbox
+	// (store.ChangeLogSetting); they are moved into the log before the first pass, where main's
+	// history wrote them directly.
+	if _, err := delivery.DrainPending(t.Context(), database.Pool); err != nil {
+		t.Fatalf("move the history's changes into the change log: %v", err)
+	}
 	above, err := metrics.TreeLinks(t.Context(), database.Pool, fixture.Project)
 	if err != nil {
 		t.Fatalf("read the tree links of %s: %v", fixture.Project, err)
@@ -388,7 +415,7 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 		t.Logf("main's narrow pass sent %d statements, %d of them besides its four", len(sent), len(rest))
 		return
 	}
-	for _, statement := range headStatements {
+	for _, statement := range append(slices.Clone(headStatements), drainStatements...) {
 		if !slices.Contains(normalized, statement) {
 			t.Errorf("the narrow pass did not send this change's statement %q", statement)
 		}
@@ -398,7 +425,7 @@ func TestAPassKeepsMainsOtherStatements(t *testing.T) {
 			t.Errorf("the narrow pass still sends main's statement of %s: %q", name, main)
 		}
 	}
-	rest := statementsWithout(normalized, headStatements)
+	rest := statementsLessOnce(statementsWithout(normalized, headStatements), drainStatements)
 	want := readMainPass(t).Statements
 	if difference := statementsDifference(rest, want); difference != "" {
 		t.Errorf("besides this change's four, the narrow pass sends statements main's narrow pass did not, or not as often (%s):\n%s",

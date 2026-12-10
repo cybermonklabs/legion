@@ -124,14 +124,12 @@ func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo str
 // marking update's predicate is what reads it. No lock holds that row still - the intake's upsert
 // and the attribution pass write it in statements of their own, outside any owner's lock - so a
 // read before the update could only be read again by the update itself. The update is the
-// transaction's last statement, after the append, because its change trigger takes the change
-// log's lock (lockChangesStatement): after every row lock the transaction takes, the issue's
-// included, and held for that statement and the commit alone. Intake takes a pull request's row
-// before the change log in one statement. The repository rename pass locks the pull requests its
-// line finds naming an old name, and inserts their copies under the new name, before any trigger
-// takes the change log's lock. If intake and reconcile cross, the second finds deployed_event_at
-// set or another issue on the row. Its update marks nothing, and it rolls back the event it
-// appended.
+// transaction's last statement, after the append. Its change trigger records the change in the
+// change log's outbox on this build's connections (store.ChangeLogSetting), taking no lock; on a
+// connection of the build before this one it takes the change log's lock (6900, 0) instead, after
+// every row lock the transaction takes, the issue's included, held for that statement and the
+// commit alone. If intake and reconcile cross, the second finds deployed_event_at set or another
+// issue on the row. Its update marks nothing, and it rolls back the event it appended.
 //
 // The delivery's claim comes after the issue's owner lock. Where another transaction holds that
 // claim, the attempt rolls back, the owner lock with it, so the probe that then waits for the claim

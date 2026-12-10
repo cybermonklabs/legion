@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -103,11 +104,17 @@ func (c *consumer) attempt(t *testing.T) ([]string, error) {
 	return changed, nil
 }
 
-// exec runs one statement of a test's own setup.
+// exec runs one statement of a test's own setup. A delivery row it writes records its change in the
+// change log's outbox (store.ChangeLogSetting), and exec moves it into the log at once, as the
+// server's drain does on the commit's notice, so a test that places a change in the log, or reads
+// where one stands, finds it there.
 func (c *consumer) exec(t *testing.T, what, statement string, args ...any) {
 	t.Helper()
 	if _, err := c.database.Pool.Exec(t.Context(), statement, args...); err != nil {
 		t.Fatalf("%s: %v", what, err)
+	}
+	if _, err := delivery.DrainPending(t.Context(), c.database.Pool); err != nil {
+		t.Fatalf("%s: move its changes into the change log: %v", what, err)
 	}
 }
 

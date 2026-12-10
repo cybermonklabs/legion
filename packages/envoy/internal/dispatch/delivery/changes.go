@@ -40,11 +40,14 @@ type Change struct {
 }
 
 // The kinds of delivery change (Change.Kind), each the kind a table's trigger logs, so a reader of
-// the log compares with these rather than spell one again. The delivery intake's five
-// (pull_request, run, run_job, session_group, settings) are written into delivery_changes by their
-// triggers (delivery_change_log, migration 0100); the Legion kinds (issue_facts and
-// issue_filings) are recorded in the outbox, and DrainPending moves the outbox's rows into the
-// log.
+// the log compares with these rather than spell one again. On this build's connections every kind
+// is recorded in the outbox (delivery_changes_pending), and DrainPending moves the outbox's rows
+// into the log: the Legion kinds (issue_facts and issue_filings) by their own triggers (migrations
+// 20261117100002 and 20261117100019), and the delivery intake's five (pull_request, run, run_job,
+// session_group, settings) by delivery_change_log, which records a change in the outbox on a
+// connection that sets store.ChangeLogSetting (migration 20261210105529). A build before this one
+// sets nothing, and its writes of the intake's five insert them into delivery_changes directly
+// (migration 0100).
 const (
 	ChangeKindPullRequest  = "pull_request"
 	ChangeKindRun          = "run"
@@ -58,84 +61,75 @@ const (
 // ChangeKinds are the kinds written to the delivery change log.
 var ChangeKinds = []string{ChangeKindPullRequest, ChangeKindRun, ChangeKindRunJob, ChangeKindSessionGroup, ChangeKindSettings, ChangeKindIssueFacts, ChangeKindIssueFilings}
 
-// PendingChangeKinds are the change kinds that go through the delivery outbox.
-var PendingChangeKinds = []string{ChangeKindIssueFacts, ChangeKindIssueFilings}
+// PendingChangeKinds are the change kinds that go through the delivery outbox: every kind, since
+// migration 20261210105529 widened the outbox's check to the intake's five.
+var PendingChangeKinds = []string{ChangeKindPullRequest, ChangeKindRun, ChangeKindRunJob, ChangeKindSessionGroup, ChangeKindSettings, ChangeKindIssueFacts, ChangeKindIssueFilings}
 
 // ChangeRetention is how long delivery_changes keeps a row: a page away longer reads its window once.
 const ChangeRetention = 24 * time.Hour
 
 // ChangesChannel is the Postgres notification channel a delivery change announces itself on: the
-// trigger that writes each delivery_changes row (migration 0100, delivery_change_log), the trigger
-// that records each pending row (delivery_change_log_pending, 20261117100001) and the drain that
+// function that records each pending row (delivery_change_log_pending, 20261117100001), which every
+// change trigger of this build's writes reaches, the direct insert of each delivery_changes row
+// that a build before this one makes (migration 0100, delivery_change_log), and the drain that
 // moves pending rows into the log (DrainPending) each send it, and Postgres delivers it at their
-// commit. The Delivery page's live hub and the Legion facts consumer listen on it, and this
-// package owns the row, so the name is declared here alone, as SettingsChannel is beside the
-// settings row.
+// commit. The Delivery page's live hub and the Legion facts consumer listen on it and drain on it,
+// and this package owns the row, so the name is declared here alone, as SettingsChannel is beside
+// the settings row.
 const ChangesChannel = "delivery_changes"
 
 // lockChangesStatement takes, for the rest of its transaction, the change log's lock: the
-// transaction advisory lock (6900, 0) every insert into delivery_changes takes before it draws a
-// seq, and holds to its commit (migration 0100). A seq is therefore drawn only once every row below it has committed or
-// rolled back, so a reader's cursor never skips a change row: a reader that has read through seq
-// never meets a row below it later.
+// transaction advisory lock (6900, 0) under which every seq of delivery_changes is drawn, held to
+// the drawing transaction's commit (migration 0100). A seq is therefore drawn only once every row
+// below it has committed or rolled back, so a reader's cursor never skips a change row: a reader
+// that has read through seq never meets a row below it later.
 //
-// Each table whose rows a path that takes the lock locks has one position for the lock against
-// those row locks, and every writer of the table takes it there: first, before any row lock of
-// the table, or last, in the change triggers of the statement that ends its transaction, after
-// the rows that statement writes. A writer that took it first beside one that takes it last on
-// the same rows would wait for the row the other holds while the other waited for the lock, a
-// deadlock. The writers that take it, by position:
+// Who takes it, and where:
 //
-//   - Last, in one statement: every one-statement write of a delivery row (a pull request, a run,
-//     the settings), and a run's jobs write (UpsertRunJobs), which locks the run for no key
-//     update, then its jobs in name order, then the change log.
-//   - Last, in the statement that ends its transaction: the issue.deployed write
-//     (recordDeployedEvent), which appends the event and then marks its pull request's row, in
-//     the update that locks the row.
-//   - After its row locks, in the repository rename pass (store.RewriteRenamedRepositories):
-//     the pass locks the rows each delivery line finds naming an old name, which it then updates
-//     or deletes, before any of its triggers can run. It locks runs before jobs and locks a run's
-//     jobs in name order. The rows it writes under a new key, each run and each pull request
-//     under its new name, are rows it cannot lock first: one statement of its line inserts them
-//     all, its first that fires a change trigger, and a statement's triggers run at its end, so
-//     the pass waits for a row another writer holds under the new name before it takes the
-//     lock, and a row stored there meanwhile is a collision, whose row under the old name it
-//     deletes. Its other writes are of rows it already holds: the settings' one row, whose key no
-//     write changes, and the jobs it points at its copy of their run, which no other writer can
-//     store a job of. Each delivery line writes no row but those it locked and those it wrote
-//     since: a row stored naming an old name after its locks stays as it is for the next boot's
-//     pass, so the line never waits on it while it holds the lock.
-//   - First, waited for before its transaction begins, after the session groups' lock and the
-//     reads that decide the write (ChangeLogKey, which store.Pool.BeginHolding holds), and taken
-//     again at the transaction's start, queued ahead of its writes (queueLockChanges): every write
-//     of the session groups (writeSessionGroup, DeleteSessionGroup). A group write of the build
-//     before this one takes it inside its transaction in the same place, after the same lock and
-//     reads.
-//   - First, in SQL: the drain (DrainPending), whose function delivery_changes_drain takes it
-//     before it locks the pending rows it moves.
+//   - This build's drain alone (DrainPending), first: it waits for the lock at session level, in
+//     tries of store.SessionLockTry, before its transaction begins (ChangeLogKey, which
+//     store.Pool.BeginHolding holds), takes it again at the transaction's start, and its statement,
+//     delivery_changes_drain, takes it a third time, each granted at once. The drain locks no row
+//     before the lock: the rows it then locks are the pending rows it deletes, and the rows it
+//     inserts into delivery_changes are new.
+//   - No other write of this build. Every connection of this build sets store.ChangeLogSetting, so
+//     every change trigger of a delivery table (delivery_change_log, migration 20261210105529)
+//     records its change in the outbox, taking no lock: a pull request's, a run's and the settings'
+//     one-statement writes, a run's jobs write (UpsertRunJobs), the issue.deployed marker
+//     (recordDeployedEvent), the unfetchable markers, the attribution updates, the repository
+//     rename pass (store.RewriteRenamedRepositories) and the session groups' writes, as the Legion
+//     facts and filings writes always have (20261117100001). The session groups' writes keep their
+//     own lock first (sessionGroupsKey), which is for their consistency, not the change log's.
+//   - A build before this one, during a roll, on connections that set nothing: its change triggers
+//     insert into delivery_changes directly. They take the lock last, in the statement that ends
+//     the writer's transaction, after its rows: a one-statement write of a pull request, a run or
+//     the settings, a run's jobs write, the issue.deployed marker, and the rename pass after its
+//     row locks. Its session group's write takes it first, after the session groups' lock and its
+//     reads, and its drain takes it first, in its statement. Its writers keep that wait, which a
+//     roll does not change. Last is not after every row lock in a statement that changes several
+//     rows of a table with a foreign key: Postgres fires the after-row triggers at the statement's
+//     end row by row, each row's foreign key check before its change trigger, so the checks of rows
+//     2..n take FOR KEY SHARE on the rows they reference after row 1's trigger took the lock. FOR
+//     KEY SHARE waits only for FOR UPDATE, a delete or a change of the row's key, and the drain
+//     takes none of those.
 //
-// Last is not after every row lock in a statement that changes several rows of a table with a
-// foreign key: Postgres fires the after-row triggers at the statement's end row by row, each row's
-// foreign key check before its change trigger, so the checks of rows 2..n take FOR KEY SHARE on
-// the rows they reference after row 1's trigger took the lock (AttributePullRequests' issues, and
-// the fixtures' inserts of many pull requests or jobs). No cycle follows: FOR KEY SHARE waits only
-// for FOR UPDATE, a delete or a change of the row's key. Intake takes no such lock on an issue,
-// project or run. The rename pass locks the runs it will delete before locking the jobs and
-// before taking the change log's lock.
+// No cycle follows. A writer of this build waits for the lock nowhere. A writer of the build
+// before that takes the lock last holds rows of the delivery tables and waits for the lock; the
+// drain holds the lock and waits, if at all, for a pending row that another drain or the rename
+// pass holds, never for a row of the delivery tables, and every holder of a pending row commits
+// without waiting for the lock. Two drains take turns on the lock, and the second finds the rows
+// the first moved gone.
 //
-// A path that takes it last holds it for its last statement and its commit; one that takes it
-// first, from its hold before its transaction begins to the transaction's end, so those
-// transactions are short and do their reads before it.
-//
-// No Legion facts or filings write takes it: their changes wait in the outbox
-// (delivery_changes_pending, migration 20261117100001), and the drain moves them into the log in
-// a short transaction of its own after they commit.
+// A drain holds the lock for one batch's transaction (drainBatch): its begin, one statement and its
+// commit. A writer of the build before that takes it last holds it for its last statement and its
+// commit.
 const lockChangesStatement = `select pg_advisory_xact_lock(6900, 0)`
 
 // ChangeLogKey is the change log's lock as a hold waits for it, outside the transaction it
-// precedes (store.Pool.BeginHolding). Its transaction-level spelling is lockChangesStatement, the
-// lock (6900, 0) the change triggers and the drain take inside their statements, so a write that
-// holds it before it begins and those statements wait for each other.
+// precedes (store.Pool.BeginHolding): the drain's (drainOneBatch). Its transaction-level spelling
+// is lockChangesStatement, the lock (6900, 0) that delivery_changes_drain and a build before this
+// one's change triggers take inside their statements, so a drain that holds it before it begins
+// and those statements wait for each other.
 func ChangeLogKey() store.AdvisoryKey {
 	return store.AdvisoryKey{
 		What:    "the delivery change log",
@@ -145,13 +139,6 @@ func ChangeLogKey() store.AdvisoryKey {
 	}
 }
 
-// queueLockChanges queues the change log's lock (ChangeLogKey) into batch, so the statements
-// queued after it run under it in the batch's one round trip.
-func queueLockChanges(batch *pgx.Batch) {
-	key := ChangeLogKey()
-	store.QueueExec(batch, "take the delivery change log's lock", key.Xact, key.Args...)
-}
-
 // drainBatch is the most pending rows one transaction of the drain moves. On the pod it was
 // measured on, a batch of 1,000 answered in 13 to 30 ms while the pod was quiet and in up to 94 ms,
 // a sampled hold up to 126 ms, while the api package's tests ran beside it, and 10,000 rows in one
@@ -159,31 +146,35 @@ func queueLockChanges(batch *pgx.Batch) {
 // R19's 100 ms under load too, and no burst, however large, holds the lock longer than one batch.
 const drainBatch = 250
 
-// DrainPending moves every committed pending change row (delivery_changes_pending, the outbox the
-// Legion tables' triggers record their changes in) into delivery_changes, and answers how many it
-// moved. It moves them a batch at a time
-// (DrainPendingBatch), each batch one statement of its own, delivery_changes_drain (migration
-// 20261117100001), never a statement of a caller's transaction, and moves another batch while a
-// whole one moved. So it holds the change log's lock for one batch's statement and its commit at
-// a time, whatever the burst: each batch takes the lock first, before the pending rows it deletes,
-// and moves the lowest pending ids in id order. It stamps each moved row from the database clock
-// under the lock so its time follows the earlier sequences. Where nothing is pending it answers
-// 0 and takes no lock. Two drains take turns on the lock, and each pending row is moved once.
+// DrainPending moves every committed pending change row (delivery_changes_pending, the outbox every
+// change trigger of this build's writes records its change in) into delivery_changes, and answers
+// how many it moved. It moves them a batch at a time (DrainPendingBatch), each batch a transaction
+// of its own around one statement, delivery_changes_drain (migration 20261117100001), never a
+// statement of a caller's transaction, and moves another batch while a whole one moved. So it holds
+// the change log's lock for one batch's transaction at a time, whatever the burst. Each batch waits
+// for the lock before its transaction begins, in session-level tries (drainOneBatch), so no
+// transaction of the drain waits for it, and the wait lasts as long as ctx does: the caller's
+// deadline bounds it. It moves the lowest pending ids in id order, and stamps each moved row from
+// the database clock under the lock, so its time follows the earlier sequences. Where nothing is
+// pending it answers 0 and takes no lock. Two drains take turns on the lock, and each pending row is
+// moved once.
 //
 // A pending row's id is drawn at its insert and not at its commit, so seq follows the order the
 // drains move rows in, not the order their writers committed in; every seq is still drawn under
-// the lock (lockChangesStatement), so a reader's cursor never skips a moved row. Its callers:
-// each Legion facts pass, right after its commit; the live hub, before each read of the log; and
-// the server's boot, before it serves.
+// the lock (lockChangesStatement), so a reader's cursor never skips a moved row. Its callers: the
+// live hub, before each read of the log, which a pending row's notification on ChangesChannel wakes
+// at its writer's commit; each Legion facts pass, right after its commit, which the same
+// notification wakes; and the server's boot, before it serves.
 //
-// A writer killed between its commit and its drain loses no change: its pending rows committed
-// with its write, and the next drain of any process moves them, whichever runs first:
+// A writer whose commit no drain follows loses no change: its pending rows committed with its
+// write, and the next drain of any process moves them, whichever runs first:
 //
 //   - a live hub's (api's deliveryHub), before its next read of the log, which the rows'
 //     notification on ChangesChannel wakes at the writer's commit. Only a process where a page
 //     subscribes has one running: a hub starts its listener at its first subscription and stops it
 //     when its last one leaves, and drains nothing while no page subscribes;
-//   - the next Legion facts pass's, every pending row, after its commit (legionfacts' writePass);
+//   - the Legion facts consumer's, every pending row, after the commit of the pass the same
+//     notification wakes (legionfacts' writePass), in the one process that holds its lease;
 //   - with no process alive, the next process's boot drain, before it serves (cmd/dispatch's main).
 func DrainPending(ctx context.Context, pool *store.Pool) (int64, error) {
 	var total int64
@@ -197,7 +188,7 @@ func DrainPending(ctx context.Context, pool *store.Pool) (int64, error) {
 }
 
 // DrainPendingBatch moves one batch of the committed pending change rows into delivery_changes, the
-// drainBatch lowest ids, in one statement of its own (drainOneBatch), and answers how many it
+// drainBatch lowest ids, in one transaction of its own (drainOneBatch), and answers how many it
 // moved and whether rows may remain: a whole batch moved, so another may be pending behind it.
 // DrainPending moves batches while it says so; a caller that answers a request drains with it
 // alone, so its answer waits for one batch whatever the backlog, which leaves its own rows pending
@@ -207,12 +198,38 @@ func DrainPendingBatch(ctx context.Context, pool *store.Pool) (int64, bool, erro
 	return moved, err == nil && moved == drainBatch, err
 }
 
-// drainOneBatch is the statement that moves up to drainBatch pending rows into delivery_changes,
-// and answers how many it moved (DrainPendingBatch).
+// drainPendingExists is drainOneBatch's read of whether any row is pending, taken before it waits
+// for the change log's lock, as delivery_changes_drain reads it before it takes the lock.
+const drainPendingExists = `select exists (select 1 from delivery_changes_pending)`
+
+// drainOneBatch moves up to drainBatch pending rows into delivery_changes and answers how many it
+// moved (DrainPendingBatch). It first reads whether any row is pending, and where none is it answers
+// 0, having taken no lock: a row committed after that read notifies ChangesChannel, whose next drain
+// moves it. Otherwise it waits for the change log's lock outside any transaction
+// (store.Pool.BeginHolding of ChangeLogKey, each try one implicit transaction of at most
+// store.SessionLockTry), begins on the connection that holds it, takes it over at transaction
+// level, and runs delivery_changes_drain, whose own pg_advisory_xact_lock(6900, 0) the session
+// already holds and so is granted at once, then commits. The wait thus belongs to no transaction of
+// the drain, and the transaction holds no row lock before the lock.
 func drainOneBatch(ctx context.Context, pool *store.Pool) (int64, error) {
+	var pending bool
+	if err := pool.QueryRow(ctx, drainPendingExists).Scan(&pending); err != nil {
+		return 0, fmt.Errorf("read whether a delivery change is pending: %w", err)
+	}
+	if !pending {
+		return 0, nil
+	}
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(ChangeLogKey()))
+	if err != nil {
+		return 0, fmt.Errorf("hold the delivery change log's lock to move the pending changes: %w", err)
+	}
+	defer tx.Rollback(ctx)
 	var moved int64
-	if err := pool.QueryRow(ctx, `select delivery_changes_drain($1)`, drainBatch).Scan(&moved); err != nil {
+	if err := tx.QueryRow(ctx, `select delivery_changes_drain($1)`, drainBatch).Scan(&moved); err != nil {
 		return 0, fmt.Errorf("move the pending delivery changes into the change log: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit the move of the pending delivery changes: %w", err)
 	}
 	return moved, nil
 }

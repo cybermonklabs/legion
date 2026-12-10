@@ -1003,8 +1003,8 @@ var repoRenameLines = []repoRenameLine{
 		// pointed at the copy, and the old run, which no job names any more, is deleted. The line
 		// writes only the runs it holds (hold), the runs it locked first and its copies of them. A
 		// run another writer stores under an old name after those locks stays there with its
-		// jobs, counted among the rows left, for the next pass, and the line, which holds the
-		// change log's lock after its copies, never waits on such a row. Nor does it wait on a job
+		// jobs, counted among the rows left, for the next pass, and the line never waits on such
+		// a row after its copies. Nor does it wait on a job
 		// under a new name when it points a job at its copy: a job row names its run (the foreign
 		// key), so no other writer can store a job of a run that is this line's own uncommitted
 		// copy, and the old run's jobs are locked with it.
@@ -1045,6 +1045,14 @@ var repoRenameLines = []repoRenameLine{
 			}
 		},
 	},
+	// The change rows the delivery lines above logged under an old name, their deletes of the
+	// rows they moved among them. On this build's connections the change triggers record them in
+	// the change log's outbox (ChangeLogSetting, migration 20261210105529), which a drain moves
+	// into delivery_changes after their line commits, so the outbox is rewritten before the log:
+	// a drain between the two lines moves rows already renamed, and the log's line then rewrites
+	// whatever a drain moved before the outbox's line ran. The outbox's other rows, the Legion
+	// kinds', carry a project key in repo, which names no repository.
+	nameLine("delivery_changes_pending", "repo"),
 	nameLine("delivery_changes", "repo"),
 	{
 		// Each excluded repository is rewritten in its place, and none is dropped, so the scope

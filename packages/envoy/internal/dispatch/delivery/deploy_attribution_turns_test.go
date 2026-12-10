@@ -88,8 +88,13 @@ func TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn(t *testing.T) {
 	rig.merged(t, "acme/widgets", after, commitNumbered(1000+after), merged.Add(2*time.Hour))
 	holder := rig.deployed(t, "acme/widgets", "renderer", holding, merged.Add(3*time.Hour))
 	rig.compares.answer(holding, commitNumbered(1000+after), answerBehind)
+	// changes counts the log once its outbox is drained: this build's writes record their changes
+	// in the outbox (store.ChangeLogSetting), and a reader meets them once a drain moves them.
 	changes := func() int {
 		t.Helper()
+		if _, err := DrainPending(ctx, pool); err != nil {
+			t.Fatalf("drain the change log's outbox: %v", err)
+		}
 		var n int
 		if err := pool.QueryRow(ctx, `select count(*) from delivery_changes`).Scan(&n); err != nil {
 			t.Fatalf("count delivery_changes: %v", err)

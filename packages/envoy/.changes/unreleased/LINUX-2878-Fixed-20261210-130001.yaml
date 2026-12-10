@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A redelivered GitHub event whose effect an older transaction is still applying no longer waits
+  for that transaction's claim inside its own: the claim is a try, and a busy claim rolls the whole
+  attempt back, the deploy program, owner and head locks taken before it included, waits in
+  rollback-only probes and runs the attempt again, for the pull request, run, run jobs, deploy
+  record, issue.deployed and head attribution writes.
+time: 2026-12-10T13:00:01Z
+custom:
+    Issue: LINUX-2878

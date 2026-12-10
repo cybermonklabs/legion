@@ -300,21 +300,19 @@ func (r *hubRig) changeCursor() int64 {
 
 // settle waits until the hub has acted on everything the test's setup wrote, so none of it counts
 // against the measurement that follows: its change cursor at the delivery change log's newest
-// entry (settings and pull requests seeded through delivery.PutSettings and its kin), its feed at
-// or past the event log's head, and then nothing owed, which is what waitNothingOwed reads. The
-// hub takes delivery changes independently of the safe horizon the relay reads events up to, and
-// an event write of the test's database still open, the server's own on a loaded machine, can keep
-// that horizon below the setup's events for a while, so either catch-up can land after the test's
-// snapshots. On a clock standing still a dirty view the clock has not made due is owed nothing
-// (viewOwes): such a test moves the clock itself (passQuiet) and takes what the recompute then
-// sends. Each wait ends on what it waits for, and its one bound is the test binary's deadline.
+// entry once the log's outbox is drained (latestChange: settings and pull requests seeded through
+// delivery.PutSettings and its kin record their changes there, and the hub drains it as it does),
+// its feed at or past the event log's head, and then nothing owed, which is what waitNothingOwed
+// reads. The hub takes delivery changes independently of the safe horizon the relay reads events
+// up to, and an event write of the test's database still open, the server's own on a loaded
+// machine, can keep that horizon below the setup's events for a while, so either catch-up can land
+// after the test's snapshots. On a clock standing still a dirty view the clock has not made due is
+// owed nothing (viewOwes): such a test moves the clock itself (passQuiet) and takes what the
+// recompute then sends. Each wait ends on what it waits for, and its one bound is the test
+// binary's deadline.
 func (r *hubRig) settle(t *testing.T) {
 	t.Helper()
-	head, err := delivery.ChangesHead(t.Context(), r.database.Pool)
-	if err != nil {
-		t.Fatalf("read the newest delivery change: %v", err)
-	}
-	latest := head.Seq
+	latest := latestChange(t, r.database)
 	r.waitChangeCursor(t, latest)
 	r.waitForEventCursor(t, eventHead(t, r.database), "the log's head before the measurement")
 	r.waitNothingOwed(t, latest)
@@ -1240,6 +1238,9 @@ func TestResumeFromBeforeTheKeptDayGetsASnapshot(t *testing.T) {
 	for n := 1; n <= 3; n++ {
 		upsertPR(t, rig.database, hubPR(n, now.Add(-time.Duration(n)*time.Hour)))
 	}
+	// The changes wait in the outbox until a drain moves them; the hub here has no listener to
+	// drain on their notice, so the test moves them, as another process's drain would.
+	latestChange(t, rig.database)
 	// The change log keeps a day: rows older than that are pruned, so the oldest kept is past seq 2.
 	if _, err := rig.database.Pool.Exec(t.Context(), `update delivery_changes set at = now() - interval '2 days' where seq <= 2`); err != nil {
 		t.Fatalf("age the first changes: %v", err)
@@ -1294,6 +1295,9 @@ func TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook(t *testing.T) {
 	seedHubSettings(t, rig.database)
 	now := rig.clock.Now()
 	upsertPR(t, rig.database, hubPR(1, now.Add(-2*time.Hour)))
+	// The hub has no listener to drain the outbox on the change's notice, so the test moves it, as
+	// another process's drain would.
+	latestChange(t, rig.database)
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	conn.snapshot(t, "t")
@@ -1301,6 +1305,7 @@ func TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook(t *testing.T) {
 		t.Fatal("the hub's cursor rests on no change")
 	}
 	upsertPR(t, rig.database, hubPR(2, now.Add(-time.Hour)))
+	latestChange(t, rig.database)
 	if _, err := rig.database.Pool.Exec(t.Context(), `update delivery_changes set at = now() - interval '2 days'`); err != nil {
 		t.Fatalf("age the change log by two days: %v", err)
 	}

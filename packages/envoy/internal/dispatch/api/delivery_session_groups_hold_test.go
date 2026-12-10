@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,12 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The two locks a session group's write takes, in its order: the session groups' own lock and then
-// the delivery change log's. Each is spelled as the build before this one takes it, inside its
-// transaction (the change log's as every delivery change trigger takes it too), beside the
-// statement this build's hold waits on before its transaction begins. The text is copied rather
-// than built from this build's keys, so a key that takes another lock than the deployed build's,
-// or waits on another statement, fails here.
+// The one lock a session group's write waits for: the session groups' own. It is spelled as the
+// build before this one takes it, inside its transaction, beside the statement this build's hold
+// waits on before its transaction begins. The text is copied rather than built from this build's
+// keys, so a key that takes another lock than the deployed build's, or waits on another statement,
+// fails here. The write takes no change log lock: its change rows go to the change log's outbox
+// (store.ChangeLogSetting), which TestSessionGroupWritesAnswerWhileTheChangeLogLockIsHeld drives.
 var sessionGroupWriteLocks = []struct {
 	name   string
 	before string
@@ -32,21 +33,17 @@ var sessionGroupWriteLocks = []struct {
 		before: `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`,
 		held:   storetest.HeldWaitLock{Statement: `select pg_advisory_lock(hashtext('delivery-session-groups'))`},
 	},
-	{
-		name:   "change-log",
-		before: `select pg_advisory_xact_lock(6900, 0)`,
-		held:   storetest.HeldWaitLock{Statement: `select pg_advisory_lock(6900, 0)`},
-	},
 }
 
 // heldAsBefore is lock with its Take the statement the build before this one takes it with, and
-// its write witness on the change-log insert the group write's trigger makes under that lock.
+// its write witness on the outbox insert the group write's trigger makes under that lock
+// (delivery_change_log_pending).
 func heldAsBefore(statement string, lock storetest.HeldWaitLock) storetest.HeldWaitLock {
 	lock.Take = func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, statement)
 		return err
 	}
-	return lock.Writing("delivery_changes")
+	return lock.Writing("delivery_changes_pending")
 }
 
 // sessionGroupWrite is one session-group route readied against a server: the request that sends
@@ -58,8 +55,7 @@ type sessionGroupWrite struct {
 }
 
 // sessionGroupWrites are the three routes that write a group: a create, a rename (an edit that
-// writes, so it takes the change log's lock) and a delete, each against a server whose handler it
-// is given.
+// writes, so it logs a change) and a delete, each against a server whose handler it is given.
 var sessionGroupWrites = []struct {
 	name  string
 	ready func(t *testing.T, handler http.Handler, database *store.Store) sessionGroupWrite
@@ -150,25 +146,32 @@ func requireStoredGroups(t *testing.T, database *store.Store, want map[string][]
 	}
 }
 
-// latestDeliveryChange is the delivery change log's newest seq, 0 while it is empty.
+// latestDeliveryChange is the delivery change log's newest seq once its outbox is drained
+// (latestChange), 0 while it is empty.
 func latestDeliveryChange(t *testing.T, database *store.Store) int64 {
 	t.Helper()
-	var seq int64
-	if err := database.Pool.QueryRow(context.Background(), `select coalesce(max(seq), 0) from delivery_changes`).Scan(&seq); err != nil {
-		t.Fatalf("read the change log's head: %v", err)
-	}
-	return seq
+	return latestChange(t, database)
 }
 
-// TestSessionGroupWritesWaitForTheirLocksOutsideTheirTransactions holds each of the two locks a
-// session group's write takes, as the build before this one takes it, past several session-level
-// tries once the write queues behind it: a create, a rename and a delete, each through its route on
-// a handler whose store has one connection of its own, so the backend the samples watch is the
-// request's. Every sample of that backend shows the hold's statement for the lock held and no
-// transaction older than one try (storetest.HoldPastTries): a write that begins first and takes
-// the lock inside its transaction holds no transaction id for the wait, so only the transaction's
-// age tells the two apart. Once the lock is let go the route answers and stores what it does with
-// no holder, and the change log records the group's change after every change before the hold.
+// requireGroupChangeLogged fails t unless, once the outbox is drained, the change log holds a
+// session_group change after seq before, which write's trigger recorded.
+func requireGroupChangeLogged(t *testing.T, database *store.Store, write string, before int64) {
+	t.Helper()
+	latestChange(t, database)
+	if logged := countRows(t, database, `select count(*) from delivery_changes where seq > $1 and kind = 'session_group'`, before); logged == 0 {
+		t.Fatalf("the %s logged no session_group change after seq %d", write, before)
+	}
+}
+
+// TestSessionGroupWritesWaitForTheirLocksOutsideTheirTransactions holds the lock a session group's
+// write waits for, as the build before this one takes it, past several session-level tries once the
+// write queues behind it: a create, a rename and a delete, each through its route on a handler
+// whose store has one connection of its own, so the backend the samples watch is the request's.
+// Every sample of that backend shows the hold's statement for the lock held and no transaction
+// older than one try (storetest.HoldPastTries): a write that begins first and takes the lock inside
+// its transaction holds no transaction id for the wait, so only the transaction's age tells the two
+// apart. Once the lock is let go the route answers and stores what it does with no holder, and the
+// change log records the group's change after every change before the hold, once drained.
 func TestSessionGroupWritesWaitForTheirLocksOutsideTheirTransactions(t *testing.T) {
 	// Not parallel: every row checks storetest.HeldWaitTransactionBound, a wall-clock bound of
 	// 2.25 s, over the 5.5 s HeldWaitSpan.
@@ -187,23 +190,21 @@ func TestSessionGroupWritesWaitForTheirLocksOutsideTheirTransactions(t *testing.
 				})
 				samples.RequireOutside(t, lock.held.Statement)
 				ready.wrote(t, answer)
-				if logged := countRows(t, database, `select count(*) from delivery_changes where seq > $1 and kind = 'session_group'`, before); logged == 0 {
-					t.Fatalf("the %s logged no session_group change after seq %d", write.name, before)
-				}
+				requireGroupChangeLogged(t, database, write.name, before)
 			})
 		}
 	}
 }
 
-// TestEachSessionGroupWriteWaitsAndWritesInTwoTransactions drives each session-group write once for
-// each of its two locks under contention that it outlasts (storetest.ContendedWrite): the build
-// before this one holds the lock until a sample of pg_locks sees the request wait on it, and a SHARE
-// lock on delivery_changes holds its trigger's protected write until a sample sees that same
-// backend ask for it. Blocking the group table itself would stop pgx's preparation of the write
-// batch before its earlier advisory-lock statement could execute. The trigger's insert is
-// prepared only when the group statement runs, after that lock. At the head the lock request and
-// the trigger's write carry different virtualtransactions, and the route answers, stores and logs
-// what it does with no holder.
+// TestEachSessionGroupWriteWaitsAndWritesInTwoTransactions drives each session-group write once
+// under contention that it outlasts (storetest.ContendedWrite): the build before this one holds the
+// session groups' lock until a sample of pg_locks sees the request wait on it, and a SHARE lock on
+// delivery_changes_pending holds its trigger's protected write, its change row in the outbox,
+// until a sample sees that same backend ask for it. Blocking the group table itself would stop
+// pgx's preparation of the write batch before its earlier advisory-lock statement could execute.
+// The trigger's insert is prepared only when the group statement runs, after that lock. At the
+// head the lock request and the trigger's write carry different virtualtransactions, and the route
+// answers, stores and logs what it does with no holder.
 func TestEachSessionGroupWriteWaitsAndWritesInTwoTransactions(t *testing.T) {
 	t.Parallel()
 	for _, write := range sessionGroupWrites {
@@ -220,9 +221,7 @@ func TestEachSessionGroupWriteWaitsAndWritesInTwoTransactions(t *testing.T) {
 				})
 				transactions.RequireSeparate(t)
 				ready.wrote(t, answer)
-				if logged := countRows(t, database, `select count(*) from delivery_changes where seq > $1 and kind = 'session_group'`, before); logged == 0 {
-					t.Fatalf("the %s logged no session_group change after seq %d", write.name, before)
-				}
+				requireGroupChangeLogged(t, database, write.name, before)
 			})
 		}
 	}
@@ -241,12 +240,11 @@ func sessionGroupLocksLeft(t *testing.T, database *store.Store, backend, holder 
 }
 
 // TestACancelledSessionGroupWriteLeavesNoLockAndGivesItsConnectionBack cancels each session-group
-// write while it waits for one of its two locks, which the build before this one holds: for the
-// change log's lock, the write already holds the session groups' lock by then. The route answers
-// no success and stores nothing, the write's backend is left holding and waiting for no advisory
-// lock, no backend but the holder's holds the session groups' lock, and the write's one connection
-// is back: once the holder lets go, the same write through the handler of that one connection
-// answers and stores what it does with no holder, and leaves no lock behind either.
+// write while it waits for the session groups' lock, which the build before this one holds. The
+// route answers no success and stores nothing, the write's backend is left holding and waiting for
+// no advisory lock, no backend but the holder's holds the session groups' lock, and the write's one
+// connection is back: once the holder lets go, the same write through the handler of that one
+// connection answers and stores what it does with no holder, and leaves no lock behind either.
 func TestACancelledSessionGroupWriteLeavesNoLockAndGivesItsConnectionBack(t *testing.T) {
 	t.Parallel()
 	for _, write := range sessionGroupWrites {
@@ -308,5 +306,59 @@ func TestACancelledSessionGroupWriteLeavesNoLockAndGivesItsConnectionBack(t *tes
 				}
 			})
 		}
+	}
+}
+
+// TestSessionGroupWritesAnswerWhileTheChangeLogLockIsHeld: another session holds the delivery
+// change log's lock (6900, 0) as the build before this one takes it, inside its transaction, while
+// each session-group route writes: a create, a rename and a delete, each on a handler whose store
+// has one connection of its own. Each answers and stores what it does while the lock is still held,
+// since its change rows go to the change log's outbox (store.ChangeLogSetting) and it takes no
+// change log lock; once the lock is let go, a drain moves its change into the log. At a build
+// before this one (the control) each write waits for the lock before its transaction begins and
+// does not answer while it is held.
+func TestSessionGroupWritesAnswerWhileTheChangeLogLockIsHeld(t *testing.T) {
+	t.Parallel()
+	for _, write := range sessionGroupWrites {
+		t.Run(write.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, deps := newTestServer(t, testServerOptions{})
+			ready := write.ready(t, handler, database)
+			callHandler, _ := oneConnectionHandler(t, deps)
+			before := latestDeliveryChange(t, database)
+			ctx := context.Background()
+			holder, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(context.Background()) }()
+			if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(6900, 0)`); err != nil {
+				t.Fatalf("hold the change log's lock as the build before this one takes it: %v", err)
+			}
+			request := ready.request(t)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				recorder := httptest.NewRecorder()
+				callHandler.ServeHTTP(recorder, request)
+				answered <- recorder
+			}()
+			held := time.NewTimer(storetest.HeldWaitSpan)
+			defer held.Stop()
+			select {
+			case answer := <-answered:
+				ready.wrote(t, answer)
+			case <-held.C:
+				if err := holder.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+				answer := testwait.Receive(t, "the write to answer once the change log's lock was let go", answered)
+				t.Fatalf("the %s did not answer within %s while the change log's lock was held elsewhere: it waits for that lock (once it went, it answered status=%d)",
+					write.name, storetest.HeldWaitSpan, answer.Code)
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			requireGroupChangeLogged(t, database, write.name, before)
+		})
 	}
 }

@@ -702,9 +702,11 @@ var ErrRunGone = errors.New("the run is not stored")
 // itself the "it is fetchable after all" signal, the same way a successful UpsertPullRequest
 // clears unfetchable_at/unfetchable_reason.
 //
-// One statement locks the run for no key update, then upserts its jobs in name order, then takes
-// the change log's advisory lock in its triggers (lockChangesStatement). Its primary query, which
-// answers whether it found the run, reads the locked run, and Postgres runs it before the writes
+// One statement locks the run for no key update, then upserts its jobs in name order. Its change
+// triggers record the changes in the change log's outbox and take no lock
+// (store.ChangeLogSetting); on a connection of the build before this one they take the change
+// log's lock there instead, last. Its primary query, which answers whether it found the run, reads
+// the locked run, and Postgres runs it before the writes
 // of its WITH list. The insert reads the locked run too, so it cannot reach a job row first.
 // Taking the run first keeps the order of the previous release and of the repository rename pass.
 // Sorting by name also keeps this write from cycling with a transaction that locks job rows alone.

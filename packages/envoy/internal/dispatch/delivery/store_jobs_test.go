@@ -255,13 +255,16 @@ func TestAnEmptyListingStillWritesTheRunRow(t *testing.T) {
 // lock is held while the jobs write starts and waits for it, then the run write starts and waits
 // behind it, and then the lock is let go: in the opposite order the jobs write would hold the
 // change log's lock while it waits for the row the run write holds, and Postgres refuses one of
-// them as a deadlock (40P01). Each write runs on a connection of its own, and each wait watches
-// that write's backend (storetest.WaitForQueuedBehind), so no other backend queued behind the gate
-// ends either wait, a write that answers before it queued fails at once, and the run write starts
-// only once the jobs write has queued.
+// them as a deadlock (40P01). Both writes run on connections of a build before this one
+// (previousBuildPool), whose change triggers take the change log's lock; this build's writes take
+// none (TestNoIntakeWriteTakesTheChangeLogLock). Each write runs on a connection of its own, and
+// each wait watches that write's backend (storetest.WaitForQueuedBehind), so no other backend
+// queued behind the gate ends either wait, a write that answers before it queued fails at once, and
+// the run write starts only once the jobs write has queued.
 func TestAJobsWriteAndARunWriteOfOneRunNeverDeadlock(t *testing.T) {
 	t.Parallel()
 	pool, _ := deliveryTestPool(t)
+	previous := previousBuildPool(t, pool)
 	ctx := testwait.Context(t)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 	run := changeTestRun(803, DeliveryRunKindDeploy, started, started)
@@ -285,13 +288,13 @@ func TestAJobsWriteAndARunWriteOfOneRunNeverDeadlock(t *testing.T) {
 	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(6900, 0)`); err != nil {
 		t.Fatalf("take the change log's lock: %v", err)
 	}
-	jobsPool, jobsPID := oneConnectionPool(t, pool)
+	jobsPool, jobsPID := oneConnectionPool(t, previous)
 	jobsDone := make(chan error, 1)
 	go func() { jobsDone <- UpsertRunJobs(ctx, jobsPool, "acme/widgets", 803, jobs, true) }()
 	if err, early := storetest.WaitForQueuedBehind(t, gate, jobsPID, jobsDone); early {
 		t.Fatalf("the jobs write answered (%v) before it queued behind the change log's lock this test holds", err)
 	}
-	runPool, runPID := oneConnectionPool(t, pool)
+	runPool, runPID := oneConnectionPool(t, previous)
 	runDone := make(chan error, 1)
 	go func() { runDone <- UpsertRun(ctx, runPool, run) }()
 	if err, early := storetest.WaitForQueuedBehind(t, gate, runPID, runDone); early {

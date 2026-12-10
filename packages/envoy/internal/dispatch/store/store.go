@@ -213,7 +213,22 @@ func openStore(ctx context.Context, databaseURL string, sizes PoolSizes, watch *
 // optimized as well; the thread read in api/messages.go spent 780 ms compiling and 3 ms running on
 // production's own data. A statement that does read widely sets its own plan settings in its
 // transaction (embedqueue's coverageSettings).
-var sessionSettings = map[string]string{"jit": "off"}
+//
+// dispatch.change_log = pending (ChangeLogSetting).
+var sessionSettings = map[string]string{"jit": "off", ChangeLogSetting: "pending"}
+
+// ChangeLogSetting is the session setting that routes this build's delivery change rows through the
+// change log's outbox. Every write of a delivery table logs its change through the shared trigger
+// function delivery_change_log (migration 0100), which every build's writes fire. Since migration
+// 20261210105529_delivery_change_log_pending, on a connection whose dispatch.change_log is 'pending'
+// that function records the change in delivery_changes_pending (delivery_change_log_pending,
+// 20261117100001) and takes no lock. On any other connection it inserts into delivery_changes under
+// the change log's lock (6900, 0), as before. Every connection of this build sends it at startup, so
+// no write of this build waits for that lock inside its transaction: only the drain
+// (delivery.DrainPending) takes the lock, and it waits for it before its transaction begins. A build
+// before this one sends nothing and keeps the direct insert and its wait. Postgres accepts a dotted
+// custom name in the startup message as a placeholder setting, as it accepts one in SET.
+const ChangeLogSetting = "dispatch.change_log"
 
 func applySessionSettings(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {

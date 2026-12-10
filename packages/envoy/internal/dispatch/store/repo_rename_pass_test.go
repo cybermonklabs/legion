@@ -255,6 +255,83 @@ func readText(t *testing.T, store *Store, query string) string {
 	return *value
 }
 
+// drainChangeOutbox moves every pending change row into delivery_changes, a batch of 250 a
+// statement as delivery.DrainPending moves them (this package cannot import delivery), and answers
+// how many rows it moved.
+func drainChangeOutbox(t *testing.T, store *Store) int64 {
+	t.Helper()
+	var total int64
+	for {
+		var moved int64
+		if err := store.Pool.QueryRow(context.Background(), `select delivery_changes_drain(250)`).Scan(&moved); err != nil {
+			t.Fatalf("drain the change log's outbox: %v", err)
+		}
+		total += moved
+		if moved < 250 {
+			return total
+		}
+	}
+}
+
+// TestADrainBetweenTheRenamePassLinesLeavesNoOldNameInTheChangeLog: the delivery lines' change
+// rows wait in the change log's outbox on this build's connections (ChangeLogSetting), and another
+// process's drain can move them into delivery_changes between any two lines of the pass. The pass
+// is run here line by line, as RewriteRenamedRepositories runs it, with a drain just before one
+// line. A drain before the outbox's line moves rows naming the old name, which the log's line then
+// rewrites; a drain between the outbox's line and the log's moves only rows the outbox's line
+// renamed. Either way, once the pass and a last drain have run, no change row names the old name,
+// in the log or in the outbox.
+func TestADrainBetweenTheRenamePassLinesLeavesNoOldNameInTheChangeLog(t *testing.T) {
+	t.Parallel()
+	const oldNamed = `lower(repo) = 'sjawhar/legion'`
+	for _, tc := range []struct {
+		before string
+		// movedOld is whether the drain before the line moves rows naming the old name.
+		movedOld bool
+	}{
+		{before: "delivery_changes_pending.repo", movedOld: true},
+		{before: "delivery_changes.repo", movedOld: false},
+	} {
+		t.Run("a drain before the line of "+tc.before, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			store, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed)
+			renames := make([]repoRename, 0, len(pairs))
+			for _, pair := range pairs {
+				renames = append(renames, repoRename{RepoRename: pair, url: NewRepoURLRule(pair.From, pair.To)})
+			}
+			drained := false
+			for _, line := range repoRenameLines {
+				if line.fields == tc.before {
+					head := readText(t, store, `select coalesce(max(seq), 0)::text from delivery_changes`)
+					moved := drainChangeOutbox(t, store)
+					old := readText(t, store, `select count(*)::text from delivery_changes where seq > `+head+` and `+oldNamed)
+					t.Logf("the drain before the line of %s moved %d change rows, %s of them naming the old name", tc.before, moved, old)
+					if moved == 0 {
+						t.Fatalf("the drain before the line of %s moved no change row, so it tests nothing", tc.before)
+					}
+					if (old != "0") != tc.movedOld {
+						t.Errorf("the drain before the line of %s moved %s change rows naming the old name; want some %t", tc.before, old, tc.movedOld)
+					}
+					drained = true
+				}
+				if _, _, err := rewriteRepoRenameLine(ctx, store.Pool, line, renames); err != nil {
+					t.Fatalf("the line of %s: %v", line.fields, err)
+				}
+			}
+			if !drained {
+				t.Fatalf("the pass has no line of %s", tc.before)
+			}
+			drainChangeOutbox(t, store)
+			for _, table := range []string{"delivery_changes", "delivery_changes_pending"} {
+				if got := readText(t, store, `select count(*)::text from `+table+` where `+oldNamed); got != "0" {
+					t.Errorf("after the pass and a last drain %s holds %s change rows naming the old name, want 0", table, got)
+				}
+			}
+		})
+	}
+}
+
 // The pass writes the new name in every field that holds the old name, in any case, and leaves
 // sjawhar/legion-smoke and sjawhar/dotfiles as they are. It logs each field it wrote, and a second
 // run writes nothing. It leaves the mapping, the event log and updated_at as they were, and
@@ -272,6 +349,15 @@ func TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing(t *testing.T) {
 
 	if pass.Pairs != 1 || pass.Deleted != 0 || pass.Failures != 0 || pass.Left != noneLeft || pass.Err() != nil {
 		t.Fatalf("the pass = %+v (%v), want one pair, nothing deleted, no failure and nothing left", pass, pass.Err())
+	}
+	// The delivery lines' change rows wait in the change log's outbox (ChangeLogSetting), which
+	// the pass rewrites before the log; a drain then moves them into the log, as the next drain of
+	// any process does, and none of them may name the old name there.
+	if got := readText(t, store, `select count(*)::text from delivery_changes_pending where lower(repo) = 'sjawhar/legion'`); got != "0" {
+		t.Errorf("the pass left %s change rows naming the old name in the outbox, want 0", got)
+	}
+	if moved := drainChangeOutbox(t, store); moved == 0 {
+		t.Errorf("the drain after the pass moved no change row: the delivery lines' changes did not wait in the outbox")
 	}
 	for query, want := range renamedRepositoriesAfter {
 		if got := readText(t, store, query); got != want {
@@ -307,11 +393,14 @@ func TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing(t *testing.T) {
 			t.Errorf("logged %v rows of %s, want %v (every line: %v)", written[field], field, want, written)
 		}
 	}
-	// The delivery tables' triggers log each change of theirs to delivery_changes under the name
-	// the row had, the seed's inserts and the pass's own deletes of old rows included, so the
-	// line written after them finds those too.
-	if written["delivery_changes.repo"] < 1 {
-		t.Errorf("logged no rows of delivery_changes.repo (every line: %v)", written)
+	// The delivery tables' triggers log each change of theirs under the name the row had, the
+	// seed's inserts and the pass's own deletes of old rows included, into the outbox on this
+	// build's connections, so the outbox's line written after them finds those; the seed's own
+	// insert into delivery_changes is what the log's line finds.
+	for _, field := range []string{"delivery_changes_pending.repo", "delivery_changes.repo"} {
+		if written[field] < 1 {
+			t.Errorf("logged no rows of %s (every line: %v)", field, written)
+		}
 	}
 	if rows != pass.Rows {
 		t.Errorf("the field lines sum to %d rows, the pass counted %d", rows, pass.Rows)
@@ -325,6 +414,7 @@ func TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing(t *testing.T) {
 	if lines := named(logs(), rewroteLine); len(lines) != 0 {
 		t.Errorf("a second pass logged writes: %v", lines)
 	}
+	drainChangeOutbox(t, store)
 	if got := readText(t, store, `select count(*)::text from delivery_changes`); got != changes {
 		t.Errorf("a second pass logged %s delivery changes, want the %s the first left", got, changes)
 	}

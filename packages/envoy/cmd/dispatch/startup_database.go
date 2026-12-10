@@ -74,11 +74,13 @@ func (startup *startupState) openDatabase() {
 		os.Exit(1)
 	}
 
-	// The change rows a Legion write recorded in the change log's outbox and never moved into
+	// The change rows a write recorded in the change log's outbox and never moved into
 	// delivery_changes, its process killed between its commit and its drain, are moved before
-	// this process serves (delivery.DrainPending, migration 20261117100001). While any process is
-	// alive, the next drain of any process moves them (delivery.DrainPending states the bound);
-	// this boot is what moves them when none was alive, and its drain's notification wakes every
+	// this process serves (delivery.DrainPending, migrations 20261117100001 and
+	// 20261210105529): every write of this build's delivery tables and every Legion write records
+	// its change rows there (store.ChangeLogSetting). While any process is alive, the next drain
+	// of any process moves them (delivery.DrainPending states the bound); this boot is what moves
+	// them when none was alive, and its drain's notification wakes every
 	// hub listening by then. A drain that fails is logged and the boot goes on: the hub drains
 	// before each read, and each Legion facts pass after its commit.
 	if moved, err := delivery.DrainPending(ctx, database.Pool); err != nil {
