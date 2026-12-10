@@ -1,7 +1,8 @@
 // Command ci-revisions-recorder records a fixture of intake's CI evidence revisions,
-// ci-revisions.jsonl beside this directory, for a running-server test of the CI revisions reader
-// to publish again: it pulls the messages a durable on the revisions stream holds and writes one
-// JSON line for each, in the order the durable delivers them,
+// ci-revisions.jsonl beside this directory, for cmd/dispatch's
+// TestTheBuiltServerAnswersCIFromTheCopyWithNoGitHubRequest to publish again on a running server:
+// it pulls the messages a durable on the revisions stream holds and writes one JSON line for each,
+// in the order the durable delivers them,
 //
 //	{"subject":"<the message's subject>","data":"<the standard base64 of its payload>"}
 //

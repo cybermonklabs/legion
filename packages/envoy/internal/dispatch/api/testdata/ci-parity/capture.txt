@@ -1,7 +1,7 @@
 GitHub's check runs (<sha>.json) and commit statuses (<sha>-statuses.json) of the three heads of
 cybermonklabs/legion that ../../../delivery/testdata/ci-revisions.jsonl carries, which
-cmd/dispatch's TestCIParityOnTheServer serves from its fake GitHub. The fake GitHub of the
-recording run served the same files.
+cmd/dispatch's TestTheBuiltServerAnswersCIFromTheCopyWithNoGitHubRequest serves from its GitHub
+stand-in. The fake GitHub of the recording run served the same files.
 
 Heads:
   7d189414125abd62f54d9fd6621e0553b275cd03  pull request #6735, open

@@ -598,28 +598,7 @@ func wantRevision(t *testing.T, copied delivery.CopiedHead, statuses map[string]
 		t.Fatalf("the copy holds %d check runs named %s, want revision %d's one: %+v", len(copied.Checks), run.Name, revision, copied.Checks)
 	}
 	check := copied.Checks[0]
-	at := func(moment time.Time) string { return moment.UTC().Format(time.RFC3339Nano) }
-	for _, field := range []struct {
-		name      string
-		got, want any
-	}{
-		{"app id", check.AppID, run.AppID},
-		{"check-run id", check.CheckRunID, run.ID},
-		{"app slug", check.AppSlug, run.AppSlug},
-		{"check-suite id", check.CheckSuiteID, run.CheckSuiteID},
-		{"workflow event", check.WorkflowEvent, run.WorkflowEvent},
-		{"name", check.Name, run.Name},
-		{"status", check.Status, string(run.Status)},
-		{"conclusion", check.Conclusion, string(run.Conclusion)},
-		{"started at", at(check.StartedAt), at(run.StartedAt)},
-		{"completed at", at(check.CompletedAt), at(run.CompletedAt)},
-		{"url", check.URL, run.URL},
-		{"output title", check.OutputTitle, run.Output.Title},
-		{"output summary", check.OutputSummary, run.Output.Summary},
-		{"unresolved", check.Unresolved, run.Unresolved},
-		{"seq", check.Seq, run.Seq},
-		{"revision", check.Revision, revision},
-	} {
+	for _, field := range append(copiedRunFields(check, run), copiedField{"revision", check.Revision, revision}) {
 		if field.got != field.want {
 			t.Errorf("the copy's check run %d holds %s %v, want revision %d's %v", run.ID, field.name, field.got, revision, field.want)
 		}
@@ -628,21 +607,55 @@ func wantRevision(t *testing.T, copied delivery.CopiedHead, statuses map[string]
 	if !ok || len(statuses) != 1 {
 		t.Fatalf("the copy holds the statuses %+v, want revision %d's one of %s", statuses, revision, status.Context)
 	}
-	for _, field := range []struct {
-		name      string
-		got, want any
-	}{
-		{"state", got.State, string(status.State)},
-		{"target url", got.TargetURL, status.TargetURL},
-		{"description", got.Description, status.Description},
-		{"created at", at(got.CreatedAt), at(status.CreatedAt)},
-		{"status id", got.StatusID, status.ID},
-		{"creator login", got.CreatorLogin, status.CreatorLogin},
-		{"creator id", got.CreatorID, status.CreatorID},
-		{"revision", got.Revision, revision},
-	} {
+	for _, field := range append(copiedStatusFields(got, status), copiedField{"revision", got.Revision, revision}) {
 		if field.got != field.want {
 			t.Errorf("the copy's status of %s holds %s %v, want revision %d's %v", status.Context, field.name, field.got, revision, field.want)
 		}
 	}
 }
+
+// copiedField is one field of a row of the copy, got, beside want, that field of the revision's
+// check run or status the row copies, under the field's name.
+type copiedField struct {
+	name      string
+	got, want any
+}
+
+// copiedRunFields is each field of check, a check run the copy holds, beside that field of run, the
+// check run of a revision it copies, every field but the revision that wrote the row.
+func copiedRunFields(check delivery.CopiedCheck, run cievidence.CheckRun) []copiedField {
+	return []copiedField{
+		{"app id", check.AppID, run.AppID},
+		{"check-run id", check.CheckRunID, run.ID},
+		{"app slug", check.AppSlug, run.AppSlug},
+		{"check-suite id", check.CheckSuiteID, run.CheckSuiteID},
+		{"workflow event", check.WorkflowEvent, run.WorkflowEvent},
+		{"name", check.Name, run.Name},
+		{"status", check.Status, string(run.Status)},
+		{"conclusion", check.Conclusion, string(run.Conclusion)},
+		{"started at", copiedAt(check.StartedAt), copiedAt(run.StartedAt)},
+		{"completed at", copiedAt(check.CompletedAt), copiedAt(run.CompletedAt)},
+		{"url", check.URL, run.URL},
+		{"output title", check.OutputTitle, run.Output.Title},
+		{"output summary", check.OutputSummary, run.Output.Summary},
+		{"unresolved", check.Unresolved, run.Unresolved},
+		{"seq", check.Seq, run.Seq},
+	}
+}
+
+// copiedStatusFields is each field of got, a commit status the copy holds, beside that field of
+// status, the status of a revision it copies, every field but the revision that wrote the row.
+func copiedStatusFields(got delivery.CopiedStatus, status cievidence.Status) []copiedField {
+	return []copiedField{
+		{"state", got.State, string(status.State)},
+		{"target url", got.TargetURL, status.TargetURL},
+		{"description", got.Description, status.Description},
+		{"created at", copiedAt(got.CreatedAt), copiedAt(status.CreatedAt)},
+		{"status id", got.StatusID, status.ID},
+		{"creator login", got.CreatorLogin, status.CreatorLogin},
+		{"creator id", got.CreatorID, status.CreatorID},
+	}
+}
+
+// copiedAt is moment as the field tables compare it: RFC 3339 with nanoseconds, in UTC.
+func copiedAt(moment time.Time) string { return moment.UTC().Format(time.RFC3339Nano) }
