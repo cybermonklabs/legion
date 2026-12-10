@@ -9,6 +9,7 @@ import { bearerCredential } from "../bearer";
 import {
   type DispatchDelivery,
   INBOUND_CARD_MAX_BYTES,
+  messageReplyTarget,
   postDeliveryReply,
   renderInbound,
   replyWith,
@@ -789,16 +790,7 @@ describe("renderInbound dispatch events", () => {
         const reply = postDeliveryReply(
           { url: "http://dispatch.test", credential: bearerCredential(REPLY_TOKEN) },
           reader,
-          {
-            resource: "message",
-            id: "message-1",
-            attempt: 1,
-            mode: "btw",
-            replyPath: "/api/v1/messages/message-1/reply",
-            replyFields: {},
-            issueKey: null,
-            body: "status?",
-          },
+          messageReplyTarget({ id: "message-1", attempt: 1 }),
           { body: "green" }
         ).then(
           () => {
