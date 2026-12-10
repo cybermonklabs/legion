@@ -42,6 +42,7 @@ go_test(
         "queue_reads_after_test.go",
         "run_causes_test.go",
         "staging_day_reads_test.go",
+        "staging_members_test.go",
         "staging_test.go",
         "store_test.go",
         "tested_bases_test.go",

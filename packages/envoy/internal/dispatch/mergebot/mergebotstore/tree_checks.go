@@ -28,10 +28,7 @@ func (s *Store) NewMergeGroups(ctx context.Context, repo string, limit int) ([]m
 	type headStaging struct {
 		id      uuid.UUID
 		sha     string
-		members []struct {
-			Head   string `json:"head"`
-			Number int    `json:"number"`
-		}
+		members []memberRow
 	}
 	stagings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (headStaging, error) {
 		var s headStaging
@@ -160,12 +157,7 @@ func (s *Store) PassedStagingFor(ctx context.Context, repo string, members []mer
 	}
 	for _, whole := range []bool{true, false} {
 		var staging mergebot.Staging
-		var entries []struct {
-			Number int     `json:"number"`
-			Head   string  `json:"head"`
-			Rank   rankRow `json:"rank"`
-			Lower  int     `json:"lower"`
-		}
+		var entries []memberRow
 		err = s.pool.QueryRow(ctx, `select s.repo,s.id,s.group_id,s.base_sha,s.members,s.sha,s.tree,s.commits,s.verdict,s.started_at,s.ended_at
    from merge_bot_staging_prefixes p join merge_bot_stagings s on s.repo=p.repo and s.id=p.staging
    where p.repo=$1 and p.prefix_key=$2::jsonb::text and p.is_whole=$3 and s.ended_at is not null and s.verdict in ('passed','lands')

@@ -34,8 +34,13 @@ func scanStaging(row pgx.CollectableRow) (stagingRead, error) {
 	var r stagingRead
 	var first *mergebot.FailureContext
 	var ended, deleted *time.Time
+	var members []memberRow
 	s := &r.staging
-	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &s.Members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &first, &s.Verdict, &s.Halves, &s.StartedAt, &ended, &deleted, &s.Pushes, &s.Cancels)
+	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &first, &s.Verdict, &s.Halves, &s.StartedAt, &ended, &deleted, &s.Pushes, &s.Cancels)
+	s.Members = make([]mergebot.Member, len(members))
+	for i, m := range members {
+		s.Members[i] = mergebot.Member{Number: m.Number, Head: m.Head, Rank: m.Rank.rank(), Lower: m.Lower}
+	}
 	if first != nil {
 		s.FirstFailure = *first
 	}
@@ -80,12 +85,16 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (boo
 	if staging.HalfOf != uuid.Nil {
 		half = staging.HalfOf
 	}
+	members := make([]memberRow, len(staging.Members))
+	for i, m := range staging.Members {
+		members[i] = memberRow{Number: m.Number, Head: m.Head, Rank: rankRowOf(m.Rank), Lower: m.Lower}
+	}
 	tag, err := tx.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,half_of,base_sha,members,commits)
  select $1,$2,$3,$4,$5,$6,'[]'::jsonb where not exists (
  select 1 from (select base_sha,members from merge_bot_stagings where repo=$1 and ended_at is not null order by ended_at desc,id desc limit 1) e
- where e.base_sha=$5 and (select jsonb_agg(jsonb_build_array(m->'Number',m->'Head') order by ord) from jsonb_array_elements(e.members) with ordinality x(m,ord))=
- (select jsonb_agg(jsonb_build_array(m->'Number',m->'Head') order by ord) from jsonb_array_elements($6::jsonb) with ordinality x(m,ord)))
- on conflict do nothing`, staging.Repo, staging.ID, staging.Group, half, staging.BaseSHA, staging.Members)
+ where e.base_sha=$5 and (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements(e.members) with ordinality x(m,ord))=
+ (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements($6::jsonb) with ordinality x(m,ord)))
+ on conflict do nothing`, staging.Repo, staging.ID, staging.Group, half, staging.BaseSHA, members)
 	if err != nil {
 		return false, err
 	}
@@ -259,7 +268,7 @@ func (s *Store) NextHalf(ctx context.Context, repo string) (mergebot.Staging, []
 				continue
 			}
 			var used bool
-			err := s.pool.QueryRow(ctx, `select exists(select 1 from merge_bot_stagings where repo=$1 and half_of=$2 and (select jsonb_agg((m->>'Number')::int order by ord) from jsonb_array_elements(members) with ordinality x(m,ord)) <@ $3::jsonb)`, repo, r.staging.ID, half).Scan(&used)
+			err := s.pool.QueryRow(ctx, `select exists(select 1 from merge_bot_stagings where repo=$1 and half_of=$2 and (select jsonb_agg((m->>'number')::int order by ord) from jsonb_array_elements(members) with ordinality x(m,ord)) <@ $3::jsonb)`, repo, r.staging.ID, half).Scan(&used)
 			if err != nil {
 				return mergebot.Staging{}, nil, false, err
 			}
