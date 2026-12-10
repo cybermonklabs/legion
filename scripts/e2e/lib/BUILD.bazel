@@ -6,7 +6,12 @@ load("//bazel/bun:defs.bzl", "GENERATE_CONTRACTS", "bun_script_test", "bun_test"
 # bun_test_worker_tar). Eight workers. tar-pin-verdict.test.ts parses the worker image's
 # Dockerfile; claude-backend-choices.test.ts reads testnats.HubImage from nats.go.
 # unread-proc.test.ts uses sudo to make mount and PID namespaces, so the target stays outside the
-# sandbox.
+# sandbox. source-scan.ts builds its parser with the host go: a `go install` of the shfmt module
+# version it pins, which the checksum database verifies. That go reads the job's module and build
+# caches and fetches what they lack (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so
+# source-scan.test.ts and start-settings.test.ts need the host go and the module proxy, which also
+# keeps the target outside the sandbox. They also read the shell libraries the e2e scripts source
+# from other packages (exec-env.sh, clients.sh).
 # The public script generates the document its route-answer helper reads.
 bun_test(
     name = "bun_test",
@@ -36,6 +41,8 @@ bun_test(
         "//packages/envoy-client:dispatch_cli",
         "//packages/envoy-client:test_support",
         "//packages/envoy/internal/testnats:nats.go",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+        "//packages/pi-envoy:reads_scripts_e2e_lib_shell",
         "//packages/pi-legion:reads_scripts_e2e_lib",
         "//packages/test-fixtures:srcs",
         "//scripts:e2e_files",

@@ -847,8 +847,9 @@ job_steps_test(
 
 # envoy-go-build: its architecture-check and spec-check steps judge the actions' default
 # directories (.dispatch/architecture and .dispatch/spec). The spec-check guard reads every
-# regular file under .github/workflows, .github/actions, .github/scripts and scripts.
-# Directory walks are declared here because the step reader cannot infer their files.
+# regular file under .github/workflows, .github/actions, .github/scripts and scripts, and the
+# migration lint reads .squawk.toml from the checkout. Directory walks and configuration are
+# declared here because the step reader cannot infer their files.
 job_steps_test(
     name = "envoy-go-build_steps",
     data = [
@@ -860,6 +861,7 @@ job_steps_test(
         ":action_spec_check",
         "//:.github/go-release-targets.json",
         "//:.github/workflows/ci-job-envoy-go-build.yaml",
+        "//:.squawk.toml",
         "//:dispatch_architecture",
         "//:dispatch_spec",
         "//.github/actions:tree",

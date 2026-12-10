@@ -7,10 +7,10 @@ The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-
 ## Which steps run in the pool, and in what order
 
 The job's tests, its service and helper builds and its darwin vet are the targets of its three Bazel units (`envoy-go-build`, `services` and `vet-darwin`), and each Bazel step runs its unit's reached targets beside each other.
-Three commands are steps of no Bazel unit, and the job queues them through the harness pool, so that they run beside each other and beside the Bazel steps: the pack of the release's listener archives, the format check and the pmdoc differential (the first two also have a Bazel target each, [below](#the-bazel-targets-of-three-plain-steps)).
+Four commands are steps of no Bazel unit, and the job queues them through the harness pool, so that they run beside each other and beside the Bazel steps: the pack of the release's listener archives, the format check, the pmdoc differential and the migration lint (the first two also have a Bazel target each, [below](#the-bazel-targets-of-three-plain-steps)).
 Each is the body of an exported shell function, `pooled_<entry>`, that `bash -e -c` runs where its script is more than one command (.github/ci-notes/ci.md#the-harness-pool says why).
-The pack and the format check are queued right after the go-envoy and go-envoy-darwin-vet cache restores, longest first: the pack builds `./cmd/listener` for each release architecture with the host go, which reads the go-envoy entry, and no pooled command may write a path a restore extracts into.
-The pmdoc differential (`--minutes 3`) is queued right after the plain step that runs `.github/scripts/edited-migrations-base.sh` and writes its `base` output.
+The pack and the format check are queued right after the go-envoy, go-envoy-darwin-vet and go-envoy-linux-vet cache restores, longest first: the pack builds `./cmd/listener` for each release architecture with the host go, which reads the go-envoy entry, and no pooled command may write a path a restore extracts into.
+The pmdoc differential (`--minutes 3`) and the migration lint (`--minutes 3`) are queued right after the plain step that runs `.github/scripts/edited-migrations-base.sh` and writes its `base` output.
 That step is the job's one fetch with a depth, and a pooled command cannot write `GITHUB_OUTPUT`.
 Every step that runs bazel stays a plain step, the spec-check guard and the edited-migrations check among them: one Bazel server runs one command at a time, so a pooled bazel command would wait for the Bazel step running beside it rather than run with it.
 The setup, cache-restore and base steps stay plain steps too: each pooled command takes the PATH and caches left before it.

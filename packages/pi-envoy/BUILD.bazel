@@ -173,6 +173,14 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
+# The shell library scripts/e2e/nats-callout-sessions.sh sources, which the scan of the e2e scripts
+# (scripts/e2e/lib/source-scan.ts) reads through it, for //scripts/e2e/lib:bun_test.
+filegroup(
+    name = "reads_scripts_e2e_lib_shell",
+    srcs = ["scripts/role-takeover/clients.sh"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
 # //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
     ["package.json"],
