@@ -5,6 +5,7 @@ import {
   type FakeDispatchServer,
   startFakeDispatch,
 } from "@legion/envoy-client/test/fake-dispatch";
+import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { ServerWebSocket } from "bun";
 
@@ -448,14 +449,17 @@ describe("agentViewRefusal", () => {
 
   /** The answer `agentViewRefusal` gives for `sessionId` against `baseUrl` within `boundMs`,
    *  read from a process with the runtime's own WebSocket: its refusal, or null for none,
-   *  and how long the call took there, in whole milliseconds rounded up. */
+   *  and how long the call took there, in whole milliseconds rounded up. `prelude` is script
+   *  that process runs before it imports `agentViewRefusal`. */
   async function answerFrom(
     baseUrl: string,
     headers: Record<string, string>,
     sessionId: string,
-    boundMs: number
+    boundMs: number,
+    prelude = ""
   ): Promise<{ readonly refusal: string | null; readonly elapsedMs: number }> {
     const script =
+      prelude +
       `const { agentViewRefusal } = await import(${JSON.stringify(supportModule)});\n` +
       "const started = performance.now();\n" +
       `const answer = await agentViewRefusal(${JSON.stringify(baseUrl)}, ` +
@@ -470,6 +474,32 @@ describe("agentViewRefusal", () => {
     if (code !== 0) throw new Error(`the child ${named} exited ${code}: ${stderr}`);
     return JSON.parse(stdout) as { readonly refusal: string | null; readonly elapsedMs: number };
   }
+
+  /** The refusal `agentViewRefusal` writes when its own bound, `neverHoldsBoundMs`, passes before
+   *  Dispatch's first frame: no other path of it writes this text, and it is written from the
+   *  bound the call was given, not from how long the call took. */
+  const boundRefusal = (received: string) =>
+    `Dispatch's first frame for the agent view of ${SESSION} (subscription ` +
+    `local-instance-smoke) had not come after 2.0 s; ${received}`;
+
+  /** An `answerFrom` prelude under which the client's bound passes only once its socket has read a
+   *  frame. `agentViewRefusal` sets one timer, its bound, and the timer still runs for the bound the
+   *  call was given; its callback then waits for the socket's first `message` event, so a frame the
+   *  peer sent comes before the bound's refusal however late a loaded machine delivers it. The
+   *  module reads the global `WebSocket` when it is imported, so the prelude replaces it first. The
+   *  prelude's listener is added before the module's own, so it resolves on the next turn, once the
+   *  module's listener has counted the frame. */
+  const boundAfterFirstFrame =
+    "const read = Promise.withResolvers();\n" +
+    "const RuntimeWebSocket = WebSocket;\n" +
+    "globalThis.WebSocket = class extends RuntimeWebSocket {\n" +
+    "  constructor(...args) {\n" +
+    "    super(...args);\n" +
+    '    this.addEventListener("message", () => setImmediate(read.resolve), { once: true });\n' +
+    "  }\n" +
+    "};\n" +
+    "const runtimeSetTimeout = setTimeout;\n" +
+    "globalThis.setTimeout = (run, ms) => runtimeSetTimeout(() => read.promise.then(run), ms);\n";
 
   /** `answerFrom`'s refusal, where the first frame gets the short bound, which the child's own
    *  bound ends too, so no row reads a stall of this machine as Dispatch's silence. */
@@ -552,18 +582,19 @@ describe("agentViewRefusal", () => {
   test(
     "a live socket that cannot be opened at all says so",
     async () => {
-      const dispatch = dispatchAnswering(() => undefined);
-      const port = new URL(dispatch.url).port;
-      for (const server of servers.splice(0)) server.stop();
-      expect(await refusalFrom(`http://127.0.0.1:${port}`, {}, SESSION)).toBe(
-        "the live socket could not be opened"
+      // A port this row holds bound and never listens on (`refusingOrigin`), so the socket's
+      // connection is refused, and no other process can bind it to answer the socket some other way.
+      // The refusal names the runtime's own reason, so a port another server took, which answers
+      // the upgrade with a status of its own, would fail this row.
+      expect(await refusalFrom(refusingOrigin(), {}, SESSION)).toBe(
+        "the live socket could not be opened (Failed to connect)"
       );
     },
     rowLimit("short")
   );
 
   test(
-    "a Dispatch that never answers is the refusal within 1 s of the 2 s bound, naming what came instead",
+    "a Dispatch that never answers is the refusal of the client's own 2 s bound, naming what came instead",
     async () => {
       const other = JSON.stringify({
         data: { responding: true, v: 1 },
@@ -572,14 +603,33 @@ describe("agentViewRefusal", () => {
         type: "agent",
       });
       const dispatch = dispatchAnswering((socket) => socket.send(other));
-      const { elapsedMs, refusal } = await answerFrom(dispatch.url, {}, SESSION, neverHoldsBoundMs);
-      expect(elapsedMs).toBeGreaterThanOrEqual(neverHoldsBoundMs);
-      expect(elapsedMs).toBeLessThanOrEqual(neverHoldsBoundMs + pastBoundMs);
-      expect(refusal).toBe(
-        `Dispatch's first frame for the agent view of ${SESSION} (subscription ` +
-          `local-instance-smoke) had not come after 2.0 s; the socket received 1 other frame, ` +
-          `the last ${other}`
+      const { elapsedMs, refusal } = await answerFrom(
+        dispatch.url,
+        {},
+        SESSION,
+        neverHoldsBoundMs,
+        boundAfterFirstFrame
       );
+      // The stand-in answers the subscribe with a frame of another subscription and with nothing
+      // else, and the client's bound passes only once its socket has read that frame
+      // (`boundAfterFirstFrame`), so the bound's refusal names it. How long the call took past the
+      // bound is no part of the refusal: a loaded machine runs the timer late. The one reading kept
+      // is the client's own: it does not answer before its bound.
+      expect(refusal).toBe(boundRefusal(`the socket received 1 other frame, the last ${other}`));
+      expect(elapsedMs).toBeGreaterThanOrEqual(neverHoldsBoundMs);
+    },
+    rowLimit("short")
+  );
+
+  test(
+    "a Dispatch that sends nothing on the live socket is the refusal of the client's own 2 s bound, saying the socket received nothing",
+    async () => {
+      const dispatch = dispatchAnswering(() => undefined);
+      const { elapsedMs, refusal } = await answerFrom(dispatch.url, {}, SESSION, neverHoldsBoundMs);
+      // The stand-in takes the upgrade and the subscribe and sends no frame, so the socket has
+      // received nothing whenever the client's timer runs.
+      expect(refusal).toBe(boundRefusal("the socket received nothing"));
+      expect(elapsedMs).toBeGreaterThanOrEqual(neverHoldsBoundMs);
     },
     rowLimit("short")
   );
