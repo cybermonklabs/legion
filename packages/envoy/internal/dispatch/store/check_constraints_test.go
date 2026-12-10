@@ -180,6 +180,7 @@ var checkKinds = map[string]checkClass{
 	"artifact_reviews.artifact_reviews_content_sha256_source_check":                   onlySQL("database triggers set review digest provenance during insert or backfill; Go reads it but does not validate the pairing"),
 	"artifact_reviews.artifact_reviews_event_seq_positive":                            numericInvariant,
 	"artifact_reviews.artifact_reviews_state_check":                                   onlySQL("the review routes map answers to state literals and give those to QueueReview; they have no state enum or validator"),
+	"artifacts.artifacts_deleted_together":                                            rowInvariant,
 	"artifacts.artifacts_kind_check":                                                  onlySQL("artifactKind detects the upload's kind and returns literals; it does not check a supplied kind"),
 	"artifacts.artifacts_one_owner":                                                   rowInvariant,
 	"artifacts.artifacts_primary_has_issue":                                           rowInvariant,

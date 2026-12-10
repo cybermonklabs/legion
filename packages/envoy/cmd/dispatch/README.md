@@ -5283,7 +5283,7 @@ The release before this one names neither column, so both builds run together, a
 Its census answers `0`.
 
 Migration `20261130142333_events_artifact_deleted` builds `events_artifact_deleted` concurrently, on `((payload->'artifact'->>'id'), id)` where `type` is `artifact.removed` or `artifact.restored`.
-A read at a past time finds through it whether a document was deleted at the cut, from the newest of those two events of the document at or before the cut (`asof.ArtifactDeletedTypes`).
+A read at a past time finds through it whether a document was deleted at the cut, from the newest of those two events of the document at or before the cut (`asof.ArtifactDeletedTypes`); it reads the index only for a document whose `delete_count` is above `0`, since a document never deleted holds neither event and is live at every cut.
 The build takes `SHARE UPDATE EXCLUSIVE` on `events`, which no ordinary read or write of `events` waits on, and the census does not apply its size limit to it (Pre-deploy census, below).
 A build that fails leaves an invalid index, which the next boot drops and builds again.
 Its census answers `0`.

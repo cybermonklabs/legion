@@ -86,11 +86,19 @@ var artifactDeletedList = sqlList(artifactDeletedTypes)
 // one document each hold its owner's lock, so their events' ids are in the order they committed.
 // It is a scalar subquery of the shadow's select list, one for each column, as issueClaimAt is,
 // so a statement that reads neither column reads no event of the document.
+//
+// The read of the events runs only for a row whose count of deletes (delete_count) is not 0 now.
+// Each delete adds one to the count in the transaction that appends its artifact.removed, and no
+// write takes one away, so a row whose count is 0 has no artifact.removed in the log and is live
+// at every cut: its mark is null with no read past the row the shadow already holds. So a
+// statement that tests the mark for each row it reads, as the meaning arm of a search at a cut
+// does for each window it checks (api's searchAsOfMeaningBody), reads no block of events for a
+// document never deleted (api.TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent).
 func artifactDeletedMark(column, cut string) string {
-	return `(select case when d.type = 'artifact.removed' then d.` + column + ` end from public.events d
+	return `case when a.delete_count = 0 then null else (select case when d.type = 'artifact.removed' then d.` + column + ` end from public.events d
 			where d.payload->'artifact'->>'id' = a.id::text and d.type in ` + artifactDeletedList + `
 				and d.created_at <= ` + cut + `
-			order by d.id desc limit 1)`
+			order by d.id desc limit 1) end`
 }
 
 // documentRetiredOnOwner is the FROM of a read of a document.retired event of the document
