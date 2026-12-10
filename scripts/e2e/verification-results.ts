@@ -486,23 +486,11 @@ function stepFailed(
   ].join("\n   ");
 }
 
-/** The argv of `dispatch result` recording a pass of `check` on `issue` at `commit`, naming the
- *  role implementer, which a step extends with the fields it sends. Dispatch stores the role the
- *  run's session holds on the issue instead, tester (`seedIssue`), and says so in its answer. */
+/** The argv of `dispatch result` recording a pass of `check` on `issue` at `commit`, which a step
+ *  extends with the fields it sends. It names no role: Dispatch stores the role the run's session
+ *  holds on the issue, tester (`seedIssue`). */
 function resultArgv(issue: string, check: string, commit: string): string[] {
-  return [
-    "result",
-    "--issue",
-    issue,
-    "--check",
-    check,
-    "--role",
-    "implementer",
-    "--verdict",
-    "pass",
-    "--commit",
-    commit,
-  ];
+  return ["result", "--issue", issue, "--check", check, "--verdict", "pass", "--commit", commit];
 }
 
 /** Runs `dispatch results --issue <key> [--at <commit>]` and answers what it printed. */
@@ -1895,7 +1883,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
 // The three cases of dispatch://INFRA-2618. Each runs the `dispatch` command as a process against
 // the run's own server (runDispatch) and judges each step by its exit code and what it printed.
 // Their negative controls name another build's bin/dispatch.ts in
-// VERIFICATION_RESULTS_E2E_DISPATCH_CLI (scripts/e2e/README.md, "Negative control").
+// VERIFICATION_RESULTS_E2E_DISPATCH_CLI (scripts/e2e/docs/verification-results.md, "Negative control").
 
 /** The first text of R1 of dispatch://INFRA-2618/spec, which `dispatch result` prints for the
  *  reported call. Its example is the command's own help example, not a value of this run. It is
@@ -1904,7 +1892,7 @@ const reportedCallRefusal = `dispatch result was not called: 3 problems
 - --run - sends the one character "-". --run-file <path> reads --run from a file, and --run-file - reads it from stdin. One flag of a call may read stdin.
 - --observed - sends the one character "-". --observed-file <path> reads --observed from a file, and --observed-file - reads it from stdin. One flag of a call may read stdin.
 - --negative-control - sends the one character "-". --negative-control-file <path> reads --negative-control from a file, and --negative-control-file - reads it from stdin. One flag of a call may read stdin.
-- Example: dispatch result --issue DSP-1 --check k1 --role implementer --verdict pass --commit 1111111111111111111111111111111111111111 --negative-control 'Removed the guard and the test failed.'`;
+- Example: dispatch result --issue DSP-1 --check k1 --verdict pass --commit 1111111111111111111111111111111111111111 --negative-control 'Removed the guard and the test failed.'`;
 
 /** The second text of that requirement, which `dispatch issue --title -` prints, written out the
  *  same way. */

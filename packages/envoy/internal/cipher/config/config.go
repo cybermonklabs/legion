@@ -9,11 +9,13 @@
 package config
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -37,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -819,8 +822,10 @@ type Config struct {
 	// BROKER_NATS_SERVICES entry names, because the NATS auth service would then answer a
 	// connection of the person's pod with a service's NATS grant. It refuses a mapped account that
 	// either side of a BROKER_SESSION_ACCOUNT_PAIRS pair names, because a pair lets the session
-	// names the token exchange binds for the account and for the other account cross. Unset, the
-	// setting maps no account.
+	// names the token exchange binds for the account and for the other account cross. It refuses
+	// a mapped account that a BROKER_SESSION_HANDOVERS entry names as its to or, when it is a pod
+	// principal, its from, because a handover lets the person's account's session names cross
+	// with another principal's. Unset, the setting maps no account.
 	PodOperators map[string]string
 	// BROKER_SESSION_ACCOUNT_PAIRS: pairs of Kubernetes service accounts that take each other's
 	// session names, whitespace-separated <account>=<account> entries, each account
@@ -851,6 +856,31 @@ type Config struct {
 	// either account can claim any name the other holds, not only its own role's, so remove the
 	// pair once no live pod runs as the old account. Unset, no account is paired.
 	SessionAccountPairs [][2]string
+	// BROKER_SESSION_HANDOVERS: declared handovers of retained session names, a JSON list of
+	// objects with exactly the string fields session, from, to and registrar. For example:
+	// [{"session":"example-session","from":"person:ada@example.com","to":"account:system:serviceaccount:example-ns:example-worker","registrar":"system:serviceaccount:example-ns:example-daemon"}].
+	// The token exchange lets the pod of to take session from from only after its existing
+	// registration and key checks prove registrar's live registration of that pod under that
+	// name, and only when the holder read under the name's row lock is exactly from. A later
+	// pod of the same account claims the name as its own. This is the reviewed configuration's
+	// declaration, never the holder's consent: whoever may change and deploy it may declare a
+	// handover from another principal.
+	//
+	// A handover changes that session name's claim alone. It moves no grant, request, login or
+	// withheld secret, and an enrollment never takes a name by it. Removing an entry after a
+	// swap gives nothing back. It never takes a fixed or reserved name, including a name only a
+	// Legion daemon's own entry fixes. A refused claim keeps the same invalid_grant answer;
+	// when the locked holder is not from, the broker logs that holder at WARN for the operator
+	// alone. A committed handover logs the replaced holder, session and new principal at INFO.
+	//
+	// The broker refuses a value that is not a JSON list, an element that is not an object,
+	// an unknown or missing field, a non-string or blank value, a to that is not a dedicated
+	// pod account's principal, a registrar that is not a dedicated ServiceAccount subject, an
+	// invalid, fixed or reserved session name, and two entries naming one session. It also
+	// refuses an entry whose to, or whose from when it is a pod principal, BROKER_POD_OPERATORS
+	// maps to a person, since a person's account shares no session name with another principal.
+	// Unset, blank and [] declare no handover.
+	SessionHandovers []oauthstore.SessionHandover
 	// BROKER_RESULT_GRANT_TEST_SECONDS: how long a result grant lasts, 1 to 900 seconds, in place
 	// of the production lifetime (fifteen minutes, or BROKER_ACCESS_TOKEN_SECONDS when that is
 	// shorter), so a local stack can watch a grant end. Unset, it is 0 and the production lifetime
@@ -1398,6 +1428,81 @@ func parseSessionAccountPairs(setting, value string) ([][2]string, error) {
 	return pairs, nil
 }
 
+// parseSessionHandovers reads setting's JSON list in its given order. Each field is read from
+// its exact key rather than a struct decoder, whose case-insensitive matching would admit a
+// misspelled key. Every entry refusal names its one-based position and compact JSON text, so an
+// operator can find the declaration without learning anything from a refused token exchange.
+func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, nil
+	}
+	var entries []json.RawMessage
+	if err := json.Unmarshal([]byte(value), &entries); err != nil || value[0] != '[' {
+		return nil, fmt.Errorf("%s must be a JSON list of objects with exactly the string fields session, from, to and registrar", setting)
+	}
+	handovers := make([]oauthstore.SessionHandover, 0, len(entries))
+	seen := make(map[string]int, len(entries))
+	for i, raw := range entries {
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, raw); err != nil {
+			return nil, fmt.Errorf("%s entry %d is not valid JSON: %w", setting, i+1, err)
+		}
+		text := compact.String()
+		where := fmt.Sprintf("%s entry %d (%s)", setting, i+1, text)
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+			return nil, fmt.Errorf("%s must be an object with exactly the string fields session, from, to and registrar", where)
+		}
+		for _, field := range slices.Sorted(maps.Keys(fields)) {
+			switch field {
+			case "session", "from", "to", "registrar":
+			default:
+				return nil, fmt.Errorf("%s has an unknown field %q", where, field)
+			}
+		}
+		var handover oauthstore.SessionHandover
+		for _, field := range []struct {
+			name string
+			dest *string
+		}{
+			{"session", &handover.Session}, {"from", &handover.From},
+			{"to", &handover.To}, {"registrar", &handover.Registrar},
+		} {
+			raw, present := fields[field.name]
+			if !present {
+				return nil, fmt.Errorf("%s is missing the field %q", where, field.name)
+			}
+			var value *string
+			if err := json.Unmarshal(raw, &value); err != nil || value == nil {
+				return nil, fmt.Errorf("%s field %q must be a JSON string", where, field.name)
+			}
+			if strings.TrimSpace(*value) == "" {
+				return nil, fmt.Errorf("%s field %q must not be empty or blank", where, field.name)
+			}
+			*field.dest = *value
+		}
+		if _, err := boot.ParsePodPrincipal(where, text, handover.To); err != nil {
+			return nil, err
+		}
+		if _, err := boot.ParseServiceAccount(where, text, handover.Registrar); err != nil {
+			return nil, err
+		}
+		if !exchange.ValidSession(handover.Session) {
+			return nil, fmt.Errorf("%s: %s", where, exchange.SessionRule)
+		}
+		if exchange.DaemonNamed(handover.Session) {
+			return nil, fmt.Errorf("%s names a session %s", where, exchange.DaemonSessionRule)
+		}
+		if first, twice := seen[handover.Session]; twice {
+			return nil, fmt.Errorf("%s names session %q twice, first in entry %d; declare each session once", where, handover.Session, first)
+		}
+		seen[handover.Session] = i + 1
+		handovers = append(handovers, handover)
+	}
+	return handovers, nil
+}
+
 // parseServiceAccountSecrets reads setting's whitespace-separated <SECRET NAME>=<account email>
 // entries, the deployment's binding of each google-service-account agent secret to the one Google
 // service account the broker may mint a token for it, and answers them keyed by secret name, the
@@ -1562,9 +1667,10 @@ func parsePodOperators(setting, value string) (map[string]string, error) {
 // names, since a mapped account acts for its person and for nothing else. The settings it checks
 // are BROKER_SERVICE_LOGINS, BROKER_SERVICES, BROKER_VM_SERVICES, BROKER_EXCHANGE_ACCOUNTS,
 // BROKER_POD_REGISTRARS, BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS,
-// BROKER_API_ACCOUNTS, BROKER_NATS_SERVICES and BROKER_SESSION_ACCOUNT_PAIRS, in the order it
-// checks them. A setting that Load reads through getenv on the two configurations of
-// TestEveryBrokerSettingLoadReadsIsMarked (the person sign-in on and off, each with every condition
+// BROKER_API_ACCOUNTS, BROKER_NATS_SERVICES, BROKER_SESSION_ACCOUNT_PAIRS and
+// BROKER_SESSION_HANDOVERS, in the order it checks them. A setting that Load reads through
+// getenv on the two configurations of TestEveryBrokerSettingLoadReadsIsMarked (the person
+// sign-in on and off, each with every condition
 // in front of a read set) fails that test until its author marks it, as giving a Kubernetes
 // account a role, beside its refusal here and its row in
 // TestPodOperatorsRefusesAMappedAccountAnotherSettingGivesARole, or as giving none. A setting read
@@ -1612,6 +1718,9 @@ func parsePodOperators(setting, value string) (map[string]string, error) {
 // name (enroll.Service.podUnderTokenLogin), so a pair moves no enrollment of it, but the session
 // names the token exchange binds for the account would cross: the other account could take the
 // person's, and the person's pod the other account's.
+// It also refuses a mapped account that a BROKER_SESSION_HANDOVERS entry names as its to or,
+// when it is a pod principal, its from: a declared handover would cross the person's account's
+// session names with another principal's, as a pair would.
 func mappedAccountRefusal(cfg *Config) error {
 	const setting = "BROKER_POD_OPERATORS"
 	if len(cfg.PodOperators) == 0 {
@@ -1650,6 +1759,22 @@ func mappedAccountRefusal(cfg *Config) error {
 	for pair := range cfg.PodRegistrars {
 		if pod, named := registrarPods[pair.Registrar]; !named || pair.Pod < pod {
 			registrarPods[pair.Registrar] = pair.Pod
+		}
+	}
+	// The first declaration naming each account decides its refusal, with to before from when
+	// both name the same account.
+	type handoverRefusal struct {
+		session, direction string
+	}
+	handoverAccounts := make(map[string]handoverRefusal, len(cfg.SessionHandovers))
+	for _, handover := range cfg.SessionHandovers {
+		to, _ := boot.ParsePodPrincipal("BROKER_SESSION_HANDOVERS", handover.To, handover.To)
+		from, _ := boot.ParsePodPrincipal("BROKER_SESSION_HANDOVERS", handover.From, handover.From)
+		if _, named := handoverAccounts[to]; to != "" && !named {
+			handoverAccounts[to] = handoverRefusal{handover.Session, "hands its session name to it"}
+		}
+		if _, named := handoverAccounts[from]; from != "" && !named {
+			handoverAccounts[from] = handoverRefusal{handover.Session, "takes the session name from it"}
 		}
 	}
 	// Each mapped account as its own provider reads it (boot.ParsePodAccount), so the kind is the
@@ -1707,6 +1832,9 @@ func mappedAccountRefusal(cfg *Config) error {
 		}
 		if pair, paired := pairs[account]; paired {
 			return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_SESSION_ACCOUNT_PAIRS pair %q names it; a pair lets either account take the session names the other holds, so the session names the token exchange binds for the person's account and for the other account would cross, and a person's account shares no session name with another account, so take the account out of the pair or out of %s", setting, account, person, pair, setting)
+		}
+		if handover, named := handoverAccounts[account]; named {
+			return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_SESSION_HANDOVERS entry for the session %q %s; a person's account shares no session name with another principal, so take the account out of the handover or out of %s", setting, account, person, handover.session, handover.direction, setting)
 		}
 	}
 	return nil
@@ -2808,6 +2936,9 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.SessionAccountPairs, err = parseSessionAccountPairs("BROKER_SESSION_ACCOUNT_PAIRS", getenv("BROKER_SESSION_ACCOUNT_PAIRS")); err != nil {
 		return Config{}, err
 	}
+	if cfg.SessionHandovers, err = parseSessionHandovers("BROKER_SESSION_HANDOVERS", getenv("BROKER_SESSION_HANDOVERS")); err != nil {
+		return Config{}, err
+	}
 	if cfg.ServiceAccountSecrets, err = parseServiceAccountSecrets("BROKER_SERVICE_ACCOUNT_SECRETS", getenv("BROKER_SERVICE_ACCOUNT_SECRETS")); err != nil {
 		return Config{}, err
 	}
@@ -2842,6 +2973,19 @@ func Load(getenv func(string) string) (Config, error) {
 	// own, each asked of the provider that owns the variable.
 	if cfg.Identity, err = boot.Load(getenv); err != nil {
 		return Config{}, err
+	}
+	if len(cfg.SessionHandovers) > 0 {
+		reserved, err := cfg.Identity.Reservations()
+		if err != nil {
+			return Config{}, err
+		}
+		for _, handover := range cfg.SessionHandovers {
+			for _, reservation := range reserved {
+				if handover.Session == reservation.Session {
+					return Config{}, fmt.Errorf("BROKER_SESSION_HANDOVERS names session %q, which the exchange configuration fixes for %q: a fixed name goes to its entry alone", handover.Session, reservation.Principal)
+				}
+			}
+		}
 	}
 	if len(cfg.ServiceLogins) > 0 {
 		if err := cfg.Identity.PodsServed("BROKER_SERVICE_LOGINS"); err != nil {

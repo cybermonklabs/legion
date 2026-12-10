@@ -1,0 +1,55 @@
+-- 20261208143936_step_commits.up.sql — the commits each run of a step started and ended at.
+--
+-- step_starts.start_commit and step_starts.end_commit are record.StepStart.StartCommit and
+-- EndCommit: the commit the latest start of a place named, the task's head when the run started,
+-- and the commit the end of that start's run named, the head a review decision named, else the
+-- commit the ending completion reported, else the task's head then (workflow's startStep, endRun
+-- and taskHead). The task's head is the head of the issue's pull request while it is open or once
+-- the issue's own merge merged it. Each is '' for none: a start before the issue has a pull
+-- request names no commit, and a run that has not ended names no end commit; each start writes
+-- both again (record's keepStart), so neither outlives the run that wrote it. Every row the
+-- upgrade finds takes the defaults, no commit, since the release before kept none.
+--
+-- The release before names each column of step_starts it reads and writes (record's StepStarts,
+-- EndStepStart, RaiseStepStarts and keepStart), so it neither reads nor writes these, and every row
+-- it inserts takes the defaults. A daemon of the release before, of any project on the database,
+-- runs on as it did.
+--
+-- This release also names the two commits on each step record it queues (record.StepRecord's keys
+-- startCommit and endCommit), which the daemon sends to Dispatch after the record's own write, on
+-- the record's commits route (PUT /api/v1/issues/{key}/steps/{id}/commit-set), and keeps the
+-- start's whole write, its start commit with it, in step_starts.record. The release before decodes
+-- an outbox payload strictly (record.DecodeOutboxPayload, DisallowUnknownFields) and knows neither
+-- key. So a step_record row left queued with either fails its decode at every attempt, and so does
+-- a kept start that the roll forward of a rollback below the release that records each step
+-- (20261117064152_step_starts_roll_forward) copies into a step record. This file writes no queued
+-- row and no kept start, so the keys are the way back's to take off.
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends
+-- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
+-- database stopped, in a rollback to a release that does not hold this migration, through
+-- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the way back of each migration
+-- the store recorded and the target release does not hold, newest release first. The ways back of
+-- each release after this one that the target release does not hold run first, newest release
+-- first, as each one's own rollback section orders them. Then run this one, before every remaining
+-- way back required for that target release. It touches only these two columns,
+-- the keys startCommit and endCommit of each queued step_record row and of each kept start, and this
+-- migration's schema_version row, which no other way back reads or writes (each way back that
+-- strips a key of a queued row or a kept start strips its own), so it changes nothing any other way
+-- back depends on. The first update takes the two keys off each queued step_record row that holds
+-- either, and the second off each kept start that holds either; each leaves every other key, so the
+-- release before then sends each record as it did. The drop and the delete go together: the delete
+-- is what makes the version the store reports that release's own again, and the roll forward then
+-- runs this file again, which adds the columns at their defaults. What the way back costs is the
+-- commits of each run whose record had not reached Dispatch's commits route: Dispatch's read of the
+-- issue's steps names no commit for that run, and nothing else of the record changes. A commit that
+-- reached Dispatch before the rollback stays there. Each statement runs again with no error.
+--
+-- begin;
+-- update outbox set payload = payload - 'startCommit' - 'endCommit' where kind = 'step_record' and payload ?| array['startCommit', 'endCommit'];
+-- update step_starts set record = record - 'startCommit' - 'endCommit' where record ?| array['startCommit', 'endCommit'];
+-- alter table step_starts drop column if exists start_commit, drop column if exists end_commit;
+-- delete from schema_version where version = 20261208143936;
+-- commit;
+alter table step_starts add column start_commit text not null default '',
+  add column end_commit text not null default '';

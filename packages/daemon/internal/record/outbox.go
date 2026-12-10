@@ -124,6 +124,13 @@ const (
 	// OutboxKindRetroBound is the bound of a retro Legion runs after an issue's close, due
 	// RetroAfterCloseBound after the retro's start (RetroBound): it ends a retro nobody reported.
 	OutboxKindRetroBound OutboxKind = "retro_bound"
+	// OutboxKindPullRequestLinkRead reads from GitHub a pull request that the issue links in
+	// Dispatch, in its own repository (PullRequestLinkRead).
+	OutboxKindPullRequestLinkRead OutboxKind = "pull_request_link_read"
+	// OutboxKindPullRequestBranchRead reads from GitHub the open pull requests on each branch a
+	// task of the issue holds, before the close of the last open pull request of the issue's set
+	// that held its close is decided (PullRequestBranchRead).
+	OutboxKindPullRequestBranchRead OutboxKind = "pull_request_branch_read"
 	// OutboxKindCapPrompt is the review round cap's prompt to one agent of a task (CapPrompt),
 	// which the outbox publishes with keep, as it publishes a hook prompt.
 	OutboxKindCapPrompt OutboxKind = "cap_prompt"
@@ -212,7 +219,7 @@ const (
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
 	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish},
-	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward},
+	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead},
 	LaneClaim:       {OutboxKindClaimRelease},
 	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead},
 	LaneRecord:      {OutboxKindStepRecord, OutboxKindPlanRecord},
@@ -1791,11 +1798,13 @@ type SuperviseRequest struct {
 	// StartAt is where a phase worker's start of a next change starts the working copy before the
 	// task reaches its role: the machine asks the role's shim to start the working copy at the
 	// branch the merge moved (runtime's StartAtBranch). Every start of a phase worker on a next
-	// change carries it until the issue's mark says the start at the branch ran in that
-	// generation (Issue.BranchStartedGeneration, workflow's started), and a start that replaces a
-	// start carrying it in the outbox carries it too (Store.EnqueueStart). Every other request
-	// carries none. A release before the field refuses a row that carries it
-	// (DisallowUnknownFields), so the way back of the done-by-checks migration deletes such rows.
+	// change whose start merge names a merge (Issue.NextChangeStart) carries it until the issue's
+	// mark says the start at the branch ran in that generation (Issue.BranchStartedGeneration,
+	// workflow's started), and a start that replaces a start carrying it in the outbox carries it
+	// too (Store.EnqueueStart). Every other request carries none, a start of a next change whose
+	// run before merged nothing in the issue's own repository among them.
+	// A release before the field refuses a row that carries it (DisallowUnknownFields), so the way
+	// back of the done-by-checks migration deletes such rows.
 	StartAt *StartAt `json:"startAt,omitempty"`
 	// WakeDetail is the detail of the wake whose kind WakeKind names: the head and what its
 	// settlement came to, the role token or the session a message was sent to, or the backstop
@@ -1810,16 +1819,42 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so a rollback strips it from each queued start first
 	// (docs/kubernetes.md, "Rolling back idle release").
 	WakeDetail string `json:"wakeDetail,omitempty"`
+	// AfterSignOff marks the merger's start that the move into merging owes after the owner's
+	// sign-off of the issue's head (workflow's followsSignOff), and the launch a pause owed that
+	// start's claim when it stopped it with the mark standing (workflow.PauseWakeRow): the same
+	// launch, carried on the pause's row. The outbox marks the merger's claim for this row before it
+	// runs it (store.MarkClaimSignOff), so the launch it raises waits in the wake pacing's first
+	// queue (supervise.Claim.SignOffMarked); the pause's row marks it only while the issue stands in
+	// merging on the entry of the start it carries on. The validation refuses it on every row but a
+	// `start` of the merger in merging that carries a task and its entry, or a pause's start of the
+	// merger with no phase, no entry and no task. A release before this key refuses a row that
+	// carries it (DisallowUnknownFields), so the way back of store migration
+	// 20261206053940_sign_off_wake takes it off every supervise row.
+	AfterSignOff bool `json:"afterSignOff,omitempty"`
+}
+
+// signOffStart is whether value has a shape that may carry AfterSignOff: the merger's start in
+// merging with its task and its entry, or the pause's start of the merger (pods.WakePause) with no
+// phase, no entry and no task, which carries on the launch of that start the pause stopped.
+func signOffStart(value SuperviseRequest) bool {
+	if value.Op != "start" || value.Role != claim.RoleMerger {
+		return false
+	}
+	if value.WakeKind == pods.WakePause {
+		return value.Pause > 0 && value.Phase == "" && value.Entry == 0 && value.Task == ""
+	}
+	return value.Phase == phase.Merging && value.Entry > 0 && value.Task != ""
 }
 
 // StartAt is where a next change's working copy starts (SuperviseRequest.StartAt): Bookmark, the
-// issue's branch, legion/<KEY>, Base, the branch it merged into, both fetched before the working
-// copy moves to the bookmark, and MergedHead, the final head the issue's last pull request merged,
-// which the start subtracts so that pull request's commits are not read as work the workspace alone
-// holds (runtime.StartAt). MergedHead is optional in the record: a start written while the issue's
-// merge snapshot named no head carries none (workflow's nextChangeStartAt copies Merge.Head), and
-// the start's caller then takes the head the snapshot names at its attempt, else reads it from
-// GitHub (the daemon's startMergedHead).
+// issue's branch, legion/<KEY>, Base, the branch the merge the change's branch starts from merged
+// into, both fetched before the working copy moves to the bookmark, and MergedHead, the final head
+// of that merge, which the start subtracts so that pull request's commits are not read as work the
+// workspace alone holds (runtime.StartAt). A change whose run merged nothing in the issue's own
+// repository has no such merge and carries no StartAt. MergedHead is optional in the record: a start
+// written while the issue's start merge named no head carries none (workflow's nextChangeStartAt
+// copies Issue.NextChangeStart.Head), and the start's caller then takes the head the start merge
+// names at its attempt, else reads it from GitHub (the daemon's startMergedHead).
 type StartAt struct {
 	Bookmark   string `json:"bookmark"`
 	Base       string `json:"base"`
@@ -2358,7 +2393,8 @@ func (StateBoot) OutboxKind() OutboxKind { return OutboxKindStateBoot }
 // /api/v1/issues/{key}/steps/{id}): the start of the step, its end, or the report alone of a
 // completion that landed after that end (workflow's reportEndedStep). ID is the record's id, a
 // uuid every write of one run of the step computes, and the row's issue column is the issue. Each
-// other field is a field of the route's body under the same name.
+// other field is a field of the route's body under the same name, but the commits (StartCommit and
+// EndCommit), which Dispatch takes on a route of their own.
 //
 // Dispatch writes each field once and keeps every field a write leaves out, so the writes of one
 // run merge in any order and a write that runs again changes nothing. Every write carries the
@@ -2391,6 +2427,11 @@ type StepRecord struct {
 	Result     *string       `json:"result,omitempty"`
 	ReturnedTo *int          `json:"returned_to,omitempty"`
 	Report     *string       `json:"report,omitempty"`
+	// StartCommit and EndCommit are the commits the run of the step started and ended at. Each is
+	// nil where the write does not name it. The release before decodes strictly, so the way back
+	// of 20261208143936_step_commits takes the two off each queued record.
+	StartCommit *string `json:"startCommit,omitempty"`
+	EndCommit   *string `json:"endCommit,omitempty"`
 	// PlanRating is the rating the retro gave the plan, with its reason: the one write that carries
 	// it is the retro's rating, which Dispatch takes on the record's rating route
 	// (dispatch.HTTPClient.PutStep), and every other write leaves it out. It is embedded, so its two
@@ -2489,28 +2530,33 @@ type IssueBranch struct {
 	// Generation is the issue generation the branch is created for. A row of an earlier generation,
 	// or of a tree that lingers, finishes without acting.
 	Generation uint64 `json:"generation"`
-	// From is where a next change's branch starts: the base the issue's last pull request merged
-	// into and the head that was merged, from the issue's merge snapshot. It is nil for every
-	// generation that is no next change, whose branch is made at the default branch as before. A
-	// next change whose snapshot knows neither carries a From that names neither, which starts at
-	// the recorded default branch and moves no branch GitHub has (the daemon's startBranchAtBase).
+	// From is where a next change's branch starts: the base the merge it starts from merged into
+	// and the head that was merged (Issue.NextChangeStart, the newest merge of the run it left in
+	// the issue's own repository). It is nil for every generation that is no next change, and for a
+	// next change whose run merged nothing in the issue's own repository, whose branch is made at
+	// the default branch as before. A next change whose start merge knows neither carries a From
+	// that names neither, which starts at the recorded default branch and moves no branch GitHub
+	// has (the daemon's startBranchAtBase).
 	// A release before the field refuses a row that carries it (DisallowUnknownFields), so the way
 	// back of the done-by-checks migration deletes such rows.
 	From *BranchFrom `json:"from,omitempty"`
 }
 
-// BranchFrom is where a next change's branch starts (IssueBranch.From): Base, the branch the issue's
-// last pull request merged into, and MergedHead, the final head that was merged. A field the merge
-// snapshot does not know is empty, and stays so: no reader invents it.
+// BranchFrom is where a next change's branch starts (IssueBranch.From): Base, the branch the merge
+// it starts from merged into, and MergedHead, the final head that was merged
+// (Issue.NextChangeStart). A field that merge does not know is empty, and stays so: no reader
+// invents it.
 type BranchFrom struct {
 	Base       string `json:"base,omitempty"`
 	MergedHead string `json:"mergedHead,omitempty"`
 }
 
 // IssueBranchOf builds an issue's branch row: the row of the issue's generation, with From set
-// from its merge snapshot where that generation is a next change (Issue.NextChange is the
-// generation) and a merge stands, and nil for any other generation. The engine builds the row of
-// every first phase here (workflow's gateOpened), so the first phase of a next change queues a
+// from the merge its next change starts from (Issue.NextChangeStart) where that generation is a
+// next change (Issue.NextChange is the generation) and such a merge stands, and nil for any other
+// generation. It never reads the merge snapshot (Issue.Merge), which can be a linked merge of
+// another repository. The engine builds the row of every first phase here (workflow's
+// gateOpened), so the first phase of a next change queues a
 // row with From. Admit builds its two rows directly, with no From. The root a promotion opens a
 // tree for (admit's promoteHolds) stands on no next change: a queued root never ran, or a
 // re-admission took it back, a hand-over's among them, which clears Issue.NextChange (admit's
@@ -2521,8 +2567,8 @@ type BranchFrom struct {
 // GitHub has (the daemon's issueBranch).
 func IssueBranchOf(issue Issue) IssueBranch {
 	row := IssueBranch{Generation: issue.Generation}
-	if issue.NextChange != 0 && issue.NextChange == issue.Generation && issue.Merge.Merged() {
-		row.From = &BranchFrom{Base: issue.Merge.Base, MergedHead: issue.Merge.Head}
+	if issue.NextChange != 0 && issue.NextChange == issue.Generation && issue.NextChangeStart.Merged() {
+		row.From = &BranchFrom{Base: issue.NextChangeStart.Base, MergedHead: issue.NextChangeStart.Head}
 	}
 	return row
 }
@@ -3024,16 +3070,33 @@ func (p UpdateAsk) Message(string) string { return p.Text }
 // at each of those waits, and a later failed read would hold back a message an earlier read had
 // already decided. A durable row, rather than a read held in memory, is what a restart between the
 // event and the read cannot lose, since the event is acknowledged once its transaction commits.
+// repoOrIssues is the repository a row names, repo, and its issue's, issueRepo, for a row that
+// names none: a payload that names a pull request by its number names its repository since
+// dispatch://INFRA-5910, and the release before read each such row in its issue's repository, so a
+// row it wrote means that one.
+func repoOrIssues(repo, issueRepo string) string {
+	if repo == "" {
+		return issueRepo
+	}
+	return repo
+}
+
 type MergeQueueRead struct {
+	Repo   string `json:"repo,omitempty"`
 	Number int    `json:"number"`
 	Head   string `json:"head"`
 }
 
 func (MergeQueueRead) OutboxKind() OutboxKind { return OutboxKindMergeQueueRead }
 
+// RepoOf is the repository of the pull request the row reads, for a row of an issue whose
+// repository is issueRepo: Repo, and issueRepo for a row that names none (repoOrIssues).
+func (p MergeQueueRead) RepoOf(issueRepo string) string { return repoOrIssues(p.Repo, issueRepo) }
+
 // MergeQueueRemoval tells the issue's merger, on the merger's own role topic, that the pull request
 // left the merge queue at Head. The fact the merge-queue read applies writes it when GitHub did not
-// report the pull request merged (MergeQueueRead). Number is the pull request and Head the head
+// report the pull request merged (MergeQueueRead). Repo and Number are the pull request, its
+// repository "" in a row of the release before, which means the issue's (RepoOf), and Head the head
 // that left the queue. Unread is that no read of GitHub succeeded, so the daemon does not know
 // whether GitHub merged the pull request, and the message says so. GitHub's event names no reason
 // for the removal, so the merger reads the reason on GitHub itself. The row names no role: the
@@ -3050,12 +3113,17 @@ func (MergeQueueRead) OutboxKind() OutboxKind { return OutboxKindMergeQueueRead 
 // out of the workflow, its tree lingers, or its pull request is not open at Head), and when the
 // merger's claim is failed or retired. A merger with no claim yet is no end: the row waits for it.
 type MergeQueueRemoval struct {
+	Repo   string `json:"repo,omitempty"`
 	Number int    `json:"number"`
 	Head   string `json:"head"`
 	Unread bool   `json:"unread,omitempty"`
 }
 
 func (MergeQueueRemoval) OutboxKind() OutboxKind { return OutboxKindMergeQueueRemoval }
+
+// RepoOf is the repository of the pull request that left the queue, for a row of an issue whose
+// repository is issueRepo: Repo, and issueRepo for a row that names none (repoOrIssues).
+func (p MergeQueueRemoval) RepoOf(issueRepo string) string { return repoOrIssues(p.Repo, issueRepo) }
 
 // Message is what the runner publishes for issue to its merger, where repo is the repository the
 // record holds the pull request under (PullRequest.Repo): it starts with the issue key, as a merge
@@ -3102,12 +3170,17 @@ func (p MergeQueueRemoval) Message(issue, repo string) string {
 // restart between the two reads loses nothing, since the first read's fact is acknowledged once
 // its transaction commits.
 type ConflictConfirm struct {
+	Repo        string    `json:"repo,omitempty"`
 	Number      int       `json:"number"`
 	Head        string    `json:"head"`
 	FirstReadAt time.Time `json:"firstReadAt"`
 }
 
 func (ConflictConfirm) OutboxKind() OutboxKind { return OutboxKindConflictConfirm }
+
+// RepoOf is the repository of the pull request the row reads again, for a row of an issue whose
+// repository is issueRepo: Repo, and issueRepo for a row that names none (repoOrIssues).
+func (p ConflictConfirm) RepoOf(issueRepo string) string { return repoOrIssues(p.Repo, issueRepo) }
 
 // MergeForwardStep is which message of a merge forward a MergeForwardMessage carries
 // (PullRequest.MergeForward): the two the act on a confirmed conflict writes, the withdrawal it
@@ -3331,6 +3404,7 @@ type MergeForwardMessage struct {
 	Landed      string           `json:"landed,omitempty"`
 	Base        string           `json:"base"`
 	Phase       phase.Phase      `json:"phase"`
+	Repo        string           `json:"repo,omitempty"`
 	PullRequest int              `json:"pullRequest"`
 	Why         ConflictWhy      `json:"why,omitempty"`
 	Checks      []string         `json:"checks,omitempty"`
@@ -3343,6 +3417,10 @@ type MergeForwardMessage struct {
 }
 
 func (MergeForwardMessage) OutboxKind() OutboxKind { return OutboxKindMergeForward }
+
+// RepoOf is the repository of the pull request the merge forward is of, for a row of an issue
+// whose repository is issueRepo: Repo, and issueRepo for a row that names none (repoOrIssues).
+func (p MergeForwardMessage) RepoOf(issueRepo string) string { return repoOrIssues(p.Repo, issueRepo) }
 
 // mergeForwardReason is the sentence the ask and the hold give for why, one of R0's reasons
 // (ConflictWhy), of the base branch base, and "" for any other word. validateOutboxPayload refuses
@@ -3514,6 +3592,55 @@ func (p MergeForwardMessage) readMerge() string {
 		" and `git diff --stat %s^1 %s` lists the files the base brought in; for any other new head, run `git diff %s %s`.",
 		p.Landed, p.Landed, p.Landed, p.Head, p.Landed)
 }
+
+// PullRequestLinkRead is the daemon's read of a pull request that the row's issue links in Dispatch
+// (PullRequestLink): Repo and Number name it, in its own repository, which need not be the issue's.
+// A link whose pull request the record holds no row of is a link whose read is still owed, and the
+// read is what records it, or what refuses the link (LinkRefusal). It is a durable row rather than
+// a read held in memory for the reason MergeQueueRead is: a restart between the link and its read
+// loses nothing. The daemon's outbox runs it on the role-message lane (LaneRoleMessage).
+//
+// Cleared marks the read a clear of the issue's generation queues (workflow's rereadLinks), which
+// records the pull request only where GitHub shows it open (dispatch://INFRA-5910 D3): a merge or a
+// close the clear deleted is the earlier run's, and does not come back. Every other read, a new
+// link's, a link change's, a refused link's again or an event's of a pull request the record holds
+// no row of, carries none and records what GitHub shows, save a read of a link marked read with
+// nothing recorded (PullRequestLink.ClearedRead), which records nothing of a pull request GitHub
+// shows merged or closed either, and a read of a pull request GitHub merged or closed before the
+// issue's run began, which records nothing of it (D6). The executor carries it onto the read's fact
+// (intake.PullRequestLinkReadDone.Cleared). It is left out where false, so a read that is not a
+// clear's is written as before. No earlier release decodes the kind at all, and the way back of
+// 20261204192929 deletes every row of it, so the key needs no way back of its own.
+type PullRequestLinkRead struct {
+	Repo    string `json:"repo"`
+	Number  int    `json:"number"`
+	Cleared bool   `json:"cleared,omitempty"`
+}
+
+func (PullRequestLinkRead) OutboxKind() OutboxKind { return OutboxKindPullRequestLinkRead }
+
+// PullRequestBranchRead is the daemon's read from GitHub, in the row's issue's repository and with
+// the implement App, of the open pull requests on each branch a task of the issue holds there
+// (Branches), as the per-issue read lists a task's branch (dispatch://INFRA-5910 D5). The workflow
+// queues it where Number of Repo, the last open pull request of the issue's set that held its close
+// (a link that holds it, or a task's own pull request), closed without a merge at the issue's
+// generation Generation, and decides nothing of that close in that transaction. It is a durable row
+// for the reason MergeQueueRead is: a restart between the close and the read loses nothing.
+type PullRequestBranchRead struct {
+	// Generation is the issue's generation at the close: the fact of a read queued at another
+	// generation decides nothing.
+	Generation uint64 `json:"generation"`
+	// Repo and Number name the pull request that closed, in its own repository, which need not be
+	// the issue's: a linked pull request is of the set too.
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	// Branches is each branch a task of the issue holds in the issue's repository
+	// (StoredPlan.HoldsBranch), in name order: the issue's own branch for an issue with no plan
+	// rows.
+	Branches []string `json:"branches"`
+}
+
+func (PullRequestBranchRead) OutboxKind() OutboxKind { return OutboxKindPullRequestBranchRead }
 
 // retryBackoffDoublings is how many times a row's backoff doubles before it stops at
 // RetryBackoffMost.
@@ -3814,6 +3941,18 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindDesignChanges:
 		value := DesignNewsReconcile{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindPullRequestLinkRead:
+		value := PullRequestLinkRead{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindPullRequestBranchRead:
+		value := PullRequestBranchRead{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
@@ -4163,6 +4302,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if at := value.StartAt; at != nil && (value.Op != "start" || at.Bookmark == "" || at.Base == "") {
 			return fmt.Errorf("a supervise %s names where the working copy starts, and only a start names it, with the bookmark and the base", value.Op)
 		}
+		if value.AfterSignOff && !signOffStart(value) {
+			return fmt.Errorf("a supervise %s of the %s in phase %q is marked as the merger's start after the owner's sign-off; only a start of the merger in merging that carries a task and its entry, or a pause's start of that merger with no phase, no entry and no task, is marked so",
+				value.Op, value.Role, value.Phase)
+		}
 	case RoleMessage:
 		if value.Role == "" {
 			return fmt.Errorf("role message requires role")
@@ -4421,6 +4564,16 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a plan record names no uuid as its id; it names %q", value.ID)
 		}
+	case PullRequestLinkRead:
+		if value.Repo == "" || value.Number < 1 {
+			return fmt.Errorf("a linked pull request's read names the repository and the number of the pull request it reads; it names %q#%d",
+				value.Repo, value.Number)
+		}
+	case PullRequestBranchRead:
+		if value.Generation == 0 || value.Repo == "" || value.Number < 1 || len(value.Branches) == 0 || slices.Contains(value.Branches, "") {
+			return fmt.Errorf("a branch read names the generation, the pull request that closed and each branch it reads; it names generation %d, %q#%d and %q",
+				value.Generation, value.Repo, value.Number, value.Branches)
+		}
 	default:
 		return fmt.Errorf("unknown outbox payload %T", payload)
 	}
@@ -4653,7 +4806,9 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 //
 // `pr-merged-into-base` is written by workflow's merged when an issue's pull request merges
 // into a non-default branch recorded as the head of another issue's pull request
-// in the same project and repository. It closes no issue and moves no phase. The notice tells the architect
+// in the same project and repository. The merge of the issue's own pull request closes no issue
+// and moves no phase; the merge of a pull request the issue links holds its close no longer, so
+// the close is judged again (dispatch://INFRA-5910 D4). The notice tells the architect
 // above a child, or a root's own architect, what the merge means for the issue and its production
 // check. Earlier releases decode outbox payloads strictly and refuse this kind, so the way back
 // of migration 20261130100000 deletes its unsent rows before rollback.
@@ -4711,6 +4866,23 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // stacked pull request's base only when the merged branch is deleted. It moves no phase, slot or
 // hold. No earlier release decodes it, so a rollback deletes its unsent rows first
 // (docs/kubernetes.md, "Rolling back the release that tells an architect its base merged").
+//
+// Three kinds are of an issue with several pull requests, its tasks' and the ones it links in
+// Dispatch (dispatch://INFRA-5910): `pr-closed-others-open`, `pr-holds-close` and
+// `pr-link-refused`, each told to the issue's architect, and each naming a pull request as
+// `owner/name#number`. No earlier release decodes any of the three, so the way back of migration
+// 20261204192929 deletes their unsent rows.
+//
+// `pr-closed-others-open` is a pull request of the issue closed without a merge while another of
+// its set that holds the close is still open (D5, workflow's tellOthersOpen).
+//
+// `pr-holds-close` is a pull request of the issue's set that holds the issue's close: a linked one
+// still open, one whose read is still owed, or one whose repository the daemon does not serve or
+// cannot read (workflow's tellHolds, refuseLink).
+//
+// `pr-link-refused` is a link of the issue that the daemon took into no set (LinkRefusal): a pull
+// request whose head is in a fork, or that the record holds for another issue (workflow's
+// refuseLink).
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-blocked", "pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
@@ -4721,6 +4893,7 @@ var validNoticeKinds = []NoticeKind{
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
 	ClaimWriteRefusedNotice,
 	"task-stopped", "plan-not-taken", "retro-held",
+	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", "close-wait-no-result",
 	"close-wait-standing", "checks-unapproved", "next-change-count",
@@ -4921,7 +5094,7 @@ func namedClaim(named claim.Token, issue string) error {
 		return fmt.Errorf("a row names the claim it acts on by an agent's claim token on an issue; %q is none", named)
 	}
 	if want, err := claim.AgentToken(project, issue, agent); err != nil || want != named {
-		return fmt.Errorf("a supervise row names the claim %q, which is not of the issue %q", named, issue)
+		return fmt.Errorf("a row names the claim %q, which is not of the issue %q", named, issue)
 	}
 	return nil
 }

@@ -354,13 +354,13 @@ legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {why, waitingL
 ```
 
 `why.state` is `claim_stopped` for a claim nothing will wake (the stranded claims below),
-`waiting` for an issue that waits (in the admission line, as a merged issue in `verifying` whose close waits, or as an issue of `admission.active` whose next change's start waits for the head its last pull request merged), `blocked` for one a Dispatch link or an open
+`waiting` for an issue that waits (in the admission line, as a merged issue in `verifying` whose close waits, or as an issue of `admission.active` whose next change's start waits for the head of the merge that change starts from, the newest merge of the run in the issue's own repository), `blocked` for one a Dispatch link or an open
 child below it holds, and `unlisted` for one the record holds in the workflow that stands in
 none of the three admission lists; `why.reason` is the sentence. An issue holding an admission
 slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, a
-stranded claim names it, or its next change's start waits for the head its last pull request
-merged: an answered root reads `waiting`, a next change whose record names no merged head reads
-`waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root
+stranded claim names it, or its next change's start waits for the head of the merge that change
+starts from, the newest merge of the run in the issue's own repository: an answered root reads `waiting`, a next change whose record names no merged head reads
+`waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root
 whose ask a person has not answered yet, which `waitingOn` answers for, read nothing. Neither
 does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`,
 `triage`). The daemon serves
@@ -696,10 +696,12 @@ session, and pi-legion reads the refusal as a content filter, as it reads every 
 Oh My Pi left a refusal where it is, pi-legion records it with Oh My Pi
 (`ctx.models.recordFailure`) and makes no switch of its own. Oh My Pi cools every OpenAI route
 for `retry.cyberPolicyCooldownMs` (one hour by default) and sends no request to one while that
-cooldown runs; the first run after it ends serves on the session's own model again. Nothing else
-ends that cooldown (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): no prompt
-of the daemon's, no message and no input. pi-legion keeps no cooldown and no deadline, and makes
-no return of its own. The daemon sends the task again on the ladder above, as for every error that
+cooldown runs; the first turn after it ends serves on the session's own model again, in the same
+task: the run on the fallback ends before that turn's request, and the session goes on with the
+task in a new run on its own model, with no prompt of the daemon's between. Nothing else ends that
+cooldown: no prompt of the daemon's, no message and no input. pi-legion keeps no cooldown and no
+deadline, and makes no return of its own. The daemon sends the task again on the ladder above, as
+for every error that
 clears, and the re-sent prompt and the `provider-errors` notice name `OpenAI's cyber_policy refusal
 of this session's content`. The return sends the session's history to OpenAI again, the refused
 content included, so a session OpenAI refuses again falls back again and cools again. The cyber_policy
@@ -1081,9 +1083,11 @@ waiting its turn. One wake has its session read its whole context again, which t
 as uncached input — a mean of 576,083 tokens, a median of 493,636 and a ninetieth percentile of
 1,327,888 — and the pacing is what spreads that over the minutes after a restart. A wave sustains
 about two thirds of the rate, about 5 a minute at the default, so a hundred claims take about
-twenty minutes. A wake for a role that has an Envoy message waiting, and the relaunch of a role
-whose own process died, wait in a first queue that the pacing lets out ahead of the rest, which
-keep one turn in four ([legion.yaml](/legion/legion/running-legion/#legionyaml)). A restart
+twenty minutes. A wake for a role that has an Envoy message waiting, the relaunch of a role whose
+own process died, and the merger's start after an architect signs off an issue wait in a first
+queue that the pacing lets out ahead of the rest, which keep one turn in four
+([legion.yaml](/legion/legion/running-legion/#legionyaml)); the line `supervise: wake ran` of a
+wake that queue let out names why in `reason` (`message`, `death` or `sign-off`). A restart
 forgets each waiting wake's place. The launches it finds unfinished, a
 claim launching with no process, and the relaunches of processes the previous daemon found dead go
 back into the pacing's two queues, each queue in one order, the order their tasks were queued, the
@@ -1145,6 +1149,16 @@ A claim whose process the daemon found dead before the restart is on that list a
 Its record says the death was charged, and the boot raises the relaunch that death raised again, in
 the restart's own wave and in the pacing's first queue, ahead of the launches the previous daemon
 did not finish, without waiting for the runtime to report the death a second time.
+A merger started after an architect's sign-off whose launch had not run before the restart is on
+that list too, in the first queue: the daemon keeps that sign-off's mark on the merger's claim
+until the merger's session is ready or takes a turn, a later start of the merger runs, or the
+marked launch fails, its issue leaves the start or the claim retires, so a restart and a pause
+keep it there, while a later start of the merger in `merging`, for a merge forward, a CI
+settlement or a held merge's retry, waits in the second queue.
+A merger whose sign-off an earlier release made, which the store's records could not prove owed,
+gets no sign-off priority, though a waiting message or a charged death still puts it first, and
+the daemon names its start at Warn with the reason (`workflow: the merger's start has no proved
+sign-off priority: ...`); each boot logs how many such sign-offs still stand.
 A claim whose pod something outside it ended is on that list too: its record says that end was
 charged nothing, so it is relaunched charged nothing, in its own session, whichever of the boot's
 relaunch and the runtime's report of the ended pod reaches it first.
@@ -1517,19 +1531,32 @@ These tasks adopt nothing:
 
 Notices, hooks, merge-forward messages and phase reminders reach the agent through Envoy or through its plugin, not as a task, so they adopt nothing either.
 
-**A phase task waits for the turns of the other roles, for background work, and for a turn of its own agent.**
-The daemon does not send a phase task while another claim of the same issue is in a turn, or while a prompt is on its way to one.
-It sends the task when that turn ends, and the adoption runs then.
-It holds adoption while a live claim of the issue, including the waiting claim, reports background work running.
+**A phase task waits for other claims that hold adoption, for background work, and for its own agent's turn.**
+The daemon does not send a phase task while another non-architect claim of the same issue is in a turn.
+A prompt on its way to any other claim of that issue also holds adoption.
+An architect's live turn alone does not hold another claim's adoption, so the architect can stay active while a phase worker runs.
+An architect's send in flight and any background work that the architect reports still hold adoption.
+
+When a turn or send hold reaches `worker_background_hours`, the daemon queues one `worker-background-stalled` notice for the issue's architect naming the current holder.
+The daemon counts that turn wait in memory from the delivery's first turn hold across repeated turns and changing holders.
+A daemon restart starts that wait clock again because no stored record dates the first turn hold.
+The daemon queues no further turn-hold notice for that delivery while the task remains held.
+
+The notice does not release the hold.
+After the holding turn or send ends, the daemon adopts and sends the task at its next decision, unless another hold remains.
+
+The daemon holds adoption while a live claim of the issue, including the waiting claim, reports background work running.
 A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
 After a turn ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
 If the report does not arrive, the daemon checks the task again at the grace deadline.
 This wait does not protect against work the session never reports.
 For example, Claude Code may send no report after `StopFailure` or a `Stop` report timeout.
+
 When a running report reaches `worker_background_hours`, the daemon queues a `worker-background-stalled` notice for the issue's architect.
 It uses the stored report time, including after a daemon restart.
 The notice does not release the hold.
 End the job in the reporting session, or ask the controller to stop or retry that claim.
+
 Before the adoption, the daemon asks the agent whether it is in a turn, such as one that an Envoy message started.
 An agent that answers yes is recorded in a turn, and the end of that turn sends the task.
 
@@ -1556,7 +1583,9 @@ A search that finds no line for a time before the first line does not show that 
   The release that carries cybermonklabs/legion#3971 is the first to write this line.
 
 - `supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share` is a phase task that waits.
-  `inTurn` names the claim whose turn holds it.
+  `inTurn` names the claim whose turn or send holds it.
+  `supervise: a claim's turn or send still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records a turn or send hold at its notice limit.
+  `notice` says whether the daemon queued a notice for the architect.
 
 - `supervise: a claim of this issue holds on background activity; the phase task waits rather than adopt the working copy they share` records the start of a background hold for a delivery and holder.
   `background` names the holding claim, and `kinds` names the work the session reported, if any.
@@ -2591,6 +2620,27 @@ waits on that issue, and the error it logs at each attempt names it (`prepare wh
 <KEY> for admission: …`). To let the boot complete, move that issue out of `triage`, to `todo`,
 or take its `legion` label off: the next attempt reads no log for it, and the listing applies.
 
+### A recorded issue whose next change's `todo` the listing shows
+
+The same line also comes from a recorded issue whose next change's own `todo` write the daemon has not yet seen come back.
+For such an issue, when the listing shows another status than the record, the daemon reads the issue's Dispatch event log after the record's sequence and up to the listing's, to learn whether the status the listing shows is that write's (its event carries the write's `write_id`).
+When that read cannot decode an event, the line above names the event, and the daemon leaves that one issue out of the listing's admission.
+
+When Dispatch answers that read with a 5xx, the daemon logs the error line `workflow: the listing leaves out of admission an issue whose Dispatch event log read Dispatch answered with a server error; the retry after the boot reads it again`, with the fields `issue`, `status`, `code` and `error`, and leaves that one issue out too.
+Every other failure of that read (no answer at all, or any 4xx) fails the whole listing, as for the label's read above.
+
+An issue left out either way is not lost: after the boot, once the daemon has prepared the repositories its records name, it reads the project's listing and that issue's log again, first after 30 seconds and then at a doubling interval up to 10 minutes.
+Each failed attempt is logged.
+Once both reads succeed, the listing's status applies as the boot's listing would have applied it.
+The retry ends there, or earlier once the issue leaves the workflow or the daemon has applied a fact of the issue at or past the listing's sequence.
+
+A 5xx clears by itself: once Dispatch answers the read, the next attempt applies the listing's status, and nobody needs to act.
+
+An event the daemon cannot decode fails every attempt the same way, because Dispatch never rewrites a log.
+The line comes back at each attempt, every 10 minutes once the interval has reached its cap, and the listing's status never applies.
+The retry ends only once the daemon applies the issue's next event or the issue leaves the workflow.
+A person ends the line: any change to the issue in Dispatch, such as a new title or a move to another status, writes the issue's next event, and once the daemon has applied that event the retry no longer reads the issue.
+
 ## An architect is told `pull-request-missing`
 
 The notice's reason names the issue, the repository, the branch and the handoff commit: `<KEY>'s
@@ -2799,13 +2849,72 @@ tells nothing: that completion decides the issue.
   a rollout. The limit is one acknowledgement window for each of a review's three bounded reads
   and one more for the fact's transaction and its wait on the apply lock, never below ten
   minutes, so `worker_rpc_timeout_seconds` is the key that changes it.
+- **`intake: fact stage timing`** is a temporary, bounded diagnostic of the three live intake
+  consumers, including facts that finish inside their acknowledgement window.
+  Each consumer gets its first 1,000 decoded fact handlings during the first ten minutes of intake.
+  Separate allowances prevent a busy consumer from taking another consumer's sample.
+  There are at most 3,000 fact lines, three start lines and three end lines per daemon intake.
+  Replays, API and supervision facts, undecodable messages, and messages with no fact are not sampled.
+  Sampling changes no consumer filter, transaction, retry or lock rule.
+
+  `intake: stage timing sample started` names each `consumer`, `facts_per_consumer` and `window`.
+  Each fact line names its `consumer`, `subject_class`, concrete `fact` type, `event_key`,
+  `delivered`, and, when metadata parsed, `stream_seq` and `delivery_seq`.
+  `event_key` is the SHA-256 of the event ID after the store's text normalization.
+  The raw ID, subject, payload and error text are not included.
+  Classes are `push`, `pr`, `review`, `checks`, `wake`, or a concrete Dispatch fact type.
+  `outcome` is `applied` (including committed refusals), `duplicate`, `no_transaction`, `waiting`,
+  `retry`, or `commit_unknown`.
+  An unknown commit remains unknown even if the store confirms it later.
+
+  The six durations and `total` measure only the sampled `handleMessage` call.
+  Work before that call is not timed: decoding, and the transaction that notes a repeated delivery.
+  Work after it is not timed either: the acknowledgement, nak or termination,
+  and any write or deletion of the message's failure record.
+  All six duration fields are present, in this order:
+
+  - `prepare`: the call's work before it asks for the pool's turn, including preparation and handler reads.
+  - `turn_wait`: waiting for the in-process fact turn.
+  - `lock_wait`: acquiring a connection, beginning the transaction and taking the advisory lock.
+  - `handler`: the transaction body after the lock, including deduplication, handlers and settlers.
+  - `commit`: the return from that body through the commit and first hook's turn release.
+    On failure it includes rollback or commit-outcome settlement instead.
+  - `after_commit`: the remaining commit hooks and return from the handling.
+
+  `total` is their sum.
+  Text logs show duration strings, and JSON logs show nanoseconds.
+  `last_stage` names the last stage entered.
+  If handling stops early, that stage includes the time until return, and later fields are zero.
+  `commit_observed` says whether the first commit hook ran before the handling returned.
+  For a known commit, the handling returns after all hooks.
+  An unresolved commit line times only the return, not any hooks the outcome watcher runs later.
+  Timestamps stay in memory, and the timing line is written once after the handling returns.
+  No timing log or extra database statement runs under the fact lock.
+
+  The window closes at ten minutes or when intake stops, whichever comes first.
+  Its end lines wait for sampled handlings already in progress to return.
+  `intake: stage timing sample ended` reports `sampled`, `excluded` and `reason` for each consumer.
+  `excluded` counts decoded fact handlings left out by that consumer's count limit during the window.
+  Facts after the window closes are neither timed nor counted.
+  Quiet consumers can therefore end with fewer than 1,000 samples, including none.
+  Read the stage durations rather than treating filtering or a shared lock as a measured cause.
+  The pull request that corrects the measured cause also removes this diagnostic.
+
 - <a id="a-handling-that-outlives-its-window"></a>**`an intake fact outlived its acknowledgement window and was held in progress while it ran`**
   (an info line with `consumer`, `event_id`, `delivered` and `took`). The handling took longer
   than the consumer's acknowledgement window (`worker_rpc_timeout_seconds`), and intake reported
   the delivery in progress for `took`. The fact was applied: this is a fact that is slow, not one
-  that failed, and this is the only line that says how long a fact took. One of them asks nothing
-  of an operator; a `took` creeping towards the handler limit, or many at once, names where to
-  look for the slow read behind them.
+  that failed.
+  One of them asks nothing of an operator.
+  If `took` approaches the handler limit, or many slow facts occur, inspect their stage records when available.
+  When metadata is available, match a slow fact to its stage record by `consumer`, `stream_seq` and `delivery_seq`.
+  The sequence fields are present only when the delivery's metadata parsed.
+  `delivery_seq` distinguishes separate deliveries of the same event.
+  Only a selected handling has an `intake: fact stage timing` record.
+  The sample selects each consumer's first 1,000 decoded fact handlings that start during its first ten minutes.
+  A selected handling can finish after that window.
+  Slow-fact logging continues after sampling stops.
+  A delivery outside the sample has no stage timing record.
 
   The three entries above link here rather than say this again. Four things decide whether a
   second delivery of one event follows.

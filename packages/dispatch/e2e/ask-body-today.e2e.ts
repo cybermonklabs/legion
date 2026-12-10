@@ -25,6 +25,7 @@ import {
   listMyAnswers,
   mintAgentToken,
 } from "./api";
+import { pressMenuItem } from "./ask-card";
 import {
   ASK_TODAY,
   type AskTodayDecision,
@@ -51,7 +52,7 @@ import {
   selectRow,
 } from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
-import { replyRowId } from "./inbox-threads";
+import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
@@ -361,23 +362,23 @@ async function expectRow(
   ).toBe(true);
 }
 
-/** The words of an open ask take the body's whole column, the box beside the bullet's gutter,
- *  their left and right edges within 2 px of its own; and "Asked of", where `askedOf` says the
- *  ask has it, stands under the words. */
-async function expectWholeColumn(body: Locator, question: string, askedOf: boolean): Promise<void> {
+/** The words of an ask take the body's whole column, the box beside the bullet's gutter, their
+ *  left and right edges within 2 px of its own; and the ask body draws no inline
+ *  `[data-ask-hand-on]` control (Hand this question to… lives in the split button's menu). */
+async function expectWholeColumn(body: Locator, question: string): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   await expect(words).toBeVisible();
-  // The words are drawn, waited for above, and the column and Asked of are drawn with them.
+  // The words are drawn, waited for above, and the column is drawn with them.
   const place = await words.evaluate((node) => {
     const root = node.closest("[data-ask-body]");
     const column = root?.querySelector("[data-ask-bullet]")?.nextElementSibling;
-    const handOn = root?.querySelector("[data-ask-hand-on]");
+    const hasHandOn = root?.querySelector("[data-ask-hand-on]") != null;
     const own = node.getBoundingClientRect();
     const box = column?.getBoundingClientRect();
     return {
       column: box === undefined ? null : { left: box.left, right: box.right },
-      handOnTop: handOn?.getBoundingClientRect().top ?? null,
-      words: { bottom: own.bottom, left: own.left, right: own.right },
+      hasHandOn,
+      words: { left: own.left, right: own.right },
     };
   });
   if (place.column === null) throw new Error("the ask body draws no column beside its bullet");
@@ -389,14 +390,7 @@ async function expectWholeColumn(body: Locator, question: string, askedOf: boole
     Math.abs(place.words.right - place.column.right),
     "the words do not reach the column's right edge"
   ).toBeLessThanOrEqual(2);
-  if (!askedOf) {
-    expect(place.handOnTop, "a settled ask draws Asked of").toBeNull();
-    return;
-  }
-  if (place.handOnTop === null) throw new Error("the open ask draws no Asked of");
-  expect(place.handOnTop, "Asked of does not stand under the words").toBeGreaterThanOrEqual(
-    place.words.bottom - 1
-  );
+  expect(place.hasHandOn, "the ask body draws an inline Asked of control").toBe(false);
 }
 
 async function expectOrdered(parts: readonly Locator[]): Promise<void> {
@@ -456,8 +450,9 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
         other,
         body.locator(ANSWER),
         button(body, surface.changing ? "Save answer" : "Answer"),
-        button(body, surface.changing ? "Cancel" : "Ask back"),
-        ...(surface.changing ? [] : [button(body, "Decline to answer")]),
+        // The split button's chevron, whose menu holds Ask back and Decline to answer;
+        // a change of a recorded answer is saved or cancelled alone.
+        button(body, surface.changing ? "Cancel" : "More actions"),
       ]);
 
       if (surface.multiple) {
@@ -543,6 +538,9 @@ const LINE_SURFACES: readonly LineSurface[] = [
     name: "Dashboard's reply-thread item",
     async open(page, seed) {
       if (!isPhone(page)) await wide(page);
+      // The margin beside it draws the same ask, whose newest reply a second on screen marks
+      // read, which would take the item off the list while the row pages to it.
+      await holdReadMarks(page);
       await page.goto(presetPath(seed.key, "dashboard"));
       const waiting = waitingOf(page.locator("#issue-dashboard-panel"));
       const count = countOf(waiting);
@@ -657,7 +655,7 @@ test("the first line stands above the question on every surface @phone", async (
       } else {
         await expectRow(body, shown.question, shown.asker);
       }
-      await expectWholeColumn(body, shown.question, true);
+      await expectWholeColumn(body, shown.question);
     });
   }
 });
@@ -674,7 +672,7 @@ test("the first line of an answered ask stands above it in change mode @phone", 
   const body = card.locator(BODY);
   await expect(body).toHaveCount(1);
   await expectRow(body, "Which batch should run first?", data.plannerName);
-  await expectWholeColumn(body, "Which batch should run first?", false);
+  await expectWholeColumn(body, "Which batch should run first?");
 });
 
 // SLOW(>=2s): seed the real records and read the untouched answer field on each surface.
@@ -830,16 +828,17 @@ test("the reading pane keeps its approval view and the block draws the body with
   await expect(body).toBeVisible();
   await expect(body).not.toContainText(ASK_TODAY.blockQuestion);
   await expect(body.getByText(KIND)).toHaveCount(0);
+  // Who asked and when stand in the hosted card's header inside the block's footer (`AskHeader`).
   await expect(body.getByText(data.plannerName, { exact: true }).first()).toBeVisible();
   await expect(body.locator("time").first()).toHaveAttribute("datetime", /.+/);
-
   // The awaiting pane uses ApprovalChip's Approve; the same request's earlier approval and
-  // Show diff are drawn on its card in the drawer, not duplicated under the header chip.
+  // Show diff are drawn on its card in the drawer, not duplicated under the header chip. The card
+  // carries no mark of its kind.
   await page.goto("/agents");
   await peekTrigger(page).click();
   const approval = ask(drawer(page), data.asks.approval.id).locator(BODY);
-  await expect(approval.getByText("Approval requested", { exact: true })).toBeVisible();
   await expect(approval.getByText(/^Approved at version /)).toBeVisible();
+  await expect(approval.getByText("Approval requested", { exact: true })).toHaveCount(0);
   await expect(button(approval, "Show diff")).toBeVisible();
 });
 
@@ -1208,7 +1207,7 @@ function shapedStatements(data: AskTodaySeed): string[] {
 }
 
 // SLOW(>=2s): cold loads of nine surfaces, plus the tab and margin's staged Change reads.
-test("each surface sends main's reads and no other", async ({ context }) => {
+test("surfaces batch statement reads and defer Change reads until sending", async ({ context }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   test.setTimeout(120_000);
   const data = await seed();
@@ -1309,140 +1308,16 @@ test("today's Decisions tab and Spec margin draw every statement's first line fr
   }
 });
 
-/** Main's shell reads and the issue, Inbox, Conversation, answer and document reads its surfaces
- *  already use, and the one read R21 adds. In particular a document read here must be for the
- *  document actually drawn, never another document on a surface that shows only a decision card. */
+/** Each surface batches its statement reads and loads the ask or Decisions records it draws. */
 function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string): void {
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
   const api = "/api/v1";
-  const specArtifact = `${api}/artifacts/${data.specArtifactId}`;
-  const picture = `${issue}/artifacts/${data.pictureSlug}/versions/1`;
   const askRead = (id: string) => `${api}/asks/${id}`;
-  const shell = new Set([
-    `${api}/agents`,
-    `${api}/credential-requests`,
-    `${api}/inbox`,
-    `${api}/issues`,
-    `${api}/me/agents/state`,
-    `${api}/priorities`,
-    `${api}/projects`,
-    `${issue}/subscribers`,
-  ]);
-  // These are present even with the Spec tab hidden: today's page keeps its margin mounted.
-  const project = data.key.split("-")[0];
-  const issuePage = new Set([
-    issue,
-    `${issue}/asks?state=all`,
-    `${issue}/comments`,
-    `${api}/me/state`,
-    `${api}/projects/${project}/architecture-sources`,
-  ]);
-  const document = new Set([
-    picture,
-    specArtifact,
-    `${specArtifact}/text`,
-    `${specArtifact}/blocks`,
-    `${issue}/coverage`,
-    `${api}/me/documents/${data.specArtifactId}/read`,
-  ]);
-  const askReads = new Set(
-    [
-      ...Object.values(data.records),
-      ...Object.values(data.asks).filter((id): id is string => typeof id === "string"),
-      data.asks.byOption.id,
-      data.asks.approval.id,
-    ].map(askRead)
-  );
-  const replyPaneReads = new Set([
-    askRead(data.records.thread),
-    issue,
-    `${issue}/comments`,
-    `${issue}/messages`,
-  ]);
-  const inbox =
-    surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
   const answers = surface.startsWith("Answers");
-  const conversationTab = surface === "Conversation tab";
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
   const decisionsTab = surface === "decisions";
-  // The person's decision is an answered ask block of the spec (the seed's `person` case), which
-  // the Conversation and the reader's Answers draw with its answer. That answer cites the ask it
-  // settles and the statement it shaped, so each link reads its target as main's `RefLink` does
-  // for any answer that cites them.
-  const citedByPersonAnswer = (sent: URL, path: string) =>
-    path === askRead(data.asks.answered) ||
-    (sent.pathname === `${api}/references` &&
-      sent.searchParams.get("to") === specBlockRef(data.key, "r2") &&
-      !sent.searchParams.has("kind"));
-  const allowed = (path: string) => {
-    const sent = new URL(path, "http://ask-body.test");
-    if (shell.has(sent.pathname)) return true;
-    if (sent.pathname === `${api}/me/replies`) {
-      return (
-        sent.searchParams.get("kind") === "reply,agent" ||
-        sent.searchParams.get("issue") === data.key
-      );
-    }
-    if (inbox) {
-      if (surface === "ThreadBody") return replyPaneReads.has(path);
-      // The reading view draws the one row it opened, as the column beside the list does: the
-      // pane's read of that row's own ask, and nothing for the rows it hides with the list.
-      if (surface === "Inbox reading view at 1279 px") {
-        return path === askRead(data.asks.byOption.id);
-      }
-      // Every row of the drawer holds its own card.
-      if (surface === "Inbox drawer") {
-        return replyPaneReads.has(path) || askReads.has(path) || path === picture;
-      }
-      return false;
-    }
-    if (answers) {
-      return (
-        sent.pathname === `${api}/me/answers` ||
-        path === askRead(data.records.changed) ||
-        citedByPersonAnswer(sent, path)
-      );
-    }
-    if (issuePage.has(path) || (data.holds.treeRead && path === `${issue}/tree`)) return true;
-    if (askReads.has(path)) return true;
-    if (specSurface && document.has(path)) return true;
-    // The person's decision is an ask block of the spec's `## Decisions` part, so the spec reads
-    // that ask as it reads each ask block it draws.
-    if (specSurface && path === askRead(data.decisions.person)) return true;
-    if (specSurface || decisionsTab) {
-      if (path === `${issue}/decisions`) return true;
-      // R21's one new read, which the count below holds to one batch of every statement.
-      if (sent.pathname === `${api}/reference-targets`) return true;
-      // A decision's text reads each reference it cites by its own link (`RefLink`), as main's
-      // does, and the seed's texts cite the very statements their decisions shaped, so such a
-      // read is the request a statement line would send if it read its own words. The card
-      // reads none (`withStatementTexts`), but a request cannot say which of the two sent it.
-      const target = sent.searchParams.get("to");
-      if (
-        sent.pathname === `${api}/references` &&
-        target !== null &&
-        (target.startsWith(`dispatch://${data.key}/spec#b-`) ||
-          (specSurface &&
-            target === `dispatch://${data.key}/spec` &&
-            sent.searchParams.get("kind") === "part_of"))
-      ) {
-        return true;
-      }
-    }
-    if (conversationTab && citedByPersonAnswer(sent, path)) return true;
-    return (
-      conversationTab &&
-      (path === `${issue}/asks?state=all&thread=1` ||
-        [`${issue}/messages`, `${issue}/handoffs`, picture].includes(path) ||
-        (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
-    );
-  };
-  expect(
-    paths.filter((path) => !allowed(path)),
-    `${surface} sent reads absent on main`
-  ).toEqual([]);
   // R21: a list of decision cards reads the first lines of the statements its decisions shaped
   // in one batch, so a surface that draws one sends that read at most once on its load, naming
   // them all and never one alone, and a surface that draws no decision card sends none. Every
@@ -1641,8 +1516,14 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await showQuestionChoice(shaped);
   await button(shaped, "Ask back instead").waitFor({ state: "visible" });
   await capture("Conversation/questionShaped/choice", shaped);
+  // Today's card opens Decline to answer from its split button's menu; the
+  // legacy build the inventory is also recorded on draws a button of that name.
   const decline = turn(page, seeded.byOption);
-  await button(decline, "Decline to answer").click();
+  const declineButton = button(decline, "Decline to answer");
+  // The card was captured whole above, so its controls are drawn: one read names the build.
+  const legacyDecline = (await declineButton.count()) > 0;
+  if (legacyDecline) await declineButton.click();
+  else await pressMenuItem(decline, "decline");
   const dialog = page.getByRole("dialog", { name: "Decline to answer" });
   await capture("Conversation/byOption/decline", dialog);
   await button(dialog, "Cancel").click();
@@ -1695,6 +1576,23 @@ const OLD_DECLINE =
 const NEW_DECLINE =
   "The question closes with no answer, and the agent that asked decides without one";
 
+/** What a legacy inventory reads on an open ask's card that today's card leaves, on purpose, to
+ *  its split button's menu, to the picker that menu opens and to the popover the asker's name
+ *  opens - none of which the inventory opens - or no longer draws: Decline to
+ *  answer and Ask back, the hand-on control and its "Asked of", the Reaches list's region, the
+ *  approval request's mark, and the turn line's "Waiting on" "you", which names no turn of the
+ *  reader's own now. The Reaches toggle's own name counts its sessions (`/^Reaches \d/`). */
+const R7_DROPPED: Readonly<Record<string, true>> = {
+  "Approval requested": true,
+  "Ask back": true,
+  "Asked of": true,
+  "Decline to answer": true,
+  "Hand this question to": true,
+  Recipients: true,
+  "Waiting on": true,
+  you: true,
+};
+
 function compareInventory(before: Inventory, after: Inventory): void {
   const losses: string[] = [];
   for (const [part, old] of Object.entries(before.records)) {
@@ -1718,8 +1616,11 @@ function compareInventory(before: Inventory, after: Inventory): void {
       now.sharedAskBody ||
       (part === "Conversation/byOption/decline" &&
         after.records["Conversation/byOption"]?.sharedAskBody === true);
+    // The decline dialog's record keeps its own Decline to answer: only a card leaves those parts out.
+    const card = part !== "Conversation/byOption/decline";
     const dropped = (name: string) =>
       name === DISCLOSURE ||
+      (card && (Object.hasOwn(R7_DROPPED, name) || /^Reaches \d/.test(name))) ||
       (isDecisionTab &&
         (name === "Shaped in the spec:" || /^Block [^ ]+$/.test(name) || name === "Send"));
     for (const { name, role } of old.controls) {

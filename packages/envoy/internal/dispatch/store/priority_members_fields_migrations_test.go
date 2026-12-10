@@ -87,7 +87,8 @@ func TestPriorityMembersFieldsMigrationsLockOneTableEach(t *testing.T) {
 //
 // Every migration runs through Locking.RetryLockTimeouts around applyMigrationOnce.
 // An attempt's lock timeout (55P03) is retried, not failed. The store uses production's Timeout
-// on a clocktest.Fake, which moves only past an armed retry pause after both writes end.
+// and threeAttempts' retry budget on a clocktest.Fake, which moves only past an armed retry pause
+// after both writes end.
 // Every poll during the concurrent steps reads pg_blocking_pids in both directions.
 // A wait cycle, a deadlock (40P01), a final runner error, or a missing application or version
 // record fails the test. No verdict measures real time, and no wait has a bound of its own.
@@ -177,13 +178,14 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 		}
 	}
 
+	db.locking = threeAttempts
 	fake := underLocking(db, 0)
 	type attempt struct {
 		name   string
 		number int
 		err    error
 	}
-	attempted := make(chan attempt, len(set)*pgmigrate.LockTimeoutAttempts)
+	attempted := make(chan attempt, len(set)*threeAttemptCount)
 	type applied struct {
 		name string
 		err  error
@@ -195,7 +197,7 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 			number := 0
 			err := db.locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 				number++
-				err := db.applyMigrationOnce(ctx, migrations, migration)
+				err := db.applyMigrationOnce(ctx, db.locking, migrations, migration)
 				attempted <- attempt{migration.Name, number, err}
 				return err
 			})
@@ -340,8 +342,8 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 	}
 }
 
-// inFlightIndexVersion is 20261206010103_issues_in_flight, the concurrent build of the partial index
-// of the open issues in flight that the priorities read over the stored fields reads.
+// inFlightIndexVersion is 20261206010103_issues_in_flight, the concurrent build of a partial index
+// on issues.
 const inFlightIndexVersion = 20261206010103
 
 // aboveShareUpdateExclusive are the table lock modes stronger than SHARE UPDATE EXCLUSIVE, the mode

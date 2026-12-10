@@ -58,7 +58,9 @@ import {
 } from "@legion/envoy-client/askgate-marker";
 import { brokerTokenFor, forgetBrokerClients } from "@legion/envoy-client/broker-credential";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
+import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery";
 import { runDispatchCli } from "@legion/envoy-client/dispatch-cli";
+import { DISPATCH_IN_PROCESS_DEADLINE_MS } from "@legion/envoy-client/dispatch-http";
 import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatch-picture-tools";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { appendResult, readSessionTitle } from "@legion/envoy-client/dispatch-session-state";
@@ -76,7 +78,7 @@ import {
   startEnvoyStack,
   useEnvoyStackDirectory,
 } from "@legion/envoy-client/test/envoy-stack";
-import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
+import { hang, keyedLayer, keyInFlight } from "@legion/envoy-client/test/keyed-layer";
 import {
   NATS_START_HOOK_MS,
   NATS_STOP_HOOK_MS,
@@ -96,6 +98,7 @@ import {
   HANDLED_ATTEMPT_ENTRY,
   MOVED_ACCEPTED_SEND_REPLY,
   MOVED_BTW_REFUSAL,
+  MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
@@ -457,6 +460,7 @@ async function bootDirectSession(
   query: string,
   options: {
     readonly accept?: (count: number) => AcceptAnswer | Promise<AcceptAnswer>;
+    readonly replyRefusal?: (count: number) => Response | undefined;
     readonly entries?: readonly unknown[];
     readonly branch?: readonly unknown[];
     /** Answers a Dispatch request the fixture has no answer of its own for: the pictures a
@@ -560,6 +564,11 @@ async function bootDirectSession(
         // dispatch-http.ts), so the reply would fail and the session would post its failure as a
         // second reply after the row had read the first.
         const key = new Headers(init?.headers).get("Idempotency-Key");
+        const refusal = options.replyRefusal?.(replies.length);
+        if (refusal !== undefined) {
+          if (key !== null) refusal.headers.set("Idempotency-Key", key);
+          return refusal;
+        }
         return Response.json(
           {},
           { status: 201, ...(key !== null && { headers: { "Idempotency-Key": key } }) }
@@ -1702,6 +1711,7 @@ describe("the live view's stop", () => {
             actor: { id: session, kind: "session" },
             attempt: 1,
             body: expect.stringContaining("The shell ran outside the model queue."),
+            command_outcome: "ran",
           },
         },
       ]);
@@ -2620,7 +2630,7 @@ async function bootAskNudge(
     readonly as_of?: string;
     readonly count?: number;
     readonly opened_since?: boolean;
-    readonly asks?: readonly { readonly question: string }[];
+    readonly asks?: readonly { readonly question: string; readonly age_seconds?: number }[];
   },
   options: {
     /** Transcript this session resumes from, as `getBranch()` returns it. */
@@ -2709,7 +2719,7 @@ async function bootAskNudge(
           kind: "question",
           urgency: "normal",
           created_at: "2026-09-13T00:00:00Z",
-          age_seconds: 0,
+          age_seconds: ask.age_seconds ?? 0,
           priority: null,
           owner: { issue: { key: `LEGION-${index}`, title: "Test" } },
           human_replied: false,
@@ -3993,6 +4003,7 @@ describe("envoy OMP extension", () => {
               actor: { kind: "session", id: "ses_delivery" },
               attempt: 1,
               body: `${body}\n\n\`\`\`\ncanonical\n\`\`\``,
+              command_outcome: "ran",
             },
           },
         ]);
@@ -4066,6 +4077,7 @@ describe("envoy OMP extension", () => {
                 actor: { id: "ses_delivery", kind: "session" },
                 attempt: 1,
                 body: age < 60_000 ? `${body}\n\n\`\`\`\nfresh\n\`\`\`` : SHELL_COMMAND_LATE_REPLY,
+                command_outcome: age < 60_000 ? "ran" : "not_sent",
               },
             },
           ]);
@@ -4136,6 +4148,7 @@ describe("envoy OMP extension", () => {
               actor: { id: "ses_delivery", kind: "session" },
               attempt: 1,
               body: "The command was not run: it did not return to this session before the 60-second deadline.",
+              command_outcome: "not_sent",
             },
           },
         ]);
@@ -4178,6 +4191,128 @@ describe("envoy OMP extension", () => {
       broker.stop();
     }
   });
+
+  for (const [name, mode] of [
+    ["Send", "steer"],
+    ["Aside", "aside"],
+  ] as const) {
+    test(`keeps the expired shell ${name}'s outcome when Dispatch refuses its report`, async () => {
+      const slug = `expired-shell-reply-fallback-${mode}`;
+      const body = "!touch ran";
+      const cwd = makeCommandDirectory();
+      const { accepts, agent, inputs, replied, replies } = await bootDirectSession(slug, {
+        cwd,
+        entries: [
+          {
+            type: "custom",
+            customType: COMMAND_RECEIPT_ENTRY,
+            data: {
+              session_id: "ses_delivery",
+              message_id: DIRECT_MESSAGE_ID,
+              attempt: 1,
+              state: "pending",
+              body,
+              mode,
+              confirmed_at_ms: Date.now() - 60_000,
+            },
+          },
+        ],
+        replyRefusal: (count) =>
+          count === 1
+            ? Response.json(
+                { code: "INVALID_REPLY", error: "the command report was refused" },
+                { status: 400 }
+              )
+            : undefined,
+        sendUserInput: async () => ({ handled: "prompt" }),
+      });
+
+      // The restored acceptance, not the frame's mode, determines the command's outcome.
+      agent.push(directDispatchEnvelope("steer", slug, { body }));
+      await replied(2);
+
+      expect(replies.map((reply) => reply.body)).toEqual(
+        [
+          SHELL_COMMAND_LATE_REPLY,
+          "Dispatch refused the command report: the command report was refused",
+        ].map((report) => ({
+          actor: { id: "ses_delivery", kind: "session" },
+          attempt: 1,
+          body: report,
+          command_outcome: "not_sent",
+        }))
+      );
+      expect(accepts).toEqual([]);
+      expect(inputs).toEqual([]);
+      expect(existsSync(join(cwd, "ran"))).toBe(false);
+    });
+  }
+
+  for (const [name, state, outcome] of [
+    ["a moved command", "refuse", "not_sent"],
+    ["an expired command", "shell-too-late", "not_sent"],
+    ["a stopped shell command", "shell-refused", "not_sent"],
+    ["a busy shell command", "shell-refused", "refused"],
+    ["an older moved command", "refuse", undefined],
+    ["an older shell refusal", "shell-refused", undefined],
+    ["an older expired command", "shell-too-late", undefined],
+  ] as const) {
+    test(`replays the stored refusal of ${name} without trusting the frame's mode or running it`, async () => {
+      const slug = `stored-command-refusal-${name.replaceAll(" ", "-")}`;
+      const body = "!touch ran";
+      const cwd = makeCommandDirectory();
+      const { accepts, agent, fixture, inputs, replied, replies } = await bootDirectSession(slug, {
+        cwd,
+        entries: [
+          {
+            type: "custom",
+            customType: COMMAND_RECEIPT_ENTRY,
+            data: {
+              session_id: "ses_delivery",
+              message_id: DIRECT_MESSAGE_ID,
+              attempt: 1,
+              state,
+              ...(outcome === undefined ? {} : { command_outcome: outcome }),
+            },
+          },
+        ],
+        sendUserInput: async () => ({ handled: "prompt" }),
+      });
+      const inbox = `_INBOX.${slug}`;
+      agent.push(directDispatchEnvelope("steer", slug, { body }), inbox);
+      agent.push(directDispatchEnvelope("steer", `${slug}-copy`, { body }), `${inbox}.copy`);
+      await replied(1);
+      await until(
+        "both copies of the stored refusal to settle",
+        () =>
+          natsState.published.filter(
+            ({ subject, data }) =>
+              (subject === inbox || subject === `${inbox}.copy`) &&
+              new TextDecoder().decode(data) === "done"
+          ).length === 2
+      );
+
+      const report =
+        state === "refuse"
+          ? "The message was not sent: this session closed before the command ran."
+          : state === "shell-too-late"
+            ? SHELL_COMMAND_LATE_REPLY
+            : "The shell command was not run.";
+      expect(replies.map((reply) => reply.body)).toEqual([
+        {
+          actor: { id: "ses_delivery", kind: "session" },
+          attempt: 1,
+          body: report,
+          ...(outcome === undefined ? {} : { command_outcome: outcome }),
+        },
+      ]);
+      expect(accepts).toEqual([]);
+      expect(inputs).toEqual([]);
+      expect(fixture.userMessages).toEqual([]);
+      expect(fixture.deliveries.filter(({ content }) => content.includes(body))).toEqual([]);
+      expect(existsSync(join(cwd, "ran"))).toBe(false);
+    });
+  }
 
   // Pi is killed (SIGKILL) while a person's confirmed `!` command runs. The transcript then holds
   // the handled attempt and a shell-started receipt, but no reply.
@@ -4312,6 +4447,7 @@ describe("envoy OMP extension", () => {
             actor: { kind: "session", id: "ses_delivery" },
             attempt: 1,
             body: `${body}\n\n\`\`\`\noriginal\n\`\`\``,
+            command_outcome: "ran",
           },
         },
       ]);
@@ -4434,6 +4570,7 @@ describe("envoy OMP extension", () => {
             actor: { id: "ses_delivery", kind: "session" },
             attempt: 1,
             body: `${pending}\n\n\`\`\`\nsecond\n\`\`\``,
+            command_outcome: "ran",
           },
         },
       ]);
@@ -4456,6 +4593,58 @@ describe("envoy OMP extension", () => {
 
   test("a returned shell waits off the handoff and returns whole if its session moves again", () =>
     checkReturnedShellWait(true));
+
+  test("reports and stores not_sent for a restored pending slash command", async () => {
+    const slug = "restored-pending-slash";
+    const { accepts, agent, fixture, inputs, replied, replies } = await bootDirectSession(slug, {
+      entries: [
+        {
+          type: "custom",
+          customType: COMMAND_RECEIPT_ENTRY,
+          data: {
+            session_id: "ses_delivery",
+            message_id: DIRECT_MESSAGE_ID,
+            attempt: 1,
+            state: "pending",
+            body: "/compact",
+            mode: "aside",
+            confirmed_at_ms: Date.now(),
+          },
+        },
+      ],
+      sendUserInput: async () => ({ handled: "command", output: "must not run" }),
+    });
+    agent.push(directDispatchEnvelope("steer", slug, { body: "/forged-command" }));
+    await replied(1);
+    expect(replies.map(({ body }) => body)).toEqual([
+      {
+        actor: { id: "ses_delivery", kind: "session" },
+        attempt: 1,
+        body: MOVED_COMMAND_REFUSAL,
+        command_outcome: "not_sent",
+      },
+    ]);
+    await until(
+      "the restored slash refusal's outcome to reach its receipt",
+      () =>
+        readLateCommandReceipt(process.env, {
+          session_id: "ses_delivery",
+          message_id: DIRECT_MESSAGE_ID,
+          attempt: 1,
+        })?.state === "answered"
+    );
+    expect(
+      readLateCommandReceipt(process.env, {
+        session_id: "ses_delivery",
+        message_id: DIRECT_MESSAGE_ID,
+        attempt: 1,
+      })
+    ).toMatchObject({ state: "answered", command_outcome: "not_sent" });
+    expect(accepts).toEqual([]);
+    expect(inputs).toEqual([]);
+    expect(fixture.userMessages).toEqual([]);
+    expect(fixture.deliveries).toEqual([]);
+  });
 
   test("refuses a confirmed queued slash Send once after a session move without showing it", async () => {
     const body = "/unknown-queued-command";
@@ -4494,6 +4683,7 @@ describe("envoy OMP extension", () => {
             actor: { kind: "session", id: "ses_delivery" },
             attempt: 1,
             body: "The message was not sent: this session closed before the command ran.",
+            command_outcome: "not_sent",
           },
         },
       ]);
@@ -4560,6 +4750,19 @@ describe("envoy OMP extension", () => {
       );
       await settled("the slash refusal to start while the flush is held", posting.promise);
       expect(answers(inbox)).toEqual(["received", "nak"]);
+      expect(
+        readLateCommandReceipt(process.env, {
+          session_id: "ses_delivery",
+          message_id: DIRECT_MESSAGE_ID,
+          attempt: 1,
+        })
+      ).toEqual({
+        session_id: "ses_delivery",
+        message_id: DIRECT_MESSAGE_ID,
+        attempt: 1,
+        state: "refuse",
+        command_outcome: "not_sent",
+      });
 
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
       const resumed = natsState.controls.get("notifications.agent.ses_delivery");
@@ -4588,6 +4791,7 @@ describe("envoy OMP extension", () => {
             actor: { id: "ses_delivery", kind: "session" },
             attempt: 1,
             body: "The message was not sent: this session closed before the command ran.",
+            command_outcome: "not_sent",
           },
         },
       ]);
@@ -4704,6 +4908,18 @@ describe("envoy OMP extension", () => {
           await until("the recipient check to return the original frame", () =>
             answers(inbox).includes("nak")
           );
+          expect(
+            readLateCommandReceipt(process.env, {
+              session_id: "ses_delivery",
+              message_id: DIRECT_MESSAGE_ID,
+              attempt: 1,
+            })
+          ).toEqual({
+            session_id: "ses_delivery",
+            message_id: DIRECT_MESSAGE_ID,
+            attempt: 1,
+            state: "refuse",
+          });
           await fixture.handlers.get("session_switch")?.({ reason: "new" }, sessionContext(host));
           host = "ses_delivery";
           await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
@@ -5855,10 +6071,8 @@ describe("envoy OMP extension", () => {
           calls += 1;
           if (calls > 1) return Promise.reject(new Error("provider unavailable"));
           // A host that honours the signal rejects with its reason, as the pin's does.
-          const pending = Promise.withResolvers<{ readonly replyText: string }>();
-          signal?.addEventListener("abort", () => pending.reject(signal.reason));
           started.resolve();
-          return pending.promise;
+          return hang<{ readonly replyText: string }>(signal);
         },
       });
 
@@ -5921,21 +6135,27 @@ describe("envoy OMP extension", () => {
     expect(session.fixture.deliveries).toEqual([]);
   });
 
-  test("names no open asks or the first five held ask questions in the self-check", async () => {
+  test("names no open asks, or the age and question of the first five held asks, in the self-check", async () => {
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?ask-nudge-prompt-asks"
     );
     const longQuestion = `A held question that exceeds the prompt limit: ${"x".repeat(130)}`;
-    const heldQuestions = [
-      "First held question",
-      "Second held question\u2028with details that do not belong in the prompt",
-      "Third held question\rwith details that do not belong in the prompt",
-      "Fourth held question with\ta bell\u0007character",
-      longQuestion,
-      "Sixth held question",
+    const heldAsks = [
+      { question: "First held question", age_seconds: 8_100 },
+      {
+        question: "Second held question\u2028with details that do not belong in the prompt",
+        age_seconds: 90_000,
+      },
+      {
+        question: "Third held question\rwith details that do not belong in the prompt",
+        age_seconds: 45,
+      },
+      { question: "Fourth held question with\ta bell\u0007character", age_seconds: 259_200 },
+      { question: longQuestion, age_seconds: 720 },
+      { question: "Sixth held question", age_seconds: 3_600 },
     ];
     const held = await bootAskNudge(envoyExtension, "ses_nudge_prompt_held", () => ({
-      asks: heldQuestions.map((question) => ({ question })),
+      asks: heldAsks,
     }));
     await held.userTurn();
     await held.stop();
@@ -5943,13 +6163,14 @@ describe("envoy OMP extension", () => {
     const heldPrompt = held.asked[0]?.prompt ?? "";
     const askListStart = heldPrompt.indexOf("Your open asks in Dispatch:");
     const askListEnd = heldPrompt.indexOf("\n\nAre you right now waiting");
+    // Each line gives the ask's age, then the first line of its question.
     expect(heldPrompt.slice(askListStart, askListEnd).split("\n")).toEqual([
       "Your open asks in Dispatch:",
-      "- First held question",
-      "- Second held question",
-      "- Third held question",
-      "- Fourth held question with a bell character",
-      `- ${longQuestion.slice(0, 119)}…`,
+      "- 2h 15m · First held question",
+      "- 1d 1h · Second held question",
+      "- 45s · Third held question",
+      "- 3d · Fourth held question with a bell character",
+      `- 12m · ${longQuestion.slice(0, 119)}…`,
       "+1 more",
     ]);
     expect(heldPrompt).not.toContain("with details that do not belong in the prompt");
@@ -17420,6 +17641,66 @@ console.log(JSON.stringify(args));
     });
   });
 
+  // Where Dispatch holds a BTW's reply, it lands without this side and settles the attempt when it
+  // does: an error reply under a key of its own could settle the attempt first, with words the
+  // person would read in place of the answer. So the reply still running at its deadline is
+  // logged under its key, and nothing more is posted.
+  test("a BTW reply still running on Dispatch gets no replacement error reply", async () => {
+    process.env.DISPATCH_URL = "http://dispatch.test";
+    process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
+    const replies: Array<{ key: string; body: Record<string, unknown> }> = [];
+    const warnedKeys: string[] = [];
+    globalThis.fetch = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(input.toString()).pathname;
+      if (path === "/v1/interests/subscribe") {
+        return response({
+          session_id: "ses_delivery",
+          machine_id: "test",
+          dir: "/work",
+          topics: ["notifications.agent.ses_delivery"],
+          delivery: consumerDelivery("ses_delivery", { streamID: TEST_STREAM_ID }),
+        });
+      }
+      if (path.endsWith("/reply")) {
+        const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
+        replies.push({ key, body: JSON.parse(init?.body?.toString() ?? "{}") });
+        return keyInFlight();
+      }
+      return response({});
+    }) as typeof fetch;
+    const stopSink = logger.registerLogSink((entry) => {
+      const key = (entry.context as { key?: unknown } | undefined)?.key;
+      if (entry.level === "warn" && typeof key === "string") warnedKeys.push(key);
+    });
+    try {
+      // Query-string isolation gives this stateful extension its own NATS subscription.
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?btw-reply-running");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const context = {
+        ...sessionContext("ses_delivery"),
+        runEphemeralTurn: async () => ({ replyText: "Comment reply." }),
+      };
+      await fixture.handlers.get("session_start")?.({}, context);
+      const agent = natsState.controls.get("notifications.agent.ses_delivery");
+      if (agent === undefined) throw new Error("agent subject was not subscribed");
+      jest.useFakeTimers();
+      agent.push(targetedCommentEnvelope("btw", "btw-reply-running"));
+      await turnsUntil(() => replies.length > 0, "the BTW reply to reach Dispatch");
+      jest.advanceTimersByTime(DISPATCH_IN_PROCESS_DEADLINE_MS);
+      await turnsUntil(() => warnedKeys.length > 0, "the running reply to be logged");
+
+      expect(new Set(replies.map(({ key }) => key))).toEqual(new Set(warnedKeys));
+      expect(warnedKeys).toHaveLength(1);
+      expect(replies.every(({ body }) => body.error === undefined)).toBe(true);
+      jest.useRealTimers();
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    } finally {
+      jest.useRealTimers();
+      stopSink();
+    }
+  });
+
   test("delivers a targeted Steer card and an Aside each as an aside, a turn running or not", async () => {
     let idle = false;
     const { agent, delivered, fixture } = await bootDirectSession("targeted-modes", {
@@ -18310,34 +18591,178 @@ console.log(JSON.stringify(args));
         });
       }
 
-      for (const [name, result, reply] of [
-        [
-          "a built-in only the terminal runs",
-          { handled: "terminal-only" },
-          "/new runs only in the session's own terminal; nothing was sent.",
-        ],
+      const commandReplies = JSON.parse(
+        readFileSync(
+          new URL("../../contracts/fixtures/command-reply-outcomes.json", import.meta.url),
+          "utf8"
+        )
+      ) as readonly {
+        name: string;
+        source: "pi" | "claude" | "plugin";
+        line: string;
+        reply: string;
+        outcome: "ran" | "refused" | "not_sent" | "not_known";
+        pi?: "command" | "terminal-only" | "prompt" | "shell" | "output-rejection";
+        piOutcome?: "ran" | "refused" | "not_sent" | "not_known";
+      }[];
+
+      // Host rows use the bytes captured on Pi 18.18.6 and Claude Code 2.1.310.
+      // Claude's replies also pass through Pi's matcher, with Pi's own expected outcome.
+      // Pi's rows that became a prompt post no reply: the `posts no reply` table below runs them.
+      for (const row of commandReplies) {
+        if (row.pi === "prompt") continue;
+        if (row.pi === undefined && !(row.source === "claude" && row.reply !== "")) continue;
+        test(`answers shared command reply fixture: ${row.name}`, async () => {
+          const handled = row.pi ?? "command";
+          const rejecting = handled === "output-rejection";
+          const outcome = row.piOutcome ?? row.outcome;
+          const { agent, replied, replies } = await bootDirectSession(`contract-${row.name}`, {
+            accept: () => ({ accepted: true, body: row.line }),
+            ...(handled === "shell" && { cwd: makeCommandDirectory() }),
+            sendUserInput: async () =>
+              handled === "terminal-only"
+                ? { handled }
+                : { handled: "command", output: rejecting ? "part one\0part two" : row.reply },
+            ...(rejecting && {
+              replyRefusal: (count: number) =>
+                count === 1
+                  ? Response.json(
+                      { code: "NUL_CHARACTER", error: "the reply contains a NUL character" },
+                      { status: 400 }
+                    )
+                  : undefined,
+            }),
+          });
+          agent.push(directDispatchEnvelope("steer", `contract-${row.name}`));
+          await replied(rejecting ? 2 : 1);
+          if (rejecting) {
+            expect(replies[0]?.body).toEqual({
+              actor: { id: "ses_delivery", kind: "session" },
+              attempt: 1,
+              body: "part one\0part two",
+              command_outcome: "ran",
+            });
+          }
+          expect(replies.at(-1)?.body).toEqual({
+            actor: { id: "ses_delivery", kind: "session" },
+            attempt: 1,
+            body: row.reply,
+            ...(outcome === "not_known" ? {} : { command_outcome: outcome }),
+          });
+          expect(replies).toHaveLength(rejecting ? 2 : 1);
+        });
+      }
+
+      for (const [name, line, result, reply, outcome] of [
         [
           "a host mode that cannot run it",
+          "/new",
           { handled: "unavailable" },
           "/new was not run: this session's host cannot run typed input from Dispatch; nothing was sent.",
+          "refused",
         ],
         [
           "a built-in that printed its output",
+          "/jobs",
           { handled: "command", output: "3 jobs running" },
           "3 jobs running",
+          "ran",
         ],
-        // `/force:<tool> <prompt>` prints its confirmation, then submits the prompt.
         [
           "a built-in that printed its output and then submitted a prompt",
+          "/force:read read the file",
           { handled: "prompt", output: "Next turn forced to use read." },
           "Next turn forced to use read.",
+          "ran",
         ],
-      ] as const satisfies readonly (readonly [string, UserInputResult, string])[]) {
+        [
+          "a model turn handled as a prompt",
+          "/model example/test",
+          { handled: "prompt", output: "Model selection is pending." },
+          "Model selection is pending.",
+          undefined,
+        ],
+        [
+          "an effort turn handled as a skill",
+          "/effort low",
+          { handled: "skill", output: "Thinking selection is pending." },
+          "Thinking selection is pending.",
+          undefined,
+        ],
+        [
+          "another command that prints words like a model refusal",
+          "/diagnostics",
+          { handled: "command", output: "Unknown model: missing" },
+          "Unknown model: missing",
+          "ran",
+        ],
+        [
+          "a bare slash",
+          "/",
+          { handled: "unavailable" },
+          "This message was not run: this session's host cannot run typed input from Dispatch; nothing was sent.",
+          undefined,
+        ],
+        [
+          "a blank bang line",
+          "! \t",
+          { handled: "unavailable" },
+          "This message was not run: this session's host cannot run typed input from Dispatch; nothing was sent.",
+          undefined,
+        ],
+        [
+          "model query words with an argument",
+          "/model bogus",
+          { handled: "command", output: "Current model: anthropic/claude-haiku-4-5" },
+          "Current model: anthropic/claude-haiku-4-5",
+          undefined,
+        ],
+        [
+          "colon model query words with an argument",
+          "/models:bogus",
+          { handled: "command", output: "Current model: anthropic/claude-haiku-4-5" },
+          "Current model: anthropic/claude-haiku-4-5",
+          undefined,
+        ],
+        [
+          "thinking query words with an argument",
+          "/effort low",
+          {
+            handled: "command",
+            output: "Thinking: off\nAvailable: off, auto, minimal, low, medium, high, xhigh",
+          },
+          "Thinking: off\nAvailable: off, auto, minimal, low, medium, high, xhigh",
+          undefined,
+        ],
+        [
+          "model query with JavaScript whitespace",
+          "/models:\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff",
+          { handled: "command", output: "Current model: anthropic/claude-haiku-4-5" },
+          "Current model: anthropic/claude-haiku-4-5",
+          "ran",
+        ],
+        [
+          "thinking query with JavaScript whitespace",
+          "/effort:\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff",
+          {
+            handled: "command",
+            output: "Thinking: off\nAvailable: off, auto, minimal, low, medium, high, xhigh",
+          },
+          "Thinking: off\nAvailable: off, auto, minimal, low, medium, high, xhigh",
+          "ran",
+        ],
+      ] as const satisfies readonly (readonly [
+        string,
+        string,
+        UserInputResult,
+        string,
+        DeliveryReplyArgs["command_outcome"],
+      ])[]) {
         test(`answers ${name} with the session's reply`, async () => {
           const { agent, delivered, replied, replies } = await bootDirectSession(
             `typed-input-reply-${name}`,
             {
-              accept: () => ({ accepted: true, body: "/new" }),
+              accept: () => ({ accepted: true, body: line }),
               sendUserInput: async () => result,
             }
           );
@@ -18348,20 +18773,32 @@ console.log(JSON.stringify(args));
 
           expect(replies).toEqual([
             {
-              body: { actor: { id: "ses_delivery", kind: "session" }, attempt: 1, body: reply },
+              body: {
+                actor: { id: "ses_delivery", kind: "session" },
+                attempt: 1,
+                body: reply,
+                ...(outcome === undefined ? {} : { command_outcome: outcome }),
+              },
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
           ]);
         });
       }
 
-      for (const [name, firstResult] of [
-        ["a prompt", { handled: "prompt" }],
-        ["a skill", { handled: "skill" }],
-        ["a command with no output", { handled: "command" }],
-        ["a command with whitespace output", { handled: "command", output: "  \n" }],
-        ["a prompt with whitespace output", { handled: "prompt", output: "  \n" }],
-      ] as const satisfies readonly (readonly [string, UserInputResult])[]) {
+      for (const [name, line, firstResult] of [
+        ["a prompt", DIRECT_MESSAGE_BODY, { handled: "prompt" }],
+        ["a skill", "/skill:summary", { handled: "skill" }],
+        ["a command with no output", "/silent", { handled: "command" }],
+        ["a command with whitespace output", "/silent", { handled: "command", output: "  \n" }],
+        [
+          "a prompt with whitespace output",
+          DIRECT_MESSAGE_BODY,
+          { handled: "prompt", output: "  \n" },
+        ],
+        ...commandReplies
+          .filter((row) => row.pi === "prompt")
+          .map((row) => [row.name, row.line, { handled: "prompt" }] as const),
+      ] as const satisfies readonly (readonly [string, string, UserInputResult])[]) {
         test(`posts no reply for ${name}`, async () => {
           let inputs = 0;
           const { agent, delivered, replied, replies } = await bootDirectSession(
@@ -18369,7 +18806,7 @@ console.log(JSON.stringify(args));
             {
               accept: (count) => ({
                 accepted: true,
-                body: count === 1 ? DIRECT_MESSAGE_BODY : "/new",
+                body: count === 1 ? line : "/new",
               }),
               sendUserInput: async () => {
                 inputs++;
@@ -18392,6 +18829,7 @@ console.log(JSON.stringify(args));
                 actor: { id: "ses_delivery", kind: "session" },
                 attempt: 2,
                 body: "/new runs only in the session's own terminal; nothing was sent.",
+                command_outcome: "refused",
               },
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
@@ -18488,6 +18926,7 @@ console.log(JSON.stringify(args));
             actor: { id: "ses_delivery", kind: "session" },
             attempt: 1,
             body: "/compact was not run: compaction is already running",
+            command_outcome: "refused",
           },
         ]);
       });
@@ -18511,6 +18950,7 @@ console.log(JSON.stringify(args));
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: "/compact was not run: sync failure",
+          command_outcome: "refused",
         });
         expect(
           envoyPluginInterface()
@@ -18539,13 +18979,14 @@ console.log(JSON.stringify(args));
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: "/new runs only in the session's own terminal; nothing was sent.",
+          command_outcome: "refused",
         });
       });
 
       // The closed relay replies as the original recipient without handing the Send to the host.
       test("replies as the original recipient when the host leaves during a Send's picture read", async () => {
         const slug = "typed-input-picture-reply-session";
-        const body = `Look:\n\n![shot.png](dispatch://LEGION-1/artifact/${slug}@v1)`;
+        const body = `/new\n\n![shot.png](dispatch://LEGION-1/artifact/${slug}@v1)`;
         const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 1, 2]);
         const picture = Promise.withResolvers<Response>();
         const requested = Promise.withResolvers<void>();
@@ -18599,7 +19040,8 @@ console.log(JSON.stringify(args));
             body: {
               actor: { id: "ses_delivery", kind: "session" },
               attempt: 1,
-              body: MOVED_ACCEPTED_SEND_REPLY,
+              body: "The message was not sent: this session closed before the command ran.",
+              command_outcome: "not_sent",
             },
           },
         ]);
@@ -18615,15 +19057,18 @@ console.log(JSON.stringify(args));
         const accepted = Promise.withResolvers<AcceptAnswer>();
         const acceptRequested = Promise.withResolvers<void>();
         try {
-          const { accepts, agent, fixture, replies, sends } = await bootDirectSession(slug, {
-            accept: () => {
-              acceptRequested.resolve();
-              return accepted.promise;
-            },
-            dispatch: broker.trade,
-            dispatchCredential: "broker",
-            sendUserInput: async () => ({ handled: "terminal-only" }),
-          });
+          const { accepts, agent, fixture, inputs, replies, sends } = await bootDirectSession(
+            slug,
+            {
+              accept: () => {
+                acceptRequested.resolve();
+                return accepted.promise;
+              },
+              dispatch: broker.trade,
+              dispatchCredential: "broker",
+              sendUserInput: async () => ({ handled: "terminal-only" }),
+            }
+          );
           broker.watch();
 
           agent.push(
@@ -18653,6 +19098,7 @@ console.log(JSON.stringify(args));
                 actor: { id: "ses_delivery", kind: "session" },
                 attempt: 1,
                 body: "The message was not sent: this session closed before the command ran.",
+                command_outcome: "not_sent",
               },
             },
           ]);
@@ -18660,6 +19106,7 @@ console.log(JSON.stringify(args));
             { signedAs: "ses_delivery", path: replyPath },
           ]);
           expect(sends).toEqual([]);
+          expect(inputs).toEqual([]);
         } finally {
           broker.stop();
         }
@@ -18938,6 +19385,7 @@ console.log(JSON.stringify(args));
               actor: { id: "ses_delivery", kind: "session" },
               attempt: 1,
               body: "!printf hi\n\n```\nhi\n```",
+              command_outcome: "ran",
             },
             path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
           },
@@ -19008,6 +19456,7 @@ console.log(JSON.stringify(args));
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: "!true\n\nThe command printed nothing.",
+          command_outcome: "ran",
         });
       });
 
@@ -19024,7 +19473,40 @@ console.log(JSON.stringify(args));
         const answer =
           "!exit 3\n\nThe command printed nothing.\n\nThe command ended with exit status 3.";
         expect(streamFrames()[0]?.message.parts).toEqual([{ text: answer, type: "text" }]);
-        expect(replies[0]?.body).toMatchObject({ body: answer });
+        expect(replies[0]?.body).toMatchObject({ body: answer, command_outcome: "ran" });
+      });
+
+      test("answers that a shell which could not launch did not run", async () => {
+        const { agent, replied, replies, work } = await bootShellSession("shell-cannot-launch", {
+          accept: () => ({ accepted: true, body: "!printf hi" }),
+        });
+        rmSync(work, { recursive: true });
+
+        agent.push(directDispatchEnvelope("steer", "shell-cannot-launch"));
+        await replied(1);
+
+        expect(replies[0]?.body).toMatchObject({
+          body: expect.stringMatching(
+            /^!printf hi\n\nThe command printed nothing\.\n\nThe command could not start: .+\.$/s
+          ),
+          command_outcome: "refused",
+        });
+      });
+
+      test("runs a shell command accepted as an Aside and reports its outcome", async () => {
+        const { agent, replied, replies } = await bootShellSession("shell-accepted-aside", {
+          accept: () => ({ accepted: true, body: "!printf hi", delivery: "aside" }),
+        });
+
+        agent.push(directDispatchEnvelope("steer", "shell-accepted-aside"));
+        await replied(1);
+
+        expect(replies[0]?.body).toEqual({
+          actor: { id: "ses_delivery", kind: "session" },
+          attempt: 1,
+          body: "!printf hi\n\n```\nhi\n```",
+          command_outcome: "ran",
+        });
       });
 
       // The limit is the module's own timer, so the row holds it on Bun's fake clock from before
@@ -19090,7 +19572,7 @@ console.log(JSON.stringify(args));
       // answered as stopped. On the real clock a 1,000 ms limit could end the first command before
       // the second was taken.
       test("answers a second command naming the one still running", async () => {
-        const { agent, replies } = await bootShellSession("shell-command-busy", {
+        const { agent, fixture, replies } = await bootShellSession("shell-command-busy", {
           accept: (count) => ({ accepted: true, body: count === 1 ? "!sleep 600" : "!printf hi" }),
           limitMs: 1_000,
         });
@@ -19119,10 +19601,22 @@ console.log(JSON.stringify(args));
 
         expect(replies.find((reply) => reply.path.includes(NEXT_MESSAGE_ID))?.body).toMatchObject({
           body: "!printf hi\n\nThe command was not run: this session is still running !sleep 600.",
+          command_outcome: "refused",
         });
+        expect(fixture.entries).toContainEqual(
+          expect.objectContaining({
+            customType: COMMAND_RECEIPT_ENTRY,
+            data: expect.objectContaining({
+              message_id: NEXT_MESSAGE_ID,
+              state: "shell-refused",
+              command_outcome: "refused",
+            }),
+          })
+        );
         expect(replies.find((reply) => reply.path.includes(DIRECT_MESSAGE_ID))?.body).toMatchObject(
           {
             body: "!sleep 600\n\nThe command printed nothing.\n\nThe command was stopped after 1000 ms.",
+            command_outcome: "ran",
           }
         );
       });
@@ -19343,6 +19837,7 @@ console.log(JSON.stringify(args));
 
           expect(replies[0]?.body).toMatchObject({
             body: "!printf hi\n\nThe command was not run: this session is no longer the one open here.",
+            command_outcome: "not_sent",
           });
           // No command ran, so no report reached any of the three surfaces.
           expect(streamFrames()).toEqual([]);
@@ -19411,6 +19906,7 @@ console.log(JSON.stringify(args));
 
         expect(replies[0]?.body).toMatchObject({
           body: "!touch ran\n\nThe command was not run: this session is no longer the one open here.",
+          command_outcome: "not_sent",
         });
         // Nothing ran: neither directory holds the file the command would have written.
         expect(existsSync(join(other, "ran"))).toBe(false);
@@ -19498,6 +19994,10 @@ console.log(JSON.stringify(args));
         );
         expect(replies).toHaveLength(1);
         expect(reportedNotRun).toBe(true);
+        expect(replies[0]?.body).toMatchObject({
+          actor: { id: "ses_delivery", kind: "session" },
+          command_outcome: "not_sent",
+        });
         expect(existsSync(join(other, "ran"))).toBe(false);
         expect(shownLine()).toEqual([]);
         expect(fixture.userMessages).toEqual([]);
@@ -19725,6 +20225,7 @@ console.log(JSON.stringify(args));
               actor: { id: "ses_delivery", kind: "session" },
               attempt: 1,
               body: "!printf hi\n\n```\nhi\n```",
+              command_outcome: "ran",
             },
             path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
           },
@@ -19860,6 +20361,7 @@ console.log(JSON.stringify(args));
                 actor: { id: "ses_delivery", kind: "session" },
                 attempt: 1,
                 body: "!printf hi\n\n```\nhi\n```",
+                command_outcome: "ran",
               },
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
@@ -20030,6 +20532,7 @@ console.log(JSON.stringify(args));
                 actor: { id: "ses_delivery", kind: "session" },
                 attempt: 1,
                 body: "!printf hi\n\nThe command was not run: this session is no longer the one open here.",
+                command_outcome: "not_sent",
               },
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
@@ -20097,6 +20600,7 @@ console.log(JSON.stringify(args));
           actor: { id: "ses_after_shell", kind: "session" },
           attempt: 1,
           body: "!touch ran; printf second\n\n```\nsecond\n```",
+          command_outcome: "ran",
         });
         expect(existsSync(join(other, "ran"))).toBe(true);
         expect(existsSync(join(work, "ran"))).toBe(false);
@@ -20110,6 +20614,7 @@ console.log(JSON.stringify(args));
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: `!touch running; until [ -f go ]; do sleep 0.05; done; printf first\n\n\`\`\`\nfirst\n\`\`\`\n\n${withheldOutput}`,
+          command_outcome: "ran",
         });
       });
 
@@ -20222,6 +20727,7 @@ console.log(JSON.stringify(args));
 
         expect(replies[0]?.body).toMatchObject({
           body: "!printf hi\n\nThe command was not run: this session is shutting down.",
+          command_outcome: "not_sent",
         });
         expect(sends).toEqual([]);
         expect(streamFrames()).toEqual([]);
@@ -20853,6 +21359,7 @@ console.log(JSON.stringify(args));
           body: expect.stringMatching(
             /^\/compact was not run: this session's agent, version \S+, cannot run commands sent from Dispatch; nothing was sent\.$/
           ),
+          command_outcome: "refused",
         },
       ]);
     });
@@ -21355,6 +21862,10 @@ console.log(JSON.stringify(args));
         "openai/gpt-5.5",
       ]);
       expect(repliesWhenPublished).toEqual([0]);
+      expect(replies[0]?.body).toMatchObject({
+        body: "Model set to openai/gpt-5.5.",
+        command_outcome: "ran",
+      });
     });
 
     test("still answers replay when a getter throws", async () => {
