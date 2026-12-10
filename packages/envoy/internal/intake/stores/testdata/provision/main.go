@@ -1,18 +1,20 @@
 // Command provision makes webhook intake's stores as stores.Declared declares them, the
-// processor's two durables among them, each with -copies copies, on the NATS server or cluster
-// -url names, through the connection of the user -creds names. It is the fixture of the proof at
-// the head and of the load harness, whose three-server clusters hold the stores with
-// stores.Copies copies: in production the hub's topology provisioning makes them, and once that
-// provisioning's code is in this module this command calls it instead. Neither intake program
-// makes a store (R3 of the intake spec) and neither program's grant may (R2), so the stores are
-// made through a provisioning user's connection alone:
+// processor's three durables among them (its two on the delivery stream and its one on the
+// pending stream), each with -copies copies, on the NATS server or cluster -url names, through the
+// connection of the user -creds names. It is the fixture of the proof at the head and of the load
+// harness, whose three-server clusters hold the stores with stores.Copies copies: in production
+// the hub's topology provisioning makes them, and once that provisioning's code is in this module
+// this command calls it instead. Neither intake program makes a store (R3 of the intake spec) and
+// neither program's grant may (R2), so the stores are made through a provisioning user's
+// connection alone:
 //
 //	go run ./internal/intake/stores/testdata/provision -url nats://127.0.0.1:4222 -creds provision.seed -copies 3
 //
 // A store the server already holds with the declared settings is kept as it is, since JetStream
 // answers a create of an identical stream or consumer with the one it holds; one it holds with
 // other settings is refused, naming it, and left as it is, so a rerun changes no store. It prints
-// one line for each store it made or kept, and exits 1 at the first store it could not make.
+// one line for each store and each durable it made or kept, and exits 1 at the first store it
+// could not make.
 //
 // It lives under testdata so that no program imports it and `go list ./...` lists it nowhere.
 package main
@@ -79,6 +81,9 @@ func run(args []string, out, usage io.Writer) error {
 			return err
 		}
 		fmt.Fprintf(out, "%s: made or kept as declared, copies %d\n", store.Name, *copies)
+		for _, consumer := range store.Consumers {
+			fmt.Fprintf(out, "%s > %s: made or kept as declared, copies %d\n", store.Name, consumer.Durable, *copies)
+		}
 	}
 	return nil
 }

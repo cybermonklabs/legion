@@ -219,8 +219,7 @@ func TestADeleteIsTwoPurgesAndLeavesNothing(t *testing.T) {
 
 	t.Run("a delete on a full pending body store", func(t *testing.T) {
 		t.Parallel()
-		rig := stateRig(t)
-		testnats.CreateObjectStoreOn(t, rig.Conn, &natsgo.ObjectStoreConfig{Bucket: bus.IntakeCIPendingBodiesBucket, Storage: natsgo.FileStorage, Replicas: 1, MaxBytes: 2 << 20})
+		rig := stateRig(t, intaketest.PendingBodiesLimit(2<<20))
 		calls := recordObjectCalls(t, rig, bus.IntakeCIPendingBodiesBucket)
 		store, err := bodies.Open(rig.JS, bus.IntakeCIPendingBodiesBucket)
 		require.NoError(t, err)

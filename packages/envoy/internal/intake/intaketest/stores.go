@@ -23,8 +23,9 @@ import (
 // row reads as the declaration but for that one.
 type Option func(*stores.Store)
 
-// AckWait is the two durables' acknowledgement wait, so a delivery a killed processor took comes
-// back within the test rather than after the declared 30 seconds.
+// AckWait is each durable's acknowledgement wait, the delivery stream's two and the pending
+// stream's one, so a message a killed processor took comes back within the test rather than after
+// the declared 30 seconds.
 func AckWait(wait time.Duration) Option {
 	return func(store *stores.Store) {
 		for i := range store.Consumers {
@@ -89,6 +90,15 @@ func BodiesLimit(bytes int64) Option {
 	}
 }
 
+// PendingBodiesLimit is the pending body store's byte limit, so a test can fill it.
+func PendingBodiesLimit(bytes int64) Option {
+	return func(store *stores.Store) {
+		if store.Object != nil && store.Object.Bucket == bus.IntakeCIPendingBodiesBucket {
+			store.Object.MaxBytes = bytes
+		}
+	}
+}
+
 // Unacknowledged is route's durable's bound of unacknowledged deliveries, so a test can fill it.
 func Unacknowledged(route delivery.Route, n int) Option {
 	return func(store *stores.Store) {
@@ -102,8 +112,9 @@ func Unacknowledged(route delivery.Route, n int) Option {
 
 // testBytes is the byte limit a store the test makes takes in place of a larger declared one: the
 // test's server reserves each file store's limit on its disk when the store is made, and the
-// declared 27 GiB, 3,125 MiB and 2,500 MiB do not fit a test machine's, for one row or for the
-// rows that run beside each other. A row that fills a store sets its own limit (HeldLimit).
+// declared 27 GiB of each stream, 3,181 MiB of each body store and 2,500 MiB do not fit a test
+// machine's, for one row or for the rows that run beside each other. A row that fills a store sets
+// its own limit (HeldLimit).
 const testBytes = 16 << 20
 
 // withinTheTestServer caps each byte limit of store at testBytes.
