@@ -37,10 +37,10 @@ var (
 // answeredEntries is every row of the inventory: each kind config's source declares, as
 // declaredValues reads it for TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject,
 // with each machine id form and scope config.ParseNATSServices accepts for it, decided by Decide
-// under one services list, each entry asked for with its own CONNECT user (config.NATSService.User),
-// with an exchange list that gives every account entryPerson and PRIV, and a Dispatch that answers
-// entryPerson a full member who sees PRIV, read once as Start's first refresh reads it; the
-// operator's entry decided under each phase of the writer hold; and a session's token.
+// under one services list, with an exchange list that gives every account entryPerson and PRIV, and
+// a Dispatch that answers entryPerson a full member who sees PRIV, read once as Start's first
+// refresh reads it; the operator's entry decided under each phase of the writer hold; and a
+// session's token.
 func answeredEntries(t *testing.T) []answeredEntry {
 	t.Helper()
 	now := time.Now()
@@ -294,15 +294,15 @@ func reachOf(grant natsgrant.Permissions) bucketReach {
 // Only Dispatch and the listeners reach the private projects bucket (c-private-projects-bucket),
 // over the inventory of entry kinds TestEveryEntryKindGetsItsAnswer reads (the session, the held
 // daemon, the * daemon, Dispatch, the listener, the webhook listener, the measurement job, the
-// JetStream reader, the leader step-down service, the operator in each of the three phases, the
-// probe, and the refused entries): each entry of each answer is asked whether it reaches a key of
-// the bucket, a JetStream call on its stream, or the replies of a listener's watch of it, with
-// each deny counted (bucketReach). Dispatch writes and deletes keys and watches them; the listener
-// and the webhook listener read and watch them and write none; every other answer reaches none of
-// the three, the measurement job's, the JetStream reader's and the operator's by their deny of the
-// bucket's stream. A control subtest holds the check to the faults it must find. The negative
-// controls, each run by hand: give the session's or a daemon's answer $KV.envoy_private_projects.>,
-// a call on KV_envoy_private_projects, or _INBOX.>, and its row fails.
+// JetStream reader, the operator in each of the three phases, the probe, and the refused entries):
+// each entry of each answer is asked whether it reaches a key of the bucket, a JetStream call on
+// its stream, or the replies of a listener's watch of it, with each deny counted (bucketReach).
+// Dispatch writes and deletes keys and watches them; the listener and the webhook listener read
+// and watch them and write none; every other answer reaches none of the three, the measurement
+// job's, the JetStream reader's and the operator's by their deny of the bucket's stream. A control
+// subtest holds the check to the faults it must find. The negative controls, each run by hand:
+// give the session's or a daemon's answer $KV.envoy_private_projects.>, a call on
+// KV_envoy_private_projects, or _INBOX.>, and its row fails.
 func TestOnlyDispatchAndTheListenersReachThePrivateProjectsBucket(t *testing.T) {
 	t.Parallel()
 	writers := []string{"dispatch/example-machine/*"}

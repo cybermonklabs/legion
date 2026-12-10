@@ -758,7 +758,8 @@ Each creation of a durable is a consumer named `<logical name>~<id>`, never made
 Each creation of a probe is named `<probe>~<id>` too.
 Every call on such a name goes on a connection of its own, named `<name>/<id>` (`natsgrant.DaemonGenerationConnection`), followed by the daemon's build token, ` legion@<commit>`, as its own connection's name is.
 The daemon deletes none of its durables: a name it retired is the operator's `envoy-infra consumer-names cleanup` to delete.
-A project durable whose logical name has no row yet is created just after the acknowledgement floor that the Dispatch durable its own row selects held before this boot updated it, as on the table's names, but no later than the cutover boundary the sentinel records.
+The public project durable, `legion-go-<P>-project`, starts after the Dispatch durable only when its logical name has neither a row nor a checkpoint and the Dispatch durable existed before this boot: it is then created just after the acknowledgement floor that the Dispatch durable held before this boot updated it, as on the table's names, but no later than the cutover boundary the sentinel records.
+Otherwise it starts at the next message, and with a checkpoint and no row it stops the boot with the ERROR line.
 An absent key or one with no value (null) is the default, the table's names, as `fixed` is, and an empty string or any other value is refused: it stops the daemon at its start.
 
 For a `daemon/-/-` service entry, the auth service grants the following permissions for each project in the account's broker exchange entry.
