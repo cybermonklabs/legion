@@ -157,6 +157,19 @@ and fails if one is missing or its source refuses the load.
 The unchanged missing-font and document-replacement row in `layout-measure.stub.e2e.ts` checks
 that refusal and the sheet's installation in the next document.
 
+`header-ask-card.e2e.ts`'s `title editing and its pull request keep separate press targets`
+checks the new issue header at 760, 761, 767, 768, 1279, 1280 and 1440 px, with a mouse and
+with touch.
+It checks the Edit title box and its whole touch square against the PR anchor, then presses
+the anchor's top strip with real pointer input and observes native navigation.
+At 761 px the state controls precede the PR; that boundary case does not assume the link
+shares Edit title's horizontal position.
+The geometry and strip-result assertions are soft, so both can report a regression even
+when the strip press opens the title editor; a fresh page then checks pointer presses on
+Edit title and the title's words, and Enter on Edit title and on the native PR anchor.
+The GitHub destination's HTTP response is supplied locally; the anchor and its address stay
+unchanged.
+
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
 SIGINT and leaves running on a SIGTERM: measured on playwright 1.64.1, a signalled mixed run
