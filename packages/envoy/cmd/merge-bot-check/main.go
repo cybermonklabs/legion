@@ -42,18 +42,27 @@ func (r *result) unread(format string, args ...any) {
 }
 
 type subcommand struct {
-	name      string
-	newRecord func() any
-	collect   func(context.Context, *apiClient, options, any) error
-	check     func(any, options) result
+	name        string
+	description string
+	newRecord   func() any
+	collect     func(context.Context, *apiClient, options, any) error
+	check       func(any, options) result
 }
 
+const usage = "usage: merge-bot-check <staging|github-groups|required-set|writer|goal> [flags]"
+const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
+
 var subcommands = []subcommand{
-	{"required-set", func() any { return new(requiredSetRecord) }, collectRequiredSet, checkRequiredSet},
-	{"staging", func() any { return new(stagingRecord) }, collectStaging, checkStaging},
-	{"github-groups", func() any { return new(githubGroupsRecord) }, collectGithubGroups, checkGithubGroups},
-	{"writer", func() any { return new(writerRecord) }, collectWriter, checkWriter},
-	{"goal", func() any { return new(goalRecord) }, collectGoal, checkGoal},
+	{"required-set", "Checks ruleset 12331919 for exactly pr-title, legion-verdict and merge-bot.\nEvidence: the GitHub ruleset, live or recorded JSON.",
+		func() any { return new(requiredSetRecord) }, collectRequiredSet, checkRequiredSet},
+	{"staging", "Checks a staging run's SHA, ref, required work and shared cache.\nEvidence: attempt-1 jobs, the shard plan, configurations and cache read/upload logs.",
+		func() any { return new(stagingRecord) }, collectStaging, checkStaging},
+	{"github-groups", "Checks that a tested group merges together after earlier groups fail.\nEvidence: scratch queue settings, merge-group trees, checks, timeline events and merge times.\nWrites to the scratch repository.",
+		func() any { return new(githubGroupsRecord) }, collectGithubGroups, checkGithubGroups},
+	{"writer", "Checks queue entry and removal records against the journal and an explicit empty bypass list.\nEvidence: GitHub timelines, the ruleset, recorded queue reads and the bot journal.",
+		func() any { return new(writerRecord) }, collectWriter, checkWriter},
+	{"goal", "Checks readiness-to-merge time, cancellations and new failures on landed trees.\nEvidence: historical groups and runs, exact-tree job artifacts and the main record at merge time.",
+		func() any { return new(goalRecord) }, collectGoal, checkGoal},
 }
 
 func main() {
@@ -64,8 +73,17 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: merge-bot-check <staging|github-groups|required-set|writer|goal> [flags]")
+		fmt.Fprintln(stderr, usage)
 		return 2
+	}
+	if args[0] == "--help" || args[0] == "-h" {
+		fmt.Fprintln(stderr, usage+"\n\nSubcommands:")
+		for _, command := range subcommands {
+			description, _, _ := strings.Cut(command.description, "\n")
+			fmt.Fprintf(stderr, "  %-14s %s\n", command.name, description)
+		}
+		fmt.Fprintln(stderr, "\n"+exitHelp)
+		return 0
 	}
 	var command *subcommand
 	for i := range subcommands {
@@ -80,6 +98,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	fs := flag.NewFlagSet(command.name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprintf(stderr, "usage: merge-bot-check %s [flags]\n\n%s\n\n%s\n\nFlags:\n", command.name, command.description, exitHelp)
+		fs.PrintDefaults()
+	}
 	var o options
 	fs.StringVar(&o.repo, "repo", "cybermonklabs/legion", "GitHub owner/repository")
 	fs.StringVar(&o.fromFile, "from-file", "", "read recorded JSON instead of live APIs")

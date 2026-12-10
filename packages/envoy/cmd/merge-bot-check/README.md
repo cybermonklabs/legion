@@ -14,16 +14,22 @@ Use `--repo owner/name` to select another repository. GitHub reads use `GH_TOKEN
 when set. `--github-api` changes the API base URL, including for local process
 checks. Reads of the bot's records use `DISPATCH_URL` and `DISPATCH_TOKEN`.
 
+Use `merge-bot-check --help` to list the five checks. Use
+`merge-bot-check <subcommand> --help` for its purpose, evidence, exits and flags.
+Both help forms accept `-h` and exit successfully without reading an API.
+
 - `staging` checks a push run's SHA, two-level staging ref, complete configuration
   plan, job set, shared-cache reads and upload scope. It reads attempt 1 only.
-  Without `--sha`, it finds the staging whose push names the run.
+  The run and every required job must complete successfully. Missing completion
+  facts give UNKNOWN. Without `--sha`, it finds the staging whose push names the run.
 - `required-set` compares ruleset 12331919 with exactly `pr-title`,
   `legion-verdict` and `merge-bot`.
 - `writer` matches every queue addition and removal with a confirmed journal
   entry. A manual removal needs `dequeue`. Every other removal needs `removed`
-  with the same reason. The ruleset must have no bypass actor. Recorded queue
-  reads bind event heads. A removal's `beforeCommit` is not a pull-request head.
-  A missing or conflicting binding gives UNKNOWN. The journal route must exist.
+  with the same reason. The ruleset must explicitly list no bypass actor. Missing
+  or null `bypass_actors` gives UNKNOWN. Recorded queue reads bind event heads.
+  A removal's `beforeCommit` is not a pull-request head. A missing or conflicting
+  binding gives UNKNOWN. The journal route must exist.
 - `goal` checks the first-ready-to-merge median and cancellation fraction. It
   reads readiness across heads and days, including days before the window.
   Failed targets must occur at the same input key in the complete main record
@@ -52,8 +58,14 @@ binary when a caller needs to distinguish exit 3 from exit 1.
 
 ## Measure a scratch merge queue
 
-`github-groups` writes. Use an explicitly named scratch repository, with a queue
-that builds and merges up to 50 entries and requires `pr-title` and `merge-bot`.
+`github-groups` writes. Use an explicitly named scratch repository whose queue:
+
+- Builds and merges up to 50 entries with `HEADGREEN` grouping and `SQUASH` merges.
+- Has a minimum group size of 1 and a minimum-size wait of 0 minutes.
+- Has a recorded positive check-response timeout.
+- Requires `pr-title` and `merge-bot`.
+
+The recording must retain all these settings. An absent setting gives UNKNOWN.
 Use an installation token in `GH_TOKEN` that can create refs, commits, pull
 requests and check runs, and enqueue pull requests.
 
@@ -65,10 +77,11 @@ go run ./cmd/merge-bot-check github-groups --from-file different.json --last-gro
 
 The command refuses `cybermonklabs/legion`. It creates one-file pull requests,
 posts checks and enqueues them. It records the merge groups, their trees, check
-results, merge times and queue timeline. The normal case needs every pull request
-to merge together after the final group's check. The different-tree control
-needs none to merge. The command retains the scratch refs and pull requests as
-evidence. It does not alter a repository's rulesets.
+results, merge times and queue timeline. Every earlier prefix group must have a
+recorded failure. Missing earlier-group evidence gives UNKNOWN. The normal case
+needs every pull request to merge together after the final group's check. The
+different-tree control needs none to merge. The command retains the scratch refs
+and pull requests as evidence. It does not alter a repository's rulesets.
 
 ## Local tests
 
