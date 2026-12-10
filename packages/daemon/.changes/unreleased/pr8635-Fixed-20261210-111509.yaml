@@ -4,4 +4,4 @@ body: |-
     A retired sibling claim with no process no longer prevents the pod update round from recognizing the waiting launch.
 time: 2026-12-10T11:15:09Z
 custom:
-    Issue: pause-owed-claim
+    Issue: pr8635
