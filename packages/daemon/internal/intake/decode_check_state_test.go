@@ -144,7 +144,7 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 			Check: "k1", State: "no", Reason: "no_result", Roles: []string{}, CICase: laterCase, Serial: 1}
 		event := checkStateEvent(t, fixture, "ACME-1", 45, payload)
 		named := func(unread []string) bool { return len(unread) == 1 && strings.Contains(unread[0], laterCase) }
-		live, err := decodeMessage("notifications.dispatch.issue.ACME.ACME-1."+fixture.Type, "ACME", nil,
+		live, err := decodeMessage("notifications.dispatch.issue.ACME.ACME-1."+fixture.Type, "ACME", nil, nil,
 			envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)), nil)
 		if err != nil || !reflect.DeepEqual(live.Fact, want) || !named(live.Unread) {
 			t.Fatalf("the live consumer decoded the later case to %#v, unread %q, %v; want %#v with the case named unread", live.Fact, live.Unread, err, want)
@@ -186,7 +186,7 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 						decoder, tc.shape, fact, unread, err, tc.names)
 				}
 			}
-			live, err := decodeMessage("notifications.dispatch.issue.ACME.ACME-1."+fixture.Type, "ACME", nil,
+			live, err := decodeMessage("notifications.dispatch.issue.ACME.ACME-1."+fixture.Type, "ACME", nil, nil,
 				envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)), nil)
 			check("the live consumer", live.Fact, live.Unread, err)
 			fact, unread, err := DecodeDispatchEvent("ACME", "ACME-1", event)

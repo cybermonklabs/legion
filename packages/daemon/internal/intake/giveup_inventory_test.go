@@ -173,7 +173,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	unserialed := dispatchEventEnvelope(t, 11, "check.state_changed", map[string]any{"issue": "CAPTURE-3",
 		"repo": "sjawhar/legion", "head": "1111111111111111111111111111111111111111", "checks": []string{"k1"}, "check": "k1",
 		"state": "no", "reason": "fail", "roles": []string{}, "ci_case": ""})
-	if decoded, err := decodeMessage(issue+"check.state_changed", spec.Project, spec.Repositories, unserialed, nil); err == nil || decoded.Fact != nil || !strings.Contains(err.Error(), "serial") {
+	if decoded, err := decodeMessage(issue+"check.state_changed", spec.Project, spec.Repositories, nil, unserialed, nil); err == nil || decoded.Fact != nil || !strings.Contains(err.Error(), "serial") {
 		t.Fatalf("a check.state_changed with no serial decoded to %#v (%v), want no fact and an error naming its serial", decoded.Fact, err)
 	}
 }
