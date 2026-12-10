@@ -71,7 +71,8 @@ body: |-
   where the listener's copy followed the bucket without a gap since. The restart is logged at INFO,
   `session consumer restarted at or before a project's key time: …`, and can deliver again, once,
   what the session acknowledged since that time; a session whose token newly lists the project is
-  not restarted.
+  not restarted. With `ENVOY_CONSUMER_NAMES=fresh` the restart is the same, and replaces the
+  session's consumer with one under a fresh name, as every restart in that mode does.
 time: 2026-11-29T14:49:17Z
 custom:
     Issue: pr6268

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -741,4 +742,246 @@ func TestARetriedWriteAfterAFailedSecondReadRestartsAtTheMessagePassedOver(t *te
 			}
 		})
 	}
+}
+
+// The rows below hold the rewind rule in the fresh mode (consumernames.ModeFresh, the mode
+// ENVOY_CONSUMER_NAMES=fresh selects): a write of a session's current whose filter gains
+// sinceGained, which the rule answers a time for as cmd/listener's rule answers the key time of a
+// project whose private form a filter gains, hands the session the messages on it that the
+// current passed over before the write. The fresh mode restarts for the rule by a fresh name in
+// the current's place (Names.Replace), never by a create again under the current's own name.
+
+// freshPassOver is passOver in the fresh mode: session's current, which Ensure creates on its agent
+// subject alone, passes over two messages stored on sinceGained, and the pull hands over and acks
+// the agent message stored after them, so the current moves past both. It returns the sequences
+// of the two passed over and of the delivered one, and the current's name.
+func freshPassOver(t *testing.T, owner *Client, consumers *SessionConsumers, session string) (first, second, delivered uint64, current string) {
+	t.Helper()
+	agent := contracts.LegacyAgentSubject(session)
+	created, err := consumers.Ensure(context.Background(), session, []string{agent}, 0)
+	if err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	first = publishStored(t, owner, sinceOnGained, "first passed over")
+	second = publishStored(t, owner, sinceOnGained, "second passed over")
+	delivered = publishStored(t, owner, agent, "delivered")
+	pull := pullSessionNamed(t, consumers, session, created.Name)
+	if msg := next(t, pull); msg.StreamSeq != delivered {
+		t.Fatalf("first message = %d, want %d", msg.StreamSeq, delivered)
+	} else if err := msg.Ack(); err != nil {
+		t.Fatalf("ack: %v", err)
+	}
+	pull.Stop()
+	waitForAckFloor(t, consumers, session, delivered)
+	info, err := consumers.Info(context.Background(), session)
+	if err != nil {
+		t.Fatalf("info: %v", err)
+	}
+	if info.Delivered.Stream < second {
+		t.Fatalf("UNKNOWN: the current's delivered stream sequence is %d, below %d: it has not passed the messages on %s over, so the row tests nothing", info.Delivered.Stream, second, sinceGained)
+	}
+	return first, second, delivered, created.Name
+}
+
+// requireFreshReplacement fails unless session's record names a current other than replaced,
+// created at start, with no operation open, and returns that current's name.
+func requireFreshReplacement(t *testing.T, store *consumernames.KVStore, session, replaced string, start uint64) string {
+	t.Helper()
+	record := selectionRecord(t, store, session)
+	if record.Current == "" || record.Current == replaced || record.Op != nil || record.Start != start {
+		t.Fatalf("record %+v, want a fresh name in place of %s, created at %d, with no operation open", record, replaced, start)
+	}
+	return record.Current
+}
+
+// A fresh-mode filter update that gains a subject the rule answers a time for replaces the
+// current with a fresh name at the first sequence the stream stored at or after that time, with
+// the new filter: the replacement delivers the messages on the gained subject the current passed
+// over before the update, in stream order, and then the message after them the current had
+// delivered and the session acked, once more. The rule is asked once, with the filters the current
+// carried and the ones the update sets, and is told the replacement's start. An update in place
+// keeps the current, past both messages.
+func TestAFreshFilterUpdateReplacesTheCurrentAtTheFirstMessageStoredSinceTheRewindTime(t *testing.T) {
+	t.Parallel()
+	owner, consumers, store := freshSessionConsumersOnStream(t)
+	ctx := context.Background()
+	const session = "ses_fresh_since_update"
+	agent := contracts.LegacyAgentSubject(session)
+	first, second, delivered, current := freshPassOver(t, owner, consumers, session)
+	before, err := consumers.Info(ctx, session)
+	if err != nil {
+		t.Fatalf("info: %v", err)
+	}
+
+	calls := rewindAt(consumers, storedAt(t, owner, sinceOnGained, first))
+	if err := consumers.UpdateFilter(ctx, session, []string{agent, sinceGained}); err != nil {
+		t.Fatalf("update filter: %v", err)
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("the rule was asked %d times, want once", len(*calls))
+	}
+	call := (*calls)[0]
+	if call.session != session || !slices.Equal(call.current, before.Config.FilterSubjects) || !slices.Equal(call.next, targetOf(t, session, agent, sinceGained)) {
+		t.Fatalf("the rule was asked %+v, want %s with the filters the current carried, %v, and the ones the update sets", call, session, before.Config.FilterSubjects)
+	}
+	replacement := requireFreshReplacement(t, store, session, current, first)
+	want := SessionConsumerStart{Name: replacement, Created: true, StartSeq: first, StreamID: streamIDOf(t, consumers), AckFloor: first - 1}
+	if call.restarted == nil || *call.restarted != want {
+		t.Fatalf("the rule was told the restart %+v, want %+v", call.restarted, want)
+	}
+	pull := pullSessionNamed(t, consumers, session, replacement)
+	for _, want := range []uint64{first, second, delivered} {
+		if msg := next(t, pull); msg.StreamSeq != want {
+			t.Fatalf("after the replace got seq %d, want %d", msg.StreamSeq, want)
+		}
+	}
+	requireNoMessage(t, pull, 300*time.Millisecond)
+}
+
+// A fresh-mode Ensure of a current whose filter gains a subject the rule answers a time for never
+// starts the replacement above the sequence after the current's ack floor: a message the current
+// delivered before that time and the session never acknowledged is delivered again first, then
+// the message it passed over, then the one after it, which the session acked. Ensure answers the
+// replacement's start, with Updated beside Created, since it found the current and changed it.
+// An update in place keeps the current, past the message it passed over.
+func TestAFreshEnsureReplacesTheCurrentAtTheRewindTimeNoHigherThanTheAckFloor(t *testing.T) {
+	t.Parallel()
+	owner, consumers, store := freshSessionConsumersOnStream(t)
+	ctx := context.Background()
+	const session = "ses_fresh_since_floor"
+	agent := contracts.LegacyAgentSubject(session)
+	created, err := consumers.Ensure(ctx, session, []string{agent}, 0)
+	if err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	held := publishStored(t, owner, agent, "held")
+	passed := publishStored(t, owner, sinceOnGained, "passed over")
+	later := publishStored(t, owner, agent, "later")
+	pull := pullSessionNamed(t, consumers, session, created.Name)
+	if msg := next(t, pull); msg.StreamSeq != held {
+		t.Fatalf("first message = %d, want %d", msg.StreamSeq, held)
+	}
+	if msg := next(t, pull); msg.StreamSeq != later {
+		t.Fatalf("second message = %d, want %d", msg.StreamSeq, later)
+	} else if err := msg.Ack(); err != nil {
+		t.Fatalf("ack: %v", err)
+	}
+	pull.Stop()
+	waitForAckPending(t, consumers, session, 1)
+
+	calls := rewindAt(consumers, storedAt(t, owner, sinceOnGained, passed))
+	start, err := consumers.Ensure(ctx, session, []string{agent, sinceGained}, later+1)
+	if err != nil {
+		t.Fatalf("ensure with the gained subject: %v", err)
+	}
+	replacement := requireFreshReplacement(t, store, session, created.Name, held)
+	if start != (SessionConsumerStart{Name: replacement, Created: true, Updated: true, StartSeq: held, StreamID: streamIDOf(t, consumers), AckFloor: held - 1}) {
+		t.Fatalf("Ensure gaining a subject at the time of message %d with message %d unacked = %+v, want %s created at %d, the sequence after the current's floor", passed, held, start, replacement, held)
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("the rule was asked %d times, want once", len(*calls))
+	}
+	again := pullSessionNamed(t, consumers, session, replacement)
+	for _, want := range []uint64{held, passed, later} {
+		if msg := next(t, again); msg.StreamSeq != want {
+			t.Fatalf("after the replace got seq %d, want %d", msg.StreamSeq, want)
+		}
+	}
+	requireNoMessage(t, again, 300*time.Millisecond)
+}
+
+// A fresh-mode restart at the floor whose filter gains a subject the rule answers a time for
+// neither keeps a current with nothing awaiting an ack that passed messages over, as it keeps one
+// otherwise, nor starts the current's replacement above the first message stored from that time
+// on: the replacement, a fresh name, delivers the messages the current passed over, then the one
+// after them it had delivered and the session acked, once more. A keep, whose update changes the
+// filter in place, leaves the current past both.
+func TestAFreshRestartAtFloorReplacesTheCurrentNoLaterThanTheRewindTime(t *testing.T) {
+	t.Parallel()
+	owner, consumers, store := freshSessionConsumersOnStream(t)
+	ctx := context.Background()
+	const session = "ses_fresh_since_relay"
+	agent := contracts.LegacyAgentSubject(session)
+	first, second, delivered, current := freshPassOver(t, owner, consumers, session)
+
+	calls := rewindAt(consumers, storedAt(t, owner, sinceOnGained, first))
+	start, err := consumers.RestartAtFloor(ctx, session, []string{agent, sinceGained})
+	if err != nil {
+		t.Fatalf("restart at floor: %v", err)
+	}
+	replacement := requireFreshReplacement(t, store, session, current, first)
+	want := SessionConsumerStart{Name: replacement, Created: true, StartSeq: first, StreamID: streamIDOf(t, consumers), AckFloor: first - 1}
+	if start != want {
+		t.Fatalf("RestartAtFloor gaining a subject at the time of message %d with everything acked through %d = %+v, want %+v", first, delivered, start, want)
+	}
+	if len(*calls) != 1 || (*calls)[0].restarted == nil || *(*calls)[0].restarted != want {
+		t.Fatalf("the rule was asked %d times and told %+v, want once and of the replace", len(*calls), *calls)
+	}
+	pull := pullSessionNamed(t, consumers, session, replacement)
+	for _, want := range []uint64{first, second, delivered} {
+		if msg := next(t, pull); msg.StreamSeq != want {
+			t.Fatalf("after the replace got seq %d, want %d", msg.StreamSeq, want)
+		}
+	}
+	requireNoMessage(t, pull, 300*time.Millisecond)
+}
+
+// A fresh-mode restart whose replace's create fails leaves the replace open in the session's
+// record, at the sequence after the current's floor, past the messages the current passed over on
+// a subject its filter lacked. The next Ensure, whose filter gains that subject, settles the
+// replace with its own create (Step 0): it asks the rule with the filters the current carried and
+// the ones it sets, and creates the fresh name at the first message stored from the rule's time
+// on, below the saved start. The fresh name delivers the two messages passed over, the one after
+// them the session acked, and the one the current was handed and never acked, and the rule is
+// told of that create. A create at the saved start delivers the last alone.
+func TestAFreshCreateThatSettlesAnOpenReplaceAndGainsAFilterStartsNoLaterThanTheRewindTime(t *testing.T) {
+	t.Parallel()
+	owner, consumers, store := freshSessionConsumersOnStream(t)
+	ctx := context.Background()
+	const session = "ses_fresh_since_open_replace"
+	agent := contracts.LegacyAgentSubject(session)
+	first, second, delivered, current := freshPassOver(t, owner, consumers, session)
+	unacked := publishStored(t, owner, agent, "handed over and never acked")
+	pull := pullSessionNamed(t, consumers, session, current)
+	if msg := next(t, pull); msg.StreamSeq != unacked {
+		t.Fatalf("the message handed over = %d, want %d", msg.StreamSeq, unacked)
+	}
+	pull.Stop()
+	before := waitForAckPending(t, consumers, session, 1)
+
+	refused := errors.New("the test refuses the create")
+	consumers.SetCreateFault(func(string) error { return refused })
+	_, err := consumers.RestartAtFloor(ctx, session, []string{agent})
+	consumers.SetCreateFault(nil)
+	if !errors.Is(err, refused) {
+		t.Fatalf("a restart whose create was refused = %v, want the refusal", err)
+	}
+	if record := selectionRecord(t, store, session); record.Op == nil || record.Op.Kind != consumernames.OpReplace || record.Op.Old != current || record.Start != unacked {
+		t.Fatalf("UNKNOWN: the record after the refused restart is %+v, not a replace of %s open at %d, the sequence after the floor: the row tests nothing", record, current, unacked)
+	}
+
+	calls := rewindAt(consumers, storedAt(t, owner, sinceOnGained, first))
+	settleCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	start, err := consumers.Ensure(settleCtx, session, []string{agent, sinceGained}, 0)
+	if err != nil {
+		t.Fatalf("ensure after the refused create: %v", err)
+	}
+	replacement := requireFreshReplacement(t, store, session, current, first)
+	if !start.Created || start.Name != replacement || start.StartSeq != first {
+		t.Fatalf("Ensure settling the replace open at %d gaining %s = %+v, want %s created at %d, the first message stored from the rule's time on", unacked, sinceGained, start, replacement, first)
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("the rule was asked %d times, want once, by the create", len(*calls))
+	}
+	if call := (*calls)[0]; !slices.Equal(call.current, before.Config.FilterSubjects) || !slices.Equal(call.next, targetOf(t, session, agent, sinceGained)) || call.restarted == nil || *call.restarted != start {
+		t.Fatalf("the rule was asked %+v, want the filters the current carried, %v, and the ones the create sets, and told of the create %+v", call, before.Config.FilterSubjects, start)
+	}
+	again := pullSessionNamed(t, consumers, session, replacement)
+	for _, want := range []uint64{first, second, delivered, unacked} {
+		if msg := next(t, again); msg.StreamSeq != want {
+			t.Fatalf("after the create got seq %d, want %d", msg.StreamSeq, want)
+		}
+	}
+	requireNoMessage(t, again, 300*time.Millisecond)
 }
