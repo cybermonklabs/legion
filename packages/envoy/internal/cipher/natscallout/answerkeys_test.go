@@ -368,7 +368,7 @@ func TestTheServiceSealWithRandKeepsNkeysWireAndErrorBehavior(t *testing.T) {
 // wiped service's key seals to and opens from a server key it met before Wipe and one it had not
 // met as the key its PublicKey reports after Wipe, as nkeys' own wiped key does, and no longer as
 // the key it was.
-func TestTheServiceKeysKeepNkeysWipeBehavior(t *testing.T) {
+func TestTheServiceKeysKeepNkeysBehaviorAfterWipe(t *testing.T) {
 	t.Parallel()
 	t.Run("the issuer", func(t *testing.T) {
 		account, err := nkeys.CreateAccount()
