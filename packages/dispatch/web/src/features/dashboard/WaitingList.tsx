@@ -9,12 +9,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
-import {
-  cardPaths,
-  fromEntry,
-  textBelowHeading,
-  withStatementTexts,
-} from "../decision-card/adapters";
+import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
 import { decisionDocumentId } from "../decision-card/change-anchor";
 import {
   type CardPalette,
@@ -22,6 +17,7 @@ import {
   type DecisionCardProps,
   type DecisionText,
 } from "../decision-card/DecisionCard";
+import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
@@ -143,8 +139,7 @@ function WaitingDecisionText({
   readonly source: TextSource | undefined;
   readonly text: DecisionText;
 }): ReactNode {
-  const { markdown, tree } = text;
-  const body = useMemo(() => textBelowHeading({ markdown, tree }, name), [markdown, tree, name]);
+  const body = useTextBelowHeading(text, name);
   return <RowText markdown={body.markdown} source={source} tabStops tree={body.tree} />;
 }
 

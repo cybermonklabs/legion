@@ -6,7 +6,6 @@ import {
   cardPaths,
   fromEntry,
   type StatementWords,
-  textBelowHeading,
   withStatementTexts,
 } from "../decision-card/adapters";
 import {
@@ -16,6 +15,7 @@ import {
 } from "../decision-card/DecisionCard";
 import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
+import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
@@ -41,8 +41,7 @@ function MarginDecisionText({
   readonly source: TextSource | undefined;
   readonly text: DecisionText;
 }): ReactNode {
-  const { markdown, tree } = text;
-  const body = useMemo(() => textBelowHeading({ markdown, tree }, name), [markdown, tree, name]);
+  const body = useTextBelowHeading(text, name);
   return (
     <MarkdownBody
       markdown={body.markdown}
