@@ -488,7 +488,7 @@ func TestTheChangesAfterAFailedSendJoinOneRevisionAndAreCounted(t *testing.T) {
 	if runs := snap.source.revision().Record.CheckRuns; len(runs) != 1 || runs[0].Status != cievidence.RunCompleted {
 		t.Fatalf("the joined revision carries %+v, want the head's record as it stands, its run completed", runs)
 	}
-	assertNoHeadOwesAThird(t, writes)
+	assertNoHeadOwesAThird(t, r.evidence, writes)
 
 	free()
 	stream, err := r.js.Stream(t.Context(), cievidence.RevisionsStream)
@@ -514,7 +514,7 @@ func TestTheChangesAfterAFailedSendJoinOneRevisionAndAreCounted(t *testing.T) {
 	if ledger := final.ledger(); ledger.Changes != 3 || ledger.Joined != 1 {
 		t.Fatalf("the head's ledger counts %d changes and %d joined, want 3 and 1", ledger.Changes, ledger.Joined)
 	}
-	assertNoHeadOwesAThird(t, writes)
+	assertNoHeadOwesAThird(t, r.evidence, writes)
 }
 
 // While ENVOY_CI_REVISIONS is absent or off, nothing is published and each head's changes join one
@@ -644,7 +644,7 @@ func TestTurningTheSettingOffKeepsTheRevisionsAHeadOwes(t *testing.T) {
 			owed[1].owedRange != (owedRange{collecting, snap.source.Seq}) || snap.source.Ledger.Joined != 3 || snap.source.Ledger.Changes != 5 {
 			t.Fatalf("the later changes while off owe %+v with ledger %+v, want the failed revision as it was and the second collecting them, three joins", owed, snap.source.Ledger)
 		}
-		assertNoHeadOwesAThird(t, writes)
+		assertNoHeadOwesAThird(t, r.evidence, writes)
 		stopOff()
 
 		free()
@@ -694,7 +694,7 @@ func TestTurningTheSettingOffKeepsTheRevisionsAHeadOwes(t *testing.T) {
 			owed[1].owedRange != (owedRange{third, snap.source.Seq}) || snap.source.Ledger.Joined != 2 {
 			t.Fatalf("the later changes while off owe %+v with ledger %+v, want the kept revision as it was and the last one collecting both", owed, snap.source.Ledger)
 		}
-		assertNoHeadOwesAThird(t, writes)
+		assertNoHeadOwesAThird(t, r.evidence, writes)
 		stopOff()
 
 		r.restart(t, true, cievidence.Head{})

@@ -440,8 +440,38 @@ func ledgerOf(t *testing.T, msg *natsgo.Msg) headLedger {
 }
 
 // assertNoHeadOwesAThird fails for any write whose ledger says its head owes more than two revisions.
-func assertNoHeadOwesAThird(t *testing.T, writes *headWrites) {
+// It first waits until the watch holds each head key's current entry in evidence: that entry
+// committed after every earlier write of its key, and the watch receives a key's writes in that
+// order, so the watch then holds every committed head write.
+func assertNoHeadOwesAThird(t *testing.T, evidence jetstream.KeyValue, writes *headWrites) {
 	t.Helper()
+	ctx := testwait.Context(t)
+	lister, err := evidence.ListKeysFiltered(ctx, "head.>")
+	if err != nil {
+		t.Fatalf("list the evidence bucket's head keys: %v", err)
+	}
+	var current []jetstream.KeyValueEntry
+	for key := range lister.Keys() {
+		entry, err := evidence.Get(ctx, key)
+		if err != nil {
+			t.Fatalf("read the head key %s: %v", key, err)
+		}
+		current = append(current, entry)
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("list the evidence bucket's head keys: %v", err)
+	}
+	testwait.Until(t, "the watch to hold each head key's current entry", func() ([]string, bool) {
+		seen := writes.all()
+		var missing []string
+		for _, entry := range current {
+			subject := "$KV." + cievidence.EvidenceBucketName + "." + entry.Key()
+			if !slices.ContainsFunc(seen, func(msg *natsgo.Msg) bool { return msg.Subject == subject && bytes.Equal(msg.Data, entry.Value()) }) {
+				missing = append(missing, entry.Key())
+			}
+		}
+		return missing, len(missing) == 0
+	})
 	for _, msg := range writes.all() {
 		if ledger := ledgerOf(t, msg); len(ledger.Owed) > 2 {
 			t.Fatalf("the write of %s (%s) says its head owes %d revisions: %+v", msg.Subject, ledger.Delta.Kind, len(ledger.Owed), ledger.Owed)
@@ -1275,19 +1305,25 @@ func TestTwoSlotsBackpressureAThirdHealthyRecordCommit(t *testing.T) {
 	if err := testwait.Receive(t, "the third change once a slot freed", done); err != nil {
 		t.Fatalf("the third change failed once a slot freed: %v", err)
 	}
-	// The head's ledger numbers its transitions in the order they committed.
-	var ackAt, thirdAt uint64
-	for _, msg := range writes.all() {
-		ledger := ledgerOf(t, msg)
-		switch {
-		case ledger.Delta.Kind == transitionAck && ledger.Delta.Seq == held[0]:
-			ackAt = ledger.Transition
-		case ledger.Delta.Kind == transitionChange && ledger.Delta.Seq > held[1] && thirdAt == 0:
-			thirdAt = ledger.Transition
+	// The head's ledger numbers its transitions in the order they committed. The watch records each
+	// write on its subscription's own goroutine, which Record's return does not wait for, so the
+	// order is read once the watch holds both transitions.
+	type slotOrder struct{ ackAt, thirdAt uint64 }
+	order := testwait.Until(t, "the acknowledgement that freed a slot and the third change among the head's writes", func() (slotOrder, bool) {
+		var at slotOrder
+		for _, msg := range writes.all() {
+			ledger := ledgerOf(t, msg)
+			switch {
+			case ledger.Delta.Kind == transitionAck && ledger.Delta.Seq == held[0]:
+				at.ackAt = ledger.Transition
+			case ledger.Delta.Kind == transitionChange && ledger.Delta.Seq > held[1] && at.thirdAt == 0:
+				at.thirdAt = ledger.Transition
+			}
 		}
-	}
-	if ackAt == 0 || thirdAt <= ackAt {
-		t.Fatalf("the third change committed at %d, the acknowledgement that freed its slot at %d", thirdAt, ackAt)
+		return at, at.ackAt != 0 && at.thirdAt != 0
+	})
+	if order.ackAt == 0 || order.thirdAt <= order.ackAt {
+		t.Fatalf("the third change committed at %d, the acknowledgement that freed its slot at %d", order.thirdAt, order.ackAt)
 	}
 	got := r.receive(t, durable, 3)
 	committed := r.snapshot(t, head).source.Seq
@@ -1338,7 +1374,7 @@ func TestTwoSlotsBackpressureAThirdHealthyRecordCommit(t *testing.T) {
 	if !carried {
 		t.Fatalf("the redelivered change's revision does not carry its run %d", refusedID)
 	}
-	assertNoHeadOwesAThird(t, writes)
+	assertNoHeadOwesAThird(t, r.evidence, writes)
 }
 
 // randomText is n characters random draws from 64 that JSON writes as they are, which deflate
