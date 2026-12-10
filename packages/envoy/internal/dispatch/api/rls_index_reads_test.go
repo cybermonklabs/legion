@@ -115,6 +115,12 @@ type indexExplain struct {
 	keyedBy map[string][]string
 	// options overrides FORMAT JSON where a check also needs output expressions and actual loops.
 	options string
+	// within and outside narrow the plan that requireIndexKept searches for a row's index to the
+	// part of it the row's read is in, for a plan another part of which reads the same index:
+	// within names the subplan, as the plan names it ("CTE <name>"), whose subtree alone is
+	// searched, and outside the subplan whose subtree is passed over. The plan must hold each one
+	// set; an empty one narrows nothing.
+	within, outside string
 }
 
 // indexUse is what indexDisposition holds of one index: its group and every
@@ -371,6 +377,14 @@ func withLookup(explain *indexExplain, function string, arguments ...any) *index
 	lookup := *explain
 	lookup.candidates, lookup.candidateArguments = function, arguments
 	return &lookup
+}
+
+// judgedIn is explain with the part of its plan that requireIndexKept searches narrowed to the
+// subtree of the subplan within and past the subtree of the subplan outside (indexExplain).
+func judgedIn(explain *indexExplain, within, outside string) *indexExplain {
+	judged := *explain
+	judged.within, judged.outside = within, outside
+	return &judged
 }
 
 // The fixture of groups D and E: groupCFixture's rows, and the rows a lookup of those groups reads
@@ -717,7 +731,11 @@ var indexDisposition = map[string]indexUse{
 			explain: groupCStatement(askDocumentArtifactsQuery, []string{groupCAsk})},
 		{at: "refs/target_prefixes.go itemShortIDCandidates", form: indexFormLeakproof, keptBy: "asks_pkey", explain: groupCShortID("ask", groupCAsk, "p.low")},
 		{at: "refs/prefix.go itemPrefixCandidates", form: indexFormLeakproof, keptBy: "asks_pkey", explain: groupCPrefix("ask", groupCAsk, "item.id >= ")},
-		{at: "api/search_as_of.go searchAsOfMeaningBody", form: indexFormLeakproof, keptBy: "asks_pkey", explain: groupISearchAtACut},
+		// In a search that names no project and no date, the meaning ask arm reads its asks whole in
+		// its item map (searchAsOfPostWindows), and the page reads each ask hit by its key
+		// (searchAsOfShown, searchAsOfTexts). text_posts reads each matched ask by asks_pkey too,
+		// which requireSearchAtACutPostsKeyed holds, so this row passes over it.
+		{at: "api/search_as_of.go searchAsOfMeaningBody", form: indexFormLeakproof, keptBy: "asks_pkey", explain: judgedIn(groupISearchAtACut, "", "CTE text_posts")},
 	}},
 	"comments_id_text": {group: "C", readers: []indexReader{
 		{at: "the graph_edges view's arms from a comment, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "comments_pkey", explain: groupCOutComment},
@@ -729,7 +747,9 @@ var indexDisposition = map[string]indexUse{
 		{at: "api/person_nodes.go var personNodesQuery", form: indexFormLeakproof, keptBy: "comments_pkey",
 			explain: &indexExplain{fixture: groupCPersonFixture, viewer: groupCViewer, statement: personNodesQuery,
 				arguments: []any{groupDPerson, refs.VisibilityArg(groupCActor), 50, 0, []string{}}}},
-		{at: "api/search_as_of.go searchAsOfMeaningBody", form: indexFormLeakproof, keptBy: "comments_pkey", explain: groupISearchAtACut},
+		// The meaning comment arm reads each window's comment by its key in its walk; the page and
+		// text_posts read comments_pkey too, so this row searches the walk alone.
+		{at: "api/search_as_of.go searchAsOfMeaningBody", form: indexFormLeakproof, keptBy: "comments_pkey", explain: judgedIn(groupISearchAtACut, "CTE meaning_comment_walk", "")},
 	}},
 	"comments_ask_id_text": {group: "C", readers: []indexReader{
 		{at: "the graph_edges view's replies_to arm at an ask, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "comments_ask_id", explain: groupCInAsk},
@@ -749,7 +769,8 @@ var indexDisposition = map[string]indexUse{
 		{at: "api/events.go postMarksStatement", form: indexFormLeakproof, keptBy: "messages_pkey", explain: groupCPostMarks(refs.ItemMessage, groupCMessage)},
 		{at: "refs/target_prefixes.go messageShortIDCandidates", form: indexFormLeakproof, keptBy: "messages_pkey", explain: groupCShortID("message", groupCMessage, "p.low")},
 		{at: "refs/prefix.go messagePrefixCandidates", form: indexFormLeakproof, keptBy: "messages_pkey", explain: groupCPrefix("message", groupCMessage, "m.id >= ")},
-		{at: "api/search_as_of.go searchAsOfMeaningBody, the message arm's updated_since filter", form: indexFormLeakproof, keptBy: "messages_pkey", explain: groupISearchAtACutSince},
+		{at: "api/search_as_of.go searchAsOfMeaningBody, the message arm's updated_since filter", form: indexFormLeakproof, keptBy: "messages_pkey",
+			explain: judgedIn(groupISearchAtACutSince, "CTE meaning_message_walk", "")},
 	}},
 	"messages_in_reply_to_text": {group: "C", readers: []indexReader{
 		{at: "the graph_edges view's replies_to arm at a message, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "messages_in_reply_to", explain: groupCInMessage},
@@ -1696,7 +1717,10 @@ var groupIAskRewrites = groupDStatement(askRewritesStatement, []string{groupCAsk
 // three conditions of group I the search found there, until F1 had each test compare the window's
 // own item and item_text (searchAsOfWindows). Hidden nodes are now read in hashed sets once per
 // statement, and ask/message item maps scan their posts once. requireSearchAtACutWindowTestsKeyed
-// checks those shared reads separately from every window's keyed lookups.
+// checks those shared reads separately from every window's keyed lookups, and
+// requireSearchAtACutPostsKeyed holds its keyword legs' read of each matched post to the post's
+// key. The page, the meaning arms and text_posts each read the posts' primary keys, so each row of
+// indexDisposition that reads this plan searches only the part of it its read is in (judgedIn).
 var groupISearchAtACut = &indexExplain{viewer: groupCViewer, fixture: groupISearchAtACutFixture,
 	statement: groupISearchAtACutStatement(false),
 	arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel)}
@@ -1708,6 +1732,10 @@ var groupISearchAtACut = &indexExplain{viewer: groupCViewer, fixture: groupISear
 // map reads every message of its scope once (searchAsOfPostWindows). The meaning statement inlines
 // q (searchQOpener), so in the plan for a search with no date filter the planner folds the filter
 // to true (searchAsOfWrittenSince) and drops that read with it, and no message is read by a key.
+// In this search's plan the keyword legs read messages_pkey too, text_posts for each matched
+// message and the keyword message arm's own updated_since filter (searchAsOfPostArms) for its
+// edited_at at the cut, so the filter's row searches the meaning arm's walk alone
+// (CTE meaning_message_walk), which holds the arm's item map and its filter.
 var groupISearchAtACutSince = &indexExplain{viewer: groupCViewer, fixture: groupISearchAtACutFixture,
 	statement: groupISearchAtACutStatement(false),
 	arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, since: &groupASince, limit: searchDefaultLimit}, queryVector(), groupAModel)}
@@ -1958,8 +1986,11 @@ type sensitiveIndex struct {
 // holds group I (plainIndexConditions) to a search of the request
 // packages' SQL, one holds the owner lookup of a keyword version's later version at a cut to
 // search_text_versions_item_start (groupALaterVersionAtACut), a plain index that the table's
-// policy takes from the request role, since it holds no project_key, one holds the check of a
-// read of a person's words under its keys to refusing two plans that read them without their keys
+// policy takes from the request role, since it holds no project_key, one holds the keyword legs
+// of a search at a cut to reading each matched post by its key, and that check to refusing a
+// control that compares each post's key with the guarded cast of its matched id
+// (requireSearchAtACutPostsKeyed), one holds the check of a read of a person's words under its
+// keys to refusing two plans that read them without their keys
 // (requirePersonWordsControlsFail), and one holds the check of the walk of a session write's
 // advice count under its keys to refusing that walk run without its lookup under row security
 // (requireSessionWritesControlsFail).
@@ -2054,6 +2085,9 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	})
 	t.Run("a_search_at_a_cut_keys_every_window_test", func(t *testing.T) {
 		requireSearchAtACutWindowTestsKeyed(t, database)
+	})
+	t.Run("a_search_at_a_cut_reads_each_matched_post_by_its_key", func(t *testing.T) {
+		requireSearchAtACutPostsKeyed(t, database)
 	})
 	t.Run("a_search_at_a_cut_reads_each_later_version_through_its_item_index", func(t *testing.T) {
 		requireIndexKept(t, database, "search_text_versions_item_start", sensitiveIndex{table: "search_text_versions"},
@@ -2286,6 +2320,147 @@ func requireSearchAtACutWindowTestsKeyed(t *testing.T, database *store.Store) {
 	}
 }
 
+// searchAtACutPostTables are the tables of the posts that the keyword legs of a search at a cut
+// read by their keys: each matched comment, ask and message (searchAsOfPosts,
+// searchAsOfBoundedPosts).
+var searchAtACutPostTables = []string{"comments", "asks", "messages"}
+
+// requireSearchAtACutPostsKeyed holds the keyword legs of search's meaning statement at a cut
+// (groupISearchAtACutStatement), for a search that ranks each post kind first and for one that
+// reads them whole, to reading each matched post by its key (searchAtACutPostReadProblems), under
+// dispatch_app with groupCViewer, over groupISearchAtACutFixture, which spreads groupCRows
+// comments, asks and messages over as many issues, so a read that no key serves reads every row
+// of each. Other nodes of the same plan read each post table's primary key (searchAsOfShown and
+// the meaning arms), so a check that asks only whether the plan uses that index does not see
+// these reads (indexDisposition's searchAsOfMeaningBody rows).
+//
+// A control of each form compares each post's primary key with the guarded cast itself
+// (store.CanonicalUUID) of the id the arm joins on, text_matched's id or text_candidates' id as
+// text, in place of a uuid computed before the join, and the check must fail each: the cast's ~
+// and its cast to uuid are not leakproof, so under row security the join keeps no index of the
+// post's key, and the plan reads the post table another way, with a Seq Scan where the planner
+// is free to choose. The four plans are explained in one transaction of the request store under
+// the fixture's viewer, after one write of the fixture, and the transaction is rolled back.
+func requireSearchAtACutPostsKeyed(t *testing.T, database *store.Store) {
+	t.Helper()
+	explain := groupISearchAtACut
+	ctx := context.Background()
+	tx, err := storetest.Request(t, database).Pool.Begin(store.WithViewer(ctx, explain.viewer))
+	if err != nil {
+		t.Fatalf("begin the post reads' transaction under their viewer: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	setLocalRole(t, tx, "none")
+	for _, statement := range explain.fixture {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("write the post reads' fixture (%s): %v", statement, err)
+		}
+	}
+	setLocalRole(t, tx, store.RequestRole)
+	catalog := newPlanIndexCatalog(database)
+	for _, form := range []struct {
+		ranksFirst bool
+		// key is the column each post arm compares a post's primary key with, and matched the id
+		// whose guarded cast the control compares it with instead.
+		key, matched string
+	}{
+		{ranksFirst: false, key: "v.uid", matched: "v.id"},
+		{ranksFirst: true, key: "w.id", matched: "w.id::text"},
+	} {
+		what := fmt.Sprintf("search's meaning statement at a cut (groupISearchAtACutStatement), ranks first %t", form.ranksFirst)
+		statement := groupISearchAtACutStatement(form.ranksFirst)
+		control := statement
+		for _, post := range []struct{ table, alias string }{{"comments", "c"}, {"asks", "k"}, {"messages", "m"}} {
+			join := "join public." + post.table + " " + post.alias + " on " + post.alias + ".id = "
+			if held := strings.Count(statement, join+form.key); held != 1 {
+				t.Fatalf("%s holds %d of %q, want 1: the control plants on it", what, held, join+form.key)
+			}
+			control = strings.Replace(control, join+form.key, join+store.CanonicalUUID(form.matched), 1)
+		}
+		_, planJSON := explainedPlan(t, tx, statement, explain.arguments, "")
+		plan := explaintest.OnePlan(t, []byte(planJSON))
+		keyed, problems := searchAtACutPostReadProblems(t, catalog, plan, what)
+		if len(problems) > 0 {
+			t.Errorf("under dispatch_app the keyword legs read a post table with no key on the post:\n  %s\n%s",
+				strings.Join(problems, "\n  "), explaintest.Outline(t, plan))
+		} else {
+			t.Logf("%s: the keyword legs read each post by its key:\n  %s", what, strings.Join(keyed, "\n  "))
+		}
+		subject := what + ", with each post's primary key compared with store.CanonicalUUID(" + form.matched + ")"
+		_, controlJSON := explainedPlan(t, tx, control, explain.arguments, "")
+		controlPlan := explaintest.OnePlan(t, []byte(controlJSON))
+		_, refused := searchAtACutPostReadProblems(t, catalog, controlPlan, subject)
+		explaintest.RequireControlFails(t, subject, "the control", "a post read by its primary key from a read of the post's table that no key serves",
+			controlPlan, func(tb testing.TB) {
+				for _, problem := range refused {
+					tb.Errorf("%s", problem)
+				}
+			})
+	}
+}
+
+// searchAtACutPostReadProblems reads each read of a post table (searchAtACutPostTables) that the
+// keyword legs of plan, a search statement at a cut, make, and answers those a key serves and a
+// phrase naming what for each read no key serves:
+//
+//   - In CTE text_posts, which reads each matched post's present row (searchAsOfPosts,
+//     searchAsOfBoundedPosts), every read of a post table is a scan of the table's primary key
+//     with an Index Cond, and the CTE reads each of the three tables so.
+//   - In CTE text_standing, whose anti-join leaves out the posts a delete has marked
+//     (searchAsOfBoundedPosts), a read of a post table is a scan of the table's index of the
+//     deleted posts (comments_deleted, messages_deleted), which holds those posts alone, with an
+//     Index Cond or without one, or a scan of its primary key with an Index Cond.
+//
+// A Seq Scan of a post table in either reads every post of the table. A Bitmap Heap Scan is
+// judged by the Bitmap Index Scans under it, which name the index it reads.
+func searchAtACutPostReadProblems(t *testing.T, catalog *planIndexCatalog, plan json.RawMessage, what string) (keyed, problems []string) {
+	t.Helper()
+	nodes := explaintest.Nodes(t, plan)
+	posts := false
+	byKey := map[string]bool{}
+	for at, cte := range nodes {
+		if cte.SubplanName != "CTE text_posts" && cte.SubplanName != "CTE text_standing" {
+			continue
+		}
+		posts = posts || cte.SubplanName == "CTE text_posts"
+		for _, inside := range explaintest.Subtree(nodes, at) {
+			scan := nodes[inside]
+			indexed := slices.Contains(searchIndexScanTypes, scan.Type)
+			if scan.Type != "Seq Scan" && !indexed {
+				continue
+			}
+			table := scan.Relation
+			if indexed && table == "" {
+				table, _ = catalog.of(t, scan.Index)
+			}
+			if !slices.Contains(searchAtACutPostTables, table) {
+				continue
+			}
+			read := fmt.Sprintf("%s (Index Cond: %s) in %s", scan, scan.IndexCond, cte.SubplanName)
+			switch {
+			case indexed && scan.Index == table+"_pkey" && scan.IndexCond != "":
+				if cte.SubplanName == "CTE text_posts" {
+					byKey[table] = true
+				}
+			case indexed && scan.Index == table+"_deleted" && cte.SubplanName == "CTE text_standing":
+			default:
+				problems = append(problems, what+": "+read)
+				continue
+			}
+			keyed = append(keyed, read)
+		}
+	}
+	if !posts {
+		return keyed, append(problems, what+": the plan holds no CTE text_posts, the keyword legs' read of each matched post")
+	}
+	for _, table := range searchAtACutPostTables {
+		if !byKey[table] {
+			problems = append(problems, what+": CTE text_posts reads "+table+" by its primary key with an Index Cond nowhere")
+		}
+	}
+	return keyed, problems
+}
+
 // graphReadsFixture is privateGraphFixture with groupCRows mentions from documents to comments and
 // as many to issues, each document n mentioning comment n and issue n, so refs, the arm of
 // graph_edge_links every node kind meets, holds rows to weigh; with each comment n written on
@@ -2461,7 +2636,9 @@ func requireKeptByTypedIndex(t *testing.T, database *store.Store, inventory map[
 // the index in that function's body, and its own plan must call that
 // function (indexExplain); a read whose explain sets keyedBy may take any index of it in that
 // body, each under the read's keys (requireReadKeyedBy). index is empty for a statement of group
-// I, whose EXPLAIN must name an index of its own table and runs in production's collation.
+// I, whose EXPLAIN must name an index of its own table and runs in production's collation. An
+// explain that narrows its plan (indexExplain's within and outside) has only that part of it
+// searched for the index, and its plan must hold each subplan it names.
 func requireIndexKept(t *testing.T, database *store.Store, name string, index sensitiveIndex, at string, form indexForm, explain *indexExplain, keptBy string) {
 	t.Helper()
 	switch form {
@@ -2518,9 +2695,24 @@ func requireIndexKept(t *testing.T, database *store.Store, name string, index se
 	if keptBy != "" {
 		want = keptBy
 	}
-	used := plan.find(func(node indexPlanNode) bool {
+	if explain.within != "" {
+		part := plan.find(func(node indexPlanNode) bool { return node.SubplanName == explain.within })
+		if part == nil {
+			t.Errorf("%s (%s): %s holds no %s, the part of it the read is in:\n%s", at, form, where, explain.within, planJSON)
+			return
+		}
+		plan, where = *part, explain.within+" of "+where
+	}
+	if explain.outside != "" {
+		if plan.find(func(node indexPlanNode) bool { return node.SubplanName == explain.outside }) == nil {
+			t.Errorf("%s (%s): %s holds no %s, the part of it passed over:\n%s", at, form, where, explain.outside, planJSON)
+			return
+		}
+		where += " outside " + explain.outside
+	}
+	used := plan.findOutside(func(node indexPlanNode) bool {
 		return node.IndexName == want || slices.Contains(node.ConflictArbiterIndexes, want)
-	})
+	}, explain.outside)
 	if used == nil {
 		t.Errorf("%s (%s): %s does not use %s:\n%s", at, form, where, want, planJSON)
 		return
@@ -2579,7 +2771,8 @@ func setLocalRole(t *testing.T, tx pgx.Tx, role string) {
 
 // indexPlanNode is one node of an EXPLAIN (format json) plan, with the members the inventory
 // reads: the relation a scan reads, an index scan's index and condition, an insert's conflict
-// arbiters, and the function a Function Scan reads.
+// arbiters, the function a Function Scan reads, and the name of the subplan the node begins
+// (`CTE <name>` for a CTE's plan).
 type indexPlanNode struct {
 	NodeType               string          `json:"Node Type"`
 	RelationName           string          `json:"Relation Name,omitempty"`
@@ -2587,16 +2780,26 @@ type indexPlanNode struct {
 	IndexCond              string          `json:"Index Cond,omitempty"`
 	ConflictArbiterIndexes []string        `json:"Conflict Arbiter Indexes,omitempty"`
 	FunctionName           string          `json:"Function Name,omitempty"`
+	SubplanName            string          `json:"Subplan Name,omitempty"`
 	Plans                  []indexPlanNode `json:"Plans,omitempty"`
 }
 
 // find answers the first node of the subtree rooted at node, depth first, that match accepts.
 func (node *indexPlanNode) find(match func(indexPlanNode) bool) *indexPlanNode {
+	return node.findOutside(match, "")
+}
+
+// findOutside is find passing over the subtree of each node that begins the subplan named
+// outside; an empty outside passes over none.
+func (node *indexPlanNode) findOutside(match func(indexPlanNode) bool, outside string) *indexPlanNode {
+	if outside != "" && node.SubplanName == outside {
+		return nil
+	}
 	if match(*node) {
 		return node
 	}
 	for i := range node.Plans {
-		if found := node.Plans[i].find(match); found != nil {
+		if found := node.Plans[i].findOutside(match, outside); found != nil {
 			return found
 		}
 	}
