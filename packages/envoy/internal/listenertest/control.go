@@ -59,6 +59,8 @@ const (
 	EventGainStart = "gain-start"
 	// EventPullRequest: a relay's pull published a request, or tried to (Request).
 	EventPullRequest = "pull-request"
+	// EventRunExit: a run finished its relay accounting and exit bookkeeping (Reason).
+	EventRunExit = "run-exit"
 )
 
 // Point is what a barrier is reached for, and Selector what a hold catches reaches by: each field a
@@ -199,19 +201,31 @@ func (c *Control) Seq(t testing.TB) uint64 {
 // the wait read.
 func (c *Control) Await(t testing.TB, after uint64, what string, match func(Event) bool) Event {
 	t.Helper()
-	ctx := testwait.Context(t)
+	event, found := c.AwaitWithin(t, testwait.Context(t), after, what, match)
+	if !found {
+		t.Fatalf("listenertest: the listener never recorded %s", what)
+	}
+	return event
+}
+
+// AwaitWithin is Await under ctx, returning false instead of failing the test when ctx ends.
+// It logs the events it read on a timeout, so a test can collect several missing observations
+// without losing the evidence of an earlier wait.
+func (c *Control) AwaitWithin(t testing.TB, ctx context.Context, after uint64, what string, match func(Event) bool) (Event, bool) {
+	t.Helper()
 	var seen []string
 	for {
 		events := c.events(t, ctx, after, time.Second)
 		for _, event := range events {
 			if match(event) {
-				return event
+				return event, true
 			}
 			seen = append(seen, fmt.Sprintf("%+v", event))
 			after = event.Seq
 		}
 		if ctx.Err() != nil {
-			t.Fatalf("listenertest: the listener never recorded %s; the events it recorded meanwhile:\n%s", what, strings.Join(seen, "\n"))
+			t.Logf("listenertest: the listener never recorded %s; the events it recorded meanwhile:\n%s", what, strings.Join(seen, "\n"))
+			return Event{}, false
 		}
 	}
 }

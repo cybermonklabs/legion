@@ -106,6 +106,8 @@ const (
 	observationGainStart = "gain-start"
 	// observationPullRequest: a pull published one of its requests, or tried to.
 	observationPullRequest = "pull-request"
+	// observationRunExit: a run finished its relay accounting and exit bookkeeping.
+	observationRunExit = "run-exit"
 )
 
 // observationPoint is what a barrier is reached for, and what a hold selects reaches by: the

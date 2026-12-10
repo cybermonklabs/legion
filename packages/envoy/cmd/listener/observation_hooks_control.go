@@ -178,6 +178,12 @@ func observeRunStart(ctx context.Context, sessionID string) {
 	observedRuns.bySession[sessionID] = observedRun{id: origin.RunID, ctx: ctx}
 }
 
+// observeRunExit records that the run finished its relay accounting and exit bookkeeping.
+func observeRunExit(ctx context.Context, cause relayCancelReason) {
+	origin, _ := bus.PullOriginOf(ctx)
+	listenerObservation.record(observationEvent{Kind: observationRunExit, observationPoint: originPoint(origin), Reason: cause.String()})
+}
+
 // latestRun is sessionID's latest run, and false when no run of it started.
 func latestRun(sessionID string) (observedRun, bool) {
 	observedRuns.Lock()

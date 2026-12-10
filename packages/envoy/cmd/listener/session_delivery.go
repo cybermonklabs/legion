@@ -195,6 +195,10 @@ type sessionDelivery struct {
 	// gaps is the gap marks of the relay (sessionRelays.gaps), which each registration's answer
 	// settles (registrationGap); nil, which counts no gap, until startSessionRelays sets it.
 	gaps *gapNotices
+	// moves is the machine marks of the relay (sessionRelays.moves), which each registration whose
+	// previous entry named another machine id sets before its entry write (registrationMove); nil,
+	// which keeps no mark, until startSessionRelays sets it.
+	moves *relayMoveMarks
 	// marks is the last mark taken (mark).
 	marks atomic.Uint64
 	// now is the clock of the no-grant backoff; time.Now unless a test sets it.

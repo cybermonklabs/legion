@@ -35,6 +35,7 @@
 # TYPE envoy_session_delivery_presence_backlog gauge
 # TYPE envoy_session_delivery_refusals_total counter
 # TYPE envoy_session_messages_stored_after_last_seen_total counter
+# TYPE envoy_session_relay_moves_total counter
 # TYPE envoy_sessions_reaped_total counter
 # TYPE envoy_sessions_without_consumer gauge
 # TYPE envoy_stopped_interests gauge

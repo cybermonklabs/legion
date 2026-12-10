@@ -36,6 +36,9 @@ func observeSessionConsumers(*bus.SessionConsumers) {}
 // observeRunStart records nothing.
 func observeRunStart(context.Context, string) {}
 
+// observeRunExit records nothing.
+func observeRunExit(context.Context, relayCancelReason) {}
+
 // observeRelayBeforeRestart passes relay-before-restart at once, and reports that nothing held it.
 func observeRelayBeforeRestart(context.Context, string) bool { return false }
 

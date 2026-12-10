@@ -1,12 +1,13 @@
 // The series of what each delivery to a session came to, from the frame a session relay sends to
 // the session's receipt (docs/architecture.md, "Delivery and traffic series"): one counter of the
-// outcomes, the refusals and the expiries by their reasons, the receipts after a hand-over and the
-// open receipts a relay counts when it ends, and the gauges of the receipts open now, the messages
-// framed with no receipt yet, the age of the oldest message owed and the owed messages waiting for
-// a presence read. Every label takes its values from a fixed list, and metrics.Other for a value
-// outside it, so the series a listener serves stay the ones these lists name. The session relay
-// that owns a frame counts it once (sessionRelays and its identity records,
-// delivery_identity.go); the socket bridge counts nothing a second time.
+// outcomes, the refusals and the expiries by their reasons, the receipts after a hand-over, the
+// open receipts a relay counts when it ends and the relays' moves by kind (relay_moves.go), and
+// the gauges of the receipts open now, the messages framed with no receipt yet, the age of the
+// oldest message owed and the owed messages waiting for a presence read. Every label takes its
+// values from a fixed list, and metrics.Other for a value outside it, so the series a listener
+// serves stay the ones these lists name. The session relay that owns a frame counts it once
+// (sessionRelays and its identity records, delivery_identity.go); the socket bridge counts nothing
+// a second time.
 
 package main
 
@@ -96,6 +97,7 @@ type deliveryOutcomes struct {
 	expiries   *metrics.FixedCounter
 	handovers  *metrics.FixedCounter
 	openTotals *metrics.FixedCounter
+	moves      *metrics.FixedCounter
 	// presence is the owed messages the presence observer left for its next cycle to read
 	// (presenceObserver.cycle).
 	presence *metrics.FixedGauge
@@ -122,6 +124,9 @@ func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 			"First receipts of a session relay for a message at or below the relay's boundary, the stream's last sequence when the relay started or last recreated its consumer: messages an earlier relay may have framed and counted"),
 		openTotals: met.NewFixedCounter(openReceiptsTotalMetric,
 			"Receipts a session relay took and saw no completion for, counted when the relay ends; a run that a new run of the same relay replaces adds nothing"),
+		moves: met.NewFixedCounter(relayMovesMetric,
+			"Session relay starts that take a session over from another listener, once for each relay at its first consumer start, by kind: machine (the session's previous entry named consumer delivery on another machine id), binding (an estimate: the session's previous relay ran in another process of this machine, whose binding this process took), other",
+			metrics.Label{Name: "kind", Values: relayMoveKinds}),
 		presence: met.NewFixedGauge(presenceBacklogMetric,
 			"Owed messages, framed to a session with no completion seen, that the presence observer has yet to read for their presence in the stream: those its last cycle left over its bound of reads, or after a read that failed"),
 	}
@@ -199,6 +204,13 @@ func (o *deliveryOutcomes) expired(reason string, n uint64) {
 func (o *deliveryOutcomes) relayEnded(open int) {
 	if o != nil {
 		o.openTotals.Add(int64(open))
+	}
+}
+
+// moved counts one relay start that took a session over from another listener, by kind.
+func (o *deliveryOutcomes) moved(kind string) {
+	if o != nil {
+		o.moves.Inc(kind)
 	}
 }
 

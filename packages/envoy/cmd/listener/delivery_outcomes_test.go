@@ -1766,6 +1766,7 @@ func TestEveryNewListenerSeriesTakesItsLabelsFromAFixedList(t *testing.T) {
 		{Name: deliveryExpiriesMetric},
 		{Name: handoverReceiptsMetric},
 		{Name: openReceiptsTotalMetric},
+		{Name: relayMovesMetric},
 		{Name: openReceiptsMetric},
 		{Name: awaitingReceiptMetric},
 		{Name: owedOldestMetric},
