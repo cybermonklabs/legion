@@ -4055,6 +4055,23 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 			return e.rerunPassed(ctx, tx, s, trigger, handoff, pr)
 		}
 	}
+	// The failure of a step that ran again for a stale pass returns its task once for every report
+	// its run held (heldReturnReports, R24): the reports of the other tasks' steps that failed the
+	// task at the head the rerun read go with this return, to the earliest step any of them names.
+	if w.TaskAttestations && movedBack && returnsWork(trigger) {
+		if task, _ := s.plan.TaskOf(w.Task); task.RerunsStale {
+			held, err := e.heldReturnReports(ctx, tx, s)
+			if err != nil {
+				return err
+			}
+			if held != "" {
+				if reason != "" {
+					reason += " "
+				}
+				reason += "The return carries the reports that this step's run held: " + held
+			}
+		}
+	}
 	// A move into the step of a role the deployment no longer defines starts no role: the task
 	// stops where it stands, naming the step (stopLostRole), and the step it stood at ends as the
 	// move would have ended it. A move to done moves into no step: the last step of a line with no

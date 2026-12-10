@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+    The `legion` tool's description of `handoff_complete` says that the daemon takes a testing or
+    review step's report of its inputs at the head the step read, even where an input moved or
+    returned since; that an input whose earlier return's rework is still under way returns no
+    second time, its rework's agent getting the report on its role topic; that where a step of a
+    failed input runs again for a stale pass at that head and its agent has started that run, the
+    input returns once, after that run reported, with every report, and where a return of the
+    input at another head ends that run first, the report shares that return's rework and reaches
+    its agent on its role topic; and that a return of a task ends any unreported run of a step
+    whose pass a rework's commit made stale as it ends a step's run again for a stale pass, as the
+    daemon of the same release does.
+time: 2026-12-10T16:15:07Z
+custom:
+    Issue: INFRA-6539

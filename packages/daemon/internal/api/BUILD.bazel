@@ -71,6 +71,7 @@ go_library(
         "contract_20261210062921_done-target-failures.go",
         "contract_20261210085313_stale-pass-rerun.go",
         "contract_20261210135905_rerun-ended.go",
+        "contract_20261210161507_returns-together.go",
         "contracts.go",
         "controller.go",
         "credentials.go",

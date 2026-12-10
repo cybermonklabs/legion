@@ -123,32 +123,48 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 }
 
 // CompletionInputs keeps an implementing task's own work independent of later upstream
-// repairs. Its active steps read the input snapshot that started that work; a task that only
-// attests must instead read the latest passed implementation inputs.
+// repairs. Its active steps read the input snapshot that started that work. A task that only
+// attests reads its inputs at the heads its last join read (JoinedInputs), as its report is of
+// the head it read (R24): a report of an input that another report returned since, or that passed
+// again at a new head, is taken at that read, where a pass covers that read alone (workflow's
+// attesterCovered reads it against the input's PassedHead) and the step reads again on what
+// changed (workflow's rejoinAttester). It reads them under the keys JoinInputs gives them: each
+// input's implementation head, and the work of a need (work:<id>) only where that work stood at
+// another head than the need's implementation, so a snapshot that names the work at the
+// implementation's own head reads as the one key JoinInputs gives there. Before its first join it
+// reads its inputs as they stand (JoinInputs).
 func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
 		return nil, false
 	}
-	var inputs map[string]string
-	if p.Implements(task) {
-		inputs = maps.Clone(row.JoinedInputs)
-		if inputs == nil {
-			inputs = map[string]string{}
+	inputs := maps.Clone(row.JoinedInputs)
+	if inputs == nil {
+		inputs = map[string]string{}
+	}
+	for key := range inputs {
+		if strings.HasPrefix(key, "attestation:") || strings.HasPrefix(key, "head:") {
+			delete(inputs, key)
 		}
-		for key := range inputs {
-			if strings.HasPrefix(key, "attestation:") || strings.HasPrefix(key, "head:") {
+	}
+	joined := !p.Implements(task) && len(inputs) > 0
+	if joined {
+		for key, head := range inputs {
+			if id, work := strings.CutPrefix(key, "work:"); work && head == inputs[id] {
 				delete(inputs, key)
 			}
 		}
-	} else {
+	}
+	if !p.Implements(task) && !joined {
 		var ready bool
-		inputs, ready = p.JoinInputs(task)
-		if !ready {
+		if inputs, ready = p.JoinInputs(task); !ready {
 			return nil, false
 		}
 	}
 	for _, id := range p.AttestedInputs(task, position) {
+		if read := inputs[id]; joined && read != "" {
+			continue
+		}
 		input, _ := p.TaskOf(id)
 		if input.PassedHead == "" || id != task && !p.PassedOwnSteps(input) {
 			return nil, false

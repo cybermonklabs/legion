@@ -466,13 +466,20 @@ export function legionToolDescription(host: {
     "(RETURN_REFUSED). " +
     "A testing or review step in a task with no implementer attests its implementation inputs. A failed report names every failed input " +
     "with `failed_tasks`, a list of task ids; all other inputs passed that read. A multi-input failure without identities is refused " +
-    "(FAILED_TASKS_REQUIRED). Legion returns only those of them that are not done to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
+    "(FAILED_TASKS_REQUIRED). Legion takes the report at the head this step read, even where an input moved or returned since. " +
+    "It returns only the failed inputs that are not done to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
+    "An input whose earlier return's rework has not passed its last implementation step again returns no second time: " +
+    "the agent doing that rework gets this report on its role topic. Where a step of a failed input runs again for a stale pass at the head " +
+    "this step read and its agent has started that run, Legion returns the input once, after that run reported, with every report; " +
+    "where a return of the input at another head ends that run first, this report shares that return's rework, and the agent doing it gets " +
+    "this report on its role topic. " +
     "A failed input that is done does not return: it keeps the verdicts it was done with, Legion records the failure as a reported defect of the issue, " +
     "and a report that fails only done inputs counts as a pass of its step. " +
     "When a step of a task with no implementer reads its inputs again, its task names each input that moved since its last read, from the head it read to the head it stands at now. " +
     "A step whose pass a later commit of its task's work made stale runs again in its own session once the task's last step has passed: " +
     "its task names the head its pass read and the head to read up to, and a run that only reads what changed pushes no commit. " +
-    "When the task returns while such a run has not reported, Legion ends that run as a stop ends a step: your session stays, " +
+    "When the task returns while such a run, or any run of a step whose pass a rework's commit made stale, has not reported, " +
+    "Legion ends that run as a stop ends a step: your session stays, " +
     "Legion tells you on your role topic that the run ended and why, takes no report of it, and your step keeps the pass it had, " +
     "so it runs again at the head that holds the rework once the task's last step has passed again. " +
     "A planning, implementing, testing or reviewing phase ends with a handoff record on the " +
