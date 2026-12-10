@@ -1,0 +1,10 @@
+{
+  "Replace": {
+    "internal/launcher/launcher_test.go": "sources/db658f131a7d934080b5d37c3919566a822da4df03805cf4073a458bc7346a4d/launcher_test.go",
+    "internal/launcher/m1_control_test.go": "sources/5b363756604a548a651a97de7e220ce85dd715bc3bb2f9945640176364ce8cf9/m1_control_test.go",
+    "internal/launcher/m1_selected_test.go": "sources/281268d3aca89fbf082848479edb3fbb18980f3c6b392c67e2abc108f5bb45e1/m1_selected_test.go",
+    "internal/testwait/m1_control.go": "sources/d9bfa20ba3d0ea92bfa3618b5a195f64043ba4e43b3b519ec283a331d7a58c62/m1_control.go",
+    "internal/testwait/teardown.go": "sources/95fb239efa0b5f43ee0f5c0f62bf43a83c8790f0d87973f05b7a39466d055db1/teardown.go",
+    "internal/testwait/testwait.go": "sources/24b482818e87a4f10459ec9711a17982d7ac8c939c6d453fb74646220db824f9/testwait.go"
+  }
+}
