@@ -796,12 +796,12 @@ func readHeadOf(attester record.PlanTask, input string) string {
 // holdsReturn says whether rerun, an unreported run of a step of input that runs again for a stale
 // pass, holds the return of input that a failure by attester's step would make (R24: where several
 // steps that attest one task run at one head at the same time, Legion returns that task once, after
-// each of them reported there). It holds where its agent started it, the claim's handshake having
-// confirmed the run's entry, and attester's step read input at the head the rerun reads up to
-// (input's JoinedHead). A run its agent has not started has read no head and holds nothing, and
-// neither does a run at another head: each ends at the return (endStaleRerun).
+// each of them reported there). Only a run marked RerunsStale holds a return, where its agent
+// started it, the claim's handshake having confirmed the run's entry, and attester's step read input
+// at the head the rerun reads up to (input's JoinedHead). A run in its normal place, one its agent
+// has not started, or one at another head holds nothing: each ends at the return (endStaleRerun).
 func (e *Engine) holdsReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, rerun staleRerun, attester, input record.PlanTask) (bool, error) {
-	if input.JoinedHead == "" || readHeadOf(attester, input.Task) != input.JoinedHead {
+	if !input.RerunsStale || input.JoinedHead == "" || readHeadOf(attester, input.Task) != input.JoinedHead {
 		return false, nil
 	}
 	claims, err := e.store.RoleClaims(ctx, tx, []claim.Token{rerun.run.Claim})

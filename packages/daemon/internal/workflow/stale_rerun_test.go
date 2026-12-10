@@ -378,6 +378,112 @@ func TestAForwardMergeThatLandsDuringARerunMovesTheHeadTheRerunReadsUpTo(t *test
 	}
 }
 
+// A step running in its normal place holds no external return, even where its earlier pass is
+// stale and the failure read the head it now reads. a's reviewer passes head-a, then a merge forward
+// moves a's work to merged-forward-a. x joins that work beside a's tester's stale rerun, which fails
+// and returns a. Its implementer passes again at that same head; its tester passes in place, and
+// its reviewer starts in place with its earlier pass still reading head-a. x's failure then returns
+// a at once, gives its report to the implementer and ends the reviewer's unreported run. After the
+// rework passes at repaired-a, x leaves its gate to join that rework.
+//
+// Control: in holdsReturn, replace
+// `if !input.RerunsStale || input.JoinedHead == "" || readHeadOf(attester, input.Task) != input.JoinedHead {`
+// with `if input.JoinedHead == "" || readHeadOf(attester, input.Task) != input.JoinedHead {`.
+// The first return assertion fails: "x's failure left a at step 3 with 1 returns: want its
+// implementer at step 1 with two returns, one for each failure".
+func TestAFailureAtTheHeadOfAStepRunningInItsPlaceReturnsTheTaskAtOnce(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer", "tester", "reviewer"}, agents: []claim.Agent{"implementer", "tester", "reviewer"},
+			state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "x", steps: []string{"tester"}, agents: []claim.Agent{"tester-x"}, needs: []string{"a"}, state: record.TaskWaiting})
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "a", "head-a")
+	})
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleTester)
+	mustTake(t, "a's tester passing head-a", f.complete("a", claim.RoleTester, "tester", "pass", "a-tested"))
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleReviewer)
+	reviewPushing(t, f, "head-a")
+	landMergeForward(t, f, "head-a", "merged-forward-a", phase.Reviewing)
+	joinEnds(t, f.pool, f.engine, f.issue.Key, "x")
+	deliverStart(t, f.pool, f.issue.Key, "x", claim.RoleTester)
+	x := tasksOf(t, f.pool, f.engine, f.issue.Key)["x"]
+	if readHeadOf(x, "a") != "merged-forward-a" {
+		t.Fatalf("x joined a at %+v: want its work at merged-forward-a", x.JoinedInputs)
+	}
+
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleTester)
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	mustTake(t, "a's tester failing its stale rerun",
+		apply("a-retest-failed", attestsAt(f, claim.RoleTester, "tester", "fail", "merged-forward-a", "head-a", "a-retest-failed")))
+	if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.Place != stepPlace(1) || a.Counts.Pass != 1 {
+		t.Fatalf("a's stale tester failure left a %+v: want its implementer at step 1 with one return", a)
+	}
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleImplementer)
+	implementsAt(t, f, "implementer", "merged-forward-a", "a-reimplemented")
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleTester)
+	mustTake(t, "a's tester passing the same head in its place",
+		apply("a-retested", attestsAt(f, claim.RoleTester, "tester", "pass", "merged-forward-a", "merged-forward-a", "a-retested")))
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleReviewer)
+	a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+	reviewed, _ := evidenceOf(f.evidence(), "a", "a", 3)
+	if a.State != record.TaskRunning || a.Place != stepPlace(3) || a.StepWait != record.StepWaitNone || a.RerunsStale ||
+		a.JoinedHead != "merged-forward-a" || reviewed.Verdict != "pass" || reviewed.ReadHead != "head-a" {
+		t.Fatalf("before x's failure, a stands %+v with its reviewer's evidence %+v: want its reviewer running in place with a stale pass of head-a", a, reviewed)
+	}
+	reviewer := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "a", claim.RoleReviewer)
+	if _, err := f.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, handshake_entry, handshake_generation, handshake_queued_at, handshake_confirmed_at)
+		values ($1, 'legion', $2, $2, 'reviewer', 1, 'ses-reviewer', '', 'working', 0, 0, 0, 0, $3, 1, $4, $4)
+		on conflict (token) do update set handshake_entry = $3, handshake_generation = 1, handshake_queued_at = $4, handshake_confirmed_at = $4`,
+		string(reviewer.Claim), f.issue.Key, reviewer.Entry.Entry, stepClock); err != nil {
+		t.Fatalf("record that a's reviewer took its run in place: %v", err)
+	}
+	const report = "x finds that a's merged-forward work violates its input contract"
+	failed := completedBy(t, f.issue.Key, claim.RoleTester, "tester-x", "x", "fail")
+	failed.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "x", claim.RoleTester).Entry.Entry
+	failed.HandoffRecord, failed.Summary = "x-failed-a", report
+	mustTake(t, "x's failure while a's reviewer runs in place", apply("x-failed-a", failed))
+	a = tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+	if a.State != record.TaskRunning || a.Place != stepPlace(1) || a.Counts.Pass != 2 || a.RerunsStale {
+		t.Fatalf("x's failure left a at step %d with %d returns: want its implementer at step 1 with two returns, one for each failure", a.Place.Position, a.Counts.Pass)
+	}
+	starts := startsOfTask(t, f.pool, f.issue.Key, claim.RoleImplementer, "a")
+	if len(starts) != 1 || !strings.Contains(starts[0].Task, report) {
+		t.Fatalf("x's failure queued implementation starts %+v: want one carrying x's report %q", starts, report)
+	}
+	var given bool
+	seedRecord(t, f.pool, func(tx pgx.Tx) (err error) {
+		given, err = f.engine.store.Processed(t.Context(), tx, reportGivenSource, reportGivenKey(f.issue, x, failed.Entry, "a"))
+		return err
+	})
+	if x := tasksOf(t, f.pool, f.engine, f.issue.Key)["x"]; x.StepWait != record.StepWaitAttestation || !given {
+		t.Fatalf("x stands %+v with its failure given %t: want it waiting for a's rework with its report already given", x, given)
+	}
+	var ended []record.CapPrompt
+	for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
+		if message.Claim == reviewer.Claim && strings.Contains(message.Body, "RERUN_ENDED") {
+			ended = append(ended, message)
+		}
+	}
+	if len(ended) != 1 {
+		t.Fatalf("a's reviewer received ended-run messages %+v: want one ending its run at x's return", ended)
+	}
+
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleImplementer)
+	implementsAt(t, f, "implementer", "repaired-a", "a-repaired")
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleTester)
+	mustTake(t, "a's tester passing the repaired work",
+		apply("a-repair-tested", attestsAt(f, claim.RoleTester, "tester", "pass", "repaired-a", "repaired-a", "a-repair-tested")))
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleReviewer)
+	mustTake(t, "a's reviewer completing the repaired work",
+		apply("a-repair-reviewed", attestsAt(f, claim.RoleReviewer, "reviewer", "", "repaired-a", "repaired-a", "a-repair-reviewed")))
+	approveTaskReview(t, f, "a", "repaired-a")
+	if after := tasksOf(t, f.pool, f.engine, f.issue.Key)["x"]; after.StepWait != record.StepWaitJoin || after.JoinAttempt != x.JoinAttempt+1 {
+		t.Fatalf("after a's repair passed, x stands %+v: want a new join instead of its failed report's gate", after)
+	}
+}
+
 // zHeldReport is the summary of z's tester's failure of a at reviewed-a, which a's run again holds
 // (heldRerunWalk).
 const zHeldReport = "z's tester finds that a.txt does not hold what z reads at reviewed-a: a fails"
