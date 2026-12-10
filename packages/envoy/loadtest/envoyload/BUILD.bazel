@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "envoyload",
     srcs = [
+        "ack_tap.go",
         "api_audit.go",
         "api_subjects.go",
         "auth.go",
@@ -12,6 +13,7 @@ go_library(
         "clauses.go",
         "corpus.go",
         "corpus_events.go",
+        "delivery_tap.go",
         "denial_logs.go",
         "drives.go",
         "events.go",
@@ -70,12 +72,14 @@ go_library(
 go_test(
     name = "envoyload_test",
     srcs = [
+        "ack_tap_test.go",
         "api_audit_test.go",
         "auth_test.go",
         "brokerstandin_test.go",
         "build_test.go",
         "capture_scrub_test.go",
         "captured_privacy_test.go",
+        "delivery_tap_test.go",
         "denial_logs_test.go",
         "drives_test.go",
         "events_test.go",
@@ -135,6 +139,7 @@ go_test(
         "@com_github_google_pprof//profile",
         "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//conf",
         "@com_github_nats_io_nats_server_v2//server",
         "@in_gopkg_yaml_v3//:yaml_v3",
