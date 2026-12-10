@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -305,12 +306,12 @@ func (s *server) graphExcerptLog() *slog.Logger {
 // read with a stand-in definition of each label source holds after it, the stand-ins then taken out
 // (withoutStandInDefinitions), or, where that tree does not end in them, read alone. It is read
 // where it stands, for one answer, and cached and stored nowhere.
-func excerptTreeWithout(mode pmdoc.DisplayMode, markdown string, source blockTreeSource, hidden []int) model.DisplayTree {
+func excerptTreeWithout(mode pmdoc.DisplayMode, markdown string, source blockTreeSource, hidden []int) displaymodel.DisplayTree {
 	if len(source.labels) > 0 {
 		tree := pmdoc.DisplayJSONWithout(pmdoc.WithStandInDefinitions(markdown, source.labels), mode, hidden)
 		if shown, ok := withoutStandInDefinitions(tree, len(source.labels)); ok {
-			return model.DisplayTree(shown)
+			return displaymodel.DisplayTree(shown)
 		}
 	}
-	return model.DisplayTree(pmdoc.DisplayJSONWithout(markdown, mode, hidden))
+	return displaymodel.DisplayTree(pmdoc.DisplayJSONWithout(markdown, mode, hidden))
 }

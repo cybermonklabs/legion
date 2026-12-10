@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -2092,7 +2093,7 @@ func searchTextProblem(searchText string) *apiError {
 // route made at its handler's entry (startSearchRecord), and the reads it makes once runSearch has
 // answered hits are steps of that record: asks_at_cut at a cut, and display. A page of no hit -
 // a query of no lexeme among them - reads neither, and a step that did not run is not listed.
-func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchParameters) (model.SearchResponse, error) {
+func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchParameters) (displaymodel.SearchResponse, error) {
 	ctx := r.Context()
 	response, err := s.runSearch(ctx, origin, parameters)
 	// A statement its bound ended found nothing, and a later search, or a narrower one, may
@@ -2106,11 +2107,11 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		if errors.As(err, &ended) {
 			bound = ended.bound
 		}
-		return model.SearchResponse{}, errorf(apicode.SearchTimeout,
+		return displaymodel.SearchResponse{}, errorf(apicode.SearchTimeout,
 			"the search statement ran past its %s bound, so nothing was found; try again later or narrow the query", store.StatementTimeout(bound))
 	}
 	if err != nil {
-		return model.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, err
 	}
 	trace := searchTraceOf(ctx)
 	// What search made of the words, for a caller that shows a person what it did with them;
@@ -2128,7 +2129,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		step.endWith(ctx, err)
 		if err != nil {
 			trace.fail(ctx, err)
-			return model.SearchResponse{}, err
+			return displaymodel.SearchResponse{}, err
 		}
 	}
 	// TookMS counts the reads for the search's reader.
@@ -2138,7 +2139,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	step.endWith(ctx, err)
 	if err != nil {
 		trace.fail(ctx, err)
-		return model.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, err
 	}
 	response.TookMS += time.Since(started).Milliseconds()
 	return response, nil
@@ -2149,7 +2150,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 // (attachAskStates, attachItemAuthors), with the display trees of the texts they carry for a
 // caller that reads them (trees). It is read for the search routes alone: the write-time
 // suggestions (relatedSearch) rank the same bodies but never show either.
-func (s *server) readSearchDisplay(ctx context.Context, results []model.SearchResult, trees bool) error {
+func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.SearchResult, trees bool) error {
 	reader := s.readDisplayTrees(ctx, trees)
 	if s.beforeSearchAskStates != nil {
 		if err := s.beforeSearchAskStates(ctx); err != nil {
@@ -2216,9 +2217,9 @@ func (s *server) readSearchDisplay(ctx context.Context, results []model.SearchRe
 // (startSearchRecord) and stores once it has answered. Where ctx carries none, as for the
 // answerer's searches (goingSearch), it makes its own and stores the record when it returns, with
 // its own time and status.
-func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, parameters searchParameters) (response model.SearchResponse, err error) {
+func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, parameters searchParameters) (response displaymodel.SearchResponse, err error) {
 	if !origin.Valid() {
-		return model.SearchResponse{}, errSearchWithoutOrigin
+		return displaymodel.SearchResponse{}, errSearchWithoutOrigin
 	}
 	trace := searchTraceOf(ctx)
 	if trace == nil {
@@ -2236,7 +2237,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	keys, err := s.searchOwnIssueKeys(ctx, parameters.text, parameters.numberScope())
 	step.endWith(ctx, err)
 	if err != nil {
-		return model.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, err
 	}
 	parameters.ownKeys = keys
 	if len(keys) == 0 {
@@ -2254,11 +2255,11 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}
 		step.endWith(ctx, err)
 		if err != nil {
-			return model.SearchResponse{}, err
+			return displaymodel.SearchResponse{}, err
 		}
 		if nodes == 0 {
 			parameters.noteShape(ctx, searchShapeNone)
-			return model.SearchResponse{Results: []model.SearchResult{}, Limit: parameters.limit, Offset: parameters.offset}, nil
+			return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: parameters.limit, Offset: parameters.offset}, nil
 		}
 	}
 	run := s.runKeywordOnlyDegraded
@@ -2275,11 +2276,11 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		slots := s.meaningSearchSlots()
 		if parameters.waitForMeaning {
 			if err := slots.waitForAnswerer(ctx); err != nil {
-				return model.SearchResponse{}, err
+				return displaymodel.SearchResponse{}, err
 			}
 		} else if refusal := slots.admitInteractive(); refusal != nil {
 			parameters.noteShape(ctx, searchShapeBusy)
-			return model.SearchResponse{}, refusal
+			return displaymodel.SearchResponse{}, refusal
 		}
 		defer slots.release()
 		// embedQuery records its own step and why the search fell back where it did.
@@ -2288,7 +2289,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			slog.Warn("dispatch search: query embedding unavailable, answering keyword-only", "error", err)
 		} else {
 			trace.noteVectorSet(s.deps.Embedder.Identity())
-			run = func(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
+			run = func(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
 				return s.runMeaningSearchWithFallback(ctx, parameters, vector)
 			}
 		}
@@ -2297,7 +2298,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	// step name: the trace holds the step open while run runs (searchTrace.startStatement), and
 	// ends it once run returns, unless the meaning run's keyword fallback ended it already
 	// (searchTrace.handOffStatement).
-	statementStep := func(name string, parameters searchParameters) (model.SearchResponse, error) {
+	statementStep := func(name string, parameters searchParameters) (displaymodel.SearchResponse, error) {
 		trace.startStatement(name)
 		response, err := run(ctx, parameters)
 		if err != nil {
@@ -2308,20 +2309,20 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	}
 	started := time.Now()
 	if response, err = statementStep(searchStepStatement, parameters); err != nil {
-		return model.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, err
 	}
 	if response.Total == 0 && parameters.versions == nil {
 		step := trace.start(searchStepRarestWords)
 		words, err := s.searchRarestWords(ctx, parameters)
 		step.endWith(ctx, err)
 		if err != nil {
-			return model.SearchResponse{}, err
+			return displaymodel.SearchResponse{}, err
 		}
 		if len(words) > 0 {
 			parameters.broaden = words
 			parameters.excluded = parameters.queryReading().excludedWords()
 			if response, err = statementStep(searchStepBroadenedStatement, parameters); err != nil {
-				return model.SearchResponse{}, err
+				return displaymodel.SearchResponse{}, err
 			}
 			response.Query.Broadened = true
 			// What the caller waited for is all three reads: the query as typed, its words' df,
@@ -2333,7 +2334,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	err = s.stampSearchPostMarks(ctx, response.Results)
 	step.endWith(ctx, err)
 	if err != nil {
-		return model.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, err
 	}
 	return response, nil
 }
@@ -2356,7 +2357,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 // none. A meaning statement that answered or failed otherwise, and one that ended with under a
 // millisecond left for the read, which then runs none, leave the statement's step for runSearch to
 // end and the record a meaning search's.
-func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters searchParameters, vector []float32) (model.SearchResponse, error) {
+func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters searchParameters, vector []float32) (displaymodel.SearchResponse, error) {
 	if _, atCut := asof.CutFrom(ctx); !atCut && s.deps.SearchHedgeAfter > 0 {
 		return s.runHedgedMeaningSearch(ctx, parameters, vector)
 	}
@@ -2373,7 +2374,7 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 	bound := time.Until(deadline)
 	shape := logMeaningStatementEnded(ctx, parameters, err)
 	if bound < time.Millisecond {
-		return model.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, err
 	}
 	if parameters.logKey != "" {
 		accesslog.NoteSearchFallback(ctx, searchFallbackKeyword)
@@ -2387,7 +2388,7 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", fallbackErr, "search_key", parameters.logKey, "search_shape", shape)
 	}
 	if fallbackErr != nil || len(response.Results) == 0 || fallbackCtx.Err() != nil {
-		return model.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, err
 	}
 	response.Degraded = contracts.SearchDegradedMeaningTimeout
 	response.TookMS = time.Since(started).Milliseconds()
@@ -2446,14 +2447,14 @@ func logMeaningStatementEnded(ctx context.Context, parameters searchParameters, 
 // still made the search; a read the hedge started earlier ran beside the statement's step. A
 // meaning statement that decided the search leaves the record a meaning search's, and the read
 // it beat is no step of it.
-func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchParameters, vector []float32) (model.SearchResponse, error) {
+func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchParameters, vector []float32) (displaymodel.SearchResponse, error) {
 	meaningCtx, err := store.ForConcurrentRead(ctx)
 	if err != nil {
-		return model.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, err
 	}
 	keywordRead, err := store.ForConcurrentRead(ctx)
 	if err != nil {
-		return model.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
 	deadline := started.Add(cmp.Or(s.searchFallbackBudget, searchStatementBound))
@@ -2497,7 +2498,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 	shape := logMeaningStatementEnded(ctx, parameters, err)
 	startKeyword()
 	if cancelKeyword == nil {
-		return model.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, err
 	}
 	defer cancelKeyword()
 	if parameters.logKey != "" {
@@ -2512,7 +2513,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", keyword.err, "search_key", parameters.logKey, "search_shape", shape)
 	}
 	if keyword.err != nil || len(keyword.response.Results) == 0 {
-		return model.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, err
 	}
 	keyword.response.Degraded = contracts.SearchDegradedMeaningTimeout
 	keyword.response.TookMS = time.Since(started).Milliseconds()
@@ -2525,7 +2526,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 // deadline, so the outcome is read when the read returns, as runMeaningSearchWithFallback reads
 // fallbackCtx then.
 type hedgedKeywordRead struct {
-	response model.SearchResponse
+	response displaymodel.SearchResponse
 	err      error
 	outcome  string
 }
@@ -2543,7 +2544,7 @@ type hedgedKeywordRead struct {
 // its own transaction (clearDeletedPostBody, refs.TombstoneItem). This stamp is the backstop
 // for a hit of a deleted post all the same, which no path of this build produces: it carries the
 // empty snippet the cleared body gives, and the mark is what tells its reader the post is deleted.
-func (s *server) stampSearchPostMarks(ctx context.Context, results []model.SearchResult) error {
+func (s *server) stampSearchPostMarks(ctx context.Context, results []displaymodel.SearchResult) error {
 	var comments, messages []string
 	for _, result := range results {
 		switch result.Kind {
@@ -2600,7 +2601,7 @@ func (s *server) stampSearchPostMarks(ctx context.Context, results []model.Searc
 // success: the one thing both of runSearch's fallback branches (no embedder configured, or the
 // query's own embedding failing) do identically. runSearch has already run the numnode check
 // before ever reaching here. It names its shape on the request line first (noteShape).
-func (s *server) runKeywordOnlyDegraded(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
+func (s *server) runKeywordOnlyDegraded(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
 	parameters.noteShape(ctx, searchShapeKeywordDegraded)
 	response, err := s.runKeywordSearch(ctx, parameters, searchStatementBound)
 	if err == nil {
@@ -2611,7 +2612,7 @@ func (s *server) runKeywordOnlyDegraded(ctx context.Context, parameters searchPa
 
 // runKeywordsOnly runs the keyword statement for a request that asked for keywords alone
 // (keywords_only), naming that shape on the request line first (noteShape).
-func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
+func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
 	parameters.noteShape(ctx, searchShapeKeyword)
 	return s.runKeywordSearch(ctx, parameters, searchStatementBound)
 }
@@ -2624,11 +2625,11 @@ func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameter
 // The caller receives the PostgreSQL error, with bound on it where Postgres ended the statement
 // (searchEndedAt). A failed fallback keeps the original timeout.
 // Rollback releases the connection even when the caller has left.
-func (s *server) runKeywordSearch(ctx context.Context, parameters searchParameters, bound time.Duration) (model.SearchResponse, error) {
+func (s *server) runKeywordSearch(ctx context.Context, parameters searchParameters, bound time.Duration) (displaymodel.SearchResponse, error) {
 	started := time.Now()
 	tx, err := s.beginKeywordScan(ctx, bound, parameters.trees)
 	if err != nil {
-		return model.SearchResponse{}, searchEndedAt(err, bound)
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	statements := parameters.kinds.statements()
@@ -2646,13 +2647,13 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	}
 	rows, err := tx.Query(ctx, statement, searchQueryArguments(parameters)...)
 	if err != nil {
-		return model.SearchResponse{}, searchEndedAt(err, bound)
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	defer rows.Close()
 
 	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
 	if err != nil {
-		return model.SearchResponse{}, searchEndedAt(err, bound)
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
@@ -2677,12 +2678,12 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 // bound searchBounds gives it, which it carries where Postgres ended it (searchEndedAt). It
 // returns a statement cancellation to its caller, which can serve marked keyword results for a
 // statement timeout and otherwise leaves the error unchanged.
-func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, vector []float32) (model.SearchResponse, error) {
+func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, vector []float32) (displaymodel.SearchResponse, error) {
 	started := time.Now()
 	bound, _ := s.searchBounds(ctx)
 	tx, err := s.beginMeaningScan(ctx, parameters.trees)
 	if err != nil {
-		return model.SearchResponse{}, searchEndedAt(err, bound)
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	var statement, shape string
@@ -2718,13 +2719,13 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	rows, err := tx.Query(ctx, statement,
 		searchMeaningQueryArguments(parameters, vector, s.deps.Embedder.Identity())...)
 	if err != nil {
-		return model.SearchResponse{}, searchEndedAt(err, bound)
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	defer rows.Close()
 
 	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
 	if err != nil {
-		return model.SearchResponse{}, searchEndedAt(err, bound)
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
@@ -2918,10 +2919,10 @@ const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key
 // scanSearchRows reads the shared keyword/meaning/related/as-of column shape into a response:
 // identity and score, headline/window/sentinels, then PostgreSQL's window start and optional
 // statement-owned full source and authored pieces. q is the original query text for searchHref.
-func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (model.SearchResponse, error) {
-	response := model.SearchResponse{Results: []model.SearchResult{}, Limit: limit, Offset: offset}
+func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
+	response := displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}
 	for rows.Next() {
-		var result model.SearchResult
+		var result displaymodel.SearchResult
 		var kind, ownerKind, id, headline, source *string
 		var start, stop string
 		var pairFree bool
@@ -2961,7 +2962,7 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 			&originText,
 			&originPieces,
 		); err != nil {
-			return model.SearchResponse{}, err
+			return displaymodel.SearchResponse{}, err
 		}
 		// A page past the last reachable row is one row of totals and no hit.
 		if kind == nil {
@@ -3020,21 +3021,21 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 		// headline is the empty snippet here too, for the reason above: the tree of no text.
 		if trees {
 			if result.Kind == "ask" && originText != nil && originPieces == nil {
-				return model.SearchResponse{}, fmt.Errorf("search snippet origin: ask source has no authored pieces")
+				return displaymodel.SearchResponse{}, fmt.Errorf("search snippet origin: ask source has no authored pieces")
 			}
 			tree, eligible, err := pmdoc.DisplaySearchSnippetJSON(snippet, deref(source), start, stop, mode,
 				pmdoc.SearchSource{Text: deref(originText), WindowStart: windowStart, Pieces: originPieces})
 			if err != nil {
-				return model.SearchResponse{}, err
+				return displaymodel.SearchResponse{}, err
 			}
-			result.SnippetTree = model.DisplayTree(tree)
+			result.SnippetTree = displaymodel.DisplayTree(tree)
 			result.SnippetTreeTaskComments = eligible
 		}
 		result.Href = searchHref(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, matchBlockID, q)
 		response.Results = append(response.Results, result)
 	}
 	if err := rows.Err(); err != nil {
-		return model.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, err
 	}
 	return response, nil
 }

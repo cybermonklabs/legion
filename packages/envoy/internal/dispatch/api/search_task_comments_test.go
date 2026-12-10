@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -82,9 +82,9 @@ func TestSearchTaskCommentsSurviveBothSourceCuts(t *testing.T) {
 func TestSearchTaskCommentWireIsOptionalAndAdditive(t *testing.T) {
 	t.Parallel()
 	field := "snippet_tree_task_comments"
-	result := model.SearchResult{Kind: "document", ID: "source",
+	result := displaymodel.SearchResult{Kind: "document", ID: "source",
 		Snippet:                 "&lt;!-- --&gt; <mark>zqorigin</mark>",
-		SnippetTree:             model.DisplayTree(json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"html","attrs":{"value":"<!-- -->"}}]}]}`)),
+		SnippetTree:             displaymodel.DisplayTree(json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"html","attrs":{"value":"<!-- -->"}}]}]}`)),
 		SnippetTreeTaskComments: []int{0}}
 	raw, err := json.Marshal(result)
 	if err != nil {
@@ -147,7 +147,7 @@ func TestSearchTaskCommentOriginFailureIsASearchError(t *testing.T) {
 		record.RawSource != record.NormalizedWindow {
 		t.Fatalf("the baseline row is not read with searchRowShape's sentinels, window start and source: %+v", record)
 	}
-	scan := func(shape string) (model.SearchResponse, error) {
+	scan := func(shape string) (displaymodel.SearchResponse, error) {
 		t.Helper()
 		rows, err := database.Pool.Query(t.Context(), shape, record.Headline, record.NormalizedWindow)
 		if err != nil {
