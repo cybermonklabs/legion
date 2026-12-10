@@ -393,6 +393,8 @@ export class FakeDispatch {
   /** How many attempts there were when the person pressed Stop (`pressStop`). */
   #pressed: number | undefined;
   #arrivalWaiters: { route: DispatchRoute; count: number; resolve: () => void }[] = [];
+  /** The last reply id this Dispatch made (`nextReplyID`): the message's own id holds 1. */
+  #replyIDs = 1;
 
   constructor(options: FakeDispatchOptions = {}) {
     this.messageID = options.messageID ?? ATTEMPT_MESSAGE_ID;
@@ -400,6 +402,13 @@ export class FakeDispatch {
     this.attempt = options.attempt ?? 1;
     this.body = options.body ?? "A person's Send";
     this.#attempts = [attemptRecord(this.attempt, this.sessionID, "steer")];
+  }
+
+  /** A reply id no other reply of this Dispatch holds, a first reply's and a follow-up's alike,
+   *  whatever the attempt: the message id's form with the next count. */
+  #nextReplyID(): string {
+    this.#replyIDs++;
+    return `00000000-0000-4000-8000-${String(this.#replyIDs).padStart(12, "0")}`;
   }
 
   get generation(): number {
@@ -908,7 +917,7 @@ export class FakeDispatch {
       ) {
         const followUp = {
           ...reply,
-          id: `00000000-0000-4000-8000-${String(record.followUps.size + 3).padStart(12, "0")}`,
+          id: this.#nextReplyID(),
           body,
           in_reply_to: reply.id,
         };
@@ -927,7 +936,7 @@ export class FakeDispatch {
       request.answer = { status: 200, body: this.#attemptJson(record) };
     } else {
       record.reply = {
-        id: `00000000-0000-4000-8000-00000000000${record.attempt + 1}`,
+        id: this.#nextReplyID(),
         body: request.body.body,
         author: { kind: "session", id: record.sessionID },
         created_at: timestamp,

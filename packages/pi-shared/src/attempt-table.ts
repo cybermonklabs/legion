@@ -204,7 +204,7 @@ export const ATTEMPT_EVENTS = {
   "malformed-frame": "A malformed frame still names this already-handled attempt.",
   "queue-bound": "A queue-bound refusal would act on this attempt.",
   retry:
-    "The person retries the Send as an Aside: Dispatch opens attempt 2 of the message to the same session, and the relay delivers attempt 2's one frame to the live process. It is an Aside because Dispatch keys a message's send by message and mode, the same for every attempt (`packages/envoy/internal/dispatch/api/message_delivery.go:1018-1023`), so a retry in the Send's own mode repeats its dedupe key, which the stream and the host drop as a repeat inside the duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS`, `packages/contracts/src/dispatch-api-constants.ts:514-566`).",
+    "The person retries the Send as an Aside: Dispatch opens attempt 2 of the message to the same session, and the relay delivers attempt 2's one frame to the live process. It is an Aside because Dispatch keys a message's send by message and mode, the same for every attempt (the send's `key` in `deliverMessageResuming`, `packages/envoy/internal/dispatch/api/message_delivery.go`), so a retry in the Send's own mode repeats its dedupe key, which the stream and the host drop as a repeat inside the duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS` in `packages/contracts/src/dispatch-api-constants.ts`).",
   "agent-reply":
     "The agent answers the Send with `dispatch message --in-reply-to`, whose post names attempt 1.",
 } as const;
@@ -217,12 +217,33 @@ export const ATTEMPT_KINDS = ["plain", "command"] as const;
 export type AttemptKind = (typeof ATTEMPT_KINDS)[number];
 export const ATTEMPT_HANDOFF_MODES = ["bridge", "mod-prompt", "not-applicable"] as const;
 export type AttemptHandoffMode = (typeof ATTEMPT_HANDOFF_MODES)[number];
-/** Claude has two production handoff paths; the other hosts have one native path. The first
- *  is a host's default, so the list is never empty. */
+/** Each host's production handoff paths: Claude has two, and the other hosts one native path.
+ *  The first is a host's default, so no list is empty. */
+const HOST_HANDOFF_MODES = {
+  claude: ["bridge", "mod-prompt"],
+  codex: ["not-applicable"],
+  pi: ["not-applicable"],
+} as const satisfies Record<AttemptHost, readonly [AttemptHandoffMode, ...AttemptHandoffMode[]]>;
+/** A host's production handoff paths (`HOST_HANDOFF_MODES`), its default first. */
 export function handoffModesFor(
   host: AttemptHost
 ): readonly [AttemptHandoffMode, ...AttemptHandoffMode[]] {
-  return host === "claude" ? ["bridge", "mod-prompt"] : ["not-applicable"];
+  return HOST_HANDOFF_MODES[host];
+}
+/** A variant a host runs, as `host/kind/mode`, its mode one of that host's own. */
+type AttemptVariantKey = {
+  [Host in AttemptHost]: `${Host}/${AttemptKind}/${(typeof HOST_HANDOFF_MODES)[Host][number]}`;
+}[AttemptHost];
+/** The key of the variant `host`, `kind`, `mode`; a mode the host does not run throws, naming
+ *  it. */
+function attemptVariantKey(
+  host: AttemptHost,
+  kind: AttemptKind,
+  mode: AttemptHandoffMode
+): AttemptVariantKey {
+  const modes: readonly AttemptHandoffMode[] = HOST_HANDOFF_MODES[host];
+  if (!modes.includes(mode)) throw new Error(`${host} runs no ${mode} handoff`);
+  return `${host}/${kind}/${mode}` as AttemptVariantKey;
 }
 /**
  * A test that exercises a cell: its file, relative to the repository's root, and its title exactly
@@ -1591,7 +1612,8 @@ export const SOURCE_ATTEMPT_CELLS: readonly AttemptCell[] = sourceRows.map(
  * schedules remain covered by the hosts' separate pair/repetition tests.
  * Settlement is a deterministic continuation, not another enumerated order.
  * The person's one retry opens a second attempt of the same message to the same session, as an
- * Aside: Dispatch keys a message's send by message and mode (`message_delivery.go:1018-1023`), so
+ * Aside: Dispatch keys a message's send by message and mode (the send's `key` in
+ * `deliverMessageResuming`, `message_delivery.go`), so
  * a retry in the first attempt's mode repeats that frame's dedupe key and never reaches the
  * session inside the duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS`), while a mode change is a
  * frame of its own. Its
@@ -3287,9 +3309,14 @@ const effects: Record<OrderEvent, string> = {
   "agent-reply":
     "Post the agent's reply, which names attempt 1, which Dispatch holds withdrawn: Dispatch stores it on attempt 2; a withdrawal or a reply stored first stays.",
 };
+/** An `/order` cell's state and event, `state/event`, as `modelStateEvents` pairs them. */
+type OrderCellKey = {
+  [State in keyof typeof modelStateEvents]: `${State}/${(typeof modelStateEvents)[State][number]}`;
+}[keyof typeof modelStateEvents];
 /** The outcomes of the cells that check the findings the retry was added for, in place of their
- *  event's own effect. */
-const orderCellOutcomes: Readonly<Partial<Record<string, string>>> = {
+ *  event's own effect. A key names an `/order` cell, so a misspelt one is a type error, and the
+ *  check below `ORDER_ATTEMPT_CELLS` throws for one that reaches it anyway. */
+const orderCellOutcomes: Readonly<Partial<Record<OrderCellKey, string>>> = {
   "retried-restored-older/stop":
     "Withdraw the restored attempt 1 and name it with its attempt (`withdrawn_attempts`), attempt 2 too only where this process withdrew it: Dispatch withdraws exactly the named attempts (`recordWithdrawals`), so attempt 1 reads Not run and attempt 2 keeps its turn, its write or its card.",
   "retried-after-withdrawal/agent-reply":
@@ -3330,12 +3357,18 @@ export const ORDER_ATTEMPT_CELLS: readonly AttemptCell[] = Object.entries(modelS
         hosts:
           orderCellHosts[`${state}/${event}`] ??
           (stopOrCommand ? (["claude", "pi"] as const) : all),
-        outcome: orderCellOutcomes[`${state}/${event}`] ?? effects[event],
+        // Built from the pair `modelStateEvents` holds, which is what `OrderCellKey` spells.
+        outcome: orderCellOutcomes[`${state}/${event}` as OrderCellKey] ?? effects[event],
         codePaths: [],
         tests: [],
       };
     })
 );
+// A finding's outcome whose key names no `/order` cell would check nothing.
+for (const key of Object.keys(orderCellOutcomes)) {
+  if (!ORDER_ATTEMPT_CELLS.some((cell) => cell.key === `${key}/order`))
+    throw new Error(`orderCellOutcomes names ${key}, which is no /order cell`);
+}
 export const RECOVERY_ATTEMPT_CELLS = [
   {
     key: "reserved/recover/codex-command-refusal",
@@ -3790,7 +3823,7 @@ type RetryOutcomes = readonly [
   readonly (readonly [number, number])[],
 ];
 /** Each variant's settled outcomes of the orders that hold a retry (`ORDER_OUTCOMES`). */
-const RETRY_OUTCOMES: Readonly<Record<string, readonly RetryOutcomes[]>> = {
+const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[]>> = {
   "claude/plain/bridge": [
     [
       ["none", false],
@@ -4180,7 +4213,7 @@ export const ORDER_OUTCOMES: readonly OrderOutcome[] = ATTEMPT_HOSTS.flatMap((ho
             }
           )
         ),
-      ...(RETRY_OUTCOMES[`${host}/${kind}/${mode}`] ?? []).flatMap(([first, second, counts]) =>
+      ...RETRY_OUTCOMES[attemptVariantKey(host, kind, mode)].flatMap(([first, second, counts]) =>
         counts.map(([cards, replyPosts]) => {
           const sample = initialOrderState();
           settledSample(sample, kind, first);
