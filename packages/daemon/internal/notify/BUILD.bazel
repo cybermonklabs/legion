@@ -31,6 +31,8 @@ go_test(
         "session_test.go",
         "transport_test.go",
     ],
+    # Large captured requests live in .request.json.gz files beside their JSON fixtures.
+    # Both forms are runfiles of the captured-answer readers.
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/subject-project.json",  # keep
     ],

@@ -15,7 +15,7 @@
 # answers. 504-receipt-timeout is the answer of an older listener, which waits for its holder's
 # receipt, and is made only when it is named:
 #
-#   capture.sh 1917c68c619e8ead89046ff83011df4e392d5810
+#   capture.sh 69d535656cbbd4b0138e0e5fd0f265ccd727a8bf 413-forward-too-large 413-forward-relay-room
 #   capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
 #
 # It is heavy work: it compiles the listener and runs up to five NATS servers and two listeners at
@@ -96,8 +96,8 @@ mkdir -p "$bin" "$logs" "$work/setup" "$out"
 # refuses one of an id it does not hold.
 main_ids=(503-starting 401-unauthorized 503-identity-unchecked 421-host 413-body 200-holder
 	200-duplicate 404-unclaimed 404-lapsed-unresponsive 404-lapsed-gone 403-capability
-	403-publish-denied 413-forward-too-large 400-forward-refused 500-claim-unreadable
-	503-bus-unanswered 503-stored-copy-unreadable)
+	403-publish-denied 413-forward-too-large 413-forward-relay-room 400-forward-refused
+	500-claim-unreadable 503-bus-unanswered 503-stored-copy-unreadable)
 cluster_ids=(503-maybe-stored-in-process)
 full_ids=(504-delivery-failed 503-stored-copy-unreadable-maybe-stored)
 receipt_ids=(504-receipt-timeout)
@@ -413,6 +413,80 @@ authorization {
 	claim "$main_port" ses_capture_deleted ACME-9003
 }
 
+# relay_band_probe <task bytes> records one real publish under scratch, not CAPTURE_OUT. Its
+# caller owns the row counter and probe directory; all rows, including the final capture's, have
+# six digits so each forward's dedupe key and stored headers keep the same serialized length.
+# A fresh row is essential: a confirmed key can return 200 before the forward's size check.
+relay_band_probe() {
+	local bytes=$1 out
+	relay_row=$((relay_row + 1))
+	[ "$relay_row" -le 999999 ] || die "the relay-band probes exhausted their six-digit rows"
+	probe_dir=$band/$relay_row
+	out=$probe_dir
+	mkdir -p "$out"
+	printf '%s\t%s\n' "$relay_row" "$bytes" >>"$band/inputs.tsv"
+	capture probe "$main_url" -issue ACME-9001 -row "$relay_row" -task-bytes "$bytes" \
+		>"$probe_dir/capture.log" 2>&1 || die "the relay-band probe wrote no answer: $probe_dir/capture.log"
+	probe_status=$(jq -er '.response.status' "$probe_dir/probe.json")
+	jq -r --arg row "$relay_row" --arg bytes "$bytes" \
+		'[$row, $bytes, .response.status, .request.body_sha256] | @tsv' \
+		"$probe_dir/probe.json" >>"$band/answers.tsv"
+	case "$probe_status" in
+	200)
+		jq -e '.response.body | fromjson |
+			.holder == "ses_capture_holder" and .holder_state == "live" and (has("duplicate") | not)' \
+			"$probe_dir/probe.json" >/dev/null ||
+			die "the relay-band probe was not a new forward to the live holder: $probe_dir"
+		;;
+	413) ;;
+	*) die "the relay-band probe answered $probe_status, not 200 or 413: $probe_dir" ;;
+	esac
+}
+
+# relay_band_answer bisects real Publisher/listener exchanges, from an ordinary 200 to the
+# existing physical-413 input. Above its original length, -task-bytes adds one ASCII byte to
+# the notice's task and therefore to the serialized forward; no envelope or header is rebuilt
+# here. The first refused byte must name the relay frame, whose check follows the physical
+# check, and the adjacent smaller input must still reach this same live holder.
+relay_band_answer() {
+	local low=0 high=$((1536 * 1024)) mid relay_row=800000
+	local band probe_dir probe_status refused
+	band=$(mktemp -d "$work/relay-band.XXXXXX")
+	printf 'row\ttask_bytes\n' >"$band/inputs.tsv"
+	printf 'row\ttask_bytes\tstatus\tbody_sha256\n' >"$band/answers.tsv"
+	relay_band_probe "$low"
+	[ "$probe_status" = 200 ] || die "the ordinary relay-band input was not accepted: $probe_dir"
+	relay_band_probe "$high"
+	jq -e '.response.status == 413 and
+		(.response.body | fromjson | .error | contains("bytes, its headers included, against the server'\''s max payload of"))' \
+		"$probe_dir/probe.json" >/dev/null ||
+		die "the relay-band upper input was not the physical 413: $probe_dir"
+	refused=$probe_dir
+	while [ $((high - low)) -gt 1 ]; do
+		mid=$(((low + high) / 2))
+		relay_band_probe "$mid"
+		if [ "$probe_status" = 200 ]; then
+			low=$mid
+		else
+			high=$mid
+			refused=$probe_dir
+		fi
+	done
+	jq -e '.response.status == 413 and
+		(.response.body | fromjson | .error | contains("which reaches a session in a relay frame of"))' \
+		"$refused/probe.json" >/dev/null ||
+		die "the first refused task byte was not the relay-room 413: $refused"
+	relay_band_probe "$low"
+	[ "$probe_status" = 200 ] || die "the adjacent smaller relay-band input was not accepted: $probe_dir"
+	relay_row=$((relay_row + 1))
+	[ "$relay_row" -le 999999 ] || die "the relay-band capture exhausted its six-digit rows"
+	printf 'accepted_task_bytes\t%s\nrefused_task_bytes\t%s\naccepted_probe\t%s\nrefused_probe\t%s\ncapture_row\t%s\n' \
+		"$low" "$high" "$probe_dir" "$refused" "$relay_row" >"$band/boundary.tsv"
+	echo "capture.sh: relay-room task bytes $high, adjacent accepted $low; evidence: $band"
+	capture 413-forward-relay-room "$main_url" -issue ACME-9001 -row "$relay_row" -task-bytes "$high"
+	expect 413-forward-relay-room
+}
+
 # main_answers makes every answer of the main listener but the two that wait or stop it.
 main_answers() {
 	if wants 503-starting; then
@@ -473,6 +547,9 @@ main_answers() {
 		# of 1 MiB.
 		capture 413-forward-too-large "$main_url" -issue ACME-9001 -row 113 -task-bytes $((1536 * 1024))
 		expect 413-forward-too-large
+	fi
+	if wants 413-forward-relay-room; then
+		relay_band_answer
 	fi
 	if wants 403-capability; then
 		# A payload whose delivery mode the holder, registered with no capability, does not advertise.
@@ -723,7 +800,7 @@ full_listener() {
 fill() {
 	local size n
 	for size in 262144 16384 1024 64 1; do
-		for n in $(seq 1 200); do
+		for ((n = 0; n < 200; n++)); do
 			head -c "$size" /dev/zero | tr '\0' x |
 				full_nats pub --jetstream --force-stdin --quiet notifications.team.capturefill >>"$logs/fill.log" 2>&1 || break
 		done
