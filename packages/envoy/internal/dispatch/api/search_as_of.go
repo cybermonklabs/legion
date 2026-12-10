@@ -403,11 +403,11 @@ const (
 // (searchAsOfPostRowFilters).
 var searchAsOfPostArms = [...]string{
 	"\n" + searchAsOfCommentArm + `, q
-   where c.kind = 'comment' and ($2 = '' or coalesce(i.project_key, p.key) = $2) and ` + searchOwnedReadable("coalesce(i.project_key, p.key)") +
+   where c.kind = 'comment' and ($2 = '' or coalesce(i.project_key, p.key) = $2) and ` + searchOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
 		searchAsOfPostRowFilters("i.status", "c", searchAsOfEditedAt("comments", "c.id")),
 	"\n" + searchAsOfAskArm + `, q
    where k.kind = 'ask' and ($2 = '' or ` + searchAsOfAskProject + ` = $2) and ` +
-		searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskDocumentProject+" is not null)", searchAsOfAskProject) +
+		searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskDocumentProject+" is not null)", searchAsOfAskProject, searchAsOfAskDocumentSession) +
 		searchAsOfPostRowFilters("i.status", "k", searchAsOfEditedAt("asks", "k.id")),
 	"\n" + searchAsOfMessageArm + `, q
    where m.kind = 'message' and ($2 = '' or i.project_key = $2) and ` + searchReadable("i.project_key") +
@@ -512,6 +512,14 @@ var searchAsOfAskProject = `coalesce(i.project_key, ` + searchAsOfAskDocumentPro
 // only for an ask whose issue is not at the cut.
 const searchAsOfAskDocumentProject = `(
            select p.key from artifacts a join projects p on p.key = a.project_key
+            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))`
+
+// searchAsOfAskDocumentSession is the session whose conversation file the document of the ask
+// aliased k is at the cut, read as searchAsOfAskDocumentProject reads its project: null for a
+// document of a project and for an ask on no document. It is read for an ask of no project alone
+// (searchAsOfOwnedReadable), and no write moves a document between a project and a session.
+const searchAsOfAskDocumentSession = `(
+           select a.session_id from artifacts a
             where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))`
 
 // searchAsOfDocumentLegs is searchDocumentKeywordLeg at the cut, a timestamptz literal: each
@@ -846,7 +854,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                       left join artifacts a on a.id = c.artifact_id
                       left join meaning_projects p on p.key = a.project_key, q
                      where true`+project("coalesce(present_issue.project_key, p.key)")+
-				" and "+searchAsOfOwnedReadable("(c.issue_key is not null or p.key is not null)", "coalesce(present_issue.project_key, p.key)")+
+				" and "+searchAsOfOwnedReadable("(c.issue_key is not null or p.key is not null)", "coalesce(present_issue.project_key, p.key)", "a.session_id")+
 				searchStatusFilter(searchAsOfIssueStatus("present_issue", cut))+`
                   )
                   select * from comment_owner
@@ -867,7 +875,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                 from public.asks k
                 join `+searchAsOfVersionThen("ask", "k", cut)+`
                   on v.body = k.question || ' ' || ask_search_suffix(k.options, k.answer), q
-               where `+searchAsOfVisibleItem("ask", "k.id::text", seen)+askProject+" and "+searchAsOfOwnedReadable(searchAsOfAskOwned, searchAsOfAskProjectNow)+searchAuthorFilter("k.author"),
+               where `+searchAsOfVisibleItem("ask", "k.id::text", seen)+askProject+" and "+searchAsOfOwnedReadable(searchAsOfAskOwned, searchAsOfAskProjectNow, searchAsOfAskSessionNow)+searchAuthorFilter("k.author"),
 			searchAsOfAskWindowProject(cut, scope)+searchAsOfPostFilters("asks", cut), searchWindowLimit)) + `,
 ` + searchMeaningAskProjection
 	message := searchAsOfKeptIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,
@@ -1189,9 +1197,9 @@ var searchSeesEveryProject = `(select not exists (select from public.projects ev
 // row to answer - an issue's present row, a document's, the asks shadow - over every post of an
 // item map or every match of a kind: a case evaluates its else alone where its test fails, so a
 // caller who sees every project, as a full member does while no project is private, pays no read
-// for it.
+// for it. It is written as searchPlanNeutral writes searchReadable.
 func searchAsOfReadable(project string) string {
-	return `(case when ` + searchSeesEveryProject + ` then true else ` + searchReadable(project) + ` end)`
+	return searchPlanNeutral(`(case when ` + searchSeesEveryProject + ` then true else ` + searchReadable(project) + ` end)`)
 }
 
 // searchAsOfOwnedReadable is searchOwnedReadable at a cut, for a comment or an ask whose project
@@ -1199,16 +1207,27 @@ func searchAsOfReadable(project string) string {
 // the caller cannot see every project: owned is the test, over what the arm already holds, that
 // the row has an owner of a project (an issue, or a document of a project). Such a row passes as
 // searchAsOfReadable passes it, and a row of no project, a comment or an ask on an agent
-// conversation's file, as searchUnownedReadable passes it.
-func searchAsOfOwnedReadable(owned, project string) string {
-	return `(case when ` + owned + ` then ` + searchAsOfReadable(project) + ` else ` + searchUnownedReadable + ` end)`
+// conversation's file, by its owner rule (access.OwnedRowClause) over session, the session whose
+// file it sits on, read for such a row alone.
+func searchAsOfOwnedReadable(owned, project, session string) string {
+	return searchPlanNeutral(`(case when ` + owned + ` then ` + searchAsOfReadable(project) +
+		` else ` + access.OwnedRowClause("null::text", session, searchViewer) + ` end)`)
 }
+
+// searchAsOfAskSessionNow is searchAsOfAskProjectNow's session: the session whose conversation
+// file the ask whose present row the alias k names sits on, read from the present document by its
+// primary key, as no write moves a document between a project and a session.
+const searchAsOfAskSessionNow = `(select owned_document.session_id from public.artifacts owned_document
+                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id))`
 
 // searchAsOfAskOwned is the test that the ask whose present row the alias k names has an owner of
 // a project: an issue, or a document of a project, its own or its block's, read from the present
-// document by its primary key for an ask of no issue alone.
+// document by its primary key for an ask of no issue alone. Its `exists` ends in `offset 0`, which
+// keeps it a probe of the primary key per ask, as access.HiddenPrivateProjectClause's does: without
+// it Postgres hashes every document of a project once per statement in its place.
 const searchAsOfAskOwned = `(k.issue_key is not null or exists (select from public.artifacts owned_document
-                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id) and owned_document.project_key is not null))`
+                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id) and owned_document.project_key is not null
+                   offset 0))`
 
 // searchAsOfProjectIssues is the key of each issue of the project $2 names, read from the issues'
 // present rows, whose project_key no write changes (searchAsOfIssueProject).

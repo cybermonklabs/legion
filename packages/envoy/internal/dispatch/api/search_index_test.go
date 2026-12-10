@@ -917,10 +917,12 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // searchKinds.statements builds them for - in the generic plan a prepared statement settles on and
 // in the plan with the values the route binds, reads every table that grows with the data through
 // an index condition (explaintest.ScansWithoutIndexCond), and its meaning arms read no
-// artifact_versions. Every table the statements read grows with the data but projects, so the
-// reads allowed without an index condition are three: an HNSW Index Scan, which orders by a
-// distance and takes no condition (its "Order By" holds the distance); a Bitmap Index Scan of a
-// GIN index, a keyword arm's match; and a whole read of projects.
+// artifact_versions. Every table the statements read grows with the data but two, so the reads
+// allowed without an index condition are four: an HNSW Index Scan, which orders by a distance and
+// takes no condition (its "Order By" holds the distance); a Bitmap Index Scan of a GIN index, a
+// keyword arm's match; a whole read of projects; and a whole read of session_projects_filled, the
+// marker of at most one row that the owner rule of a comment or an ask of no project reads
+// (access.SessionClause, searchOwnedReadable) to learn whether the session pairs' fill is done.
 //
 // The fixture is newDocumentSearchFixture's two thousand documents, and two thousand each of
 // issues, comments, asks and messages and ten thousand document blocks beside them
@@ -984,7 +986,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 							_, method = catalog.of(t, node.Index)
 						}
 						switch {
-						case relation == "projects":
+						case relation == "projects", relation == "session_projects_filled":
 						case node.Type == "Index Scan" && method == "hnsw" && strings.Contains(node.OrderBy, "<=>"):
 						case node.Type == "Bitmap Index Scan" && method == "gin":
 						default:

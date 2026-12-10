@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // everyProjectViewer is the viewer a test that calls a search or a related-item check below its
@@ -587,43 +589,96 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	})
 }
 
-// TestASearchReadsARowOfNoProjectOnlyWhileNoProjectIsPrivate: a comment on an agent
-// conversation's file belongs to no project, and a search answers it as access answers a
-// conversation that names no party (searchUnownedReadable): to an open reader while no project is
-// private. A full member, an open reader, reads it while no project is private, a restricted
-// member does not, and once a project is private no reader does, the full member included.
-func TestASearchReadsARowOfNoProjectOnlyWhileNoProjectIsPrivate(t *testing.T) {
+// TestASearchReadsARowOfNoProjectByItsOwnersRule: a comment on an agent conversation's file
+// belongs to no project, and a search answers it by its owner's rule (searchOwnedReadable,
+// access.OwnedRowClause): to the conversation's own session whatever project is private, to an open
+// reader while no project is private (nothing then ties the session to a project), and never to a
+// restricted member whom no party of the conversation names. The session reads it through a token
+// the broker proved for that session, before HOME is made private and after.
+func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
+	rig := newBrokerTokenRigOn(t, testServerOptions{})
+	handler, database, deps := rig.handler, rig.database, rig.deps
 	createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
 	const carol = "carol@example.com"
 	seedExec(t, database, "carol, a restricted member", `insert into people (email, member_kind) values ($1, 'restricted')`, carol)
 	seedExec(t, database, "bob, a full member", `insert into people (email, member_kind) values ('bob', 'full')
 		on conflict (email) do update set member_kind = excluded.member_kind`)
 	by := model.Actor{Kind: "user", ID: "alice"}
-	accessWrite := func(what string, write func(tx pgx.Tx) error) {
-		t.Helper()
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin %s: %v", what, err)
-		}
-		defer tx.Rollback(ctx)
-		if err := write(tx); err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit %s: %v", what, err)
-		}
-	}
-	accessWrite("name carol on HOME's access list", func(tx pgx.Tx) error {
+	accessWrite(t, database, "name carol on HOME's access list", func(tx pgx.Tx) error {
 		_, _, err := access.AddPrincipal(ctx, tx, deps.Events, "HOME", access.PrincipalPerson, carol, by)
 		return err
 	})
-	// No route writes a comment on a conversation's file (ARTIFACT_AGENT_OWNED); a row an older
-	// binary left is what a search reads, as TestArtifactReadsServeARowWithNoProject seeds it.
+	fileComment := seedConversationFileComment(t, database)
+	caller := newBrokerCaller(t)
+	const sessionToken = "a-token-the-broker-proved-for-the-conversations-session"
+	answer := liveNamedToken(caller.jkt)
+	answer.Person, answer.Session = "alice", conversationSession
+	rig.broker.Says(sessionToken, answer)
+	reads := func(reader string) bool {
+		t.Helper()
+		const target = "/api/v1/search?q=zebraquill&keywords_only=true"
+		response := httptest.NewRecorder()
+		if reader == "the session" {
+			handler.ServeHTTP(response, caller.presenting(t, http.MethodGet, target, sessionToken, nil))
+		} else {
+			response = dispatchRequest(t, handler, http.MethodGet, target, nil, reader)
+		}
+		if response.Code != http.StatusOK {
+			t.Fatalf("search as %s: status=%d body=%s", reader, response.Code, response.Body.String())
+		}
+		return slices.ContainsFunc(decodeBody[model.SearchResponse](t, response).Results, func(result model.SearchResult) bool {
+			return result.Kind == "comment" && result.ID == fileComment
+		})
+	}
+	for _, row := range []struct {
+		reader string
+		want   bool
+	}{{"the session", true}, {"bob", true}, {carol, false}} {
+		if got := reads(row.reader); got != row.want {
+			t.Errorf("while no project is private, %s reads the comment on the conversation's file: %t, want %t", row.reader, got, row.want)
+		}
+	}
+	accessWrite(t, database, "make HOME private", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "HOME", model.ProjectPrivate, by)
+		return err
+	})
+	for _, row := range []struct {
+		reader string
+		want   bool
+	}{{"the session", true}, {"bob", false}, {carol, false}} {
+		if got := reads(row.reader); got != row.want {
+			t.Errorf("once HOME is private, %s reads the comment on the conversation's file: %t, want %t", row.reader, got, row.want)
+		}
+	}
+}
+
+// accessWrite commits write, one of the access package's writes, in a transaction of its own.
+func accessWrite(t *testing.T, database *store.Store, what string, write func(tx pgx.Tx) error) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin %s: %v", what, err)
+	}
+	defer tx.Rollback(ctx)
+	if err := write(tx); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit %s: %v", what, err)
+	}
+}
+
+// seedConversationFileComment stores a file of the conversation of conversationSession and a
+// comment on it holding "zebraquill", and answers the comment's id. No route writes a comment on a
+// conversation's file (ARTIFACT_AGENT_OWNED); a row an older binary left is what a search reads, as
+// TestArtifactReadsServeARowWithNoProject seeds it.
+func seedConversationFileComment(t *testing.T, database *store.Store) string {
+	t.Helper()
 	var file string
-	if err := database.Pool.QueryRow(ctx, `
+	if err := database.Pool.QueryRow(context.Background(), `
 		insert into artifacts (session_id, slug, name, kind, created_by)
 		values ($1, 'photo-png', 'photo.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
 		returning id::text
@@ -634,28 +689,107 @@ func TestASearchReadsARowOfNoProjectOnlyWhileNoProjectIsPrivate(t *testing.T) {
 	seedExec(t, database, "a comment on the conversation's file", `
 		insert into comments (id, artifact_id, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'Zebraquill wording here.')
 	`, fileComment, file)
-	reads := func(login string) bool {
+	return fileComment
+}
+
+// TestASearchArmsOwnerRuleIsItemOwnerClause: the test each comment and ask arm binds over the owner
+// it joins - searchOwnedReadable at the present, searchAsOfOwnedReadable at a cut - answers every
+// row as access.ItemOwnerClause does over the same row, for each reader and before and after a
+// project is made private. The rows are a comment and an ask on an issue, on a project's document
+// and on a conversation's file; the readers the server, the conversation's own session, the
+// project's owner, a full member, a restricted member the project names and the shared token.
+func TestASearchArmsOwnerRuleIsItemOwnerClause(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
+	document := createProjectDocument(t, handler, "HOME", "Handbook", "# Handbook\n\nThe home handbook.\n")
+	const carol = "carol@example.com"
+	seedExec(t, database, "carol, a restricted member", `insert into people (email, member_kind) values ($1, 'restricted')`, carol)
+	seedExec(t, database, "bob, a full member", `insert into people (email, member_kind) values ('bob', 'full')
+		on conflict (email) do update set member_kind = excluded.member_kind`)
+	by := model.Actor{Kind: "user", ID: "alice"}
+	accessWrite(t, database, "name carol on HOME's access list", func(tx pgx.Tx) error {
+		_, _, err := access.AddPrincipal(ctx, tx, deps.Events, "HOME", access.PrincipalPerson, carol, by)
+		return err
+	})
+	seedConversationFileComment(t, database)
+	for _, row := range []struct {
+		sql   string
+		owner string
+	}{
+		{`insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'On the issue.')`, issue.Key},
+		{`insert into comments (artifact_id, author, body) values ($1::uuid, '{"kind":"user","id":"alice"}', 'On the handbook.')`, document.ID},
+		{`insert into asks (issue_key, author, question) values ($1, '{"kind":"user","id":"alice"}', 'On the issue?')`, issue.Key},
+		{`insert into asks (artifact_id, author, question) values ($1::uuid, '{"kind":"user","id":"alice"}', 'On the handbook?')`, document.ID},
+		{`insert into asks (artifact_id, author, question) select a.id, '{"kind":"user","id":"alice"}', 'On the file?' from artifacts a where a.session_id = $1`, conversationSession},
+	} {
+		seedExec(t, database, "a comment or an ask on the issue, the document or the file", row.sql, row.owner)
+	}
+	readers := map[string]model.Actor{
+		"the server":       {Kind: "server", Credential: &model.Credential{}},
+		"the session":      {Kind: "session", ID: conversationSession, Credential: &model.Credential{Session: conversationSession}},
+		"alice":            model.BrowserActor("alice"),
+		"bob":              model.BrowserActor("bob"),
+		"carol":            model.BrowserActor(carol),
+		"the shared token": {Credential: &model.Credential{}},
+	}
+	// Each row's three answers: ItemOwnerClause's, the present arm's and the arm's at a cut.
+	statement := func(table, artifact string) string {
+		return `with q as (select $1::jsonb as viewer)
+			select r.id::text, ` + access.ItemOwnerClause("r.issue_key", artifact, "$1") + `,
+			       ` + searchOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") + `,
+			       ` + searchAsOfOwnedReadable("(r.issue_key is not null or p.key is not null)", "coalesce(i.project_key, p.key)", "a.session_id") + `
+			  from ` + table + ` r
+			  left join issues i on i.key = r.issue_key
+			  left join artifacts a on a.id = ` + artifact + `
+			  left join projects p on p.key = a.project_key, q
+			 order by r.id`
+	}
+	answered := map[bool]int{}
+	check := func(state string) {
 		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/search?q=zebraquill&keywords_only=true", nil, login)
-		if response.Code != http.StatusOK {
-			t.Fatalf("search as %s: status=%d body=%s", login, response.Code, response.Body.String())
+		for name, reader := range readers {
+			viewer := *model.ServerViewer
+			if name != "the server" {
+				var err error
+				if viewer, err = access.Resolve(ctx, database.Pool, reader); err != nil {
+					t.Fatalf("resolve what %s may read: %v", name, err)
+				}
+			}
+			for _, table := range []struct{ name, artifact string }{
+				{"comments", "r.artifact_id"}, {"asks", "coalesce(r.artifact_id, r.block_artifact_id)"},
+			} {
+				rows, err := database.Pool.Query(ctx, statement(table.name, table.artifact), access.VisibilityArgument(viewer))
+				if err != nil {
+					t.Fatalf("read the %s' rules for %s: %v", table.name, name, err)
+				}
+				for rows.Next() {
+					var id string
+					var owner, present, atCut bool
+					if err := rows.Scan(&id, &owner, &present, &atCut); err != nil {
+						t.Fatalf("scan: %v", err)
+					}
+					answered[owner]++
+					if present != owner || atCut != owner {
+						t.Errorf("%s, %s reads %s %s: ItemOwnerClause answers %t, the present arm %t, the arm at a cut %t",
+							state, name, table.name, id, owner, present, atCut)
+					}
+				}
+				if err := rows.Err(); err != nil {
+					t.Fatalf("read the %s' rules for %s: %v", table.name, name, err)
+				}
+			}
 		}
-		return slices.ContainsFunc(decodeBody[model.SearchResponse](t, response).Results, func(result model.SearchResult) bool {
-			return result.Kind == "comment" && result.ID == fileComment
-		})
 	}
-	if !reads("bob") {
-		t.Errorf("bob, a full member, reads no comment on the conversation's file while no project is private")
-	}
-	if reads(carol) {
-		t.Errorf("carol, a restricted member no party of the conversation names, reads the comment on its file")
-	}
-	accessWrite("make HOME private", func(tx pgx.Tx) error {
+	check("while no project is private")
+	accessWrite(t, database, "make HOME private", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "HOME", model.ProjectPrivate, by)
 		return err
 	})
-	if reads("bob") {
-		t.Errorf("bob reads the comment on the file of a session tied to nobody while a project is private")
+	check("once HOME is private")
+	if answered[true] == 0 || answered[false] == 0 {
+		t.Fatalf("the rules answered %d rows true and %d false, so the comparison decides nothing", answered[true], answered[false])
 	}
 }
 
@@ -706,5 +840,92 @@ func TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor(t *testing.T) {
 	}
 	if slices.Contains(asks, reserved) {
 		t.Errorf("the check offers %s, a question its author keeps to herself, among %v", reserved, asks)
+	}
+}
+
+// TestAWritesCheckReadsItsCallersAccessWithinItsAllowance: a write's related-item check reads its
+// writer's access as its own first read, under the check's allowance and inside its time
+// (relatedInput.resolveViewer), so a read of that access that waits on a lock past the allowance
+// answers the check not made, for time, and records it so, rather than holding the write's answer
+// for as long as the lock is held.
+func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
+	createSuggestionProject(t, handler, "SLOWACC")
+	source := createSearchIssue(t, handler, "SLOWACC", "Zymurgy ledger totals drift", "")
+	awaitTermStatsRefresh(t, served, "SLOWACC")
+	srv := directServer(deps)
+	srv.suggestionTimeout = 500 * time.Millisecond
+	clk := clocktest.New(fakeClockEpoch)
+	srv.deps.Clock = clk
+
+	// The access read is the one statement of the check that reads people.
+	lockTx, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin lock tx: %v", err)
+	}
+	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	if _, err := lockTx.Exec(context.Background(), "lock table people in access exclusive mode"); err != nil {
+		t.Fatalf("lock people: %v", err)
+	}
+	writer := context.WithValue(t.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.BrowserActor("alice"), human: true})
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil).WithContext(writer)
+	answered := make(chan *model.Suggestions, 1)
+	go func() {
+		answered <- srv.relatedCheckOf(request, relatedInput{
+			project: "SLOWACC", text: "Zymurgy ledger totals drift",
+			source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
+			record: true,
+		})
+	}()
+	waitForDatabaseLocks(t, lockTx, 1)
+	moveToRelatedAllowance(t, clk, srv.suggestionTimeout)
+	suggestions := testwait.Receive(t, "the check's answer once its allowance ran out", answered)
+	if err := lockTx.Rollback(context.Background()); err != nil {
+		t.Fatalf("release the lock: %v", err)
+	}
+	if want := relatedAccessTimedOut + "500ms"; suggestions.Outcome != relatedNotMade || suggestions.Missing != want {
+		t.Fatalf("suggestions = %+v, want not made, missing %q", suggestions, want)
+	}
+	rows := readRelatedCheckRows(t, database, "source_issue_key = $1 and reason = 'timeout'", source)
+	if len(rows) != 1 || rows[0].TotalMS < 500 {
+		t.Fatalf("related_checks timeout rows for %s = %+v, want one that took the 500ms allowance", source, rows)
+	}
+}
+
+// TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace: the issue arm's walk
+// takes labelled vectors of the projects its caller may read, and the vectors the label fill has
+// not reached are read through their issue before a limit of their own (meaning_issue_unlabelled),
+// so 101 issues of VAULT whose vectors are nearer the query than OPEN's issue and carry no label
+// push nothing out of bob's answer: bob reads the same items and the same total with them
+// unlabelled as with them labelled, OPEN-1 among them, in a generic plan and in a custom one.
+func TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	held := seedProjectAccess(t, true)
+	seedExec(t, held.database, "VAULT's crowd as real issues", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'VAULT-' || (9000 + n), 'VAULT', 9000 + n, 'A private routine issue ' || n, '{"kind":"user","id":"alice"}', 'U' || n
+		from generate_series(1, $1) n`, projectAccessCrowd)
+	viewer, err := access.Resolve(ctx, held.database.Pool, model.BrowserActor("bob"))
+	if err != nil {
+		t.Fatalf("resolve what bob may read: %v", err)
+	}
+	// Words that match nothing leave the answer to the meaning arms.
+	parameters := searchParameters{text: "nonmatchingprojectword", limit: searchMaxLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
+	arguments := searchMeaningQueryArguments(parameters, queryVector(), held.served.deps.Embedder.Identity())
+	for _, mode := range []string{"force_generic_plan", "force_custom_plan"} {
+		settings := []string{"set local plan_cache_mode = " + mode}
+		seedExec(t, held.database, "label VAULT's crowd", `update embeddings set project_key = 'VAULT' where kind = 'issue' and id like 'VAULT-9%'`)
+		labelled := readStatementAnswer(t, ctx, held.database, searchQueryMeaning, arguments, settings)
+		seedExec(t, held.database, "unlabel VAULT's crowd", `update embeddings set project_key = null where kind = 'issue' and id like 'VAULT-9%'`)
+		unlabelled := readStatementAnswer(t, ctx, held.database, searchQueryMeaning, arguments, settings)
+		if !slices.Contains(labelled.items, "issue/OPEN-1") {
+			t.Fatalf("%s: bob reads %v with VAULT's crowd labelled, want issue/OPEN-1 among them, which the comparison needs", mode, labelled.items)
+		}
+		if !slices.Equal(unlabelled.items, labelled.items) || unlabelled.total != labelled.total {
+			t.Errorf("%s: bob reads %v, total %d, with VAULT's crowd unlabelled; %v, total %d, with it labelled",
+				mode, unlabelled.items, unlabelled.total, labelled.items, labelled.total)
+		}
 	}
 }

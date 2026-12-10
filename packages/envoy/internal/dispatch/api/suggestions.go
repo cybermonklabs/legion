@@ -111,6 +111,9 @@ const (
 	relatedBlankTextMissing    = "the text holds no word to search for"
 	relatedSearchFailedMissing = "the search behind it failed"
 	relatedCancelledMissing    = "the request that ran it ended before the check finished"
+	// relatedAccessTimedOut opens the text of a check whose caller's access did not answer within
+	// its allowance (relatedInput.resolveViewer), the allowance itself following.
+	relatedAccessTimedOut = "the read of the caller's access did not answer within "
 )
 
 // errRelatedAllowanceEnded is the cause a check's allowance context ends with when its own
@@ -308,19 +311,22 @@ type relatedInput struct {
 	// rows to the projects it sees (searchReadable, relatedOtherProjectsSQL), so a check offers
 	// nobody an item of a project they may not read. Its zero value sees no project.
 	viewer model.Viewer
+	// resolveViewer, where it is set, reads viewer under the check's own allowance, as the first
+	// read of the check (runRelatedCheck), in place of the viewer above: a write's check resolves
+	// its writer's access there (relatedCheckOf), so that read is bounded and timed as the check's
+	// other reads are, and one that fails or runs out of the allowance answers, and records, the
+	// check as not made.
+	resolveViewer func(context.Context) (model.Viewer, error)
 }
 
 // relatedCheckOf is relatedCheck for the caller of r, a write whose check rides its answer: the
-// check offers only items of the projects that caller may read now (callerViewer), and a caller
-// whose access cannot be read is answered, and recorded, as a check not made because the search
-// behind it failed.
+// check offers only items of the projects that caller may read now (callerViewer, read under the
+// check's allowance: relatedInput.resolveViewer), and a caller whose access cannot be read in time
+// is answered, and recorded, as a check not made.
 func (s *server) relatedCheckOf(r *http.Request, input relatedInput) *model.Suggestions {
-	viewer, err := s.callerViewer(r)
-	if err != nil {
-		slog.Warn("dispatch: related-item check not made", "error", err)
-		return s.relatedCheckNotRun(r.Context(), input, relatedReasonSearchFailed, relatedSearchFailedMissing)
+	input.resolveViewer = func(ctx context.Context) (model.Viewer, error) {
+		return s.callerViewer(r.WithContext(ctx))
 	}
-	input.viewer = viewer
 	return s.relatedCheck(r.Context(), input)
 }
 
@@ -426,6 +432,22 @@ func (s *server) runRelatedCheck(
 			return ended(timedOut)
 		}
 		return notMade(relatedReasonSearchFailed, relatedSearchFailedMissing)
+	}
+
+	// The caller's access, read under the allowance as the check's first read where the check
+	// resolves it itself (relatedInput.resolveViewer): a read the allowance ends answers as a timed
+	// out check, and one that fails as a check whose search failed.
+	if input.resolveViewer != nil {
+		viewer, err := input.resolveViewer(bounded)
+		switch {
+		case err != nil && bounded.Err() != nil:
+			slog.Warn("dispatch: related-item check not made", "error", err)
+			return ended(relatedAccessTimedOut + allowance.String())
+		case err != nil:
+			slog.Warn("dispatch: related-item check not made", "error", err)
+			return notMade(relatedReasonSearchFailed, relatedSearchFailedMissing)
+		}
+		input.viewer = viewer
 	}
 
 	if record.project == "" {
