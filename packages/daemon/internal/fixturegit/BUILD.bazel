@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "fixturegit",
+    srcs = [
+        "fixturegit.go",
+        "layout.go",
+        "pinned.go",
+        "subcommands.go",
+    ],
+    # readJJPin reads the jj pin from the checkout's .github/ci-tools.yaml for every test that
+    # runs the pinned jj.
+    data = ["//:.github/ci-tools.yaml"],  # keep
+    importpath = "github.com/sjawhar/legion/daemon/internal/fixturegit",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/lookpath",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/programfile",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_test(
+    name = "fixturegit_test",
+    srcs = [
+        "layout_test.go",
+        "pinned_test.go",
+    ],
+    embed = [":fixturegit"],
+    deps = ["//packages/daemon/internal/fixtureenv"],
+)

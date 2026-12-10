@@ -30,7 +30,9 @@
 // Main and Run find or make Open's template in TestMain, before any test runs, so no test pays for
 // it: making it took 3.8 to 8.5 s of the first test that asked in CI's envoy-go job, and finding it
 // costs a look. A package whose TestMain is MainEager (or RunEager) has each filled template it
-// names made there too; any other template is made by the first test that asks.
+// names made there too. MainEagerFrom (or RunEagerFrom) also makes the OpenFrom templates it names
+// before the tests, so no test pays for them. Any other template is made by the first test that
+// asks.
 //
 // A clone copies the template's files (strategy file_copy). Postgres's default from 15, strategy
 // wal_log, writes every page of the template into the write-ahead log instead: 6.4 MB of the
@@ -86,6 +88,14 @@ import (
 // DatabaseURLEnv names the Postgres server the tests run against. Its database path is ignored:
 // the admin connection uses the postgres database, and every test gets a database of its own.
 const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
+
+// DatabaseURLFromEnv, where it is set, names another variable that names the server in place of
+// DatabaseURLEnv, for a test binary whose tests need a server of their own: the Bazel target
+// //packages/envoy/internal/dispatch/api:api_pg_stat_test sets it to DISPATCH_PG_STAT_DATABASE_URL,
+// a Postgres that preloads pg_stat_statements, and CI's one bazel test passes both variables to
+// every target it runs. Where the variable it names is unset or empty, the server is
+// DatabaseURLEnv's, so a run that sets only DatabaseURLEnv still chooses the server.
+const DatabaseURLFromEnv = "DISPATCH_TEST_DATABASE_URL_FROM"
 
 var shared struct {
 	// main is set by Run before the package's tests run; Open refuses to run without it, since
@@ -340,14 +350,9 @@ func (h *heldConnections) split() (open int, closed []*pgx.Conn) {
 // analyzes a clone when its own schedule reaches it, which it did inside one unloaded run of a
 // test a few seconds long. An analyze that lands after a test has written its windows and before
 // their vectors reads every row as holding none, and the planner then takes every meaning arm
-// through embeddings_cosine, pgvector's approximate HNSW index, where at any other moment it takes
-// an exact scan and sort of a table this small. Measured on
-// TestMeaningSearchFindsOtherItemsPastOneLongDocumentsWindows (INFRA-3149), whose long document
-// holds a hundred identical vectors: with that analyze planted, 6 of 12 searches lost the short
-// document and 1 lost the comment; analyzed once every vector was in, 12 of 12 found all three;
-// and the document arm alone, forced onto the HNSW index, missed the short document in 13 of 33
-// runs. A test whose subject is the planner's choice analyzes the table itself
-// (search_index_test.go, docs' block_index_test.go).
+// through embeddings_cosine, pgvector's approximate HNSW index, which can miss an item an exact
+// scan and sort of a table this small finds. A test whose subject is the planner's choice
+// analyzes the table itself (search_index_test.go, docs' block_index_test.go).
 const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
 // templateSteps are the statements migrateWith runs, each in turn and in this order, on each
@@ -383,7 +388,7 @@ func ready(t testing.TB) {
 	}
 	raw, set, err := serverFromEnv()
 	if !set {
-		t.Skip(DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
+		t.Skip(serverVariable() + " must be set to run Postgres-backed Dispatch tests")
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -395,18 +400,28 @@ func ready(t testing.TB) {
 	}
 }
 
-// serverFromEnv reads DISPATCH_TEST_DATABASE_URL for ready, eagerServer and findOrMakeOpen: raw is
-// its value, set is whether it names one, and err, where it does not parse, is a fixed text that
-// carries nothing of the URL. url.Parse's error quotes the URL, and even the error it wraps can (an
-// invalid port's quotes what follows the authority's last colon, which for a password holding an
-// unescaped '#', '/' or '?' is the password's first part).
+// serverVariable is the variable that names the server: the one DISPATCH_TEST_DATABASE_URL_FROM
+// names where that one is set and not empty, and DISPATCH_TEST_DATABASE_URL otherwise.
+func serverVariable() string {
+	if from := os.Getenv(DatabaseURLFromEnv); from != "" && os.Getenv(from) != "" {
+		return from
+	}
+	return DatabaseURLEnv
+}
+
+// serverFromEnv reads the server's variable (serverVariable) for ready, eagerServer and
+// findOrMakeOpen: raw is its value, set is whether it names one, and err, where it does not parse,
+// is a fixed text that carries nothing of the URL. url.Parse's error quotes the URL, and even the
+// error it wraps can (an invalid port's quotes what follows the authority's last colon, which for a
+// password holding an unescaped '#', '/' or '?' is the password's first part).
 func serverFromEnv() (raw string, set bool, err error) {
-	raw = os.Getenv(DatabaseURLEnv)
+	variable := serverVariable()
+	raw = os.Getenv(variable)
 	if raw == "" {
 		return "", false, nil
 	}
 	if _, err = url.Parse(raw); err != nil {
-		return "", true, errors.New(DatabaseURLEnv + " does not parse")
+		return "", true, errors.New(variable + " does not parse")
 	}
 	return raw, true, nil
 }
@@ -610,19 +625,27 @@ const emptyTemplate = "template1"
 // OpenFrom is Open for a database migrate brings to its schema instead of this tree's runner
 // alone: it returns a store on a new database cloned from the template of key, dropped after t
 // ends. The template is made once per key in the test binary (makeTemplate), by the first test
-// that asks, and Run drops it: a new empty database whose connection string migrate is given,
-// which migrate migrates and leaves with no connection open. That string's connect bound is the
-// seconds left, when the template is made, until the binary's deadline less testwait's margin
-// (testdb.WithConnectEnd with the connect end of the test that asks), so a template first asked
-// for long after the admin pool opened still fails on pgx's error inside the margin. A template
-// whose migrate failed, or ended its test, fails every test that asks for it again.
+// that asks, or by RunEagerFrom before the tests when its From names the same key, and Run drops
+// it: a new empty database whose connection string migrate is given, which migrate migrates and
+// leaves with no connection open. That string's connect bound is the seconds left, when the
+// template is made, until the binary's deadline less testwait's margin (testdb.WithConnectEnd with
+// the connect end of the test that asks, or RunEagerFrom's), so a template first asked for long
+// after the admin pool opened still fails on pgx's error inside the margin. A template whose
+// migrate failed, or ended its test, fails every test that asks for it again.
 func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) *store.Store {
 	t.Helper()
 	return openTemplate(t, key, func(end time.Time, bounded bool) (string, error) {
-		return makeTemplate(key, end, bounded, emptyTemplate, nil, "migrate", func(_, databaseURL string) error {
-			return migrate(databaseURL)
-		})
+		return makeFrom(key, migrate, end, bounded)
 	}, nil)
+}
+
+// From names an OpenFrom template to make before the tests under MainEagerFrom or RunEagerFrom.
+// Key is the same key its OpenFrom callers pass, in the namespace shared with Filled and Open.
+// Migrate brings an empty database to the schema those callers need and closes every connection
+// before it returns, as OpenFrom's migrate does. The first maker of Key supplies its migration.
+type From struct {
+	Key     string
+	Migrate func(databaseURL string) error
 }
 
 // Filled is a template that holds rows, for the tests of a package that each need the same rows:
@@ -726,6 +749,15 @@ func openTemplate(t testing.TB, key string, maker, again func(end time.Time, bou
 		resolveAgain = func() (string, error) { return again(end, bounded) }
 	}
 	return clone(t, name, resolveAgain)
+}
+
+// makeFrom answers the template of key, made where no caller has made it yet (makeTemplate): a new
+// empty database (emptyTemplate) whose connection string migrate is given. It is what OpenFrom's
+// templates and each From under RunEagerFrom share.
+func makeFrom(key string, migrate func(databaseURL string) error, end time.Time, bounded bool) (string, error) {
+	return makeTemplate(key, end, bounded, emptyTemplate, nil, "migrate", func(_, databaseURL string) error {
+		return migrate(databaseURL)
+	})
 }
 
 // makeOpen answers Open's template, the server's, which it resolves once in the test binary
@@ -1107,7 +1139,7 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // line, read on that connection under the same bound (listSharedTemplates): `storetest: shared
 // templates on <host:port> after this binary's tests: <names>`, each database on the server whose
 // name begins with Open's scheme's prefix. Where a drop did not end it writes none.
-func Run(run func() int) int { return runPackage(run, nil) }
+func Run(run func() int) int { return runPackage(run, nil, nil) }
 
 // MainEager is Main for a package whose tests should not pay for its filled templates either:
 // before the tests it resolves Open's template, as Main does, then makes each of filled's
@@ -1115,6 +1147,13 @@ func Run(run func() int) int { return runPackage(run, nil) }
 // os.Exit(storetest.MainEager(m, filled...)) }, where filled are the Filled its tests pass to
 // OpenFilled, or none.
 func MainEager(m *testing.M, filled ...Filled) int { return RunEager(m.Run, filled...) }
+
+// MainEagerFrom is MainEager with OpenFrom templates too: before the tests it resolves Open's
+// template, as Main does, then makes each of filled's and each of from's beside them, as
+// RunEagerFrom says.
+func MainEagerFrom(m *testing.M, from []From, filled ...Filled) int {
+	return RunEagerFrom(m.Run, from, filled...)
+}
 
 // RunEager is Run, but before run, once Open's template is resolved, it also makes each of
 // filled's templates, in order, each once, through the entries OpenFilled reads (makeTemplate), so
@@ -1133,16 +1172,24 @@ func MainEager(m *testing.M, filled ...Filled) int { return RunEager(m.Run, fill
 // made after <d>: <error>`. A template that could not be made does not stop the run: its entry
 // keeps the error, and each test that asks for the template fails with it, as each test that asks
 // for one whose first maker failed does under Main. It makes nothing where Run makes nothing.
-func RunEager(run func() int, filled ...Filled) int { return runPackage(run, filled) }
+func RunEager(run func() int, filled ...Filled) int { return runPackage(run, nil, filled) }
 
-// runPackage is what Run and RunEager do: before run, where a test could ask for a database
-// (eagerServer), the step makeEagerly takes; then run; then the drops of the binary's own
+// RunEagerFrom is RunEager with OpenFrom templates too: once Open's template is resolved it makes
+// each Filled in filled, in order, and each From in from beside them, since a From copies no other
+// template; OpenFrom with the same Key reuses the template without running Migrate again; it uses
+// RunEager's bounds, logging and failure handling, and makes nothing where Run makes nothing.
+func RunEagerFrom(run func() int, from []From, filled ...Filled) int {
+	return runPackage(run, from, filled)
+}
+
+// runPackage is what Run, RunEager and RunEagerFrom do: before run, where a test could ask for a
+// database (eagerServer), the step makeEagerly takes; then run; then the drops of the binary's own
 // templates beside its databases', the wait for all of them under the teardown's bound, and the
 // listing of the server's templates.
-func runPackage(run func() int, filled []Filled) int {
+func runPackage(run func() int, from []From, filled []Filled) int {
 	shared.main = true
 	if raw, ok := eagerServer(); ok {
-		makeEagerly(raw, filled)
+		makeEagerly(raw, from, filled)
 	}
 	started := time.Now()
 	code := run()
@@ -1172,10 +1219,10 @@ func runPackage(run func() int, filled []Filled) int {
 }
 
 // eagerServer is the server Run resolves Open's template on, and RunEager makes its filled
-// templates on, DISPATCH_TEST_DATABASE_URL, and false where they make none: the variable is unset
-// or cannot be parsed, for which ready skips or fails each test that asks, or the command line
-// names -test.list, under which m.Run lists the tests and runs none. It parses the command line
-// when nothing has yet, as m.Run would.
+// templates on, the one serverVariable's variable names, and false where they make none: the
+// variable is unset or cannot be parsed, for which ready skips or fails each test that asks, or
+// the command line names -test.list, under which m.Run lists the tests and runs none. It parses
+// the command line when nothing has yet, as m.Run would.
 func eagerServer() (string, bool) {
 	raw, set, err := serverFromEnv()
 	if !set || err != nil {
@@ -1188,17 +1235,18 @@ func eagerServer() (string, bool) {
 	return raw, list == nil || list.Value.String() == ""
 }
 
-// makeEagerly is the step Run and RunEager take before the tests, on the server raw names, under
-// TestMain's connect end (testwait.MainGiveUpAt): it resolves Open's template (makeOpen) on the
-// template connection alone, and, where filled names a template, opens the admin pool, as ready
-// would, and makes each of filled's, writing one line to stderr for each. Where the admin pool
-// could not be opened it makes none of filled's, and each line says why; ready then fails each
-// test that asks with the same error, as under Main.
-func makeEagerly(raw string, filled []Filled) {
+// makeEagerly is the step Run, RunEager and RunEagerFrom take before the tests, on the server raw
+// names, under TestMain's connect end (testwait.MainGiveUpAt): it resolves Open's template
+// (makeOpen) on the template connection alone, and, where filled or from names a template, opens
+// the admin pool, as ready would, and makes each of filled's in order and each of from's on a
+// goroutine of its own beside them, writing one line to stderr for each; it returns once every one
+// is made or failed. Where the admin pool could not be opened it makes none of filled's or from's,
+// and each line says why; ready then fails each test that asks with the same error, as under Main.
+func makeEagerly(raw string, from []From, filled []Filled) {
 	end, bounded := testwait.MainGiveUpAt()
 	// Its error stays in Open's entry, for each test that asks; resolveOpen wrote its line.
 	_, _ = makeOpen(end, bounded)
-	if len(filled) == 0 {
+	if len(filled) == 0 && len(from) == 0 {
 		return
 	}
 	shared.once.Do(func() { shared.err = openAdmin(raw, end, bounded) })
@@ -1217,9 +1265,21 @@ func makeEagerly(raw string, filled []Filled) {
 		}
 		fmt.Fprintf(os.Stderr, "storetest: template %q made in %s\n", key, took)
 	}
-	for _, each := range filled {
-		made(each.Key, func() (string, error) { return makeFilled(each, end, bounded) })
+	// Open's template is resolved above; a filled template copies it and a From copies the empty
+	// template, so the filled templates are made in order on one goroutine and each From on one of
+	// its own beside them. makeTemplate makes each key once, whichever goroutine asks first.
+	var making sync.WaitGroup
+	making.Go(func() {
+		for _, each := range filled {
+			made(each.Key, func() (string, error) { return makeFilled(each, end, bounded) })
+		}
+	})
+	for _, each := range from {
+		making.Go(func() {
+			made(each.Key, func() (string, error) { return makeFrom(each.Key, each.Migrate, end, bounded) })
+		})
 	}
+	making.Wait()
 }
 
 // withDropFails prints each drop that failed and answers code, or 1 where code is 0 and one did.

@@ -420,25 +420,85 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // (StreamSubjects).
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
-// KeptRoleSubjectPrefix begins the kept lane of every role (KeptRoleSubject): the listener's
-// kept-role sweep walks every role's copies through KeptRoleSubject(">") and reads each copy's role
-// back out of its subject after this prefix (cmd/listener/role_keep_sweep.go, walkKeptCopies).
+// KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
+// sweep reads the role back from each default copy's subject after this prefix
+// (ParseKeptRoleSubject).
 const KeptRoleSubjectPrefix = KeptTopicPrefix + "role."
 
-// KeptRoleSubject is the kept lane of role: the role messages the listener could not deliver, each
-// held until the role is claimed and then forwarded to the new holder. The role name is written
-// into the segment as contracts.RoleTopicPrefix writes it, unsanitized, so a role's kept subject
-// follows from its role topic.
+// KeptRoleSubject is the default kept lane of role: the role messages the listener could not
+// deliver, each held until the role is claimed and then forwarded to the new holder.
+// The role name is written into the segment as contracts.RoleTopicPrefix writes it,
+// unsanitized, so a role's kept subject follows from its role topic.
 func KeptRoleSubject(role string) string {
 	return KeptRoleSubjectPrefix + role
 }
 
-// KeptRoleCursorSubject is the drain cursor of role: how far the listener has read that role's
-// kept lane, so a kept message already forwarded is not forwarded again. The role name is written
-// into the segment as contracts.RoleTopicPrefix writes it, unsanitized, so a role's cursor subject
-// follows from its role topic.
+// KeptRoleCursorSubject is the drain cursor of role's default kept lane: how far the listener
+// has read it, so a kept message already forwarded is not forwarded again.
+// The role name is written into the segment as contracts.RoleTopicPrefix writes it,
+// unsanitized, so a role's cursor subject follows from its role topic.
 func KeptRoleCursorSubject(role string) string {
 	return KeptTopicPrefix + "cursor." + role
+}
+
+// KeptRoleForPrefix begins the keep-time lanes and their cursors. The notification stream already
+// carries them through notifications.envoy.kept.> (listenerOwnStreamLanes), which no consumer
+// filter takes. An earlier listener walks only the default role lanes and ends none of these
+// copies.
+const KeptRoleForPrefix = KeptTopicPrefix + "for."
+
+// KeptRoleForSubject names the lane for role and its whole-minute keep time. Every copy on that
+// lane has the same keep time, so copies end in store order. The role keeps its spelling, as
+// KeptRoleSubject writes it.
+func KeptRoleForSubject(keepFor time.Duration, role string) string {
+	return keptRoleForSubject(keepFor, ".role.", role)
+}
+
+// KeptRoleForCursorSubject names the drain cursor for just the keep-time lane it reads, so
+// advancing this cursor does not pass over copies on the role's other lanes.
+func KeptRoleForCursorSubject(keepFor time.Duration, role string) string {
+	return keptRoleForSubject(keepFor, ".cursor.", role)
+}
+
+// keptRoleForSubject writes a keep time as decimal minutes before the lane kind and role.
+func keptRoleForSubject(keepFor time.Duration, kind, role string) string {
+	var token [20]byte
+	minutes := strconv.AppendInt(token[:0], int64(keepFor/time.Minute), 10)
+	return KeptRoleForPrefix + string(minutes) + kind + role
+}
+
+// KeptRoleForSubjects matches every keep-time copy lane for role, or for every role when role is
+// ">". It does not match cursors or copies on the default lane.
+func KeptRoleForSubjects(role string) string {
+	return KeptRoleForPrefix + "*.role." + role
+}
+
+// ParseKeptRoleSubject reads the role and keep time of a stored role copy. The default lane
+// reports a zero keep time. Cursors, expiry notices and subjects that name no role lane return
+// false.
+func ParseKeptRoleSubject(subject string) (role string, keepFor time.Duration, ok bool) {
+	role, ok = strings.CutPrefix(subject, KeptRoleSubjectPrefix)
+	if !ok {
+		lane, isKeepTime := strings.CutPrefix(subject, KeptRoleForPrefix)
+		if !isKeepTime {
+			return "", 0, false
+		}
+		token, tail, _ := strings.Cut(lane, ".")
+		role, ok = strings.CutPrefix(tail, "role.")
+		if !ok || token == "" || token[0] < '1' || token[0] > '9' {
+			return "", 0, false
+		}
+		minutes, err := strconv.Atoi(token)
+		if err != nil || minutes > int(KeptRoleWindowMax/time.Minute) {
+			return "", 0, false
+		}
+		keepFor = time.Duration(minutes) * time.Minute
+	}
+	first, second, qualified := strings.Cut(role, ".")
+	if first == "" || qualified && (second == "" || strings.Contains(second, ".")) || strings.ContainsAny(role, "*>") {
+		return "", 0, false
+	}
+	return role, keepFor, true
 }
 
 // streamDuplicateWindow covers the entire retained notification lifetime, so

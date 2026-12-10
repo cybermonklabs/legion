@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // Each child runs in isolation. Subtract the setup-only profile from the profile
@@ -100,10 +101,17 @@ func removeCountedWalkBuild() {
 	}
 }
 
-// countedWalkOutput runs name with args, and env added to the test's own, under ctx, and returns
-// what it wrote and why it failed. A run that ctx ends fails with ctx's error.
+// countedWalkOutput runs name with args, and env added to the test's own, under ctx, in this
+// package's directory of the checkout (testcheckout.Find): under go test the test's own directory,
+// and under Bazel the checkout's, since the runfiles directory holds no module for `go test -c .`.
+// It returns what the run wrote and why it failed. A run that ctx ends fails with ctx's error.
 func countedWalkOutput(ctx context.Context, env []string, name string, args ...string) (string, error) {
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return "", err
+	}
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {

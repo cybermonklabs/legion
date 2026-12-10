@@ -1,0 +1,96 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "core",
+    srcs = [
+        "consumer_names.go",
+        "input_error.go",
+        "listener_env.go",
+        "machine_id.go",
+        "nats_auth.go",
+        "nats_callout.go",
+        "nkey.go",
+        "permissions.go",
+        "pyfmt.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/core",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nkeys//:nkeys",
+    ],
+)
+
+go_test(
+    name = "core_test",
+    srcs = [
+        "allowed_hosts_agreement_test.go",
+        "bucket_raise_test.go",
+        "consumer_names_test.go",
+        "dispatch_permissions_live_test.go",
+        "dotted_machine_id_test.go",
+        "grant_fixture_test.go",
+        "hub_host_live_test.go",
+        "lanes_test.go",
+        "listener_env_test.go",
+        "machine_id_test.go",
+        "nats_auth_live_test.go",
+        "nats_auth_test.go",
+        "nats_auth_unchanged_test.go",
+        "nats_callout_live_test.go",
+        "nats_callout_test.go",
+        "nats_callout_timeout_live_test.go",
+        "nats_monitor_healthcheck_live_test.go",
+        "nats_monitor_test.go",
+        "nats_ping_live_test.go",
+        "nats_ping_test.go",
+        "nats_server_tags_test.go",
+        "nkey_test.go",
+        "parallel_rule_test.go",
+        "permissions_live_test.go",
+        "permissions_test.go",
+        "pyfmt_test.go",
+        "retired_hold_bucket_test.go",
+        "seedinputs_test.go",
+        "task_bucket_grants_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        ":core",  # keep
+        "//packages/envoy:dispatch_listener_go_srcs",  # keep
+        "//packages/envoy/internal/testnats:all_files",  # keep
+    ],
+    embed = [":core"],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/infra/aws/rendering",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/config",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/routing",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/legiontasks",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/testexec",
+        "//packages/envoy/testparallel",
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_nats_io_jwt_v2//:jwt",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_stretchr_testify//require",
+    ],
+)

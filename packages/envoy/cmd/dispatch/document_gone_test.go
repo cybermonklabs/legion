@@ -2,9 +2,8 @@
 
 package main
 
-// c-document-gone's test reads this tree's href table through `..`; it is a basebuild test,
-// which no job of ci.yaml compiles today, so the rule binds the run that first does.
-//ci:reads packages/envoy/internal/dispatch/text/testdata/dispatch-href-references.json TestNoReadReachesTheDecisionsDocument os.ReadFile of ../../internal/dispatch/text/testdata/dispatch-href-references.json
+// This basebuild test reads the shared href table at
+// packages/envoy/internal/dispatch/text/testdata/dispatch-href-references.json.
 
 import (
 	"context"
@@ -372,7 +371,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if err := database.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, decisions).Scan(&refKey); err != nil {
 		t.Fatalf("read the document's ref_key: %v", err)
 	}
-	if node, stands, err := graphstore.ReadNode(ctx, database, graphstore.KindArtifact, refKey); err != nil || !stands || node.State != graphstore.StateGone {
+	if node, stands, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database, graphstore.KindArtifact, refKey); err != nil || !stands || node.State != graphstore.StateGone {
 		t.Fatalf("after the conversion the document's node is held %t in state %q (%v), want gone", stands, node.State, err)
 	}
 	var listing []struct {
