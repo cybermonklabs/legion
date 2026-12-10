@@ -35,9 +35,6 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
 
 - `event-fields`: extracts the event fields the selector reads, says whether the run selects as a
   pull request (#a-dispatch-that-selects-as-a-pull-request), and uploads them as `event-fields`.
-  `event-fields --local` prints instead the fixed `local` event of a run outside CI: no ref, commit, merge group or inputs, and a pull request with no number, no base and no labels, so it selects as a pull request with no labels, which is what CI runs after the push.
-  A job that a lane label holds back on a pull request is held back on it too.
-  It reads no `GITHUB_*` or `CI` variable, so a caller's cannot make the run another event, and it writes no step output.
 - `plan`: chooses the run's mode before any Bazel step starts, measuring the change from `BASE`,
   the commit the base step found (on a merge group, main's commit under the group, so the change
   holds every entry ahead of it: #the-commit-a-change-is-measured-against):
@@ -49,9 +46,6 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
     fails on it).
   - `no-workspace`: the base commit has no `MODULE.bazel`: runs every job whole with no Bazel step
     and no `selector_failed`.
-  - `no-base`: the `local` event with no `BASE` runs every job whole with no Bazel step and no `selector_failed`.
-    `plan.json` records `base` as null and `base_fact` as the caller's `NO_BASE_REASON`, word for word; the plan refuses a local run that gives no reason, and takes no other commit for the base.
-    On every CI event a run with no base still fails the plan, and `answer` fails open.
   - `bazel-version`: the base's `.bazelversion` and the head's pin different Bazel versions: runs
     every job whole with no Bazel step and no `selector_failed`. bazel-diff would hash the base
     with the Bazel the base pins, which is not the one `.github/actions/setup-bazel` verified:
@@ -97,31 +91,20 @@ A sub-job whose unit may be absent while its caller runs tests the unit's presen
 its caller's `if:` decides), and most units of more than one leg use `bazel_units[<job>][<unit>]`
 as their legs matrix (dispatch-browser.yaml's shard and alone legs use a fixed one).
 Each unit's sub-job sets up Bazel through `.github/actions/setup-bazel`, downloads `bazel-reached`,
-and runs `.github/actions/bazel-test`, which reads its leg's targets through
-`bazel/bazel-select.sh resolve-leg` and takes every argument after `bazel` from its `invocation` verb.
-The command is `bazel <startup-flags> <command> --config=ci <flags>`, where `command` is `test`
-or `build`; `test` adds `--nozip_undeclared_test_outputs`.
-When `go-cpu-exec` is set, the same verb adds the workspace-relative wrapper in `--run_under`,
-the `GO_CPU_DIR`, `GITHUB_JOB` and `GITHUB_ACTION` test environments, and the CPU directory's
-`--sandbox_writable_path`.
-It ends the argv with the BEP and target-pattern file options.
-The action reads the NUL-delimited argv from a file, so a refused invocation stops the step
-before Bazel runs, and it appends no Bazel arguments.
-It exports the test runtime identity `LEGION_TEST_RUNTIME_ID` from the `runtime-id` verb (.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence).
-It uploads `bazel-bep-<job>-<unit>-<leg>` with the Build Event Protocol file and, for each target,
-its log (`test.log`), its JUnit report (`test.xml`) and its undeclared test outputs.
+and runs `.github/actions/bazel-test` (`bazel test --config=ci <flags>` or `build`, expanding
+`whole` files through `bazel/bazel-select.sh leg`), uploading `bazel-bep-<job>-<unit>-<leg>` with
+the Build Event Protocol file and, for each target, its log (`test.log`), its JUnit report
+(`test.xml`) and its undeclared test outputs.
 When `changes` did not succeed (no artifact at all when it failed before its upload step), when no
 `changes` was handed in and `bazel-reached` did not download, or `bazel-reached` holds no file for the leg
 (a fixed legs matrix wider than the legs the answer gave the unit), `.github/actions/bazel-test`
 runs the unit whole:
-it takes the leg's share of the unit's patterns, as the `units` verb reads them from the
-workflows, over the unit's `[<legs>]`, as for a unit the
+it writes the unit's patterns, as `bazel/bazel-select.sh units` reads them from the workflows, into
+a `whole` file and takes the leg's share of them over the unit's `[<legs>]`, as for a unit the
 answer runs whole. A leg handed a `changes` that succeeded, whose download of `bazel-reached`
 failed, fails with an `::error` instead: the other legs run their own files, so its share of the
 unit whole could leave out a target its file named, and the run would read green. Failing keeps the
 leg's time bound, which running the whole unit on one leg would not.
-`resolve-leg` is that rule, from the reasons above to the leg's file and the `leg` split of a `whole` file, and it is written there alone.
-It prints the leg's source (`listed`, `whole`, or `whole-unlisted` for the unit whole), the reason it runs the unit whole, the legs its share is taken over, and its labels.
 Each bazel-test step passes the action `toJSON(needs.changes)` (`changes: ${{ inputs.ci-ok-changes }}`).
 
 `bazel_units` is `{"<job>": {"<unit>": [<leg>, ...]}}`: every unit that runs, with the legs that
@@ -134,25 +117,6 @@ another unit runs (the memory, multiprocess, natslive, serverchange and twobuild
 the tests that tag adds, not the untagged ones again: its step derives its `--test_filter` at run
 time with `.github/scripts/go-tagged-tests.sh`, which reads the tests' own build constraints off
 the source, not which files a change touched.
-
-The `invocation` verb reads `COMMAND`, `STARTUP_FLAGS`, `FLAGS` and `GO_CPU_EXEC` from the environment, with the defaults the action's `inputs:` declare, and splits both flag fields on whitespace alone, with no shell quoting or expansion.
-Its explicit paths are `--workspace`, `--go-cpu-dir`, `--bep-file` and `--target-pattern-file`.
-It refuses commands other than `test`/`build`, any unresolved expression in its inputs, and `GO_CPU_EXEC` without a CPU directory.
-Local consumers may add only `--output_base` and `--batch` before the command, and `--keep_going`, `--execution_log_compact_file` and `--profile` after it.
-These host/evidence options do not select an action key or configuration, and no free-form extra Bazel arguments are accepted.
-
-`bazel/bazel-select.sh runtime-id <workflow file>` prints the test runtime identity the action exports: the sha256 of `sha256sum`'s lines for the calling workflow and the two pin files.
-The action and the `effective` verb take it from there alone, so a run outside CI gives its tests the identity CI gives them.
-
-`bazel/bazel-select.sh effective` runs after `plan` and `answer`, with their inputs, and writes `effective.json` (`schema` 1) beside `plan.json` and `answer.json`: what CI runs on that answer, as the workflows define it, for a check outside CI that runs the same Bazel invocations.
-It selects nothing, and the only Bazel it runs is the query a leg runs for a `whole` file.
-Its `decision` holds both files, the event step's outputs and ci.yaml's `changes` outputs after their label terms; its `jobs` each job of ci.yaml with its ci-ok class and whether its `if:` admits it.
-Each of its `pairs` is a bazel-test step the `units` verb reads, on each leg its matrix gives it, with the gates on its path, `admitted`, the leg's labels from `resolve-leg`, the `invocation` verb's inputs, its `runtime_id`, the `env:` of its workflow, sub-job and step, what each bare `--test_env=NAME` forwards, and every field it cannot resolve.
-Its `always_run` holds the checks CI runs on every change, whatever bazel-diff reaches: each job ci-ok's classes put in `always_run` but `changes`, with each step of each of its sub-jobs, its `run`, `with` and `env`, and whether its `if:` admits it on the run's facts.
-Every expression is read with `ci_router_outputs`' evaluator over the run's facts alone, and no default stands in for a fact the run does not give: an expression that reads `steps.<id>.outputs`, a `job` context other than a sub-job's `workflow_file_path`, `secrets`, `runner`, `env` or a sibling job's `needs` stays unresolved.
-On the `local` event the event step's outputs are those `event-fields` writes for a pull request with no labels.
-An `if:` that reads an unresolved fact leaves the admission null, any other field that reads one is listed in its `unresolved`, and either leaves the pair incomplete.
-The header of `bazel/bazel-select.sh` lists every field.
 
 `ci_ok_classes.native_fallbacks` identifies policy-only native callers whose outputs do not read their own `steps.select.outputs.<output>` value.
 A different output can still suppress a native call when a full lane replaces it.
