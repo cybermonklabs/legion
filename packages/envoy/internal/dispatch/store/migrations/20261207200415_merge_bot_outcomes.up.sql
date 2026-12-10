@@ -22,6 +22,9 @@
 -- migrations").
 create table merge_bot_outcomes (
     repo text not null,
+    -- GitHub PullRequest.number is a signed 32-bit GraphQL Int.
+    -- https://docs.github.com/en/graphql/reference/other#int
+    -- squawk-ignore prefer-bigint-over-int
     number integer not null,
     head text not null,
     kind text not null check (kind in ('landed', 'left_own_failure', 'left_other')),
