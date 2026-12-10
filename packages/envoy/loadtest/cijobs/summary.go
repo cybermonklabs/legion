@@ -31,13 +31,14 @@ type SummaryOptions struct {
 
 // Summary is a built inventory with what only its private readers may see.
 type Summary struct {
-	Inventory     Inventory
-	Private       PrivateInventory
-	Population    Population
-	evidence      map[string]*installationEvidence
-	sweep         *SweepReadings
-	ids           *opaqueIDs
-	inputEvidence []InputEvidenceRow
+	Inventory  Inventory
+	Private    PrivateInventory
+	Population Population
+	evidence   map[string]*installationEvidence
+	sweep      *SweepReadings
+	ids        *opaqueIDs
+	// edges holds the source evidence of every published use, written as the input-evidence rows.
+	edges inputEdges
 	// subjectInputs are the representation and derivation inputs of distinct_subjects beyond its
 	// count uses; modelTopics are the counted messages whose record is not collected.
 	subjectInputs []UsedInput
@@ -465,7 +466,7 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 				subjects[subject] = struct{}{}
 			}
 			s.modelTopics += counts.modelTopics
-			s.subjectInputs = mergeUsedInputs(s.subjectInputs, counts.subjectUses.public(&counts.table, ids, repo.Name))
+			s.subjectInputs = mergeUsedInputs(s.subjectInputs, counts.subjectUses.public(&s.edges, ids, repo.Name))
 			for _, axis := range CIAxes {
 				merged := map[int]float64{}
 				repoAxis := RepoAxis{Components: map[string]RepoPart{}, UsedInputs: []UsedInput{}}
@@ -474,7 +475,7 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 						continue
 					}
 					key := countKey{axis, spec.Name}
-					part := RepoPart{Records: counts.records[key], UsedInputs: counts.uses[key].public(&counts.table, ids, repo.Name)}
+					part := RepoPart{Records: counts.records[key], UsedInputs: counts.uses[key].public(&s.edges, ids, repo.Name)}
 					part.CountMark = componentMark(part.UsedInputs, false, spec.CountMark)
 					repoAxis.UsedInputs = mergeUsedInputs(repoAxis.UsedInputs, part.UsedInputs)
 					var own map[int]float64
@@ -497,7 +498,7 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 				out.Axes[axis] = repoAxis
 				for _, spec := range componentSpecs {
 					if spec.Axis == axis {
-						sizeInputs[axis] = mergeUsedInputs(sizeInputs[axis], counts.sizeUses[countKey{axis, spec.Name}].public(&counts.table, ids, repo.Name))
+						sizeInputs[axis] = mergeUsedInputs(sizeInputs[axis], counts.sizeUses[countKey{axis, spec.Name}].public(&s.edges, ids, repo.Name))
 					}
 				}
 				if sample := counts.sizes[axis]; sample != nil {
@@ -509,14 +510,14 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 				}
 			}
 			inv.Repositories = append(inv.Repositories, out)
+			// The repository's publication ends here, so its table holds every source its published
+			// uses' edges index.
+			s.edges.publishTable(ids, repo.Name, &counts.table)
 			// The repository's per-record sets are published above. Dropping them here, not at the
 			// end, keeps one installation's sets in memory at a time rather than every one's. Its
 			// sizes and byCreated stay: verify reads them from the built summary.
 			counts.releaseProvenance()
 			counts.subjects = nil
-			// A public source is keyed by its repository, so no later repository reuses this
-			// repository's cached public sources.
-			ids.sourceIDs = nil
 		}
 		pop.Installations = append(pop.Installations, entry)
 	}

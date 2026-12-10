@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
+	"math"
 	"slices"
+	"strings"
 )
 
 const CommonFraming = "ci-full-topic-forward-msg-id-v1"
@@ -74,18 +77,141 @@ func (inv *Inventory) visitMetricInputs(visit func(*[]UsedInput)) {
 	}
 }
 
+// inputEdges is the source evidence of every published use, held as (source, use) index pairs
+// rather than as a source vector for each use: a large installation's uses name tens of millions
+// of sources, most of them many times over.
+type inputEdges struct {
+	// sources holds the public form of each published repository's sourceTable, one table after
+	// another. While a repository is published its table is not here yet, so its uses' edges index
+	// it from len(sources) on; publishTable appends it once the repository's publication ends.
+	sources []InputSource
+	// uses is each use ID an edge names, by index; useIndex finds an ID's index.
+	uses     []string
+	useIndex map[string]uint32
+	// edges are source index<<32 | use index. order rewrites them as source rank<<32 | use rank,
+	// sorted and unique, and ranked names the index in sources of each source rank.
+	edges  []uint64
+	ranked []uint32
+}
+
+// add records that the published use id rests on each source of set, an index into the table of
+// the repository being published.
+func (e *inputEdges) add(id string, set map[uint32]struct{}) {
+	if len(set) == 0 {
+		return
+	}
+	use, ok := e.useIndex[id]
+	if !ok {
+		if uint64(len(e.uses)) > math.MaxUint32 {
+			panic("the published uses outnumber what a uint32 indexes")
+		}
+		if e.useIndex == nil {
+			e.useIndex = map[string]uint32{}
+		}
+		use = uint32(len(e.uses))
+		e.useIndex[id] = use
+		e.uses = append(e.uses, id)
+	}
+	base := uint64(len(e.sources))
+	for i := range set {
+		source := base + uint64(i)
+		if source > math.MaxUint32 {
+			panic("the published repositories hold more input sources than a uint32 indexes")
+		}
+		e.edges = append(e.edges, source<<32|uint64(use))
+	}
+}
+
+// publishTable appends the public form of every source of repository's table, which the edges of
+// the repository's published uses index. It runs once the repository's publication ends, since
+// publishing a size population can still intern sources into the table.
+func (e *inputEdges) publishTable(ids *opaqueIDs, repository string, table *sourceTable) {
+	e.sources = slices.Grow(e.sources, len(table.sources))
+	for _, source := range table.sources {
+		e.sources = append(e.sources, ids.publicSource(repository, source))
+	}
+}
+
+// order ranks the use IDs by string and the sources that edges name by compareInputSource, then
+// rewrites the edges as source rank<<32 | use rank, sorted and unique: the evidence rows in order.
+// Equal public sources share one rank, so each is one row.
+func (e *inputEdges) order() {
+	byID := make([]uint32, len(e.uses))
+	for i := range byID {
+		byID[i] = uint32(i)
+	}
+	slices.SortFunc(byID, func(a, b uint32) int { return strings.Compare(e.uses[a], e.uses[b]) })
+	useRank := make([]uint32, len(e.uses))
+	uses := make([]string, len(e.uses))
+	for rank, i := range byID {
+		useRank[i] = uint32(rank)
+		uses[rank] = e.uses[i]
+	}
+	e.uses, e.useIndex = uses, nil
+
+	// sourceRank first marks each source an edge names, then holds that source's rank.
+	sourceRank := make([]uint32, len(e.sources))
+	named := 0
+	for _, edge := range e.edges {
+		if sourceRank[edge>>32] == 0 {
+			sourceRank[edge>>32] = 1
+			named++
+		}
+	}
+	ranked := make([]uint32, 0, named)
+	for i, mark := range sourceRank {
+		if mark != 0 {
+			ranked = append(ranked, uint32(i))
+		}
+	}
+	slices.SortFunc(ranked, func(a, b uint32) int { return compareInputSource(e.sources[a], e.sources[b]) })
+	n := 0
+	for _, i := range ranked {
+		if n == 0 || compareInputSource(e.sources[ranked[n-1]], e.sources[i]) != 0 {
+			ranked[n] = i
+			n++
+		}
+		sourceRank[i] = uint32(n - 1)
+	}
+	e.ranked = ranked[:n]
+	for k, edge := range e.edges {
+		e.edges[k] = uint64(sourceRank[edge>>32])<<32 | uint64(useRank[uint32(edge)])
+	}
+	slices.Sort(e.edges)
+	e.edges = slices.Compact(e.edges)
+}
+
+// rows yields the evidence rows in source order once order has run, building each row's inputs
+// only as that row is yielded.
+func (e *inputEdges) rows() iter.Seq[InputEvidenceRow] {
+	return func(yield func(InputEvidenceRow) bool) {
+		for edges := e.edges; len(edges) > 0; {
+			rank := edges[0] >> 32
+			n := 1
+			for n < len(edges) && edges[n]>>32 == rank {
+				n++
+			}
+			inputs := make([]string, n)
+			for k, edge := range edges[:n] {
+				inputs[k] = e.uses[uint32(edge)]
+			}
+			if !yield(InputEvidenceRow{e.sources[e.ranked[rank]], inputs}) {
+				return
+			}
+			edges = edges[n:]
+		}
+	}
+}
+
+// rowCount is the number of rows rows yields.
+func (e *inputEdges) rowCount() int { return len(e.ranked) }
+
 func (s *Summary) normalizeInputEvidence() {
 	byID := map[string]UsedInput{}
-	sources := map[InputSource][]string{}
 	s.Inventory.visitMetricInputs(func(uses *[]UsedInput) {
 		refs := make([]UsedInput, 0, len(*uses))
 		for _, u := range *uses {
 			if _, exists := byID[u.ID]; !exists {
-				for _, source := range u.Sources {
-					sources[source] = append(sources[source], u.ID)
-				}
-				u.SourceCount = len(u.Sources)
-				u.Sources = nil
 				if len(u.Inputs) == 0 {
 					u.Inputs = nil
 				}
@@ -100,17 +226,9 @@ func (s *Summary) normalizeInputEvidence() {
 		s.Inventory.Evidence.UsedInputs = append(s.Inventory.Evidence.UsedInputs, u)
 	}
 	slices.SortFunc(s.Inventory.Evidence.UsedInputs, func(a, b UsedInput) int { return cmp.Compare(a.ID, b.ID) })
-	s.inputEvidence = make([]InputEvidenceRow, 0, len(sources))
-	for source, ids := range sources {
-		slices.Sort(ids)
-		s.inputEvidence = append(s.inputEvidence, InputEvidenceRow{source, slices.Compact(ids)})
-	}
-	slices.SortFunc(s.inputEvidence, func(a, b InputEvidenceRow) int { return compareInputSource(a.Source, b.Source) })
-	if s.ids != nil {
-		s.ids.sourceIDs = nil
-	}
-	// The canonical rows now own source identities. Replay tallies retain counts,
-	// not a second copy of the per-record provenance vectors.
+	s.edges.order()
+	// The evidence edges now hold every source identity. Replay tallies keep their counts, not a
+	// second copy of the per-record provenance sets.
 	for _, ev := range s.evidence {
 		for _, c := range ev.repos {
 			c.releaseProvenance()
@@ -142,7 +260,7 @@ func (inv Inventory) ResolveInputs(refs []UsedInput) []UsedInput {
 
 func (s *Summary) writeInputEvidence(dir string, target int64) error {
 	writer := newDataParts(dir, "ci-input-evidence", target)
-	for _, row := range s.inputEvidence {
+	for row := range s.edges.rows() {
 		if err := writer.add(row); err != nil {
 			writer.abort()
 			return err

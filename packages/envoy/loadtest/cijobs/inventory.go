@@ -311,18 +311,16 @@ type PartEvidence struct {
 
 // UsedInput defines one logical dependency, including zero/out-of-window uses.
 // Metric references set only ID; definitions live only in Evidence.UsedInputs.
-// Sources is replay's temporary vector, normalized into bounded evidence rows.
 type UsedInput struct {
-	ID              string        `json:"id"`
-	Purpose         string        `json:"purpose,omitempty"`
-	CountUse        bool          `json:"count_use,omitempty"`
-	TimingUse       bool          `json:"timing_use,omitempty"`
-	SizeOrWeightUse bool          `json:"size_or_weight_use,omitempty"`
-	Mark            string        `json:"mark,omitempty"`
-	Reason          string        `json:"reason,omitempty"`
-	Inputs          []string      `json:"inputs,omitempty"`
-	SourceCount     int           `json:"source_count,omitempty"`
-	Sources         []InputSource `json:"-"`
+	ID              string   `json:"id"`
+	Purpose         string   `json:"purpose,omitempty"`
+	CountUse        bool     `json:"count_use,omitempty"`
+	TimingUse       bool     `json:"timing_use,omitempty"`
+	SizeOrWeightUse bool     `json:"size_or_weight_use,omitempty"`
+	Mark            string   `json:"mark,omitempty"`
+	Reason          string   `json:"reason,omitempty"`
+	Inputs          []string `json:"inputs,omitempty"`
+	SourceCount     int      `json:"source_count,omitempty"`
 }
 
 // InputSource identifies saved evidence, not a represented message. The private
@@ -363,8 +361,7 @@ func componentMark(uses []UsedInput, timing bool, rule string) string {
 	return mark
 }
 
-// mergeUsedInputs merges canonical logical uses. Source slices are immutable after
-// replay publication, so aggregates share them rather than clone and re-sort them.
+// mergeUsedInputs merges canonical logical uses.
 func mergeUsedInputs(groups ...[]UsedInput) []UsedInput {
 	byID := map[string]UsedInput{}
 	for _, group := range groups {
@@ -407,9 +404,8 @@ type PrivateCall struct {
 
 // opaqueIDs are HMAC-SHA256 names: stable for one key, not derivable from a public name.
 type opaqueIDs struct {
-	key       []byte
-	names     map[string]PrivateName
-	sourceIDs map[sourceIdentity]InputSource
+	key   []byte
+	names map[string]PrivateName
 }
 
 func newOpaqueIDs(key []byte) (*opaqueIDs, error) {
@@ -422,7 +418,7 @@ func newOpaqueIDs(key []byte) (*opaqueIDs, error) {
 	if len(key) != 32 {
 		return nil, errors.New("the opaque id key must be 32 bytes")
 	}
-	return &opaqueIDs{key: key, names: map[string]PrivateName{}, sourceIDs: map[sourceIdentity]InputSource{}}, nil
+	return &opaqueIDs{key: key, names: map[string]PrivateName{}}, nil
 }
 
 // hashID also identifies source records without a second per-record private-name
@@ -440,22 +436,9 @@ func (o *opaqueIDs) id(kind, name string) string {
 	return id
 }
 
-type sourceIdentity struct {
-	repository string
-	source     InputSource
-}
-
 func (o *opaqueIDs) publicSource(repository string, source InputSource) InputSource {
-	key := sourceIdentity{repository, source}
-	if saved, ok := o.sourceIDs[key]; ok {
-		return saved
-	}
 	source.Part = o.id("part", source.Part)
 	source.Record = o.hashID("record", repository+"#"+source.Record)
-	if o.sourceIDs == nil {
-		o.sourceIDs = map[sourceIdentity]InputSource{}
-	}
-	o.sourceIDs[key] = source
 	return source
 }
 

@@ -234,7 +234,7 @@ func (s *Summary) addRepositoryDistributions(repo string, c *repoCounts) error {
 					basis = "An unjoined approval uses its run's lowest-numbered job as a MODEL size representative, at weight 1 for each counted approval."
 				}
 			}
-			uses := mergeUsedInputs(c.uses[key].public(&c.table, s.ids, repo), c.sizeUses[key].public(&c.table, s.ids, repo))
+			uses := mergeUsedInputs(c.uses[key].public(&s.edges, s.ids, repo), c.sizeUses[key].public(&s.edges, s.ids, repo))
 			if kind == "check_run" && spec.Name == actionsJobs {
 				sample = &weightedSample{table: &c.table}
 				reps := c.representatives[axis]
@@ -280,13 +280,13 @@ func (s *Summary) addRepositoryDistributions(repo string, c *repoCounts) error {
 				return fmt.Errorf("%s %s component %s weight %g differs from count %g", repo, axis, spec.Name, mass, total)
 			}
 			basis += " Raw payload templates are octokit/webhooks@" + OctokitCommit + " " + axis + ". " + StoredBasis
-			model := UsedInput{ID: s.ids.id("input", repo+"#"+axis+"#"+spec.Name+"#size-population"), Purpose: "raw size population", SizeOrWeightUse: true, Mark: Model, Reason: basis, Inputs: inputIDs(uses)}
-			for i := range sampleRecords(sample) {
+			records := sampleRecords(sample)
+			model := UsedInput{ID: s.ids.id("input", repo+"#"+axis+"#"+spec.Name+"#size-population"), Purpose: "raw size population", SizeOrWeightUse: true, Mark: Model, Reason: basis, Inputs: inputIDs(uses), SourceCount: len(records)}
+			for i := range records {
 				axisRecords[i] = struct{}{}
 				kindRecords[kind][i] = struct{}{}
-				model.Sources = append(model.Sources, s.ids.publicSource(repo, c.table.sources[i]))
 			}
-			slices.SortFunc(model.Sources, compareInputSource)
+			s.edges.add(model.ID, records)
 			uses = mergeUsedInputs(uses, []UsedInput{model})
 			// Distinct topics: an Actions copy takes its topic from its job's check run (count.go);
 			// every other message whose record is not collected is one distinct MODEL topic.
@@ -301,7 +301,7 @@ func (s *Summary) addRepositoryDistributions(repo string, c *repoCounts) error {
 				c.modelTopics += topics
 				s.subjectInputs = mergeUsedInputs(s.subjectInputs, []UsedInput{{ID: s.ids.id("input", repo+"#"+axis+"#"+spec.Name+"#subject-topics"), Purpose: "represented distinct subjects", SizeOrWeightUse: true, Mark: Model, Reason: "Each message of " + spec.Name + " whose record is not collected (H/S-expanded other-App runs, unjoined approvals, template-filled mass) is a distinct record id, so each represented message is one distinct MODEL topic.", Inputs: inputIDs(uses)}})
 			}
-			p := SizePopulation{Repository: s.ids.id("repository", repo), Component: spec.Name, Action: action, Messages: total, SourceRecords: len(sampleRecords(sample)), SampledMessages: sampledMass, TemplateMessages: templateMass, Mark: inputMark(uses, true, true, true), Basis: basis, UsedInputs: uses}
+			p := SizePopulation{Repository: s.ids.id("repository", repo), Component: spec.Name, Action: action, Messages: total, SourceRecords: len(records), SampledMessages: sampledMass, TemplateMessages: templateMass, Mark: inputMark(uses, true, true, true), Basis: basis, UsedInputs: uses}
 			d.Populations = append(d.Populations, p)
 			d.UsedInputs = mergeUsedInputs(d.UsedInputs, uses)
 			d.bins = append(d.bins, rows...)

@@ -146,7 +146,9 @@ func (uses replayUses) add(table *sourceTable, id, purpose, mark, reason string,
 	}
 }
 
-func (uses replayUses) public(table *sourceTable, ids *opaqueIDs, repository string) []UsedInput {
+// public is each use as the inventory publishes it, built on the use's first call: its sources
+// become edges of the evidence, and SourceCount counts them.
+func (uses replayUses) public(edges *inputEdges, ids *opaqueIDs, repository string) []UsedInput {
 	out := make([]UsedInput, 0, len(uses))
 	for _, saved := range uses {
 		if saved.published != nil {
@@ -155,11 +157,8 @@ func (uses replayUses) public(table *sourceTable, ids *opaqueIDs, repository str
 		}
 		use := saved.UsedInput
 		use.ID = ids.id("input", repository+"#"+use.ID)
-		use.Sources = make([]InputSource, 0, len(saved.sources))
-		for i := range saved.sources {
-			use.Sources = append(use.Sources, ids.publicSource(repository, table.sources[i]))
-		}
-		slices.SortFunc(use.Sources, compareInputSource)
+		use.SourceCount = len(saved.sources)
+		edges.add(use.ID, saved.sources)
 		saved.published = &use
 		out = append(out, use)
 	}

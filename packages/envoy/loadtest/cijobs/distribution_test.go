@@ -136,19 +136,20 @@ func TestInputEvidenceKeepsOneSourceIdentityAtControlledScale(t *testing.T) {
 	}
 	s := &Summary{ids: ids, Inventory: Inventory{Axes: map[string]Axis{}, StoredSizeDistributions: map[string]StoredSizeDistribution{}}}
 	for i := range 100 {
-		s.Inventory.Axes[fmt.Sprint(i)] = Axis{UsedInputs: mergeUsedInputs(replay.public(&table, ids, "owner-a/repo-0001"))}
+		s.Inventory.Axes[fmt.Sprint(i)] = Axis{UsedInputs: mergeUsedInputs(replay.public(&s.edges, ids, "owner-a/repo-0001"))}
 	}
+	s.edges.publishTable(ids, "owner-a/repo-0001", &table)
 	if len(ids.names) != logicalUses+1 {
 		t.Fatalf("the private map repeats per-record names: %d entries", len(ids.names))
 	}
 	replay = nil
 	s.normalizeInputEvidence()
-	if len(s.inputEvidence) != records || len(s.Inventory.Evidence.UsedInputs) != logicalUses {
-		t.Fatalf("canonical identities=%d uses=%d", len(s.inputEvidence), len(s.Inventory.Evidence.UsedInputs))
+	if s.edges.rowCount() != records || len(s.Inventory.Evidence.UsedInputs) != logicalUses {
+		t.Fatalf("canonical identities=%d uses=%d", s.edges.rowCount(), len(s.Inventory.Evidence.UsedInputs))
 	}
 	for _, a := range s.Inventory.Axes {
 		for _, u := range a.UsedInputs {
-			if u.Purpose != "" || u.Sources != nil || u.Mark != "" {
+			if u.Purpose != "" || u.Mark != "" {
 				t.Fatal("metric repeats an authoritative definition")
 			}
 		}

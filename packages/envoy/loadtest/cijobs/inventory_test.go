@@ -440,7 +440,7 @@ func TestTheSummaryOutputValidatesAgainstTheInventorySchema(t *testing.T) {
 	}
 	for _, a := range inv.Axes {
 		for _, u := range a.UsedInputs {
-			if u.Purpose != "" || u.Sources != nil {
+			if u.Purpose != "" {
 				t.Fatal("metric duplicated the authoritative evidence")
 			}
 		}

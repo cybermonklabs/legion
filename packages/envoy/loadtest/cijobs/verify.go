@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"math"
 	"os"
 	"path/filepath"
@@ -599,16 +600,18 @@ func (v *verifier) distributions(dir string, built *Summary, got Inventory) {
 	if !v.useEvidence {
 		return
 	}
+	next, stop := iter.Pull(built.edges.rows())
+	defer stop()
 	index := 0
 	err := WalkInputEvidence(dir, got, func(row InputEvidenceRow) error {
-		if index >= len(built.inputEvidence) || !reflect.DeepEqual(row, built.inputEvidence[index]) {
+		if want, ok := next(); !ok || !reflect.DeepEqual(row, want) {
 			return errors.New("source identities or logical-use edges differ from replayed evidence")
 		}
 		index++
 		return nil
 	})
-	if err != nil || index != len(built.inputEvidence) {
-		v.fail("used-inputs", "source evidence: %v (read %d of %d rebuilt identities)", err, index, len(built.inputEvidence))
+	if err != nil || index != built.edges.rowCount() {
+		v.fail("used-inputs", "source evidence: %v (read %d of %d rebuilt identities)", err, index, built.edges.rowCount())
 	}
 }
 
