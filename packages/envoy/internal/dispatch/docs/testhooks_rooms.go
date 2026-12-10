@@ -20,14 +20,15 @@ import (
 // and steer what one process's rooms do: which rooms it holds, how often a room failed, compacted
 // waiting for the document lock or was closed by the service, what another process's
 // notifications carried to its rooms, when the settlement resumption armed a document's
-// settlement, a room's persistence held back, and an agent's open write parked at a named point.
+// settlement, a room's persistence held back, an agent's open write parked at a named point, and
+// the compaction sweep's pass parked before it checks a document.
 // A service built without Deps.TestHooks holds none of this: s.hooks is nil, every seam below is a
 // nil check, and every exported hook answers ErrTestHooksOff.
 
 var (
 	// ErrTestHooksOff refuses a test hook on a service built without Deps.TestHooks.
 	ErrTestHooksOff = errors.New("document test hooks are off")
-	// ErrLiveWritePausePoint refuses a pause at a point a live write has no seam for.
+	// ErrLiveWritePausePoint refuses a pause at a point no seam parks at.
 	ErrLiveWritePausePoint = errors.New("unknown live write pause point")
 	// ErrLiveWritePauseArmed refuses a pause armed for a document and point already armed.
 	ErrLiveWritePauseArmed = errors.New("a live write pause is already armed for this document and point")
@@ -35,7 +36,8 @@ var (
 	ErrLiveWritePauseNotArmed = errors.New("no live write pause is armed for this document and point")
 )
 
-// LiveWritePausePoint names where an open live write of a document parks for a test.
+// LiveWritePausePoint names where an open live write of a document, or the compaction sweep's
+// pass over it, parks for a test.
 type LiveWritePausePoint string
 
 const (
@@ -45,6 +47,12 @@ const (
 	// PauseAfterCommit parks a write once its transaction has committed, before its publish
 	// applies it to the room (publishLiveWrite).
 	PauseAfterCommit LiveWritePausePoint = "after-commit"
+	// PauseCompactionSweepBeforeCheck parks the compaction sweep's pass at the document right
+	// before it checks and compacts it (compactionSweepPass, tryCompaction), after the pass has
+	// read its whole list of documents: the pass holds no connection and no transaction there, so
+	// a test can change the document - fold it by another compaction, hold its lock - between the
+	// list that named it and the check.
+	PauseCompactionSweepBeforeCheck LiveWritePausePoint = "compaction-sweep-before-check"
 )
 
 const (
@@ -291,14 +299,17 @@ func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration)
 	return nil
 }
 
-// ArmLiveWritePause makes the next live write of artifactID to reach point park there until
+// ArmLiveWritePause makes the next live write of artifactID to reach point, or the next pass of
+// the compaction sweep to reach artifactID at PauseCompactionSweepBeforeCheck, park there until
 // ReleaseLiveWritePause. AwaitLiveWriteParked says when it has.
 func (s *Service) ArmLiveWritePause(artifactID string, point LiveWritePausePoint) error {
 	h := s.hooks
 	if h == nil {
 		return ErrTestHooksOff
 	}
-	if point != PauseAfterFirstAppend && point != PauseAfterCommit {
+	switch point {
+	case PauseAfterFirstAppend, PauseAfterCommit, PauseCompactionSweepBeforeCheck:
+	default:
 		return ErrLiveWritePausePoint
 	}
 	h.mu.Lock()
@@ -568,6 +579,19 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 	}
 }
 
+// takeLivePause takes the pause armed for artifactID at point for its caller, and answers it,
+// when one is armed there and nothing has taken it yet; nil otherwise.
+func (h *testHooks) takeLivePause(artifactID string, point LiveWritePausePoint) *livePause {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	pause := h.pauses[livePauseKey{artifactID: artifactID, point: point}]
+	if pause == nil || pause.taken {
+		return nil
+	}
+	pause.taken = true
+	return pause
+}
+
 // parkLiveWrite parks the calling write of artifactID at point when a pause is armed there and
 // no write has taken it yet, until the test releases it, and logs the park and the release to
 // logger, the writing service's (logTo).
@@ -575,16 +599,36 @@ func (h *testHooks) parkLiveWrite(logger *slog.Logger, artifactID string, point 
 	if h == nil {
 		return
 	}
-	h.mu.Lock()
-	pause := h.pauses[livePauseKey{artifactID: artifactID, point: point}]
-	if pause == nil || pause.taken {
-		h.mu.Unlock()
+	pause := h.takeLivePause(artifactID, point)
+	if pause == nil {
 		return
 	}
-	pause.taken = true
-	h.mu.Unlock()
 	logTo(logger).Info("dispatch: test hook parked a live document write", "room", artifactID, "point", string(point))
 	close(pause.parked)
 	<-pause.released
 	logTo(logger).Info("dispatch: test hook released a live document write", "room", artifactID, "point", string(point))
+}
+
+// parkCompactionSweep parks the compaction sweep's pass at room, before it checks the room
+// (PauseCompactionSweepBeforeCheck), when a pause is armed there and no pass has taken it yet,
+// until the test releases it or ctx, the pass's, ends: a pass parked as its process shuts down
+// ends with it as an unparked pass would. It logs the park and its end to logger, the sweeping
+// service's (logTo).
+func (h *testHooks) parkCompactionSweep(ctx context.Context, logger *slog.Logger, room string) {
+	if h == nil {
+		return
+	}
+	point := PauseCompactionSweepBeforeCheck
+	pause := h.takeLivePause(room, point)
+	if pause == nil {
+		return
+	}
+	logTo(logger).Info("dispatch: test hook parked the compaction sweep", "room", room, "point", string(point))
+	close(pause.parked)
+	select {
+	case <-pause.released:
+		logTo(logger).Info("dispatch: test hook released the compaction sweep", "room", room, "point", string(point))
+	case <-ctx.Done():
+		logTo(logger).Info("dispatch: the compaction sweep parked by a test hook ended with its pass", "room", room, "point", string(point))
+	}
 }

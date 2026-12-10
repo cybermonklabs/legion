@@ -27,8 +27,8 @@ type documentTestHooks interface {
 	ReleaseLiveWritePause(artifactID string, point docs.LiveWritePausePoint) (bool, error)
 }
 
-// liveWriteParkedWait is how long GET .../_test/live-write-pauses/{point} waits for a write to
-// park when the request names no ?wait.
+// liveWriteParkedWait is how long GET .../_test/live-write-pauses/{point} waits for a write, or
+// the compaction sweep's pass, to park when the request names no ?wait.
 const liveWriteParkedWait = 10 * time.Second
 
 // requireDocumentTestHooks authenticates the caller, as every test hook does, and answers the
@@ -50,7 +50,7 @@ func writeDocumentTestHookError(w http.ResponseWriter, r *http.Request, err erro
 	case errors.Is(err, docs.ErrTestHooksOff):
 		writeError(w, r, apicode.TestHooksOff, err.Error())
 	case errors.Is(err, docs.ErrLiveWritePausePoint):
-		writeError(w, r, apicode.PausePointInput, err.Error()+`; want "after-first-append" or "after-commit"`)
+		writeError(w, r, apicode.PausePointInput, err.Error()+`; want "after-first-append", "after-commit" or "compaction-sweep-before-check"`)
 	case errors.Is(err, docs.ErrLiveWritePauseArmed):
 		writeError(w, r, apicode.PauseArmed, err.Error())
 	case errors.Is(err, docs.ErrLiveWritePauseNotArmed):
@@ -151,8 +151,9 @@ func (s *server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// armLiveWritePause arms a pause of the document's next live write at {point}
-// (after-first-append or after-commit). 204 once armed; 409 PAUSE_ARMED when one already is.
+// armLiveWritePause arms a pause of the document's next live write at {point} (after-first-append
+// or after-commit), or of the compaction sweep's next pass over the document right before it
+// checks it (compaction-sweep-before-check). 204 once armed; 409 PAUSE_ARMED when one already is.
 func (s *server) armLiveWritePause(w http.ResponseWriter, r *http.Request) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
@@ -165,9 +166,9 @@ func (s *server) armLiveWritePause(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// awaitLiveWriteParked waits up to ?wait (a Go duration, default liveWriteParkedWait) for a write
-// to park at the armed pause and answers {"parked": true}, or {"parked": false} when none did in
-// that time.
+// awaitLiveWriteParked waits up to ?wait (a Go duration, default liveWriteParkedWait) for a write,
+// or the compaction sweep's pass, to park at the armed pause and answers {"parked": true}, or
+// {"parked": false} when none did in that time.
 func (s *server) awaitLiveWriteParked(w http.ResponseWriter, r *http.Request) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
@@ -195,8 +196,8 @@ func (s *server) awaitLiveWriteParked(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// releaseLiveWritePause disarms the pause and lets the write parked there go on, answering
-// {"parked": bool}: whether a write had parked.
+// releaseLiveWritePause disarms the pause and lets the write, or the compaction sweep's pass,
+// parked there go on, answering {"parked": bool}: whether one had parked.
 func (s *server) releaseLiveWritePause(w http.ResponseWriter, r *http.Request) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
