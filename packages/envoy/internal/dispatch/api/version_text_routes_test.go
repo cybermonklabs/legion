@@ -155,6 +155,7 @@ var versionTextRoutes = []versionTextRoute{
 	// Calls loadArtifact (discards artifact.Versions) and reads user_document_reads.
 	{route: "GET /api/v1/me/documents/{id}/read", class: versionMetadata, handler: "(*server).getDocumentRead"},
 	{route: "GET /api/v1/me/replies", class: noVersion, handler: "(*server).listMyReplies"},
+	{route: "GET /api/v1/me/reviews", class: noVersion, handler: "(*server).listMyReviews"},
 	{route: "GET /api/v1/me/state", class: noVersion, handler: "(*server).getUserState"},
 	// getMergeWindowTail reads the merge window's queue facts alone (delivery.ReadWindowTail), no artifact or version.
 	{route: "GET /api/v1/merge-window/repos/{owner}/{name}/tail", class: noVersion, handler: "(*server).getMergeWindowTail"},
