@@ -1,0 +1,256 @@
+/** The row bodies `task-comment-drawing.multiprocess.e2e.ts` runs on several mounts: an editor's
+ *  drawing of each fixture on both builds, an ask's drawing on the head, on pinned main and on the
+ *  reference, and a search hit's drawing on the same three contexts. */
+
+import { createProject } from "../api";
+import type { DispatchProcess } from "../harness-processes";
+import { searchPath } from "../search";
+import { serveWithoutDisplayTrees } from "../strip-trees";
+import {
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "../test";
+import { buildContext, expectPageBuild, ordinalAtom } from "./builds";
+import { type DrawingFixture, originCase } from "./fixtures";
+import { openSearch, searchOption } from "./mounts";
+import {
+  closeBuilds,
+  expectPinnedShowsComment,
+  openBuilds,
+  pageAt,
+  questionReferences,
+} from "./pinned-builds";
+import {
+  answerTrees,
+  type Carried,
+  commentsShown,
+  exactComments,
+  expectBaselineCut,
+  expectConsumed,
+  expectEditorDrawing,
+  expectQuestionTrees,
+  expectSearchHit,
+  FIXTURE_WORDS,
+  isForm,
+  ORIGIN_QUERY,
+  PROJECT,
+  paintInputs,
+  type SeededAsk,
+  type SeededOrigin,
+  searchHit,
+  seedAsks,
+} from "./rows";
+import { type SeededDocument, seedDocument } from "./seed";
+import {
+  type EditorState,
+  expectBoxAndBlock,
+  formOf,
+  RowEvidence,
+  shownText,
+  watchAnswers,
+} from "./surfaces";
+import { blockIdsOf, comparable } from "./trees";
+
+/** The editors' rows: the head's drawing of each form and negative shape, pinned main's drawing
+ *  of the same document, the two editors' trees the same input, and pinned main failing the
+ *  marker absence for each form. */
+export async function editorRow(
+  browser: Browser,
+  testInfo: TestInfo,
+  row: string,
+  open: (page: Page, seeded: SeededDocument) => Promise<{ root: Locator; state: EditorState }>,
+  prepare: (seeded: SeededDocument) => Promise<void>,
+  fixtures: readonly DrawingFixture[],
+  strip = false
+): Promise<void> {
+  await createProject({ key: PROJECT, name: "Drawing" });
+  const evidence = new RowEvidence(testInfo, row);
+  const head = await buildContext(browser, "a");
+  const pinned = await buildContext(browser, "b");
+  if (strip) {
+    await serveWithoutDisplayTrees(head);
+    await serveWithoutDisplayTrees(pinned);
+  }
+  try {
+    for (const fixture of fixtures) {
+      const seeded = await seedDocument(fixture, PROJECT, "hook");
+      await prepare(seeded);
+      const headPage = await head.newPage();
+      const drawn = await open(headPage, seeded);
+      await expectPageBuild(headPage, "a");
+      const headDrawing = await expectEditorDrawing(
+        drawn.root,
+        drawn.state,
+        fixture,
+        `${fixture.name} on the head`
+      );
+      const pinnedPage = await pinned.newPage();
+      const main = await open(pinnedPage, seeded);
+      await expectPageBuild(pinnedPage, "b");
+      const ids = blockIdsOf(fixture.tree);
+      expect(comparable(main.state.doc, ids), `${fixture.name}: both builds draw one tree`).toEqual(
+        comparable(drawn.state.doc, ids)
+      );
+      const mainText = await shownText(main.root, `${fixture.name} on pinned main`);
+      expect(
+        main.state.html.map((node) => node.shown),
+        "pinned main draws every html node"
+      ).toEqual(main.state.html.map(() => true));
+      let failures: string[] = [];
+      if (isForm(fixture)) {
+        failures = expectPinnedShowsComment(mainText, fixture, fixture.name);
+      } else {
+        expect(mainText, `${fixture.name}: the negative shape draws as pinned main`).toBe(
+          headDrawing.shown
+        );
+      }
+      evidence.add({
+        fixture: fixture.name,
+        head: headDrawing,
+        pinned: { failures, shown: mainText, tree: main.state.doc },
+      });
+      await headPage.close();
+      await pinnedPage.close();
+    }
+  } finally {
+    await head.close();
+    await pinned.close();
+  }
+  await evidence.attach();
+}
+
+/** The ask rows: each ask drawn by `read` on the head (with its inputs checked), on pinned main
+ *  from the original answers, and on pinned main from the reference answers. */
+export async function askRow(
+  browser: Browser,
+  testInfo: TestInfo,
+  row: string,
+  fixtures: readonly DrawingFixture[],
+  read: (page: Page, ask: SeededAsk) => Promise<{ text: string; root: Locator }>,
+  probed: "paintBlock" | "paintInlineMarkdown" | "plainLines" | "replaceBlockInSlices",
+  full: boolean
+): Promise<void> {
+  const asks = await seedAsks(fixtures);
+  const evidence = new RowEvidence(testInfo, row);
+  const builds = await openBuilds(browser, questionReferences(asks), FIXTURE_WORDS);
+  try {
+    const head = await pageAt(builds.head, "a", "/");
+    const answers = watchAnswers(head, (path) => path.startsWith("/api/v1/"));
+    await head.reload();
+    const pinned = await pageAt(builds.pinned, "b", "/");
+    const reference = await pageAt(builds.reference, "b", "/");
+    for (const ask of asks) {
+      const drawn = await read(head, ask);
+      const main = await read(pinned, ask);
+      if (!isForm(ask.fixture)) {
+        expect(main.text, `${ask.fixture.name}: the negative shape draws as pinned main`).toBe(
+          drawn.text
+        );
+        evidence.add({ fixture: ask.fixture.name, head: drawn.text, pinned: main.text });
+        continue;
+      }
+      const failures = expectPinnedShowsComment(main.text, ask.fixture, ask.fixture.name);
+      const referred = await read(reference, ask);
+      expect(
+        drawn.text,
+        `${ask.fixture.name}: the head draws what pinned main draws of the reference`
+      ).toBe(referred.text);
+      if (full) {
+        await expectBoxAndBlock(drawn.root, formOf(ask.fixture));
+        await expectBoxAndBlock(referred.root, formOf(ask.fixture));
+      }
+      evidence.add({
+        fixture: ask.fixture.name,
+        head: drawn.text,
+        pinned: { failures, shown: main.text },
+        reference: referred.text,
+      });
+    }
+    expect(builds.taken.length, "the reference answers each took one atom out").toBeGreaterThan(0);
+    const carried: Carried[] = await expectQuestionTrees(answers, asks);
+    expectConsumed(await paintInputs(head), probed, carried);
+    evidence.add({ references: builds.taken });
+  } finally {
+    await closeBuilds(builds);
+  }
+  await evidence.attach();
+}
+
+/** A search row's cases: those whose producer names one eligible comment, which pinned main
+ *  draws and the reference takes out, and the controls whose producer names none. */
+export interface SearchCases {
+  readonly eligible: readonly string[];
+  readonly controls: readonly string[];
+}
+
+/** The search rows: each case's hit drawn on the head (its response holding the producer's
+ *  ordinals, its input checked), on pinned main (whose own response is pinned main's cut byte for
+ *  byte, `main.json`), and on pinned main with the eligible atom taken out of a clone of its
+ *  answer. */
+export async function searchRow(
+  browser: Browser,
+  testInfo: TestInfo,
+  row: string,
+  kind: "document" | "ask",
+  cases: SearchCases,
+  seeded: readonly SeededOrigin[]
+): Promise<void> {
+  const evidence = new RowEvidence(testInfo, row);
+  const targets = seeded
+    .filter(({ name }) => cases.eligible.includes(name))
+    .map(({ id, name }) => {
+      const [ordinal] = originCase(name).eligible;
+      return { atom: ordinalAtom(ordinal), field: "snippet_tree", id, url: /^\/api\/v1\/search/ };
+    });
+  const builds = await openBuilds(browser, targets, [ORIGIN_QUERY]);
+  try {
+    const read = async (context: BrowserContext, build: DispatchProcess) => {
+      const page = await pageAt(context, build, "/");
+      const answers = watchAnswers(page, (path) => searchPath(new URL(path, "http://x/")));
+      const dialog = await openSearch(page, ORIGIN_QUERY);
+      return { answers, dialog, page };
+    };
+    const head = await read(builds.head, "a");
+    const pinned = await read(builds.pinned, "b");
+    const reference = await read(builds.reference, "b");
+    const carried: Carried[] = [];
+    const snippets: Carried[] = [];
+    for (const { id, name } of seeded) {
+      const headHit = await searchOption(head.dialog, kind, id);
+      const hit = await searchHit(head.answers, kind, id);
+      const checked = await expectSearchHit(name, hit, headHit.option, headHit.preview);
+      snippets.push(checked.carried);
+      // An ask hit's answer draws under the excerpt too (`AskHitStatus`), from its own tree.
+      carried.push(checked.carried, ...answerTrees(name, hit));
+      const mainHit = await searchOption(pinned.dialog, kind, id);
+      const mainCut = expectBaselineCut(name, await searchHit(pinned.answers, kind, id));
+      const mainText = await shownText(mainHit.preview, `${name} on pinned main`);
+      expect(commentsShown(mainText), `${name}: pinned main draws every exact comment`).toBe(
+        exactComments(mainCut)
+      );
+      if (cases.controls.includes(name)) {
+        expect(checked.shown, `${name}: the control draws as pinned main`).toBe(mainText);
+        evidence.add({ case: name, head: checked.evidence, pinned: mainText });
+        continue;
+      }
+      const refHit = await searchOption(reference.dialog, kind, id);
+      const refText = await shownText(refHit.preview, `${name} of the reference`);
+      expect(checked.shown, `${name}: the head draws what pinned main draws of the reference`).toBe(
+        refText
+      );
+      expect(await headHit.option.locator("mark").allTextContents()).toEqual(
+        await refHit.option.locator("mark").allTextContents()
+      );
+      evidence.add({ case: name, head: checked.evidence, pinned: mainText, reference: refText });
+    }
+    expect(builds.taken.length, "the reference answers each took one atom out").toBeGreaterThan(0);
+    expectConsumed(await paintInputs(head.page), "paintInlineMarkdown", carried, snippets);
+  } finally {
+    await closeBuilds(builds);
+  }
+  await evidence.attach();
+}

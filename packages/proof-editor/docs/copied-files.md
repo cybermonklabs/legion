@@ -273,8 +273,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 76. `src/lib.ts` installs `cellLineWidthsPlugin` from `./cell-line-widths-plugin`, with a comment naming `./cell-line-widths.ts`: a hidden box at the end of each table cell holds the cell's one-line width for the host's table rules, written into the box's own DOM, so no transaction redraws the view.
 
 77. `src/lib.ts` installs `taskFormCommentPlugin` from `./task-form-comment-plugin` right after `taskCheckboxesPlugin`, with a comment saying what it draws, and `src/lib.css` holds the rule that hides the comment it marks (`.dispatch-task-form-comment`).
-    The plugin hides the comment through a view decoration and keeps the document, selection, editing keys and Markdown output the same as in a view that draws it.
-    At a caret immediately before the hidden comment, it takes a cancelable `beforeinput` of typed text (`insertText`) sent while no input method composes, offers the text at that same caret to the editor's ordinary typing props (`handleTextInput`), inserts it at the caret where none takes it, and prevents the browser's edit, which would put the text after the comment; so the text lands before the comment, as it does before a comment the browser draws.
+    The plugin marks the comment through a view decoration; the class keeps its element in the line as a box of zero width with its text clipped away, so the browser keeps a caret target on each side as it does beside a comment it draws.
+    The plugin writes no transaction and handles no input; the document, its Yjs fragment and Markdown keep the comment, and the editor's ordinary input paths handle typing, composition, Enter and Backspace.
 
 ## The two micromark copies
 

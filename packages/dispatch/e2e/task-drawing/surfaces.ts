@@ -13,7 +13,7 @@ import type { DrawingFixture } from "./fixtures";
 import { type FormInput, formInputOf, type HtmlOccurrence } from "./trees";
 
 /** One `html` node of an editor's document, with whether the page draws it where a reader sees
- *  it: a box of its own, with a display that is not `none`. */
+ *  it: whether its element paints a glyph of its text (`paintedReading`). */
 export interface DrawnHtml {
   readonly position: number;
   readonly value: string;
@@ -88,44 +88,123 @@ export async function keepEditor(page: Page, of: EditorOf): Promise<void> {
   else await keepVersionView(page);
 }
 
+/** What a read of the page asks `paintedReading` for: the words `root` shows, or the state of the
+ *  editor kept on the page's window as `key`. */
+type PaintedRequest = { readonly read: "text" } | { readonly read: "editor"; readonly key: string };
+
+/**
+ * Runs in the page and answers what a person sees: the words `root` shows, or the kept editor's
+ * state with whether each `html` node's element paints a glyph of its text. One function serves
+ * both reads, so the words and the drawing are judged by one measure.
+ *
+ * An element paints a glyph where a rect of its contents has an area above zero inside its own
+ * clip: its padding box, where its display makes it a box and its overflow is not `visible`. An
+ * element that is not rendered, or whose visibility is not `visible`, paints none. A comment a
+ * browser draws as text paints its glyphs; one drawn as a box of zero width that clips its text,
+ * or taken out of the layout, paints none.
+ *
+ * The words are the browser's layout of `root` (`innerText`) without the text of each element
+ * that paints none of it. `innerText` already leaves out an element that is not rendered or not
+ * visible, but keeps the text of a rendered box that clips it all away; such an element is taken
+ * out of a copy of `root`, laid out beside `root` for that one read and removed in the same task,
+ * so the page's own elements are never changed.
+ */
+function paintedReading(root: Element, request: PaintedRequest): string | EditorState {
+  const paints = (element: Element): boolean => {
+    const look = getComputedStyle(element);
+    if (look.visibility !== "visible") return false;
+    const boxed = look.display !== "inline" && look.display !== "contents";
+    const box = element.getBoundingClientRect();
+    const left = box.left + Number.parseFloat(look.borderLeftWidth);
+    const top = box.top + Number.parseFloat(look.borderTopWidth);
+    const right = box.right - Number.parseFloat(look.borderRightWidth);
+    const bottom = box.bottom - Number.parseFloat(look.borderBottomWidth);
+    const clipsX = boxed && look.overflowX !== "visible";
+    const clipsY = boxed && look.overflowY !== "visible";
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return Array.from(range.getClientRects()).some((glyph) => {
+      const width =
+        Math.min(glyph.right, clipsX ? right : glyph.right) -
+        Math.max(glyph.left, clipsX ? left : glyph.left);
+      const height =
+        Math.min(glyph.bottom, clipsY ? bottom : glyph.bottom) -
+        Math.max(glyph.top, clipsY ? top : glyph.top);
+      return width > 0 && height > 0;
+    });
+  };
+
+  if (request.read === "editor") {
+    type PmNode = { type: { name: string }; attrs: Record<string, unknown> };
+    const view = (window as unknown as Record<string, unknown>)[request.key] as
+      | {
+          state: {
+            doc: {
+              toJSON(): unknown;
+              descendants(visit: (node: PmNode, position: number) => boolean | undefined): void;
+            };
+            selection: { toJSON(): unknown };
+          };
+          nodeDOM(position: number): Node | null;
+        }
+      | undefined;
+    if (view === undefined) throw new Error(`no editor view is kept on the page as ${request.key}`);
+    const html: { position: number; value: string; shown: boolean }[] = [];
+    view.state.doc.descendants((node, position) => {
+      if (node.type.name !== "html") return true;
+      const dom = view.nodeDOM(position);
+      const element = dom instanceof Element ? dom : (dom?.parentElement ?? null);
+      const shown = element !== null && element.isConnected && paints(element);
+      html.push({ position, shown, value: String(node.attrs.value ?? "") });
+      return false;
+    });
+    return {
+      doc: view.state.doc.toJSON(),
+      html,
+      selection: view.state.selection.toJSON(),
+    } as EditorState;
+  }
+
+  if (!(root instanceof HTMLElement)) throw new Error("the read's root is no HTML element");
+  // An element whose visibility is not `visible` is left to `innerText`, which already leaves out
+  // its own text and keeps the text of a visible element inside it.
+  const unpainted: HTMLElement[] = [];
+  for (const element of Array.from(root.querySelectorAll("*"))) {
+    if (!(element instanceof HTMLElement)) continue;
+    if (unpainted.some((outer) => outer.contains(element))) continue;
+    if (getComputedStyle(element).visibility !== "visible" || element.innerText === "") continue;
+    if (!paints(element)) unpainted.push(element);
+  }
+  if (unpainted.length === 0) return root.innerText;
+  // Each element's place in `root` as the child indexes that lead to it, read before the copy
+  // loses any node.
+  const paths = unpainted.map((element) => {
+    const path: number[] = [];
+    for (let at: Node = element; at !== root && at.parentNode !== null; at = at.parentNode) {
+      path.unshift(Array.prototype.indexOf.call(at.parentNode.childNodes, at));
+    }
+    return path;
+  });
+  const copy = root.cloneNode(true) as HTMLElement;
+  const copied = paths.map((path) =>
+    path.reduce<Node>((at, index) => at.childNodes[index] as Node, copy)
+  );
+  for (const node of copied) node.parentNode?.removeChild(node);
+  root.after(copy);
+  try {
+    return copy.innerText;
+  } finally {
+    copy.remove();
+  }
+}
+
 /** The kept editor's state now (`EditorState`). */
 function editorState(page: Page, of: EditorOf): Promise<EditorState> {
-  return page.evaluate(
-    (key) => {
-      const view = (window as unknown as Record<string, unknown>)[key] as
-        | {
-            state: {
-              doc: {
-                toJSON(): unknown;
-                descendants(visit: (node: PmNode, position: number) => boolean | undefined): void;
-              };
-              selection: { toJSON(): unknown };
-            };
-            nodeDOM(position: number): Node | null;
-          }
-        | undefined;
-      type PmNode = { type: { name: string }; attrs: Record<string, unknown> };
-      if (view === undefined) throw new Error(`no editor view is kept on the page as ${key}`);
-      const html: { position: number; value: string; shown: boolean }[] = [];
-      view.state.doc.descendants((node, position) => {
-        if (node.type.name !== "html") return true;
-        const dom = view.nodeDOM(position);
-        const element = dom instanceof Element ? dom : (dom?.parentElement ?? null);
-        const shown =
-          element !== null &&
-          element.getClientRects().length > 0 &&
-          getComputedStyle(element).display !== "none";
-        html.push({ position, shown, value: String(node.attrs.value ?? "") });
-        return false;
-      });
-      return {
-        doc: view.state.doc.toJSON(),
-        html,
-        selection: view.state.selection.toJSON(),
-      };
-    },
-    of === "document" ? "__unreadCaretView" : VERSION_VIEW
-  ) as Promise<EditorState>;
+  const request: PaintedRequest = {
+    key: of === "document" ? "__unreadCaretView" : VERSION_VIEW,
+    read: "editor",
+  };
+  return page.locator(":root").evaluate(paintedReading, request) as Promise<EditorState>;
 }
 
 /** The editor's state once two reads a poll apart agree. */
@@ -149,10 +228,14 @@ export function expectHtmlFollowsPredicate(
   );
 }
 
-/** The visible words of `root`, as the browser lays them out (`innerText`), read until two reads
- *  a poll apart agree. A hidden node's text is no part of it. */
+/** The words of `root` a person sees, as the browser lays them out, without the text of any
+ *  element that paints none of it (`paintedReading`), read until two reads a poll apart agree. */
 export function shownText(root: Locator, what: string): Promise<string> {
-  return settledValue(`the words ${what} shows`, () => root.innerText());
+  const request: PaintedRequest = { read: "text" };
+  return settledValue(
+    `the words ${what} shows`,
+    () => root.evaluate(paintedReading, request) as Promise<string>
+  );
 }
 
 /** Asserts `text`, the words a form's surface shows, hold no character of the form's comment and

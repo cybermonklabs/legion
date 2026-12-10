@@ -42,45 +42,24 @@
  * evidence.
  */
 
-import { mkdirSync } from "node:fs";
-
-import { snippetSegments, snippetText } from "@legion/contracts/dispatch-snippet";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
-import { createIssue, createProject, editArtifact, patchIssue } from "./api";
-import { runDispatch } from "./dispatch-cli";
-import { inboxRow } from "./inbox-pane";
+import { createIssue, createProject, patchIssue } from "./api";
 import { countParses, readParseCounts, rewrittenParseCallSites } from "./parse-counting";
 import { searchPath } from "./search";
-import { settledValue } from "./settled";
 import { serveWithoutDisplayTrees } from "./strip-trees";
-import { seedKeptExcerpts, seedReferencedExcerpts } from "./task-drawing/excerpt-seeds";
+import { probedContext } from "./task-drawing/drawing-context";
 import {
-  answerHead,
-  answerPreview,
-  answerTreeOf,
-  commentParts,
-  documentParts,
-  drawnExcerpts,
-  expectCalloutProvenance,
-  expectDrawnUnderEmptyCut,
-  expectExcerptTree,
-  expectMentionExcerpt,
-  expectNoCommentWords,
-  foundExcerpts,
-  type GraphReadOf,
-  loggedEvents,
-  openedExcerpt,
-  pickerParts,
-  referencedByPanel,
-} from "./task-drawing/excerpts";
+  excerptKeptRow,
+  pickerBlockRow,
+  referencedByRow,
+} from "./task-drawing/drawing-excerpt-rows";
 import {
-  documentSource,
-  formFixtures,
-  negativeFixtures,
-  originCase,
-  slicedFixture,
-} from "./task-drawing/fixtures";
+  failedSourceRow,
+  pendingSourceRow,
+  sourceBytesRow,
+} from "./task-drawing/drawing-source-rows";
+import { formFixtures, negativeFixtures, originCase, slicedFixture } from "./task-drawing/fixtures";
 import {
   askCardQuestion,
   expectCompleted,
@@ -121,7 +100,7 @@ import {
   seedOriginDocuments,
   seedReferencedDocuments,
 } from "./task-drawing/rows";
-import { latestText, publishedWrite, seedDocument, storedVersion } from "./task-drawing/seed";
+import { latestText, seedDocument, storedVersion } from "./task-drawing/seed";
 import {
   attachRowEvidence,
   expectBoxAndBlock,
@@ -140,17 +119,9 @@ import {
   htmlOccurrences,
   treeDifferences,
 } from "./task-drawing/trees";
-import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
+import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 import { readStored, type StoredState, sameStored, storedForRecord } from "./witness/shadow";
-
-/** A context signed in as alice whose pages report each tree the probed functions are handed,
- *  keeping those that hold one of `words`. */
-async function probedContext(browser: Browser, words: readonly string[]): Promise<BrowserContext> {
-  const context = await asUser(browser, "alice");
-  await probeContext(context, words);
-  return context;
-}
 
 /** What the live row records of a document whose stored tree never became its editor's: the last
  *  stored state read, and the editor's tree as it opened and as it stands now, each with its
@@ -848,121 +819,21 @@ test("task drawing/body-controls: comment, message and broadcast bodies keep the
   await evidence.attach();
 });
 
-/** The exact characters `root` holds, as written: a source fallback keeps every byte, so no
- *  whitespace is normalised away. */
-function heldSource(root: Locator, what: string): Promise<string> {
-  return settledValue(`the source ${what} holds`, () =>
-    root.evaluate((element) => element.textContent ?? "")
-  );
-}
-
 // SLOW(>=2s): one long ask, the Inbox with its trees taken out and the parse worker's chunk held,
 // its short row read while its parse is owed, and again once the worker answers.
 test("task drawing/pending-source: a preview whose parse is owed holds its exact source with the comment, then draws without it", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(120_000);
-  const fixture = slicedFixture();
-  const [ask] = await seedAsks([fixture]);
-  const evidence = new RowEvidence(testInfo, "task drawing/pending-source");
-  const alice = await asUser(browser, "alice");
-  const { promise: workerHeld, resolve: releaseWorker } = Promise.withResolvers<void>();
-  try {
-    await serveWithoutDisplayTrees(alice);
-    // The worker's chunk is held until the pending source is read, and let go in any case below.
-    let asked = false;
-    await alice.route(/\/assets\/markdown-parse\.worker[^/]*\.js(\?.*)?$/, async (route) => {
-      asked = true;
-      await workerHeld;
-      await route.continue();
-    });
-    const page = await alice.newPage();
-    await page.goto("/");
-    const preview = inboxRow(page, ask.id).locator("[data-markdown-preview]");
-    await expect(preview).toHaveAttribute("data-markdown-pending");
-    const held = await heldSource(preview, "the pending short row");
-    expect(held, "the pending preview holds the question's exact source").toBe(fixture.markdown);
-    expect(held.split(COMMENT).length - 1, "with its comment").toBe(1);
-    expect(await renderMode(preview)).toBe("pending-source");
-    expect(asked, "the page asked for the parse worker's chunk").toBe(true);
-    evidence.add({
-      fixture: fixture.name,
-      mode: "pending-source",
-      mount: "/ short row",
-      source: held,
-    });
-    releaseWorker();
-    await expectCompleted(preview, "the recovered short row");
-    const text = await shownText(preview, "the recovered short row");
-    expect(markerAbsence(text, formOf(fixture))).toEqual([]);
-    evidence.add({
-      fixture: fixture.name,
-      mode: "completed",
-      mount: "/ short row",
-      shown: text.slice(0, 200),
-    });
-  } finally {
-    releaseWorker();
-    await alice.close();
-  }
-  await evidence.attach();
+  await pendingSourceRow(browser, testInfo);
 });
 
-// SLOW(>=2s): one ask, and the Inbox loaded with the drawing engine's chunk refused and the tab's
-// recovery reloads spent, so the short row's drawing fails.
 test("task drawing/failed-source: a preview whose drawing module failed to load holds its exact source with the comment", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(120_000);
-  const fixture = formFixtures()[0];
-  const [ask] = await seedAsks([fixture]);
-  const evidence = new RowEvidence(testInfo, "task drawing/failed-source");
-  const alice = await asUser(browser, "alice");
-  try {
-    // The tab's three recovery reloads are spent from its first script on, as
-    // `recordTabReloads` of e2e/shell.ts spends them, so the refused chunk reloads nothing.
-    await alice.addInitScript(() => {
-      const now = Date.now();
-      window.sessionStorage.setItem(
-        "dispatch.chunk-reloads",
-        JSON.stringify([now - 3 * 60_000, now - 2 * 60_000, now - 60_000])
-      );
-    });
-    let refused = 0;
-    await alice.route(/\/assets\/markdown-serializer[^/]*\.js(\?.*)?$/, async (route) => {
-      refused += 1;
-      await route.abort();
-    });
-    const page = await alice.newPage();
-    await page.goto("/");
-    const preview = inboxRow(page, ask.id).locator("[data-markdown-preview]");
-    await expect(preview).toHaveAttribute("data-markdown-fallback");
-    const held = await heldSource(preview, "the failed short row");
-    expect(held, "the failed preview holds the question's exact source").toBe(fixture.markdown);
-    expect(held.split(COMMENT).length - 1, "with its comment").toBe(1);
-    expect(await renderMode(preview)).toBe("failed-source");
-    expect(refused, "the page asked for the drawing engine's chunk").toBeGreaterThan(0);
-    evidence.add({
-      fixture: fixture.name,
-      mode: "failed-source",
-      mount: "/ short row",
-      source: held,
-    });
-  } finally {
-    await alice.close();
-  }
-  await evidence.attach();
+  await failedSourceRow(browser, testInfo);
 });
-
-/** The line of `markdown` around each `<!-- -->` in it, in order: what each source output must
- *  show of the occurrence, its own context included, so one occurrence lost while an identical one
- *  stays is seen. */
-function commentLines(markdown: string): string[] {
-  return markdown.split("\n").flatMap((line) => {
-    const count = line.split(COMMENT).length - 1;
-    return Array.from({ length: count }, () => line);
-  });
-}
 
 // SLOW(>=2s): a two-comment document written and edited, the command line run three times, the
 // versions panel's diff drawn, and a search read in the palette.
@@ -970,106 +841,7 @@ test("task drawing/source-bytes: the command line, the version diff and the raw 
   browser,
 }, testInfo) => {
   test.setTimeout(180_000);
-  await createProject({ key: PROJECT, name: "Drawing" });
-  const source = documentSource(originCase("ordinary-then-task-html-atoms").source);
-  const written = await publishedWrite(PROJECT, "Two comments", source);
-  if (!written.accepted) throw new Error(`the two-comment source was refused: ${written.refusal}`);
-  const first = await storedVersion(written.artifactId, 1);
-  expect(
-    commentLines(first.markdown),
-    "the stored source holds two comments in distinct lines"
-  ).toHaveLength(2);
-  expect(new Set(commentLines(first.markdown)).size, "the two comments' lines differ").toBe(2);
-  await editArtifact(
-    written.artifactId,
-    { ops: [{ find: "follows", op: "replace", with: "follows here" }] },
-    { as: "agent" }
-  );
-  const current = await latestText(written.artifactId);
-  expect(commentLines(current.markdown)).toEqual(commentLines(first.markdown));
-  const evidence = new RowEvidence(testInfo, "task drawing/source-bytes");
-  evidence.add({ current: current.markdown, version1: first.markdown });
-
-  const home = testInfo.outputPath("dispatch-home");
-  mkdirSync(home, { recursive: true });
-  const read = await runDispatch(
-    ["doc-read", "--issue", written.issueKey, "--artifact", "spec"],
-    home
-  );
-  expect(read.code, `${read.stdout}${read.stderr}`).toBe(0);
-  const trailer = read.stdout.indexOf("Document token:");
-  expect(trailer, read.stdout).toBeGreaterThan(-1);
-  expect(read.stdout.slice(0, trailer), "doc-read prints the current text as stored").toBe(
-    `${current.markdown}\n\n`
-  );
-  const past = await runDispatch(
-    ["doc-read", "--issue", written.issueKey, "--artifact", "spec", "--version", "1"],
-    home
-  );
-  expect(past.code, `${past.stdout}${past.stderr}`).toBe(0);
-  expect(
-    past.stdout.slice(0, first.markdown.length),
-    "doc-read --version 1 prints the version as stored"
-  ).toBe(first.markdown);
-  evidence.add({ cli: { current: read.stdout, version1: past.stdout } });
-
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await page.goto(`/issues/${written.issueKey}/artifacts/spec?v=1`);
-    await page.getByRole("button", { name: "Diff vs current" }).click();
-    const diff = page.getByTestId("change-view");
-    await expect(diff).toBeVisible();
-    const folds = diff.getByRole("button", { name: /^Show \d+ unchanged blocks$/ });
-    while ((await settledValue("the diff's folded runs", () => folds.count())) > 0) {
-      await folds.first().click();
-    }
-    const blocks = await settledValue("the diff's source blocks", () =>
-      diff.locator("pre[data-change]").evaluateAll((pres) =>
-        pres.map((pre) => ({
-          change: pre.getAttribute("data-change"),
-          text: pre.textContent ?? "",
-        }))
-      )
-    );
-    const before = blocks.filter((block) => block.change !== "added");
-    expect(
-      before.flatMap((block) => commentLines(block.text)),
-      "the diff shows each comment of version 1 with its own line"
-    ).toEqual(commentLines(first.markdown));
-    evidence.add({ diff: blocks });
-
-    const answers = watchAnswers(page, (path) => searchPath(new URL(path, "http://x/")));
-    const dialog = await openSearch(page, ORIGIN_QUERY);
-    await searchOption(dialog, "document", written.artifactId);
-    const hit = await searchHit(answers, "document", written.artifactId);
-    // The raw excerpt is the snippet's own characters with the server's marks taken off, as the
-    // palette's literal source reads it (`SearchPalette`'s `ResultOption`).
-    const raw = String(hit.snippet ?? "");
-    const excerpt = snippetSegments(raw)
-      .map((segment) => segment.text)
-      .join("");
-    expect(excerpt, "the raw excerpt is the stored text, both comments kept").toBe(
-      current.markdown
-    );
-    expect(hit.snippet_tree_task_comments ?? [], "only the task's comment is eligible").toEqual([
-      1,
-    ]);
-    const cli = await runDispatch(["search", "--query", ORIGIN_QUERY], home);
-    expect(cli.code, `${cli.stdout}${cli.stderr}`).toBe(0);
-    // The command prints the snippet as `snippetText` writes it, each match in `**`.
-    expect(cli.stdout, "the command's search line holds the raw excerpt").toContain(
-      snippetText(raw)
-    );
-    evidence.add({ cliSearch: cli.stdout, excerpt, snippet: raw });
-  } finally {
-    await alice.close();
-  }
-
-  // After every drawing, the stored texts are what they were.
-  expect((await storedVersion(written.artifactId, 1)).markdown).toBe(first.markdown);
-  expect((await latestText(written.artifactId)).markdown).toBe(current.markdown);
-  await evidence.attach();
+  await sourceBytesRow(browser, testInfo);
 });
 
 // SLOW(>=2s): a target document, a citing document whose five blocks the test hook cuts, a
@@ -1079,65 +851,7 @@ test("task drawing/referenced-by: each Referenced by excerpt cut from a document
   browser,
 }, testInfo) => {
   test.setTimeout(180_000);
-  const seeded = await seedReferencedExcerpts();
-  const read: GraphReadOf = { kind: null, of: `/${seeded.target.slug}` };
-  const evidence = new RowEvidence(testInfo, "task drawing/referenced-by");
-  const alice = await probedContext(browser, REFERENCED_WORDS);
-  try {
-    const page = await alice.newPage();
-    const answers = watchAnswers(page, (path) => path.startsWith("/api/v1/"));
-    await page.goto(seeded.target.path);
-    const panel = referencedByPanel(page);
-    const carried: Carried[] = [];
-    const clamped: Carried[] = [];
-    for (const excerpt of [...seeded.citing.excerpts, seeded.comment, seeded.ask]) {
-      for (const drawn of await drawnExcerpts(panel, excerpt, "the head")) {
-        const drawings =
-          drawn.presentation === "clamped"
-            ? [drawn, await openedExcerpt(drawn, excerpt.name)]
-            : [drawn];
-        for (const each of drawings) {
-          const what = `${excerpt.name}, ${each.presentation}`;
-          expect(markerAbsence(each.text, excerpt.form), what).toEqual([]);
-          expectNoCommentWords(each.projected, what);
-          if (each.presentation === "full") await expectBoxAndBlock(each.root, excerpt.form);
-          evidence.add({
-            excerpt: excerpt.name,
-            mount: "the target document's Referenced by, ReferencedBy's Excerpt",
-            presentation: each.presentation,
-            projected: each.projected,
-            render: each.render,
-            shown: each.text,
-            source: excerpt.source,
-          });
-        }
-      }
-      const found = await foundExcerpts(answers, excerpt, read);
-      for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
-      carried.push({ label: excerpt.name, tree: found[0].tree });
-      if (excerpt.clamped) clamped.push({ label: excerpt.name, tree: found[0].tree });
-      evidence.add({
-        excerpt: excerpt.name,
-        input: { mode: "graph excerpt text_tree, empty cut", text: found[0].text },
-        log: loggedEvents(excerpt, found),
-        tree: found[0].tree,
-      });
-    }
-    evidence.add({
-      input: {
-        paintBlock: await expectDrawnUnderEmptyCut(page, "paintBlock", answers, carried),
-        paintInlineMarkdown: await expectDrawnUnderEmptyCut(
-          page,
-          "paintInlineMarkdown",
-          answers,
-          clamped
-        ),
-      },
-    });
-  } finally {
-    await alice.close();
-  }
-  await evidence.attach();
+  await referencedByRow(browser, testInfo);
 });
 
 // SLOW(>=2s): the referenced excerpts seeded, and the `[[` picker opened twice in the host's
@@ -1146,39 +860,7 @@ test("task drawing/picker-block: the [[ picker's block rows project each documen
   browser,
 }, testInfo) => {
   test.setTimeout(180_000);
-  const seeded = await seedReferencedExcerpts();
-  const evidence = new RowEvidence(testInfo, "task drawing/picker-block");
-  const alice = await probedContext(browser, REFERENCED_WORDS);
-  try {
-    const page = await alice.newPage();
-    const answers = watchAnswers(page, (path) => path.startsWith("/api/v1/"));
-    await page.goto(`/issues/${seeded.host}/conversation`);
-    const carried: Carried[] = [];
-    for (const holder of [documentParts(seeded.citing), commentParts(seeded.comment)]) {
-      for (const { excerpt, label, row } of await pickerParts(page, holder, "the head")) {
-        expect(markerAbsence(label, excerpt.form), `${excerpt.name}'s label`).toEqual([]);
-        expect(markerAbsence(row, excerpt.form), `${excerpt.name}'s row`).toEqual([]);
-        const found = await foundExcerpts(answers, excerpt, holder.read);
-        for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
-        carried.push({ label: excerpt.name, tree: found[0].tree });
-        evidence.add({
-          excerpt: excerpt.name,
-          input: { mode: "graph excerpt text_tree (part_of), empty cut", text: found[0].text },
-          log: loggedEvents(excerpt, found),
-          mount: "[[ reference picker block row, RefRowLabel through PlainText",
-          projected: { label, row },
-          source: excerpt.source,
-          tree: found[0].tree,
-        });
-      }
-    }
-    evidence.add({
-      input: { plainLines: await expectDrawnUnderEmptyCut(page, "plainLines", answers, carried) },
-    });
-  } finally {
-    await alice.close();
-  }
-  await evidence.attach();
+  await pickerBlockRow(browser, testInfo);
 });
 
 // SLOW(>=2s): a target document, a citing document whose three blocks the test hook cuts, two asks
@@ -1189,163 +871,7 @@ test("task drawing/excerpt-kept: a graph excerpt or an answer's start cut right 
   browser,
 }, testInfo) => {
   test.setTimeout(240_000);
-  const seeded = await seedKeptExcerpts();
-  const evidence = new RowEvidence(testInfo, "task drawing/excerpt-kept");
-  const alice = await probedContext(browser, REFERENCED_WORDS);
-  try {
-    const listed = await alice.newPage();
-    const listedAnswers = watchAnswers(listed, (path) => path.startsWith("/api/v1/"));
-    await listed.goto(seeded.target.path);
-    const read: GraphReadOf = { kind: null, of: `/${seeded.target.slug}` };
-    // The trees of the excerpts the list draws whole, which its body draws (`paintBlock`), and of
-    // those it clamps, which its preview alone draws (`paintInlineMarkdown`): a callout mention.
-    const listedTrees: Carried[] = [];
-    const clampedTrees: Carried[] = [];
-    for (const excerpt of [...seeded.citing.excerpts, seeded.ask, ...seeded.callouts]) {
-      const drawings = await drawnExcerpts(referencedByPanel(listed), excerpt, "the head");
-      const found = await foundExcerpts(listedAnswers, excerpt, read);
-      for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
-      for (const drawn of drawings) {
-        expect(
-          commentsShown(drawn.text),
-          `${excerpt.name}: the comment draws as its tree holds it`
-        ).toBe(exactComments(found[0].tree));
-        // A clamped preview (`MarkdownPreview`, `lines={3}`) draws a callout's cut as its first
-        // lines, with no box, on main as on the head: only a whole drawing holds the box and block.
-        if (drawn.presentation === "full") await expectBoxAndBlock(drawn.root, excerpt.form);
-        evidence.add({
-          excerpt: excerpt.name,
-          mount: "the target document's Referenced by, ReferencedBy's Excerpt",
-          presentation: drawn.presentation,
-          render: drawn.render,
-          shown: drawn.text,
-          source: excerpt.source,
-        });
-      }
-      (excerpt.clamped ? clampedTrees : listedTrees).push({
-        label: excerpt.name,
-        tree: found[0].tree,
-      });
-      evidence.add({
-        excerpt: excerpt.name,
-        log: loggedEvents(excerpt, found),
-        tree: found[0].tree,
-      });
-    }
-    // Each callout mention's comment is decided as the store holds it at this read: on nothing
-    // for the unindexed callout's stored cut, on the block's proven recorded text for the other.
-    for (const callout of seeded.callouts) {
-      const found = await foundExcerpts(listedAnswers, callout, read);
-      evidence.add({
-        excerpt: callout.name,
-        provenance: await expectCalloutProvenance(callout, seeded.target, found),
-      });
-    }
-    // The mention inside a form is read before its drawing is asserted, so a read that lists any
-    // block of its document but the heading that holds it fails on that sentence alone.
-    const { mention } = seeded;
-    const [mentioned] = await drawnExcerpts(referencedByPanel(listed), mention, "the head");
-    const mentionReads = await foundExcerpts(listedAnswers, mention, read);
-    expectMentionExcerpt(mentionReads, mention, "the head");
-    expect(mentioned.text, "the mention's heading draws no comment").not.toContain("<!--");
-    for (const word of FIXTURE_WORDS) {
-      expect(mentioned.text, "the mention's heading draws its words").toContain(word);
-    }
-    await expect(
-      mentioned.root.locator('li[data-item-type="task"]'),
-      "the mention's heading draws no task"
-    ).toHaveCount(0);
-    listedTrees.push({ label: mention.name, tree: mentionReads[0].tree });
-    evidence.add({
-      excerpt: mention.name,
-      log: loggedEvents(mention, mentionReads),
-      render: mentioned.render,
-      shown: mentioned.text,
-      tree: mentionReads[0].tree,
-    });
-    evidence.add({
-      input: {
-        paintBlock: await expectDrawnUnderEmptyCut(
-          listed,
-          "paintBlock",
-          listedAnswers,
-          listedTrees
-        ),
-        paintInlineMarkdown: await expectDrawnUnderEmptyCut(
-          listed,
-          "paintInlineMarkdown",
-          listedAnswers,
-          clampedTrees
-        ),
-      },
-    });
-
-    const picked = await alice.newPage();
-    const pickedAnswers = watchAnswers(picked, (path) => path.startsWith("/api/v1/"));
-    await picked.goto(`/issues/${seeded.host}/conversation`);
-    const holder = documentParts(seeded.citing);
-    const pickedTrees: Carried[] = [];
-    for (const { excerpt, label } of await pickerParts(picked, holder, "the head")) {
-      const found = await foundExcerpts(pickedAnswers, excerpt, holder.read);
-      for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
-      expect(commentsShown(label), `${excerpt.name}: the label projects the comment`).toBe(
-        exactComments(found[0].tree)
-      );
-      pickedTrees.push({ label: excerpt.name, tree: found[0].tree });
-      evidence.add({
-        excerpt: excerpt.name,
-        log: loggedEvents(excerpt, found),
-        mount: "[[ reference picker block row, RefRowLabel through PlainText",
-        projected: label,
-      });
-    }
-    evidence.add({
-      input: {
-        plainLines: await expectDrawnUnderEmptyCut(
-          picked,
-          "plainLines",
-          pickedAnswers,
-          pickedTrees
-        ),
-      },
-    });
-
-    const searched = await alice.newPage();
-    const searchedAnswers = watchAnswers(searched, (path) => path.startsWith("/api/v1/"));
-    const preview = await answerPreview(searched, seeded.answered.id);
-    const shown = await shownText(preview, "the answer's start");
-    const whole = answerTreeOf(await searchHit(searchedAnswers, "ask", seeded.answered.id));
-    expect(
-      htmlOccurrences(whole).map(({ qualifies, value }) => ({ qualifies, value })),
-      "the answer's tree keeps the comment, which the words after it leave no form's"
-    ).toEqual([{ qualifies: false, value: COMMENT }]);
-    const head = answerHead(whole);
-    // Read alone, the start holds the comment as all its task's first paragraph holds: only the
-    // whole tree's reading keeps it shown.
-    expect(
-      htmlOccurrences(head).map(({ qualifies, value }) => ({ qualifies, value })),
-      "the start keeps the comment alone in its task's first paragraph"
-    ).toEqual([{ qualifies: true, value: COMMENT }]);
-    expect(commentsShown(shown), "the answer's start draws the comment").toBe(1);
-    evidence.add({
-      input: {
-        head,
-        paintInlineMarkdown: await expectDrawnUnderEmptyCut(
-          searched,
-          "paintInlineMarkdown",
-          searchedAnswers,
-          [{ label: "the answer's start", tree: head }]
-        ),
-        whole,
-      },
-      mount: "search palette ask hit, AskHitStatus MarkdownPreview of the answer's start",
-      render: await renderMode(preview),
-      shown,
-    });
-  } finally {
-    await alice.close();
-  }
-  await evidence.attach();
+  await excerptKeptRow(browser, testInfo);
 });
 
 // A row that fails part-way, as each negative control makes it, still attaches what it recorded.

@@ -227,11 +227,15 @@
 
 /*
  * The task form's comment, `<!-- -->` alone in a task's first paragraph
- * (./task-form-comment-plugin.ts): hidden as a reference's stored text is, and kept in the
- * document and in its element.
+ * (./task-form-comment-plugin.ts): its box stays in the line as a caret target on each side,
+ * with its text clipped away, and its node and value stay in the document and in its element.
  */
 .dispatch-task-form-comment {
-  display: none;
+  display: inline-block;
+  width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  vertical-align: top;
 }
 
 span[data-proof="suggestion"][data-kind="insert"] {

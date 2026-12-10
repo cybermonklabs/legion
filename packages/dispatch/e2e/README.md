@@ -645,6 +645,10 @@ The helpers are `e2e/task-drawing/`:
 
 - `builds.ts`, `keys.ts`: the pinned build and its reference answers, and the keyboard transitions.
 
+- `drawing-context.ts`, `drawing-source-rows.ts`, `drawing-excerpt-rows.ts`: the one-process rows' probed context, source-output reads and graph-excerpt reads.
+
+- `pinned-builds.ts`, `pinned-rows.ts`, `pinned-transitions.ts`: the contexts and page reads of the pinned-build comparison, its shared row drivers, and its keyboard and input-method steps.
+
 The one-process file runs in the `chromium` project, and its `task drawing/inbox-question` row in `iphone` as well:
 
 ```bash
@@ -657,6 +661,9 @@ The multiprocess file holds the head to pinned main, f6e969538d9747d457ad3cf40e3
 Pinned main drawing the original tree must fail the head's marker-absence assertion, and a compact surface's words must equal pinned main's drawing of a clone of its own answer with exactly one identified comment atom removed (`serveReference`).
 A graph excerpt the head keeps the comment of, and the answer start that keeps it, must show the words pinned main shows of its own answer.
 Each keyboard transition must give the same tree and selection after every key on both builds.
+The input-method rows place the caret before and after the comment, compose a kana word with `Input.imeSetComposition` on each page's CDP session and commit its converted form with `Input.insertText`, the head's page first.
+They compare the tree, selection and drawing at the start, after every composition update and commit, and after Enter or each Backspace of the rows that continue with those keys.
+Every compared step is recorded in the row's evidence.
 It runs only where Dispatch B is that build, and skips every row naming the B it found otherwise:
 
 ```bash
