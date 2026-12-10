@@ -5,6 +5,7 @@ import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { expectTimeout } from "./expect-timeout";
 import { measureLayout, measureWidths, type WidthReading } from "./layout-measure";
 import { type LayoutSeed, openCappedGroups, WHOLE_TEXT_LAST_WORD } from "./layout-routes";
+import { moveLayoutTime } from "./layout-time";
 import { expandedState, settledState, settledValue } from "./settled";
 
 const WAIT = { timeout: expectTimeout };
@@ -26,14 +27,13 @@ interface ProofWindow extends Window {
 const inputGeneration = new WeakMap<Page, number>();
 
 /** Installs only a browser fixture host; real frame sources and observers remain untouched.
- *  Registered on the context, like the context-scoped clock `page.clock.setFixedTime` installs:
- *  context scripts run in registration order in every frame session, so registering this before
- *  the first clock call captures `requestAnimationFrame` before the clock replaces it. */
+ *  Registered on the context, so it runs in every document the row loads, and it keeps the
+ *  browser's own `requestAnimationFrame`, which the first pre-paint frame needs. */
 export async function installBodyProof(page: Page): Promise<void> {
   await page.context().addInitScript(() => {
     const win = window as ProofWindow;
-    // Keep the browser's own frame callback before the fake clock can replace it. Check the
-    // unbound function: a bound replacement also prints `[native code]`, but with no name.
+    // Keep the browser's own frame callback. Check the unbound function: a bound replacement
+    // also prints `[native code]`, but with no name.
     const rawFrame = window.requestAnimationFrame;
     const frameSource =
       typeof rawFrame === "function"
@@ -46,7 +46,7 @@ export async function installBodyProof(page: Page): Promise<void> {
       : undefined;
     const frameError =
       nativeFrame === undefined
-        ? `the first pre-paint frame needs the browser's native requestAnimationFrame, but the proof captured ${frameSource.slice(0, 80)}; register installBodyProof before page.clock.setFixedTime`
+        ? `the first pre-paint frame needs the browser's native requestAnimationFrame, but the proof captured ${frameSource.slice(0, 80)}: a script that replaces it ran before installBodyProof`
         : undefined;
     const mount = () => {
       const target = win.__layoutProofInput?.body;
@@ -675,11 +675,12 @@ export async function preserveDocumentComments(page: Page, seed: LayoutSeed): Pr
     await expect(drawer).toBeHidden();
   };
   const reopenPhone = async () => {
-    // The row fixes the page's clock (`checkLayout`), and the editor reads a second press within
-    // 500 ms of `Date.now()` at the same point as a double click, which opens no thread. A reader's
-    // next press on the same mark comes later than that, so the fixed clock moves past it first.
+    // The row fixes the page's date (`checkLayout`, `fixLayoutTime`), and the editor reads a second
+    // press within 500 ms of `Date.now()` at the same point as a double click, which opens no
+    // thread. A reader's next press on the same mark comes later than that, so the fixed time
+    // moves past it first.
     const now = await page.evaluate(() => Date.now());
-    await page.clock.setFixedTime(now + EDITOR_CLICK_WINDOW_MS);
+    await moveLayoutTime(page, now + EDITOR_CLICK_WINDOW_MS);
     await page.locator(markSelector).first().click(WAIT);
     await expect(drawer).toHaveAttribute("role", "dialog");
     await expect(drawer).toHaveAttribute("aria-modal", "true");

@@ -42,6 +42,7 @@ import {
   LIVE_BODY_WIDTHS,
 } from "./layout-routes";
 import { armWrites, disarmWrites } from "./layout-sockets";
+import { fixLayoutTime } from "./layout-time";
 import {
   type RouteAnsweredRequests,
   trackDocumentRequests,
@@ -760,13 +761,10 @@ export async function checkLayout(
   await route.prepare?.(page.context());
   await route.setup?.(page);
   await installLayoutSheet(page);
-  // Keep this before `page.clock.setFixedTime`: the proof and the clock are both context init
-  // scripts, so the proof captures the native requestAnimationFrame before the first clock call
-  // replaces it in every new document, and fails the controlled input otherwise.
   await installBodyProof(page);
   const requests = await trackDocumentRequests(page);
   const { inFlight } = requests;
-  await page.clock.setFixedTime(new Date(Date.parse(seed.seededAt) + 60_000));
+  await fixLayoutTime(page, Date.parse(seed.seededAt) + 60_000);
   const address = route.path(seed);
   const failures: LayoutFailure[] = [];
   const overlaysAt1440 = new Map<LayoutState | undefined, WidthReading["overlays"]>();
