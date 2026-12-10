@@ -7,8 +7,8 @@ body: |-
   `NewCodeFlow`, `NewKeys`, `DiscoveredVerifier` and `CheckClient` now take `LazyOption`s, as
   `NewCodeFlowOn` and `NewLazyVerifier` did. The listener's identity check arms its budget through
   `LazyVerifier.WaitWithin`, on the auth's clock as before. No deployment passes an arm, so every
-  bound a deployment runs with is unchanged. The tests of `internal/oidc`, `cmd/listener`,
-  `cmd/dev-oidc-issuer` and Dispatch's sign-in pass `testwait.BoundArm`, which ends each call
+  bound a deployment runs with is unchanged. The tests of `internal/oidc`, `cmd/listener` and
+  Dispatch's sign-in pass `testwait.BoundArm`, which ends each call
   where the test's waits give up, so an issuer that a loaded machine answers late no longer fails
   them at those bounds.
 time: 2026-12-07T10:58:59Z

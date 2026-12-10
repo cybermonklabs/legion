@@ -3,7 +3,7 @@
 Some product code bounds a call to a remote by a fixed span, for a remote that accepts the call and never answers.
 A sign-in code flow or a lazy verifier (`packages/envoy/internal/oidc`) gives up a read of its issuer's discovery document after 10 s (`discoveryAttemptTimeout`), a code exchange, a refresh or a revocation after 10 s (`TokenTimeout`), and a read of the key set after 10 s (`Keys.FetchTimeout`); the listener answers an identity token 503 once its check has waited 4 s (`identityBudget`, `cmd/listener/apiauth.go`).
 A test whose own issuer (`oidctest`) answers in the machine's time does not measure that bound, and on a loaded machine its call can take longer: the row then fails on the bound, not on what it tests.
-`TestTheCodeFlowSignsInTheDefaultPersonUntilAnotherIsQueued` (`cmd/dev-oidc-issuer`), `TestCheckClientSpendsNoCodeOfItsOwnIssuer` and `TestCodeFlowRefreshClassifiesItsFailure` (`internal/oidc`), and `TestAListedGoogleIdentityIsAdmitted` (`cmd/listener`) failed at those bounds while their issuer answered 12 s late.
+`TestCheckClientSpendsNoCodeOfItsOwnIssuer` and `TestCodeFlowRefreshClassifiesItsFailure` (`internal/oidc`), and `TestAListedGoogleIdentityIsAdmitted` (`cmd/listener`) failed at those bounds while their issuer answered 12 s late.
 
 - Such a test hands the product an arm in place of its bounds: `oidc.WithWaitArm(testwait.BoundArm(t))`, which `oidc.NewCodeFlow`, `NewCodeFlowOn`, `NewLazyVerifier`, `NewKeys`, `DiscoveredVerifier` and `CheckClient` take.
   A lazy verifier's arm also bounds the listener's identity check of its tokens (`LazyVerifier.WaitWithin`).
