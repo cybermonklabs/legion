@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -24,10 +25,18 @@ import (
 // leaves.
 const versionTextsHeld = 32
 
-// versionKey names one stored version: the artifacts row of its document and its number.
+// versionKey names what one entry of a VersionTexts holds: the stored version, by the artifacts
+// row of its document and its number, and schema, the schema version of the block manifest
+// installed when the version was read (pmdoc.SchemaVersion). What an entry holds follows that
+// schema, a version held as holding no block included: the version's admission compares the
+// schema version it declares with the installed one (versions.Stored.Tree, pmdoc.AdmitDeclared),
+// and the parse that cuts its blocks reads the elements that manifest declares. The server can
+// install its schema again while it runs (pmdoc/schemanodes/install.go), so an entry read under
+// one schema version is not answered under another.
 type versionKey struct {
 	artifactID string
 	version    int
+	schema     int
 }
 
 // versionEntry is one version a VersionTexts holds: its key, so an eviction drops the map's entry
@@ -39,19 +48,23 @@ type versionEntry struct {
 }
 
 // VersionTexts holds the block texts of the stored versions that the references reads of a block
-// of a document whose block index is owed read (BlockText), by (artifact_id, version): at most
-// versionTextsHeld of them, the least recently read leaving first. Dispatch writes a version's
-// text once, with its artifact_versions row, and deletes that row only with its whole document
-// (artifact removal), whose uuid no later document takes, so an entry never goes stale. Its zero
-// value holds nothing. Every method is safe to call from concurrent requests. A server holds one
-// for its process, every request shares it, and each test's server holds its own.
+// of a document whose block index is owed read (BlockText), by (artifact_id, version) and the
+// schema version installed when each was read (versionKey): at most versionTextsHeld of them, the
+// least recently read leaving first. Dispatch writes a version's text once, with its
+// artifact_versions row, and deletes that row only with its whole document (artifact removal),
+// whose uuid no later document takes, so the stored text an entry was read from does not change;
+// what the entry holds of it depends on the installed schema version as well, which its key
+// names. A version refused, by its declaration or by its parse, is held as holding no block, as
+// any version read is held. Its zero value holds nothing. Every method is safe to call from
+// concurrent requests. A server holds one for its process, every request shares it, and each
+// test's server holds its own.
 type VersionTexts struct {
 	mu sync.Mutex
 	// entries finds each held version's element of order, which lists the held versions most
 	// recently read first.
 	entries map[versionKey]*list.Element
 	order   list.List
-	// parsing parses each version once however many reads miss it at the same moment.
+	// parsing parses each key's version once however many reads miss it at the same moment.
 	parsing singleflight.Group
 	parses  atomic.Uint64
 }
@@ -59,12 +72,14 @@ type VersionTexts struct {
 // BlockText is the text of block blockID in version of document artifactID, as the block index's
 // renderer cuts that version's stored text (versionTextsOf), and held false where the version
 // holds no such block, is a file version, declares a schema version this build does not read, or
-// does not read back. A version held answers from memory, and nothing is read or parsed. Any other
+// does not read back. A version held under the schema version installed now (versionKey), which
+// BlockText reads once, first, answers from memory, and nothing is read or parsed. Any other
 // version is read through the accessor (versions.Text), admitted by the schema version it declares
-// and parsed once (parse), and the version is held from then on: the first read of each version in
-// a process pays that parse.
+// and parsed once (parse), and the version is held from then on under that schema version: the
+// first read of each version in a process, and the first after each install of another schema
+// version, pays that parse.
 func (c *VersionTexts) BlockText(ctx context.Context, q store.Queryer, artifactID string, version int, blockID string) (text string, held bool, err error) {
-	key := versionKey{artifactID: artifactID, version: version}
+	key := versionKey{artifactID: artifactID, version: version, schema: pmdoc.SchemaVersion()}
 	texts, found := c.get(key)
 	if !found {
 		stored, err := versions.Text(ctx, q, artifactID, version)
@@ -83,12 +98,13 @@ func (c *VersionTexts) Parses() uint64 {
 	return c.parses.Load()
 }
 
-// parse is the texts of stored, key's stored version (versionTextsOf), held from then on. Reads
-// that miss one version at the same moment share one parse, and a read whose miss came before
-// another read's parse of the version ended finds the version held and parses nothing. Each read
-// has read the version on its own context, so no read's end fails another's parse.
+// parse is the texts of stored, key's stored version (versionTextsOf), held from then on under
+// key. Reads that miss one key at the same moment share one parse, whose singleflight key names
+// the schema version too, so no read takes a parse made under another schema version; a read
+// whose miss came before another read's parse of the key ended finds it held and parses nothing.
+// Each read has read the version on its own context, so no read's end fails another's parse.
 func (c *VersionTexts) parse(key versionKey, stored versions.Stored) map[string]string {
-	parsed, _, _ := c.parsing.Do(key.artifactID+"@"+strconv.Itoa(key.version), func() (any, error) {
+	parsed, _, _ := c.parsing.Do(key.artifactID+"@"+strconv.Itoa(key.version)+"/"+strconv.Itoa(key.schema), func() (any, error) {
 		if texts, found := c.get(key); found {
 			return texts, nil
 		}
