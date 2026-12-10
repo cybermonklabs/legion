@@ -8,4 +8,4 @@ body: |-
   A read of a text with no stored tree still answers it at once and stores its tree, with the fill on or off.
 time: 2026-12-10T03:22:40Z
 custom:
-    Issue: INFRA-8532
+    Issue: INFRA-8751
