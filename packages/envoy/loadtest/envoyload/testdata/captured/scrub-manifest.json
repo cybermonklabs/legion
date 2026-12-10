@@ -168,6 +168,54 @@
       "sha256": "9dbacd119fe02e9654bdd37b2bab74382857dfeae6d0ccd9faf969eb7efa4079"
     },
     {
+      "path": "evaluator-baseline-9c715778.metrics",
+      "mode": "text",
+      "bytes": 6001,
+      "sha256": "ab156a5e7ace68180bb671ae2e90066698ecdc7032105896553eabf441c8a8f3"
+    },
+    {
+      "path": "evaluator-capture-manifest.json",
+      "mode": "json",
+      "bytes": 2070,
+      "sha256": "4c2b09f8b0a4586a7acef5ce9294a42d4b3169b82797934fa32130997404f7f3"
+    },
+    {
+      "path": "evaluator-head-count-at-send-before.metrics",
+      "mode": "text",
+      "bytes": 101301,
+      "sha256": "b1d385a989b08d5397f901e977a0f7722c2c95d125bba4e2fec562532e340a0a"
+    },
+    {
+      "path": "evaluator-head-count-at-send-transcript.json",
+      "mode": "json",
+      "bytes": 17436,
+      "sha256": "e65872f606c5c9d838ce0a9660d52cb0290399bef9a535592191141bc1b27db0"
+    },
+    {
+      "path": "evaluator-head-count-at-send.metrics",
+      "mode": "text",
+      "bytes": 101653,
+      "sha256": "4582d3d9f5987ec28f3de1063a96e594a93eb4d2eaa86bed98c160061e595584"
+    },
+    {
+      "path": "evaluator-head-normal-before.metrics",
+      "mode": "text",
+      "bytes": 101265,
+      "sha256": "9f55d708fef5c30243b82ff489014f7c448505e8b8e3d75be3a3ca654800a54f"
+    },
+    {
+      "path": "evaluator-head-normal-transcript.json",
+      "mode": "json",
+      "bytes": 17436,
+      "sha256": "b29d2a5d5788da87bc08f1906ad3c1190bf20edeb720d243d798d4ee7198792e"
+    },
+    {
+      "path": "evaluator-head.metrics",
+      "mode": "text",
+      "bytes": 101617,
+      "sha256": "d60e4385d037e097f9eff1b730cc5a23a9a901322de5c1be9ca932627ae70a53"
+    },
+    {
       "path": "manager/active.json",
       "mode": "json",
       "bytes": 24428,

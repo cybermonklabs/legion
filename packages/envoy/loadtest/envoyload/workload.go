@@ -459,8 +459,8 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			if err == nil {
 				break
 			}
-			if err := workloadSleep(readyCtx, 100*time.Millisecond); err != nil {
-				return nil, err
+			if sleepErr := workloadSleep(readyCtx, 100*time.Millisecond); sleepErr != nil {
+				return nil, fmt.Errorf("load cluster: connect %s on port %d: %w (last: %v)", server.Name, server.ClientPort, sleepErr, err)
 			}
 		}
 		id := connection.ConnectedServerId()
@@ -500,8 +500,8 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 		if err == nil {
 			break
 		}
-		if err := workloadSleep(readyCtx, 200*time.Millisecond); err != nil {
-			return nil, err
+		if sleepErr := workloadSleep(readyCtx, 200*time.Millisecond); sleepErr != nil {
+			return nil, fmt.Errorf("load cluster: create stream %s: %w (last: %v)", bus.Stream, sleepErr, err)
 		}
 	}
 	info, err := stream.Info(readyCtx)
