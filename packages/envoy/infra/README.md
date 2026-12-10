@@ -6130,10 +6130,11 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   and its barrier key `$KV.<bucket>.hold.barrier`; the create and update of
   `ENVOY_NOTIFICATIONS`, `KV_legion_agents`, `KV_envoy_dpop_proofs` and
   `KV_envoy_webhook_redelivery`; the updates of `ENVOY_MEASURE` and of the Legion task bucket,
-  `STREAM.UPDATE.KV_legion_tasks`; every stream's and consumer's delete; and the snapshot and
+  `STREAM.UPDATE.KV_legion_tasks`; every stream's and consumer's delete; the snapshot and
   restore of `ENVOY_NOTIFICATIONS`, `KV_legion_agents`, `KV_envoy_dpop_proofs` and
-  `KV_envoy_webhook_redelivery`. Every snapshot, and so every backup of a copied bucket
-  (`envoy-infra buckets backup`), is taken under a hold.
+  `KV_envoy_webhook_redelivery`; and the restore with its chunks, and no snapshot, of every other
+  row `topology.Declared()` marks for backup, `ENVOY_CI_EVENTS`'s. Every snapshot, and so every
+  backup of a copied bucket (`envoy-infra buckets backup`), is taken under a hold.
 
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`.
 `natsgrant.HoldProbe()` is the hold probe's grant: publish and subscribe `_ENVOY_HOLD_PROBE.none`,

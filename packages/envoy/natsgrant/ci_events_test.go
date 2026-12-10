@@ -97,21 +97,21 @@ type ciEventsRow struct {
 // keep them. JSRead keeps exactly what its lists reach: the lists, the stream's info and its
 // consumers' names and infos. Measure keeps the lists and its consumers' names and infos, and not
 // the stream's info, which its deny takes off its STREAM.INFO.*. Topology keeps the info, create,
-// update and restore of the stream with a restore's chunks once the stream is a row of the table,
+// update and restore of the stream with a restore's chunks, the stream being a row of the table,
 // and so reaches it only before the cut: through ForCallout, after it, it keeps the info and the
 // chunk subject, which carries nothing without the restore. Backup keeps the stream's info, its
-// snapshot and the snapshot's acknowledgements once the row is marked for backup. The held operator
-// keeps the census's lists, the delete of every stream and of every consumer it holds, and the
-// stream's info, create, update and restore with a restore's chunks: after the cut it is the
-// provisioning step, and its create and update name the stream exactly. Its lists and deletes are
-// what it holds today; the rest come with the stream's row. INFRA-8063's CI reader is no grant of
-// this package yet: the change that adds it adds its row, the stream's info and stored-message get.
+// snapshot and the snapshot's acknowledgements, the row being marked for backup. The held operator
+// keeps and reaches the census's lists, the delete of every stream and of every consumer, and the
+// stream's info, create, update and restore with a restore's chunks, and no snapshot: after the cut
+// it is the provisioning step, and its create and update name the stream exactly. INFRA-8063's CI
+// reader is no grant of this package yet: the change that adds it adds its row, the stream's info
+// and stored-message get.
 func ciEventsRows() map[string]ciEventsRow {
 	lists := []string{"STREAM.NAMES", "STREAM.LIST", "CONSUMER.LIST"}
 	jsread := append(slices.Clone(lists), "STREAM.INFO", "CONSUMER.NAMES", "CONSUMER.INFO")
 	measure := append(slices.Clone(lists), "CONSUMER.NAMES", "CONSUMER.INFO")
 	backup := []string{"STREAM.INFO", "STREAM.SNAPSHOT", "SNAPSHOT.ACK"}
-	heldHolds := append(slices.Clone(lists), "STREAM.DELETE", "CONSUMER.DELETE")
+	held := append(slices.Clone(lists), "STREAM.DELETE", "CONSUMER.DELETE", "STREAM.INFO", "STREAM.CREATE", "STREAM.UPDATE", "STREAM.RESTORE", "SNAPSHOT.RESTORE")
 	return map[string]ciEventsRow{
 		"JSRead()":               {keeps: jsread, holds: jsread},
 		"ForCallout(JSRead())":   {keeps: jsread, holds: jsread},
@@ -121,10 +121,7 @@ func ciEventsRows() map[string]ciEventsRow {
 		"ForCallout(Topology())": {keeps: []string{"STREAM.INFO", "SNAPSHOT.RESTORE"}},
 		"Backup()":               {keeps: backup},
 		"ForCallout(Backup())":   {keeps: backup},
-		"Operator(held)": {
-			keeps: append(slices.Clone(heldHolds), "STREAM.INFO", "STREAM.CREATE", "STREAM.UPDATE", "STREAM.RESTORE", "SNAPSHOT.RESTORE"),
-			holds: heldHolds,
-		},
+		"Operator(held)":         {keeps: held, holds: held},
 	}
 }
 
@@ -179,12 +176,11 @@ func ciEventsReachFaults(grants map[string]natsgrant.Permissions, rows map[strin
 // WebhookListenerHost, Dispatch, Host and Edge, and each of them as the auth service answers it
 // once streams are operator-made (withCalloutAnswers). For each it resolves every wildcard allow
 // and every deny against each call on the stream (ciEventsCalls) and fails on a call outside the
-// grant's row, or on one of its row's held calls it does not reach. The stream has no row of the
-// table yet, so the grants built from the table (Topology, Backup and the held operator's declared
-// stores) reach none of its own calls today. The controls are the plants that must each fail the
-// inventory, naming only what was planted: the Listener set given the stream's stored-message get,
-// Measure without its deny of the stream's info, and the prepare operator given the stream's info,
-// then its update.
+// grant's row, or on one of its row's held calls it does not reach: the held operator reaches each
+// call its row keeps, the stream's create, update and restore among them, by the stream's exact
+// name. The controls are the plants that must each fail the inventory, naming only what was
+// planted: the Listener set given the stream's stored-message get, Measure without its deny of the
+// stream's info, and the prepare operator given the stream's info, then its update.
 func TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream(t *testing.T) {
 	require.Equal(t, "ENVOY_CI_EVENTS", topology.CIEventsStream)
 	require.Equal(t, "notifications.ci.", topology.CIEventsSubjectPrefix)

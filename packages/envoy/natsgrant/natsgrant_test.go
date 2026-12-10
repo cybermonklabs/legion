@@ -1556,8 +1556,10 @@ func operatorPrepare() []string {
 // operatorHeld is Operator(OperatorPhaseHeld)'s publish list as the plan writes it, with every
 // snapshot, and the info, create and update of every store topology.Declared() names by exact
 // name, in the table's order, each call an earlier entry does not hold already: the Legion task
-// bucket, ENVOY_MEASURE, ENVOY_CI_REVISIONS, intake's stores, the listener state and last-seen
-// buckets, the session consumers' records' update and the private projects bucket.
+// bucket, ENVOY_MEASURE, ENVOY_CI_EVENTS, ENVOY_CI_REVISIONS, intake's stores, the listener state
+// and last-seen buckets, the session consumers' records' update and the private projects bucket;
+// and last the restore with its chunks of ENVOY_CI_EVENTS, the one row marked for backup whose
+// restore no earlier entry holds, with no snapshot of it.
 func operatorHeld() []string {
 	publish := append(operatorPrepare(),
 		"$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER",
@@ -1599,6 +1601,9 @@ func operatorHeld() []string {
 		taskBucketUpdate,
 		"$JS.API.STREAM.CREATE.ENVOY_MEASURE",
 		measureUpdate,
+		"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
+		"$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
+		"$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS",
 		"$JS.API.STREAM.CREATE.ENVOY_CI_REVISIONS",
 		"$JS.API.STREAM.UPDATE.ENVOY_CI_REVISIONS",
 	)
@@ -1626,7 +1631,10 @@ func operatorHeld() []string {
 			"$JS.SNAPSHOT.RESTORE."+s+".*",
 		)
 	}
-	return publish
+	return append(publish,
+		"$JS.API.STREAM.RESTORE.ENVOY_CI_EVENTS",
+		"$JS.SNAPSHOT.RESTORE.ENVOY_CI_EVENTS.*",
+	)
 }
 
 // measureUpdate is the update of ENVOY_MEASURE, which envoy-infra streams update sends to raise

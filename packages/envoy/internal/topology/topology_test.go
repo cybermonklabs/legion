@@ -1528,43 +1528,67 @@ func TestTheFileStoreHoldsEveryLimitAndItsHeadroom(t *testing.T) {
 }
 
 // Apply refuses a table two of whose streams' subjects overlap before it sends any request: on an
-// empty hub it makes nothing, and its error names both streams and both subjects. The overlapping
-// row is a copy of ENVOY_MEASURE under another name, on envoy-measure.*.copy, placed after every
-// row of the table, so an apply that wrote first would make every other store before nats-server
-// refused it. The control gives the copy a subject of its own, and Apply makes both streams.
+// empty hub it makes nothing, and its error names both streams and both subjects. The plants: a
+// copy of ENVOY_MEASURE under another name, on envoy-measure.*.copy, placed after every row of the
+// table, so an apply that wrote first would make every other store before nats-server refused it;
+// and ENVOY_NOTIFICATIONS given notifications.ci.>, the CI events stream's one subject (R11), so an
+// apply that wrote first would make the notification stream with it and be refused the CI events
+// stream. The control gives the copy a subject of its own, and Apply makes both streams.
 func TestApplyRefusesATopologyWhoseStreamsOverlap(t *testing.T) {
 	t.Parallel()
 	const copied = "ENVOY_MEASURE_COPY"
 	copyOn := func(subject string) topology.Store {
 		return withStream(rowNamed(t, topology.MeasureStream), func(c *nats.StreamConfig) { c.Name, c.Subjects = copied, []string{subject} })
 	}
-	t.Run("overlapping", func(t *testing.T) {
-		t.Parallel()
-		h := startHub(t)
-		watch := h.watchWrites(t)
-		changes, err := h.apply(t, append(topology.Declared(), copyOn("envoy-measure.*.copy")))
-		watch.requireNone(t, "an apply of a table whose streams overlap")
-		var overlap *reconcile.Overlap
-		if !errors.As(err, &overlap) || overlap.Stream != topology.MeasureStream || overlap.Subject != "envoy-measure.>" ||
-			overlap.Other != copied || overlap.OtherSubject != "envoy-measure.*.copy" {
-			t.Fatalf("apply returned the error %v, want an overlap of %s's envoy-measure.> and %s's envoy-measure.*.copy", err, topology.MeasureStream, copied)
-		}
-		for _, named := range []string{topology.MeasureStream, "envoy-measure.>", copied, "envoy-measure.*.copy"} {
-			if !strings.Contains(err.Error(), named) {
-				t.Fatalf("apply's error %q does not name %s", err, named)
+	ci := topology.CIEventsSubjectPrefix + ">"
+	for _, plant := range []struct {
+		name   string
+		stores func(t *testing.T) []topology.Store
+		want   reconcile.Overlap
+	}{
+		{
+			"a copy of ENVOY_MEASURE on envoy-measure.*.copy",
+			func(*testing.T) []topology.Store { return append(topology.Declared(), copyOn("envoy-measure.*.copy")) },
+			reconcile.Overlap{Stream: topology.MeasureStream, Subject: "envoy-measure.>", Other: copied, OtherSubject: "envoy-measure.*.copy"},
+		},
+		{
+			"ENVOY_NOTIFICATIONS given notifications.ci.>",
+			func(t *testing.T) []topology.Store {
+				stores := topology.Declared()
+				i := rowIndex(t, stores, topology.Stream)
+				stores[i] = withStream(stores[i], func(c *nats.StreamConfig) { c.Subjects = append(slices.Clone(c.Subjects), ci) })
+				return stores
+			},
+			reconcile.Overlap{Stream: topology.Stream, Subject: ci, Other: topology.CIEventsStream, OtherSubject: ci},
+		},
+	} {
+		t.Run(plant.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			watch := h.watchWrites(t)
+			changes, err := h.apply(t, plant.stores(t))
+			watch.requireNone(t, "an apply of a table whose streams overlap")
+			var overlap *reconcile.Overlap
+			if !errors.As(err, &overlap) || *overlap != plant.want {
+				t.Fatalf("apply returned the error %v, want an overlap of %s's %s and %s's %s", err, plant.want.Stream, plant.want.Subject, plant.want.Other, plant.want.OtherSubject)
 			}
-		}
-		if len(changes) > 0 {
-			t.Fatalf("apply returned the changes %v with its refusal, want none", changes)
-		}
-		info, err := h.admin.AccountInfo()
-		if err != nil {
-			t.Fatalf("read the account: %v", err)
-		}
-		if info.Streams != 0 {
-			t.Fatalf("after the refused apply the hub holds %d streams, want none", info.Streams)
-		}
-	})
+			for _, named := range []string{plant.want.Stream, plant.want.Subject, plant.want.Other, plant.want.OtherSubject} {
+				if !strings.Contains(err.Error(), named) {
+					t.Fatalf("apply's error %q does not name %s", err, named)
+				}
+			}
+			if len(changes) > 0 {
+				t.Fatalf("apply returned the changes %v with its refusal, want none", changes)
+			}
+			info, err := h.admin.AccountInfo()
+			if err != nil {
+				t.Fatalf("read the account: %v", err)
+			}
+			if info.Streams != 0 {
+				t.Fatalf("after the refused apply the hub holds %d streams, want none", info.Streams)
+			}
+		})
+	}
 	t.Run("control: a subject of its own", func(t *testing.T) {
 		t.Parallel()
 		h := startHub(t)

@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  The topology table declares the CI events stream, `ENVOY_CI_EVENTS` (`topology.CIEventsStream`),
+  which `envoy-infra topology apply` and `envoy-infra streams update` make with the table's other
+  stores: subjects `notifications.ci.>` alone, limits retention, a 72-hour age equal to its 72-hour
+  duplicate window, discard new, three copies on file storage and a byte limit of its own,
+  213,289,795,584 bytes (198.64 GiB). The limit is ⌈149,302,142,710 bytes ÷ 0.7⌉ rounded up to a
+  MiB, from the CI lane's 72-hour population at ten times (130,565,347 messages), which the row
+  states with its source as a `topology.Population`; that population is a census model, not a
+  measurement. The backup takes the stream, the topology service's grant makes, changes and
+  restores it, and the held operator's grant holds its info, create and update and its restore
+  with the restore's chunks (`$JS.API.STREAM.RESTORE.ENVOY_CI_EVENTS`,
+  `$JS.SNAPSHOT.RESTORE.ENVOY_CI_EVENTS.*`), and no snapshot of it. The table's byte limits now need
+  a file store of 471,008,070,861 bytes on each hub server (`internal/topology.FileStore`), and the
+  single-node compose file's `max_file_store` is that.
+time: 2026-12-10T19:00:00Z
+custom:
+    Issue: INFRA-7052

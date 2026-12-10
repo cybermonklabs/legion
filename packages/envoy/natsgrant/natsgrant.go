@@ -1446,6 +1446,21 @@ func declaredStoreCalls() []string {
 	return calls
 }
 
+// backedUpRestoreCalls are the restore and the restore's chunks ($JS.SNAPSHOT.RESTORE.<stream>.*)
+// of every row topology.Declared() marks for backup (topology.Store.BackedUp), by its exact
+// backing stream, in the table's order: the calls a restore of an archive the backup took sends
+// (envoy-infra store restore). They hold no snapshot, whose requester chooses where its chunks go.
+func backedUpRestoreCalls() []string {
+	var calls []string
+	for _, store := range topology.Declared() {
+		if store.BackedUp {
+			stream := store.Name()
+			calls = append(calls, jsAPI+"STREAM.RESTORE."+stream, "$JS.SNAPSHOT.RESTORE."+stream+".*")
+		}
+	}
+	return calls
+}
+
 // operatorHeld is prepare's list, then the writes the hold makes while every other client is
 // refused: the barrier stream's create and delete; the stream and consumer lists the writer census
 // reads; the retired consumer names' delete; the session consumers' records, their bucket's
@@ -1453,10 +1468,13 @@ func declaredStoreCalls() []string {
 // with its chunks, and its per-bucket barrier key; envoy-infra streams update's creates and
 // updates of every protected stream; the info, create and update of every store topology.Declared()
 // names, by exact name, each call an earlier entry does not hold already (declaredStoreCalls, in
-// the table's order); the census's removals of every undeclared stream and consumer; and the
-// snapshot and restore of every other protected stream. Every snapshot is here, since its
-// requester chooses where its chunks go. The stores of internal/bus's lists are named here by their
-// internal/bus names for their snapshot, restore and delete calls, which the table does not give.
+// the table's order); the census's removals of every undeclared stream and consumer; the snapshot
+// and restore of every other protected stream; and the restore with its chunks of every row the
+// table marks for backup that an earlier entry does not hold already (backedUpRestoreCalls), the
+// CI events stream's (topology.CIEventsStream) among them, with no snapshot of it. Every snapshot
+// is here, since its requester chooses where its chunks go. The stores of internal/bus's lists are
+// named here by their internal/bus names for their snapshot, restore and delete calls, which the
+// table does not give.
 func operatorHeld() []string {
 	publish := append(operatorPrepare(),
 		jsAPI+"STREAM.CREATE."+HoldBarrierStream,
@@ -1503,7 +1521,7 @@ func operatorHeld() []string {
 			"$JS.SNAPSHOT.RESTORE."+stream+".*",
 		)
 	}
-	return publish
+	return union(publish, backedUpRestoreCalls())
 }
 
 // Operator is the grant of the deployment's one operator identity (the BROKER_NATS_SERVICES entry

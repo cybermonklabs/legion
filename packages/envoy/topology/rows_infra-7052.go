@@ -93,6 +93,42 @@ func legionTasksSizing() *Sizing {
 // nothing, and an account may require a limit.
 const measureMaxBytes = 1 << 20
 
+// ciEventsRetention is CIEventsStream's age and duplicate window, 72 hours (R11), the window its
+// population counts.
+const ciEventsRetention = 72 * time.Hour
+
+// ciEventsMaxBytes is CIEventsStream's byte limit, from its population alone (ciEventsSizing):
+// ⌈149,302,142,710 B ÷ 0.7⌉ = 213,288,775,300 B, 203,408.03 MiB, so 203,409 MiB,
+// 213,289,795,584 B (198.64 GiB).
+const ciEventsMaxBytes = 203_409 << 20
+
+// ciEventsModelRef is the CI lane's 72-hour census model, by its exact version and digest.
+const ciEventsModelRef = "dispatch://INFRA-8514/artifact/ci-census-model-b2eaf9dd549baaad79d1f768db5230aef31c1b9787ab469fde13b06243c18a6d@v1 (sha256:b2eaf9dd549baaad79d1f768db5230aef31c1b9787ab469fde13b06243c18a6d)"
+
+// ciEventsModel is the source of every count and byte number of ciEventsSizing: the census model,
+// accepted as the stream's input, and the limits stated beside it.
+const ciEventsModel = ciEventsModelRef + ", accepted as ENVOY_CI_EVENTS' input in dispatch://INFRA-7052/comment/c96cfd65-009e-4f28-b463-7c19a38f0bf9. It is a MODEL, not a measurement: its installation list is provisional, the check runs of other Apps are unknown (23,189 heads, none sampled), and it has no confidence interval"
+
+// ciEventsSizing is CIEventsStream's input: the CI lane's population over the stream's 72-hour
+// age, every workflow_job action of every repository of the configured App with the check_run and
+// workflow_run publications and the redelivery sweep's writes, at today's demand and at ten times
+// it, as the census model gives it (ciEventsModel). Its ten-times message count is the
+// duplicate-map input of the hub's memory formula.
+func ciEventsSizing() *Sizing {
+	number := func(value string) Number { return Number{Value: value, Source: ciEventsModel} }
+	return &Sizing{
+		Population: &Population{
+			Window: Number{
+				Value:  strconv.FormatInt(int64(ciEventsRetention/time.Second), 10),
+				Source: "the stream's 72-hour age (ciEventsRetention), the window the census model " + ciEventsModelRef + " counts",
+			},
+			Today:    Load{Messages: number("13056535"), Bytes: number("14930214271")},
+			TenTimes: Load{Messages: number("130565347"), Bytes: number("149302142710")},
+		},
+		Source: "dispatch://INFRA-7052/spec#b-storage-ci-stream (R11) over dispatch://INFRA-7052/spec#b-storage-bytes (R1): ⌈the population's bytes at ten times ÷ 0.7⌉, rounded up to a MiB",
+	}
+}
+
 // notificationSubjects are Stream's subjects, as internal/bus carries them
 // (bus.StreamCarriedSubjects): the notification subjects every consumer filter takes, then the
 // listener's own kept, resume and takeover lanes.
@@ -114,9 +150,9 @@ func notificationSubjects() []string {
 	}
 }
 
-// rowsINFRA7052 are INFRA-7052's rows: the notification stream, and the four stores no child's
-// spec names (the spent proofs, the Legion agent registry, the Legion task bucket and the
-// measurement stream), which this issue owns until its architect names another owner.
+// rowsINFRA7052 are INFRA-7052's rows: the notification stream, the four stores no child's spec
+// names (the spent proofs, the Legion agent registry, the Legion task bucket and the measurement
+// stream), which this issue owns until its architect names another owner, and the CI events stream.
 func rowsINFRA7052() []Store {
 	return []Store{
 		{
@@ -199,6 +235,25 @@ func rowsINFRA7052() []Store {
 			WriteRule: "stores nothing; the operator makes and raises it inside a hold",
 			Source:    "cybermonklabs/legion#6707 at a51db471, internal/streamset/streamset.go:93-96, and measureMaxBytes at :50-51",
 			Sizing:    measureSizing(),
+		},
+		{
+			Stream: &nats.StreamConfig{
+				Name:       CIEventsStream,
+				Subjects:   []string{CIEventsSubjectPrefix + ">"},
+				Retention:  nats.LimitsPolicy,
+				MaxBytes:   ciEventsMaxBytes,
+				Discard:    nats.DiscardNew,
+				MaxAge:     ciEventsRetention,
+				Storage:    nats.FileStorage,
+				Replicas:   3,
+				Duplicates: ciEventsRetention,
+			},
+			Owner:     "INFRA-7052",
+			Writer:    "INFRA-8063's CI lane: each pull request's check and workflow events, on notifications.ci.<owner>.<repository>.<kind>; no program of this repository publishes there yet",
+			WriteRule: "one message per Nats-Msg-Id inside the 72-hour duplicate window; a message leaves only by age, and a full stream refuses a new CI event (discard new) and no other stream's",
+			BackedUp:  true,
+			Source:    "dispatch://INFRA-7052/spec#b-storage-ci-stream (R11): subjects notifications.ci.> alone, limits retention, a 72-hour age equal to its duplicate window, discard new, three file copies and a byte limit of its own, set from its population alone (Sizing)",
+			Sizing:    ciEventsSizing(),
 		},
 	}
 }

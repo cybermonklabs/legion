@@ -5,9 +5,9 @@ body: |-
   stream, which its `$JS.API.STREAM.INFO.*` reached. It keeps the stream names and list, which read
   nothing of a stream, and every stream's consumer names, list and infos. The public `topology`
   package names the stream, `topology.CIEventsStream` (`ENVOY_CI_EVENTS`), and the prefix of its
-  subjects, `topology.CIEventsSubjectPrefix` (`notifications.ci.`); its table declares no row of
-  the stream yet. Give the deployment's static `envoy-measure` user the same deny, or move the job
-  to the auth service, before the stream holds an event.
+  subjects, `topology.CIEventsSubjectPrefix` (`notifications.ci.`), and its table declares the
+  stream's row. Give the deployment's static `envoy-measure` user the same deny, or move the job to
+  the auth service, before the stream holds an event.
 time: 2026-12-10T15:51:09Z
 custom:
     Issue: INFRA-7052

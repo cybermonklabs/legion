@@ -144,6 +144,30 @@
       }
     },
     {
+      "name": "ENVOY_CI_EVENTS",
+      "backed_up": true,
+      "config": {
+        "name": "ENVOY_CI_EVENTS",
+        "subjects": [
+          "notifications.ci.>"
+        ],
+        "retention": "limits",
+        "max_consumers": 0,
+        "max_msgs": 0,
+        "max_bytes": 213289795584,
+        "discard": "new",
+        "max_age": 259200000000000,
+        "max_msgs_per_subject": 0,
+        "storage": "file",
+        "num_replicas": 3,
+        "duplicate_window": 259200000000000,
+        "metadata": {
+          "envoy.topology.version": "2",
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f"
+        }
+      }
+    },
+    {
       "name": "KV_envoy_interests",
       "backed_up": true,
       "config": {
