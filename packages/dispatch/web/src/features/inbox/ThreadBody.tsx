@@ -1,4 +1,3 @@
-import { WHOLE_TEXT } from "../refs/task-comments";
 /**
  * A thread of the Inbox, drawn whole.
  *
@@ -70,6 +69,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type DwellRef, useDwell } from "../shell/useDwell";

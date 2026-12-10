@@ -21,7 +21,7 @@ import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
-import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { useCardStack } from "./card-stack";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
@@ -105,14 +105,19 @@ export function DecisionCard({
   );
   // The heading's plain words name the card and word its link (the reading list's
   // `decision-heading-words`); the heading's reading draws it where there is no link.
-  const { reads, tree: headingTree, words: heading } = useDecisionHeadingWords(decision, source);
+  const {
+    reads,
+    taskComments,
+    tree: headingTree,
+    words: heading,
+  } = useDecisionHeadingWords(decision, source);
   const props: DecisionCardProps = {
     authorLine: false,
     decision: shown,
     heading: {
       node: (
         <MarkdownBody
-          taskComments={decision.question === null ? EMPTY_CUT : WHOLE_TEXT}
+          taskComments={taskComments}
           markdown={decisionHeading(decision)}
           source={source}
           surface="margin-decision-passage"

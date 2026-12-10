@@ -167,21 +167,21 @@ function blockElement(node: Node): string {
   }
 }
 
-interface DrawnTree {
+interface DomNode {
   readonly tag: string;
   readonly attributes: Record<string, string>;
-  readonly children: readonly (DrawnTree | string)[];
+  readonly children: readonly (DomNode | string)[];
 }
 
 /** Read the version's actual DOM, including wordless blocks and their containing task items. */
-export function drawnTree(editor: Locator): Promise<DrawnTree> {
+export function domTree(editor: Locator): Promise<DomNode> {
   return editor.evaluate((root) => {
-    const read = (element: Element): DrawnTree => ({
+    const read = (element: Element): DomNode => ({
       tag: element.localName,
       attributes: Object.fromEntries(
         Array.from(element.attributes, ({ name, value }) => [name, value])
       ),
-      children: Array.from(element.childNodes).flatMap<DrawnTree | string>((child) =>
+      children: Array.from(element.childNodes).flatMap<DomNode | string>((child) =>
         child instanceof Element
           ? [read(child)]
           : child.nodeType === 3

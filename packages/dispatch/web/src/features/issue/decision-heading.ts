@@ -1,7 +1,7 @@
 import { type ReactNode, useMemo } from "react";
 import type { DecisionEntry, DisplayTree } from "../../api/types";
 import { usePlainHeadline } from "../refs/plain-text";
-import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
+import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
 import { firstWordedBlock } from "../refs/tree-fragment";
 import { decisionName, ownTree } from "./decision-text";
@@ -43,18 +43,26 @@ export function decisionHeadingTree(decision: HeadedDecision): DisplayTree | und
  * answered, `words` is the heading as written (`decisionHeading`), which is the load state that
  * row accepts, so nothing it names is left with no name. `tree` is the heading's reading, read
  * once per answer of the decisions read, which is when the decision is a new object, for a caller
- * that draws the heading too; `reads` draws nothing, and the caller mounts it wherever it draws.
+ * that draws the heading too, and `taskComments` the scope it is drawn with: an ask's question is
+ * its text whole, and the block that names any other decision a cut of it. `reads` draws nothing,
+ * and the caller mounts it wherever it draws.
  */
 export function useDecisionHeadingWords(
   decision: HeadedDecision,
   source: TextSource | undefined
-): { reads: ReactNode; tree: DisplayTree | undefined; words: string } {
+): {
+  reads: ReactNode;
+  taskComments: TaskCommentScope;
+  tree: DisplayTree | undefined;
+  words: string;
+} {
   const headingTree = useMemo(() => decisionHeadingTree(decision), [decision]);
   const heading = useMemo(() => decisionHeading(decision), [decision]);
+  const taskComments = decision.question === null ? EMPTY_CUT : WHOLE_TEXT;
   const { reads, text } = usePlainHeadline(headingTree, heading, {
-    taskComments: decision.question === null ? EMPTY_CUT : WHOLE_TEXT,
+    taskComments,
     source,
     surface: "decision-heading-words",
   });
-  return { reads, tree: headingTree, words: text?.text ?? heading };
+  return { reads, taskComments, tree: headingTree, words: text?.text ?? heading };
 }

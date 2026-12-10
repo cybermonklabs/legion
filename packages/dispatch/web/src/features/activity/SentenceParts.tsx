@@ -27,6 +27,17 @@ export interface ProsePart {
  *  the record. */
 export type SentencePart = AgentPart | ProsePart;
 
+/** The scope of the text an event's payload holds at `path`: an event body can be cut
+ *  (`model.EventBody`), which its `body_truncated` says, and ask texts ride whole
+ *  (`api/event_trees.go`). */
+export function eventTextScope(event: DispatchEvent, path: string): TaskCommentScope {
+  const cut =
+    path === "payload.body" &&
+    "body_truncated" in event.payload &&
+    event.payload.body_truncated === true;
+  return cut ? EMPTY_CUT : WHOLE_TEXT;
+}
+
 /** The text an event's payload holds at `path` (`payload.question`, `payload.resolution.reason`)
  *  as a part of the event's sentence, with the tree that rides beside the payload for it and the
  *  record the text is. */
@@ -36,12 +47,7 @@ export function eventProse(
   prose: string,
   source: TextSource | undefined
 ): ProsePart {
-  // Event bodies can be cut (model.EventBody); ask texts ride whole (api/event_trees.go).
-  const cut =
-    path === "payload.body" &&
-    "body_truncated" in event.payload &&
-    event.payload.body_truncated === true;
-  return { prose, source, taskComments: cut ? EMPTY_CUT : WHOLE_TEXT, tree: event.trees?.[path] };
+  return { prose, source, taskComments: eventTextScope(event, path), tree: event.trees?.[path] };
 }
 
 /** An ask event's question as a part of its sentence: the ask is the record the question is. */

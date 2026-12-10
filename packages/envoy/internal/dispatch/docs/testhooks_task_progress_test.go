@@ -157,22 +157,14 @@ func TestTheTaskProgressWorkerHooksAreOffWithoutTheTestHooks(t *testing.T) {
 		t.Errorf("the loop ticks every %v, want taskProgressMaintenance's %v", got, taskProgressMaintenance)
 	}
 
-	awaitCount := func(key string) {
-		t.Helper()
-		testwait.Until(t, key+" to be counted", func() (int, bool) {
-			_, _, version := taskCount(t, database, key)
-			return version, version == 1
-		})
-		requireCounted(t, database, key, 1, 2, 1)
-	}
 	boot := seedUncountedIssue(t, database, 1, oneOfTwo)
 	loop := runTaskProgressLoop(t, service)
-	awaitCount(boot)
+	awaitCounted(t, database, boot, 1, 2, 1)
 	// The boot publish read no remaining drift before committing its count, so only the round
 	// the test's tick starts can count this issue.
 	ticked := seedUncountedIssue(t, database, 2, oneOfTwo)
 	loop.tickOnce(t)
-	awaitCount(ticked)
+	awaitCounted(t, database, ticked, 1, 2, 1)
 }
 
 // One pause at a time: a second is refused while the first is asked, and a resume is refused with

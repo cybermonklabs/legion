@@ -423,6 +423,7 @@ go_test(
         "storedorder_test.go",
         "suppress_slot_test.go",
         "swept_preload_test.go",
+        "task_progress_bounds_test.go",
         "task_progress_test.go",
         "testhooks_rooms_test.go",
         "testhooks_task_progress_test.go",

@@ -1,4 +1,31 @@
-/** Seeds graph excerpts and their sources, then waits for the block index to list each edge. */
+/** Seeds the graph excerpts of the task-comment drawing rows and their sources, then waits for the
+ *  block index to list each edge (`awaitListed`).
+ *
+ *  These excerpts are seeded:
+ *
+ *  - a document block's stored cut: a project document whose paragraphs each cite the target
+ *    document, so the target's Referenced by list and the document's picker parts list each
+ *    paragraph's block, whose stored cut the authenticated test hook
+ *    `POST /api/v1/artifacts/{id}/_test/block-cut` (`api/block_cut_hook.go`) sets on Dispatch A's
+ *    own port, through `processHook` (`e2e/witness/surfaces.ts`), with the text the server reads it
+ *    against (the block's latest recorded text and its SHA-256), with no text (the block keeps the
+ *    one it was indexed with), or with every recorded text deleted (`text_gone`);
+ *  - a comment block's stored cut: a comment whose one top-level block holds a task form and a
+ *    citation of the target, read in the body mode (`pmdoc.DisplayBody`), which leaves every HTML
+ *    comment out on either build;
+ *  - an item's head, which the read cuts from the item's own text: an ask opened on the target
+ *    document, listed by its question's first 240 runes (`excerptRunes`, `refs/heads.go`);
+ *  - a mention's cut: a project document whose task form's heading cites the target, listed by
+ *    that heading's block; and the spec of an issue whose callout's `title` cites the target, cut
+ *    by the block-index reconciliation from a live text the test hook
+ *    `POST /api/v1/artifacts/{id}/_test/stored-version` seeds (`storeVersion`, `seed.ts`), which
+ *    differs from the stamped version it stores beyond the cut. An unindexed callout leaves the
+ *    document's own mention edge listed, with the cut stored on it; an indexed one lists the
+ *    callout's block, with the block's stored cut and its recorded text.
+ *
+ *  Beside them, the excerpt-kept rows seed an answered ask, the start of whose answer an ask hit
+ *  draws in the search palette (`AskHitStatus`). */
+
 import { MAX_BLOCK_ID_BYTES } from "@legion/contracts";
 import {
   answerAsk,
@@ -162,10 +189,12 @@ async function seedCitingDocument(
       "POST",
       `/api/v1/artifacts/${artifact.id}/_test/block-cut`,
       {
-        block_id: block,
-        excerpt: cut.excerpt,
-        ...(cut.text === undefined ? {} : { text: cut.text }),
-        ...(cut.gone === true ? { text_gone: true } : {}),
+        body: {
+          block_id: block,
+          excerpt: cut.excerpt,
+          ...(cut.text === undefined ? {} : { text: cut.text }),
+          ...(cut.gone === true ? { text_gone: true } : {}),
+        },
       }
     );
     expect(answer.status, `the block-cut hook: ${JSON.stringify(answer.body)}`).toBe(200);

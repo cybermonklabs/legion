@@ -15,9 +15,9 @@ import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { buildReferencePath, itemRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
-import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
-import { SentenceParts } from "./SentenceParts";
+import { eventTextScope, SentenceParts } from "./SentenceParts";
 
 type AskEvent = Extract<DispatchEvent, { type: "ask.opened" | "ask.answered" | "ask.resolved" }>;
 
@@ -228,7 +228,7 @@ export function EventBody({
     return (
       <>
         <PostBody
-          taskComments={event.payload.body_truncated === true ? EMPTY_CUT : WHOLE_TEXT}
+          taskComments={eventTextScope(event, "payload.body")}
           deleted={deleted}
           markdown={event.payload.body ?? ""}
           onRendered={onRendered}

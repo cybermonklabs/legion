@@ -21,7 +21,7 @@ import { useReferenceNames } from "../refs/plain-text";
 import { WordedLinksMarked } from "../refs/RefLink";
 import { useKnownReferences } from "../refs/reference-names";
 import { issueOfRoute, parseNodeReference } from "../refs/routes";
-import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "../refs/task-comments";
+import { blockTextScope, type TaskCommentScope } from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
 import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
@@ -133,9 +133,7 @@ export function RowText({
       onRedrawn={onRedrawn}
       source={source}
       tabStops={tabStops}
-      // ReferenceTarget.text_tree holds the whole block (api/reference_targets.go blockTrees);
-      // the markdown fallback can be its 480-rune stored excerpt (refs/heads.go BlockExcerpt).
-      taskComments={tree === undefined ? EMPTY_CUT : WHOLE_TEXT}
+      taskComments={blockTextScope(tree)}
       tree={reading}
     />
   );

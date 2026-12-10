@@ -35,7 +35,7 @@ import { MentionField } from "../conversation/MentionField";
 import { useAgentText } from "../refs/AgentName";
 import { usePlainHeadline } from "../refs/plain-text";
 import { Timestamp } from "../refs/Timestamp";
-import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
+import { blockTextScope } from "../refs/task-comments";
 import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { type KeptSurfaceWrite, keptNote } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
@@ -288,8 +288,7 @@ function StatementLink({
 }): ReactNode {
   const tones = TONES[palette];
   const { reads, text } = usePlainHeadline(link.text_tree, link.text, {
-    // api/reference_targets.go blockTrees reads the whole block; its name fallback is an excerpt.
-    taskComments: link.text_tree === undefined ? EMPTY_CUT : WHOLE_TEXT,
+    taskComments: blockTextScope(link.text_tree),
     firstLine: true,
     surface: "decision-statement-line",
   });

@@ -16,8 +16,8 @@
  *
  *  The hook runs on Dispatch A alone: the round-robin proxy sends every `/_test/` request to both
  *  processes (`e2e/round-robin-proxy.ts`), which would store the version twice, and the pinned
- *  build B has no such hook. So it is called on A's own port with the dashboard's `Host`, as
- *  `e2e/witness/surfaces.ts` calls a process's hooks. */
+ *  build B has no such hook. So it is called on A's own port with the dashboard's `Host`, through
+ *  `processHook` (`e2e/witness/surfaces.ts`). */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
@@ -111,8 +111,7 @@ export async function storeVersion(
 ): Promise<{ readonly version: { readonly number: number } }> {
   const path = `/api/v1/artifacts/${artifactId}/_test/stored-version`;
   const answer = await processHook("a", "POST", path, {
-    markdown,
-    ...(yjsUpdate === undefined ? {} : { yjs_update_v1_b64: yjsUpdate }),
+    body: { markdown, yjs_update_v1_b64: yjsUpdate },
   });
   const stored = answer.body as { version?: { number?: unknown } } | null;
   if (answer.status !== 200 || typeof stored?.version?.number !== "number") {

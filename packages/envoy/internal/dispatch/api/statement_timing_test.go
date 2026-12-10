@@ -293,7 +293,7 @@ func TestStatementTimings(t *testing.T) {
 	// excluding shape: relatedArguments binds the subject's project, which is what the check
 	// sends such a call (relatedMeaningStatementFor).
 	runner.Report(t, "relatedMeaningQuery, the whole statement, main's at 497581c7",
-		benchtime.Statement{SQL: mainAt4975RelatedMeaningScopedQuery, Args: slices.Concat(relatedMeaningArguments, documentSearchSeen()[:1]),
+		benchtime.Statement{SQL: mainAt4975RelatedMeaningScopedQuery, Args: searchArgumentsWithoutOrigins(slices.Concat(relatedMeaningArguments, documentSearchSeen())),
 			Setup: meaningSetup},
 		benchtime.Statement{SQL: relatedMeaningScopedExcludingQuery, Args: relatedMeaningExcludingArguments, Setup: meaningSetup})
 

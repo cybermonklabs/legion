@@ -164,7 +164,7 @@ for (const preservePaintedNodes of [false, true]) {
       });
       const Body: PaintBody = (props) => (
         <section {...(initiallyFolded ? { [OUTLINE_HIDDEN_ATTR]: "" } : {})}>
-          <MarkdownBody {...props} taskComments={WHOLE_TEXT} />
+          <MarkdownBody {...props} />
         </section>
       );
       const view = mountPaint(list(300), Body, { preservePaintedNodes });

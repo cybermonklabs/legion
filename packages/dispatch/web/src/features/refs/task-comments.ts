@@ -27,6 +27,8 @@ import {
   TASK_FORM_COMMENT,
 } from "@legion/proof-editor/task-form-comment";
 
+import type { DisplayTree } from "../../api/types";
+
 /** How a drawing tells the task form's comments in its tree (the head of this file). */
 export type TaskCommentScope =
   | { readonly kind: "whole" }
@@ -56,6 +58,13 @@ export function cutScope(eligible: readonly number[]): TaskCommentScope {
     cutScopes.set(eligible, scope);
   }
   return scope;
+}
+
+/** The scope of a reference target's block text: the tree the read sends of it is the whole block
+ *  (`api/reference_targets.go` `blockTrees`), and the Markdown a caller draws without one can be
+ *  the block's stored excerpt, a cut (`refs/heads.go` `BlockExcerpt`). */
+export function blockTextScope(tree: DisplayTree | undefined): TaskCommentScope {
+  return tree === undefined ? EMPTY_CUT : WHOLE_TEXT;
 }
 
 /** Whether `node` is an `html` node whose value is exactly the comment. */

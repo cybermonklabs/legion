@@ -231,7 +231,12 @@ function TabDecision({
   const path = nodePath(decision.ref);
   // The heading's plain words word its link and name Keep and Change (the reading list's
   // `decision-heading-words`); the heading's reading draws it where there is no link.
-  const { reads, tree: headingTree, words: heading } = useDecisionHeadingWords(decision, source);
+  const {
+    reads,
+    taskComments,
+    tree: headingTree,
+    words: heading,
+  } = useDecisionHeadingWords(decision, source);
   const blockId = decisionBlockId(decision) ?? decision.node.id;
   const plainOptions = decision.node.kind === "ask" && decision.answer === null;
   const props: DecisionCardProps = {
@@ -240,7 +245,7 @@ function TabDecision({
     heading: {
       node: (
         <MarkdownBody
-          taskComments={decision.question === null ? EMPTY_CUT : WHOLE_TEXT}
+          taskComments={taskComments}
           markdown={shown.heading}
           source={source}
           surface="issue-decision"

@@ -230,7 +230,7 @@ func (f documentSearchFixture) statements() []documentSearchStatement {
 			statement:       relatedMeaningScopedQuery,
 			oracle:          mainAt4975RelatedMeaningScopedQuery,
 			arguments:       slices.Concat(relatedMeaning, documentSearchSeen()),
-			oracleArguments: slices.Concat(relatedMeaning, documentSearchSeen()[:1]),
+			oracleArguments: searchArgumentsWithoutOrigins(slices.Concat(relatedMeaning, documentSearchSeen())),
 			holds:           documents,
 		},
 		{

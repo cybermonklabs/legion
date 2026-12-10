@@ -65,8 +65,7 @@ export function processHook(
   process: DispatchProcess,
   method: "GET" | "PUT" | "DELETE" | "POST",
   path: string,
-  body?: object,
-  timeoutMs = 30_000
+  { body, timeoutMs = 30_000 }: { body?: object; timeoutMs?: number } = {}
 ): Promise<Answer> {
   const sent = body === undefined ? undefined : JSON.stringify(body);
   const { promise, reject, resolve } = Promise.withResolvers<Answer>();
@@ -130,7 +129,7 @@ export async function appendParked(
   wait: string
 ): Promise<boolean> {
   const path = `${pausePath(artifactId)}?wait=${wait}`;
-  const answer = await processHook(process, "GET", path, undefined, 60_000);
+  const answer = await processHook(process, "GET", path, { timeoutMs: 60_000 });
   return parkedOf(answer, `the wait for ${process}'s append pause`);
 }
 

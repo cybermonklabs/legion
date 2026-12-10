@@ -14,10 +14,11 @@
  *  purpose and the words it adds. The judge (`judge.ts`) holds every surface to the seed's words,
  *  marks and box states less what the steps deleted and with what they added. Content cases and
  *  controls expect no loss: no row asserts a loss, and a measured loss on `main` is marked in
- *  `knownLoss` from its record. The two-paragraph cell request and its writer-alone controls
- *  instead record that the live schema cannot produce the step, with no content-loss conclusion.
- *  The drag onto a cell makes the table-shape change a person's drag makes, a new cell and the
- *  empty cells table repair adds, which its record names apart from the judgement (`record.ts`).
+ *  `knownLoss` (`known-losses.ts`) from its record. The two-paragraph cell request and its
+ *  writer-alone controls instead record that the live schema cannot produce the step, with no
+ *  content-loss conclusion. The drag onto a cell makes the table-shape change a person's drag
+ *  makes, a new cell and the empty cells table repair adds, which its record names apart from the
+ *  judgement (`record.ts`).
  *
  *  `e2e/__tests__/witness-cases.test.ts` holds this table to the inventory, one line at a time,
  *  and each seed to the words, marks and box states its case names. */

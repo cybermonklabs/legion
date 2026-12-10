@@ -180,6 +180,17 @@ func requireCounted(t *testing.T, database *store.Store, key string, done, total
 	}
 }
 
+// awaitCounted waits until issue key holds a count at version, then requires it is done of total
+// at that version (requireCounted).
+func awaitCounted(t *testing.T, database *store.Store, key string, done, total, version int) {
+	t.Helper()
+	testwait.Until(t, key+" to be counted", func() (int, bool) {
+		_, _, counted := taskCount(t, database, key)
+		return counted, counted == version
+	})
+	requireCounted(t, database, key, done, total, version)
+}
+
 // requireUncounted fails unless issue key holds no count and is drift.
 func requireUncounted(t *testing.T, database *store.Store, key string) {
 	t.Helper()
@@ -596,11 +607,7 @@ func TestTaskProgressLockedThroughTheBootPassIsCountedByARetry(t *testing.T) {
 	if err := writer.Rollback(ctx); err != nil {
 		t.Fatalf("release %s: %v", held, err)
 	}
-	waitFor(t, 10*time.Second, "a retry to count the released row", func() bool {
-		_, _, version := taskCount(t, database, held)
-		return version == 1
-	})
-	requireCounted(t, database, held, 2, 3, 1)
+	awaitCounted(t, database, held, 2, 3, 1)
 	loop.awaitRounds(t, 1, "the loop to end its round once no drift was left")
 	loop.stop(t)
 }

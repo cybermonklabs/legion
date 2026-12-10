@@ -20,7 +20,7 @@ import { installedSchema } from "./block-schema";
 import { connectedDot, documentEditor, paste, pickVersion } from "./editor";
 import { sql } from "./psql";
 import { storeVersion } from "./task-drawing/seed";
-import { drawnTree, editorTree, expectDrawn, loadWithSetMarkdown } from "./task-form/browser";
+import { domTree, editorTree, expectDrawn, loadWithSetMarkdown } from "./task-form/browser";
 import {
   askControlName,
   countTasks,
@@ -297,7 +297,7 @@ for (const entry of entries) {
           await expect(editor).toBeVisible();
           record.reads.display_version = {
             text: await editor.innerText(),
-            tree: await drawnTree(editor),
+            tree: await domTree(editor),
           };
           await expectDrawn(editor, entry.pm_json);
         });

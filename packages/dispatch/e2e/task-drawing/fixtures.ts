@@ -45,9 +45,12 @@ function corpus(name: string): DrawingFixture {
   };
 }
 
+/** The near set `task-form-near.json` records, read once, by name. */
+const nearEntries = new Map(taskFormNearFixtures().map((entry) => [entry.name, entry]));
+
 /** The near-set entry `name`, with the Markdown and the tree `task-form-near.json` records. */
 function near(name: string): DrawingFixture {
-  const entry = taskFormNearFixtures().find((candidate) => candidate.name === name);
+  const entry = nearEntries.get(name);
   if (entry === undefined) throw new Error(`task-form-near.json names no entry ${name}`);
   const tree = formTree(name) as DocumentJSON;
   return {

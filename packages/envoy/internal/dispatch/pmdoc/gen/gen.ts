@@ -14,7 +14,6 @@ import { readDocument } from "@legion/proof-editor/reading";
 import { Window } from "happy-dom";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { Transform } from "prosemirror-transform";
-import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import {
   pasteDifferences,
@@ -30,6 +29,7 @@ import {
   editUpdate,
   entityNames,
   readBlockSchema,
+  yjsUpdateOf,
 } from "./engine.ts";
 import { liveFixtures, MAIN, mainReadings, taskFormInputs } from "./task-form-live.ts";
 
@@ -57,18 +57,6 @@ const spliceOut = join(here, "..", "testdata", "splices.json");
 const domWindow = new Window();
 const domDocument = domWindow.document as unknown as Document;
 Object.assign(globalThis, { document: domDocument });
-
-/** Encode both fixture sets through the editor's own tree-to-Yjs conversion. */
-function yjsUpdateOf(doc: ProseMirrorNode): string {
-  const ydoc = new Y.Doc();
-  try {
-    ydoc.clientID = 1;
-    prosemirrorToYXmlFragment(doc, ydoc.getXmlFragment("prosemirror"));
-    return Buffer.from(Y.encodeStateAsUpdate(ydoc)).toString("base64");
-  } finally {
-    ydoc.destroy();
-  }
-}
 
 const fixtures = [];
 for (const file of readdirSync(corpus)

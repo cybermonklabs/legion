@@ -16,11 +16,10 @@ import type { PostDeletion } from "./post-marks";
 export function PostBody({
   deleted,
   surface,
-  taskComments,
   ...body
 }: ComponentProps<typeof MarkdownBody> & { deleted: PostDeletion | null }): ReactNode {
   return deleted === null ? (
-    <MarkdownBody {...body} surface={surface} taskComments={taskComments} />
+    <MarkdownBody {...body} surface={surface} />
   ) : (
     <DeletedBody deleted={deleted} onRendered={body.onRendered} />
   );
@@ -32,11 +31,10 @@ export function PostBody({
 export function PostPreview({
   deleted,
   surface,
-  taskComments,
   ...preview
 }: ComponentProps<typeof MarkdownPreview> & { deleted: PostDeletion | null }): ReactNode {
   return deleted === null ? (
-    <MarkdownPreview {...preview} surface={surface} taskComments={taskComments} />
+    <MarkdownPreview {...preview} surface={surface} />
   ) : (
     <DeletedBody className={preview.className} deleted={deleted} />
   );

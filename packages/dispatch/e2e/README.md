@@ -631,13 +631,13 @@ The helpers are `e2e/task-drawing/`:
 - `fixtures.ts`: the corpus forms and negative shapes, the near set, and the search-origin sources of `packages/envoy/internal/dispatch/api/testdata/search_task_origins/`, with their eligible ordinals (`task-comments.json`, the oracle only) and pinned main's captured cut (`main.json`).
 
 - `seed.ts`: a document by its published write, or by the authenticated `_test/stored-version` hook on Dispatch A's own port after the published write's answer is recorded, with the generator's Yjs update for either the corpus or the near set.
-  The stored-version and block-cut hooks use the process-local client in `e2e/witness/surfaces.ts`.
+  The stored-version hook goes through `processHook`, the process-local client of `e2e/witness/surfaces.ts`.
 
 - `paint-probes.ts`: the tree each drawing function was handed in the built page.
   It finds `paintInlineMarkdown`, `paintBlock`, `replaceBlockInSlices`, `buildBlockInSlices` and `plainLines` through the build's hidden source maps (`web/dist/source-maps/`) and serves each chunk with one statement at each function's start that reads its arguments and changes none.
   A function the maps do not place fails the row, and so does a chunk served with bytes other than the dist's, which is served unprobed.
 
-- `excerpt-seeds.ts`: the graph excerpt sources and their stored cuts, and the wait for each edge to be indexed.
+- `excerpt-seeds.ts`: the graph excerpt sources and their stored cuts, which the authenticated `_test/block-cut` hook writes through the same `processHook`, and the wait for each edge to be indexed.
 
 - `excerpts.ts`: the Referenced by list's and the picker's reads, each excerpt's tree checks, the log lines each read owes, and what decided each callout mention's comment as the database holds it at the read (`expectCalloutProvenance`).
 

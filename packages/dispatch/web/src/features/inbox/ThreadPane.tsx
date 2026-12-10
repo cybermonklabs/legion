@@ -1,4 +1,3 @@
-import { EMPTY_CUT } from "../refs/task-comments";
 /**
  * The Inbox's reading column for a Reply or an Agent row: one body per shape the thread comes
  * in, each marked `data-inbox-pane-body`.
@@ -22,6 +21,7 @@ import type { ProofDocumentProps } from "../doc/ProofDocument";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { isDecisionAsk } from "./ask-decision";
 import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";

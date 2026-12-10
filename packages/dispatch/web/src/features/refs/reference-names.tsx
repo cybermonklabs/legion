@@ -463,10 +463,11 @@ function useReadingName(
   reading: ReferenceNameReading | undefined,
   max: number
 ): string | undefined {
+  const treeReading = reading !== undefined && "tree" in reading ? reading : undefined;
   const headline = useMarkdownHeadline(
-    reading !== undefined && "tree" in reading ? reading.tree : undefined,
+    treeReading?.tree,
     max,
-    reading !== undefined && "tree" in reading ? reading.taskComments : EMPTY_CUT,
+    treeReading?.taskComments ?? EMPTY_CUT,
     undefined,
     NAME_NAMING
   );

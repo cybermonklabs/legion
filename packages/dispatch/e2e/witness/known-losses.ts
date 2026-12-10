@@ -1,4 +1,3 @@
-/** Measured baseline losses used to mark rows outside witness mode. */
 /** The cases whose one-process record on `main` at ecd20586 is a measured loss, each with the
  *  link to the record document and the heading of its record there (`report.ts`). A row of such
  *  a case is `test.fixme` outside witness mode; the fix that keeps a case's content takes its
