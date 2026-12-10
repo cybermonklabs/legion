@@ -7,7 +7,6 @@ body: |-
   Interface-backed `apitest.SeedRoleDocumentAsFile` and direct `textversionstest.WriteDifferingSpecVector` calls each record one seed span, without a database attribute or discovery SQL because their interfaces expose no database name.
   `WriteProductionShape` calls the vector write without another span because its outer seed span already includes that work.
   `pgmigrate` reads the reporting clock, builds its report and calls `tx.Conn()` for it only where an observer is set, and reports once for each attempt that reaches the report point.
-  `storetest`'s Fill close waits at most 15 s, or the test's earlier give-up, for the server to end each connection.
   Database cost reports distinguish complete source populations from reporting cohorts and retain missing recorder evidence from database-using peers.
   Corpus comparisons require complete current records and admit a reviewed historical capture only by its exact stored-byte identity.
 time: 2026-12-08T18:00:00Z

@@ -57,17 +57,14 @@
 package storetest
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
-	"net"
 	"net/url"
 	"os"
 	"slices"
@@ -80,7 +77,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -194,34 +190,20 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 
 // fillThroughStore runs fill, the Fill of the Filled whose key is key, on a store opened on the
 // template databaseURL names, closes every pool of that store, and answers the backend pid of each
-// connection those pools closed, of each connection fill took out of them and closed, and of the
-// connection store.Open pinged on. Each of those backends has ended on the server by the time it
-// returns, unless the wait for it gave up, so noSessionLeftOpen's first look lists none of them and
-// takes any session it lists for one fill left open.
+// connection those pools closed and of each connection fill took out of them and closed. Postgres
+// ends a backend a moment after its client closes the connection, so those backends can still be
+// listed on the template as fill returns: noSessionLeftOpen waits for them to end rather than take
+// them for sessions fill left open.
 //
-// Each of those connections, once it has written its Terminate, reads its socket until the server
-// closes it, which a backend does only once pg_stat_activity no longer lists it (endingWriter,
-// awaitSessionEnd). The wait writes nothing, and the Terminate is the one pgconn writes as it
-// closes the connection. The configuration of the Fill's pools builds each connection's frontend
-// around that writer (pgconn's BuildFrontend), so every close pgconn makes of one of their
-// connections waits: a pool's close of a connection it holds (pgxpool's destructor, whose context
-// gives the close 15 s), fill's close of one it took out, and pgconn's own close of one whose
-// statement broke or was cancelled (asyncClose). The connection store.Open pinged on was made
-// before that configuration, so fillThroughStore takes it out of throughStore's pool before fill
-// runs and ends it itself (endPinged). Each close waits at most 15 s, or until the test's earlier
-// give-up, even under -timeout 0. Expiry fails the Fill, naming the connection rather than leaving
-// noSessionLeftOpen to wait out the test binary's entire deadline.
-//
-// Each pool records a connection as it closes it (pgxpool's BeforeClose). throughStore opens its
-// store for a Fill as for a migrate, without the record or the writer, and that store's first
-// connection is made and pinged as it opens. The store fill is given is a second pool opened from
-// throughStore's configuration, with the record and the writer added. The pools the given store opens on demand
-// (store.Pool.Rooms and the rest) copy its configuration, record and writer included, as does a
+// Each pool records a connection as it closes it (pgxpool's BeforeClose). store.Open builds the
+// production configuration and takes no hook, so the store fill is given is a second pool opened
+// from the configuration of throughStore's, with the record added. The pools the given store opens
+// on demand (store.Pool.Rooms and the rest) copy its configuration, record included, as does a
 // pool fill opens from database.Pool.Config(); a pool fill leaves open closes nothing, so its
 // connections are in no record. throughStore's own pool holds only the connection store.Open
-// pinged on, which fillThroughStore records and ends before fill runs, so that pool closes nothing
-// as throughStore returns. A connection no pool closes and the count below does not see is in no
-// record either, and does not wait: one fill opens otherwise and closes itself.
+// pinged on, recorded before fill runs, and closes as throughStore returns. A connection no pool
+// closes and the count below does not see is in no record either: one fill opens otherwise and
+// closes itself.
 //
 // A store's Close returns only once every connection acquired from its pools is given back
 // (pgxpool's Close). Closed at once, the store of a fill that returned with a pgx.Rows it did not
@@ -232,7 +214,8 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 // pool copied from it keeps too. pgxpool's own count would not do: it counts a connection given
 // back closed, busy or inside a transaction as acquired while it destroys it on a goroutine of its
 // own, after Release has returned, so a fill whose statement was cancelled, which closes that
-// statement's connection, failed though it had given every connection back. A
+// statement's connection, failed though it had given every connection back
+// (TestAFillFailsItsTemplateForTheConnectionsItStillHoldsNotThoseItsPoolsAreStillClosing). A
 // connection store.Pool.Listener or Dedicated takes out of its pool (pgxpool's Hijack) is acquired
 // and never released: it stays in the count, which split reads as closed once fill has closed it,
 // and the record takes its backend, since no pool closes it.
@@ -244,34 +227,20 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 // still being written, which matters to no one: makeFilled checks no session of a Fill that
 // failed. Where none is, it closes the store and waits for the close through testwait
 // (ReceiveInHelper, whose one bound is the binary's deadline less testwait's margin). The close
-// waits for each connection given back that its pool is still destroying, which ends once the
-// server has ended that connection's session or its wait gave up (above), and for any connection
-// no one gave back that the count does not hold open, such as one that broke under a pgx.Rows fill
-// did not close, which never ends: there the wait gives up and the error names key. Once the close
-// has returned the record is whole. A connection whose close wait expired fails the Fill.
+// waits for each connection given back that its pool is still destroying, which ends at once, and
+// for any connection no one gave back that the count does not hold open, such as one that broke
+// under a pgx.Rows fill did not close, which never ends: there the wait gives up and the error
+// names key. Once the close has returned the record is whole.
 func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, database *store.Store) error) ([]int32, error) {
 	var closed closedConnections
 	var held heldConnections
 	err := throughStore(databaseURL, func(ctx context.Context, opened *store.Store) (err error) {
 		for _, connection := range opened.Pool.AcquireAllIdle(ctx) {
-			pinged := connection.Hijack()
-			closed.record(pinged)
-			if err := endPinged(pinged); err != nil {
-				return fmt.Errorf("end the pinged connection of Filled %q: %w", key, err)
-			}
+			closed.record(connection.Conn())
+			connection.Release()
 		}
 		config := opened.Pool.Config()
 		config.BeforeClose = closed.record
-		build := config.ConnConfig.BuildFrontend
-		config.ConnConfig.BuildFrontend = func(r io.Reader, w io.Writer) *pgproto3.Frontend {
-			// pgconn hands over the connection's own net.Conn (pgconn.go:410 at pgx v5.13.0); a
-			// writer that is not one has no socket to wait on.
-			socket, ok := w.(net.Conn)
-			if !ok {
-				return build(r, w)
-			}
-			return build(r, endingWriter{socket: socket, reader: r, closed: &closed})
-		}
 		// store.Open's configuration carries the store's own tracer (withArgumentRelease, never
 		// nil), which New keeps under each tracer interface it implements, so the Fill's pools keep
 		// it. held traces only acquires and releases, which pgxpool reads from ConnConfig.Tracer,
@@ -308,9 +277,6 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 		}()
 		return fill(ctx, database)
 	})
-	if failure := closed.failure(); failure != nil {
-		err = errors.Join(err, fmt.Errorf("close the connections of Filled %q: %w", key, failure))
-	}
 	return closed.backends(), err
 }
 
@@ -319,9 +285,8 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 // goroutines of its own, and a pool the Fill left open, which copied the record, can close one
 // after the record was read, so it is locked.
 type closedConnections struct {
-	mu       sync.Mutex
-	pids     []int32
-	endError error
+	mu   sync.Mutex
+	pids []int32
 }
 
 // record keeps connection's backend pid. Postgres's pid is an int4, which pgconn hands out as a
@@ -337,120 +302,6 @@ func (c *closedConnections) backends() []int32 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.pids)
-}
-
-// failed keeps close errors that pgxpool's destructor otherwise discards.
-func (c *closedConnections) failed(err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.endError = errors.Join(c.endError, err)
-}
-
-func (c *closedConnections) failure() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.endError
-}
-
-// endPinged ends the session of connection, the one store.Open pinged on, which fillThroughStore
-// took out of throughStore's pool: it takes the socket from pgconn (PgConn.Hijack), writes Terminate
-// through endingWriter, which waits until the server has ended the session, and closes the socket.
-// Hijack marks the connection closed, so nothing writes it a second Terminate. Its frontend was
-// built before the Fill's configuration, without the writer, so the Terminate goes straight to the
-// socket, which is read straight too: the ping's answer was read whole, so pgconn's background
-// reader, which stops after the one read it is in when the flush that started it ends, reads no
-// more of it. Hijack refuses only a connection that is not idle, which AcquireAllIdle answers none
-// of; one it refused is closed as pgx closes any, without the wait.
-func endPinged(connection *pgx.Conn) error {
-	hijacked, err := connection.PgConn().Hijack()
-	if err != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), fillCloseBound)
-		defer cancel()
-		return connection.Close(ctx)
-	}
-	defer hijacked.Conn.Close()
-	_, err = (endingWriter{socket: hijacked.Conn, reader: hijacked.Conn}).Write(terminateMessage)
-	return err
-}
-
-// terminateMessage is the frontend's Terminate message: its type, 'X', and its length, 4, which
-// counts only the length itself.
-var terminateMessage = []byte{'X', 0, 0, 0, 4}
-
-// fillCloseBound is pgx's original close bound, retained even when the test has no timeout.
-const fillCloseBound = 15 * time.Second
-
-// endingWriter is the writer the frontend of each connection of a Fill's pools writes through
-// (fillThroughStore): socket is the connection's own, and reader is what the frontend reads it
-// through, pgconn's background reader, which hands on what it read ahead of the frontend. A write
-// of a Terminate alone, which pgconn makes just before it closes a connection (PgConn.Close, and
-// asyncClose after a statement broke or was cancelled), waits for the server to end the session
-// (awaitSessionEnd), at most fillCloseBound. On expiry it records the connection's failure,
-// because a pool's destructor discards Close's error. Every other write
-// goes straight through, a Terminate flushed behind other messages, such as those of a pipeline
-// never flushed, among them: that backend ends a moment after the close, and noSessionLeftOpen's
-// poll waits for it. No other write is those five bytes alone: the frontend writes whole messages,
-// a COPY's data among them (CopyData, type 'd'), only a Terminate has type 'X' and no body, and the
-// startup message, which has no type, is longer.
-type endingWriter struct {
-	socket net.Conn
-	reader io.Reader
-	closed *closedConnections
-}
-
-// Write implements io.Writer.
-func (w endingWriter) Write(p []byte) (int, error) {
-	if !bytes.Equal(p, terminateMessage) {
-		return w.socket.Write(p)
-	}
-	end := time.Now().Add(fillCloseBound)
-	if giveUp, bounded := testwait.MainGiveUpAt(); bounded {
-		if wall := testwait.WallTime(giveUp); wall.Before(end) {
-			end = wall
-		}
-	}
-	err := w.socket.SetWriteDeadline(end)
-	n := 0
-	if err == nil {
-		n, err = w.socket.Write(p)
-	}
-	if err == nil {
-		err = awaitSessionEnd(w.socket, w.reader, end)
-	}
-	if err != nil {
-		err = fmt.Errorf("wait for connection %s -> %s to end after Terminate (close bound %s): %w",
-			w.socket.LocalAddr(), w.socket.RemoteAddr(), fillCloseBound, err)
-		if w.closed != nil {
-			w.closed.failed(err)
-		}
-	}
-	return n, err
-}
-
-// awaitSessionEnd reads from, socket's reader, and discards what it reads until the server has
-// closed socket after the Terminate just written to it, writing nothing. A backend that reads
-// Terminate exits: it runs its before_shmem_exit callbacks, which drop the session's temporary
-// tables (RemoveTempRelationsCallback), then its on_shmem_exit callbacks, among them
-// pgstat_beshutdown_hook, which takes it out of pg_stat_activity, then its on_proc_exit callbacks,
-// among them socket_close, which leaves the socket open until the process has exited, so that a
-// client that waits for the close knows the backend is gone (ipc.c's shmem_exit and
-// proc_exit_prepare, backend_status.c and pqcomm.c at PostgreSQL 18). So once the read has met the
-// end of the stream, pg_stat_activity no longer lists the backend.
-//
-// end is at most fillCloseBound after the Terminate write began, regardless of -timeout, and
-// earlier where testwait's give-up comes first. A read deadline makes the bound hold even if the
-// peer never closes the socket. A non-timeout transport error retains the old fallback to
-// noSessionLeftOpen; a timeout is a failed close, not a successful end of the backend.
-func awaitSessionEnd(socket net.Conn, from io.Reader, end time.Time) error {
-	if err := socket.SetReadDeadline(end); err != nil {
-		return err
-	}
-	_, err := io.Copy(io.Discard, from)
-	var timedOut net.Error
-	if errors.As(err, &timedOut) && timedOut.Timeout() {
-		return err
-	}
-	return nil
 }
 
 // heldConnections is the tracer fillThroughStore adds to the configuration of a Fill's pools: it
@@ -874,16 +725,16 @@ type From struct {
 // reads the sessions still connected to it (noSessionLeftOpen), and where Fill left one open the
 // template is not made: its error names Key and each such session's application_name, state and
 // query. storetest ends none of them while it makes the template, since ending one would hide the
-// leak; Run's drop of the template ends them at the binary's end, once the error has named Key.
-// None of the connections of database's pools, of a pool Fill opened from database.Pool.Config()
-// and closed, or that Fill took out of them and closed, is among them: each of those waits as it
-// closes until Postgres has ended its backend, which storetest records (fillThroughStore), and
-// storetest waits for any whose own wait gave up. A connection Fill opens otherwise and closes
-// neither waits nor is in a record, and Postgres can still list it when storetest reads, which
-// fails the template as a session left open does; a Fill that needs a connection of its own takes
-// it from such a pool, or from store.Pool.Listener or Dedicated. A filled template whose Fill
-// failed, still held a connection of database's pools or left a session open, or whose Open
-// template could not be made, fails every test that asks for it, with the error.
+// leak; Run's drop of the template ends them at the binary's end, once the error has named Key. It
+// first waits for Postgres to end the backends of the connections that database's pools closed as
+// Fill returned, of each connection Fill took out of them and closed, and of any pool Fill opened
+// from database.Pool.Config() and closed: each of those pools records the connections it closes,
+// and storetest the ones Fill took out (fillThroughStore). A connection Fill opens otherwise and
+// closes is in no record, and Postgres can still list it when storetest reads, which fails the
+// template as a session left open does; a Fill that needs a connection of its own takes it from
+// such a pool, or from store.Pool.Listener or Dedicated. A filled template whose Fill failed,
+// still held a connection of database's pools or left a session open, or whose Open template could
+// not be made, fails every test that asks for it, with the error.
 type Filled struct {
 	// Key names the template in the test binary.
 	Key string
@@ -1045,14 +896,13 @@ const leftOpenQueryShown = 200
 // where bounded). That connection is on the server's postgres database, so it is never among the
 // sessions read, and only client backends count: an autovacuum worker can be on the template, and
 // a clone ends one rather than fail. closed are the backends of the connections the Fill's pools
-// closed, of those the Fill took out of them and closed, and of the one store.Open pinged on
-// (fillThroughStore), each of which has ended on the server by now unless its wait gave up, so the
-// first look lists none of them in a Fill that left no session open, and the check sends one
-// statement whatever the server's speed. It still waits through testwait (InHelper, whose one bound
-// is the binary's deadline less testwait's margin) until none of them is listed, for a backend
-// whose wait gave up; any session listed then is one the Fill left open, and it fails at once.
+// closed, and of those the Fill took out of them and closed (fillThroughStore), which Postgres can
+// still list for a moment. It waits through testwait (InHelper, whose one bound is the binary's
+// deadline less testwait's margin) until none of them is listed, which comes true as soon as
+// Postgres has ended them; any session listed then is one the Fill left open, and it fails at
+// once.
 //
-// Only a Fill is checked. A migrate, this tree's runner (migrateOver) or an OpenFrom
+// Only a Fill is checked. A migrate, this tree's runner (migrateWith) or an OpenFrom
 // caller's, closes connections no pool records: the runner closes the ones it takes out of its
 // pool for a migration that runs outside a transaction, and an OpenFrom caller's migrate opens its
 // own from the URL. The check could not tell their backends, still ending, from a session left

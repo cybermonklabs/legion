@@ -285,12 +285,6 @@ It reads an `ErrorResponse` only between `AuthenticationOk` and `ReadyForQuery`,
 Diagnostic metadata excludes message bodies, startup parameters, passwords, keys and URLs.
 The scripted and real-server refusal checks enforce those exclusions, including connections that send no statement.
 
-Before `fillThroughStore` returns, each connection it records has written its Terminate and read its socket, sending nothing, until the server closed it (`awaitSessionEnd`).
-A backend closes its socket only after it has left `pg_stat_activity`.
-That wait is bounded by 15 s, or the test's earlier give-up, under every `-timeout`, including `-timeout 0`.
-A connection the server has not closed by then fails the Fill, naming the connection.
-The check for sessions a Fill left open still runs after these connection-close waits.
-
 `buildPrioritiesReadCorpus` keeps its complete corpus and every native count, width, page, plan and result assertion.
 Its seven native callers are `TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan`, `TestThePrioritiesReadKeepsItsPlansWithAProjectNamed`, `TestThePrioritiesReadAnswersAsTheMergeBaseAnswers`, `TestThePrioritiesReadWalksIssuesOnceOnTheCorpus`, `TestAnAppendWaitsAtMostOneFillBatchWithThePairStored`, `TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns` and `TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill`.
 
