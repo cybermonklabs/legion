@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -146,12 +147,14 @@ type Options struct {
 	// no Oh My Pi session to compact (compact). Nil answers Oh My Pi for every role, which is
 	// what a deployment that configures no `worker_backends` runs.
 	Backend func(role claim.Role) runtime.Backend
-	// CallerPod is the runtime's pod at a request's address: the uid of the project's pod that
-	// holds addr, and false for an address no pod of the project holds (the Sandbox runtime's
-	// PodAt). GET /legion/v1/state authenticates nobody, so this is how it knows which claims'
-	// plugin asked (contractsFor). Nil is a runtime that runs no pods, whose every caller is served
-	// the state as this contract writes it.
-	CallerPod func(addr netip.Addr) (string, bool)
+	// CallerPod is the runtime's pod at a request's address: the project's pod that holds addr,
+	// with its uid and the issue or the controller whose claims can name it, and false for an
+	// address no pod of the project holds (the Sandbox runtime's PodAt). GET /legion/v1/state
+	// authenticates nobody, so this is how it knows which claims' plugin asked (contractsFor), and
+	// the issue is what a writer with no snapshot of its own reads those claims by
+	// (placingClaims). Nil is a runtime that runs no pods, whose every caller is served the state
+	// as this contract writes it.
+	CallerPod func(addr netip.Addr) (runtime.CallerPod, bool)
 	// Ready reads the daemon's readiness latch, which GET /readyz answers from: false until the
 	// daemon has built its runtime, installed its launcher acceptor and begun serving this API,
 	// true from that moment on, and never again false of itself (the daemon's servingLatch). It
@@ -391,7 +394,7 @@ type server struct {
 	stateBound  time.Duration
 	consumerLag func(ctx context.Context) []intake.ConsumerLag
 	giveUps     GiveUps
-	callerPod   func(addr netip.Addr) (string, bool)
+	callerPod   func(addr netip.Addr) (runtime.CallerPod, bool)
 	supervisor  Supervisor
 	// awaitStream is Options.AwaitStream (apply).
 	awaitStream func(ctx context.Context, token claim.Token)
@@ -953,26 +956,40 @@ const recordNotFound = "RECORD_NOT_FOUND"
 // `issues.<key>`, for any issue the caller names and not the caller's own alone. It
 // authenticates nobody and places its caller by its address, as the state route does.
 //
-// It builds the project's state exactly as the state route does (projectState) and answers
-// `state.Issues[key]` out of it, rather than asking the store a cheaper question of one issue,
-// because the record must equal the record of that issue inside the whole-project body field for
-// field: `waitingLine` and `slot` come from the project's admission, `check` from its open
-// production checks, `gatedSteps` from the tree's steps (record.TreeSteps: the deployment's, and a
-// criteria row its root registered beside them) and the three memory fields from the tree's draw.
-// None of the six is a fact of the issue's own row. Building the answer from the same value the
-// whole-project body is built from makes that equality hold by construction, and a test holds a
-// later change to it.
+// It builds the record through the state's own projection (StateSource.Record) and answers
+// `state.Issues[key]` out of it, because the record must equal the record of that issue inside the
+// whole-project body field for field: `waitingLine` and `slot` come from the project's admission,
+// `check` from its open production checks, `gatedSteps` from the tree's steps (record.TreeSteps:
+// the deployment's, and a criteria row its root registered beside them) and the three memory
+// fields from the tree's draw. None of the six is a fact of the issue's own row. Building the
+// answer through the projection the whole-project body is built through makes that equality hold
+// by construction, and a test holds a later change to it. What it reads of the claims is only
+// what that entry needs: the project's live claims, the issue's own and its live tree's members'.
+//
+// A caller that states no contract is placed by its pod, from the claims that can name the pod
+// (placingClaims), read in the record's own snapshot; one that states its contract is placed by
+// its header and reads none.
 //
 // An issue the daemon holds no record for is a 404 carrying recordNotFound and the sentence the
 // plugin's own `read_record` answers for an unknown issue today
 // (`packages/pi-shared/src/legion-phase-ops.ts`), so a role reads the same words whichever side
-// found the record missing.
+// found the record missing. A key the store's text rule would change (a percent-encoded NUL, or
+// bytes UTF-8 cannot read) names no issue the store can hold, and is answered that 404 with no
+// read: the store's codec would send it as another key.
 func (s *server) issueRecordRoute(w http.ResponseWriter, r *http.Request) {
-	state, claims, ok := s.projectState(w, r)
+	key := r.PathValue("key")
+	if storetext.Changes(key) {
+		s.writeFailure(w, r, http.StatusNotFound, recordNotFound, "The daemon has no record for "+key)
+		return
+	}
+	var caller *runtime.CallerPod
+	if pod, inPod := s.podOfUnstatedCaller(r); inPod {
+		caller = &pod
+	}
+	state, claims, ok := s.recordState(w, r, key, caller)
 	if !ok {
 		return
 	}
-	key := r.PathValue("key")
 	issue, recorded := state.Issues[key]
 	if !recorded {
 		s.writeFailure(w, r, http.StatusNotFound, recordNotFound, "The daemon has no record for "+key)

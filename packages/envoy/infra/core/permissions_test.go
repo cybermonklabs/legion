@@ -147,9 +147,18 @@ var taskBucketReadPublish = []string{
 	"$JS.FC.KV_legion_tasks.>",
 }
 
+// selectionBucketPublish are the session consumers' selection bucket's calls, which the fresh
+// consumer naming mode keeps and the operator alone creates: the record store's leader read and
+// key writes (natsgrant.KVRecordStore), which ListenerPermissions adds after the task bucket's
+// reads.
+var selectionBucketPublish = []string{
+	"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
+	"$KV.envoy_session_consumers.>",
+}
+
 // listenerPublish is the listener's own publish grant: the base grant, then the session consumers'
-// calls, then the task bucket's reads.
-var listenerPublish = slices.Concat(listenerBasePublish, sessionConsumerPublish, taskBucketReadPublish)
+// calls, then the task bucket's reads, then the selection bucket's.
+var listenerPublish = slices.Concat(listenerBasePublish, sessionConsumerPublish, taskBucketReadPublish, selectionBucketPublish)
 
 // listenerSubscribe is the listener's subscribe grant for example-host-a: reply inboxes, then the
 // role lanes in the machine's queue group and in the one every listener shares.

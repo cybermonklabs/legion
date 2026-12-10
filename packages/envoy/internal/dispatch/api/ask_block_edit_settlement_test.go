@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -30,7 +31,7 @@ func blockAskHandlerWithDocuments(t *testing.T, adjust ...func(*DepsInput)) (htt
 		documentService = docs.New(docs.Deps{
 			Store: database, Identity: headerIdentity(database), Settle: 20 * time.Millisecond,
 		})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	}, adjust...)
 	return handler, database, documentService
@@ -614,7 +615,7 @@ func TestResolveBlockAskRefusesTheSettlementReason(t *testing.T) {
 func removeBlockAsABrowserDoes(t *testing.T, documentService *docs.Service, artifactID, blockID string) {
 	t.Helper()
 	peer := connectBrowserPeer(t, documentService, artifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		kept := make([]*pmdoc.Node, 0, len(tree.Children))
 		for _, child := range tree.Children {
@@ -1073,7 +1074,7 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 		documentService = docs.New(docs.Deps{
 			Store: database, Settle: 20 * time.Millisecond, Identity: headerIdentity(database),
 		})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
 	issue, askID := seedBlockAsk(t, handler, "Block ask second list", "decision", transportAsk, "Which transport?")
@@ -1085,7 +1086,7 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 		t.Fatalf("parse the second list: %v", err)
 	}
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		for _, child := range tree.Children {
 			if child.ID() != "decision" {

@@ -1,7 +1,8 @@
 package main
 
 // The files of testdata/golangci are the real executables' outputs, which prove's reader and
-// version rule must read. They were captured in the official image golang:1.27.3 at the digest
+// version rule must read. They were captured, the three golist files apart, in the official image
+// golang:1.27.3 at the digest
 // sha256:e519d3b0a5b285e5aa53ab9eef02bc6bbb9cb04608389b743a136a9ce75f0d1e (go1.27.3 linux/amd64),
 // with GOTOOLCHAIN=local GOFLAGS= GOWORK=off, and golangci-lint v2.15.0 installed by
 //
@@ -22,15 +23,18 @@ package main
 //	report-refusals.json      golangci-lint run -c config.yml --enable-only depguard --output.json.path report-refusals.json --output.text.path stderr ./refused/...  (exit 1)
 //	report-clean.json         the same over ./allowed/...  (exit 0)
 //	report-missing.json       the same over ./missing/...  (exit 0: depguard loads in syntax mode, so no typecheck finding)
-//	golist-missing.json       go list -e -json -deps ./missing/...
-//	golist-ok.json            go list -e -json -deps ./allowed/...
-//	golist-ignored.json       GOOS=linux go list -e -json -deps ./ignored/...
+//	golist-missing.json       go list -e -json=<fields> -deps ./missing/..., with the fields that goListJSON names
+//	golist-ok.json            the same over ./allowed/...
+//	golist-ignored.json       GOOS=linux, the same over ./ignored/...
 //	version-short-custom.txt  custom-gcl version --short
 //
 // where custom-gcl is what `golangci-lint custom -v --destination <dir>` built, over its
 // .custom-gcl.yml, in a checkout of cybermonklabs/legion at
 // bff7e8e4c6e1d78b4d97dd589098572fe5058f27: prove takes a custom build of GolangciVersion as well
 // as the stock build, which the lint step passes by --golangci-lint.
+//
+// The three golist files were captured by go1.27.3 linux/amd64 outside that image, with
+// GOTOOLCHAIN=local GOFLAGS= GOWORK=off, over the same module made again from this description.
 //
 // typecheck.json.out is what `GOWORK=off golangci-lint run --config
 // .golangci.yml --output.json.path typecheck.json.out --output.text.path stderr ./cmd/tidy` wrote,

@@ -186,7 +186,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	b.frames = shimwire.NewWriter(&b.encoded)
 	b.reports = startTurnReports(cfg, b.log)
 	// stop ends the outputs' writers and every reader's send, once Run returns. It does not
-	// interrupt a readLines blocked in ReadBytes, and Run does not wait for those readers.
+	// interrupt a reader blocked on its pipe, and Run does not wait for those readers.
 	stop := make(chan struct{})
 	defer close(stop)
 	b.toShim = newOutput("the shim", cfg.Stdout, stop, b.log)
@@ -217,6 +217,12 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	if err != nil {
 		return 1, fmt.Errorf("start %s: %w", cfg.Argv[0], err)
 	}
+	claudeOut, err := newClaudeOutput(stdout)
+	if err != nil {
+		_ = stdout.Close()
+		_ = childStdout.Close()
+		return 1, fmt.Errorf("read %s output: %w", cfg.Argv[0], err)
+	}
 	cmd.Stdout = childStdout
 	if err := cmd.Start(); err != nil {
 		_ = stdout.Close()
@@ -234,7 +240,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 
 	// Claude Code's lines come on a channel of their own, so the loop can stop taking them alone.
 	claudeLines, pipeEnded := make(chan []byte), make(chan struct{})
-	go readLines(stdout, func(line []byte) bool { return send(claudeLines, stop, line) }, func() {
+	go claudeOut.read(func(line []byte) bool { return send(claudeLines, stop, line) }, func() {
 		_ = stdout.Close()
 		close(pipeEnded)
 	})
@@ -301,16 +307,26 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			}
 		}
 		b.expireStopIfReady()
+		var claudeSettled <-chan struct{}
 		if p := b.pendingStop; p != nil && p.deferred && claudeIn != nil && !b.claudeExited {
-			// Give Claude output already at the reader precedence over an interrupt delayed
-			// behind the shim. A result may already have ended the step.
+			// A ready line takes precedence. Otherwise the reader and the pipe must both be
+			// empty before an interrupt delayed behind the shim can be sent.
 			select {
 			case line := <-claudeIn:
 				b.expireStopIfReady()
 				b.fromClaude(line)
 				continue
 			default:
-				b.sendFirstInterrupt()
+				unread, err := claudeOut.unread()
+				if err != nil && !p.probeFailed {
+					p.probeFailed = true
+					b.log.Printf("cannot check Claude Code's unread output: %v; withholding the deferred interrupt", err)
+				}
+				if !unread && err == nil {
+					b.sendFirstInterrupt()
+				} else {
+					claudeSettled = claudeOut.settled
+				}
 			}
 		}
 		initialize := b.initializeBound
@@ -327,6 +343,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.initializeBound = nil
 			b.log.Printf("no response to initialize within %v; releasing held input", initializeTimeout)
 			b.releaseStartup()
+		case <-claudeSettled:
+			// The reader reached an empty pipe. Recheck it before sending a deferred stop.
 		case <-b.toShim.wrote:
 			b.toShim.written()
 		case <-b.toClaude.wrote:
@@ -433,14 +451,13 @@ func send[T any](ch chan<- T, stop <-chan struct{}, v T) bool {
 }
 
 // readLines calls line with each newline-terminated line of r, a copy the callee owns, until r ends
-// or line reports the reader should stop; then end. Claude Code's lines carry whole tool results,
-// so no length is imposed.
+// or line reports the reader should stop; then end.
 func readLines(r io.Reader, line func([]byte) bool, end func()) {
 	defer end()
 	reader := bufio.NewReaderSize(r, 64<<10)
 	for {
 		raw, err := reader.ReadBytes('\n')
-		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && !line(bytes.Clone(trimmed)) {
+		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && !line(trimmed) {
 			return
 		}
 		if err != nil {

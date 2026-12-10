@@ -48,6 +48,7 @@ go_library(
         "unowned.go",
         "window_checks.go",
         "window_facts.go",
+        "window_mergeable.go",
         "window_queue.go",
         "window_reconcile.go",
         "window_snapshot.go",

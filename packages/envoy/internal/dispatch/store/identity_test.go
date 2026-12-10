@@ -42,10 +42,19 @@ func TestTheShippedSetMatchesADatabaseAnEarlierRunnerMigrated(t *testing.T) {
 // Removing its identity declaration must trigger the same refusal that protects a real boot.
 func TestMergeableHeadCommentAcceptsThePriorAppliedText(t *testing.T) {
 	t.Parallel()
-	const name = "20261207204505_pull_request_window_facts_mergeable_head.up.sql"
-	const version = 20261207204505
-	const priorChecksum = "763b1a31f7d6e2162e191830438f108a608fdd2e2cd1530bbf6d304587ddfe64"
-	const declaration = "-- replaces: " + name + " sha256:" + priorChecksum + "\n"
+	requirePriorMigrationText(t, "20261207204505_pull_request_window_facts_mergeable_head.up.sql", 20261207204505,
+		"763b1a31f7d6e2162e191830438f108a608fdd2e2cd1530bbf6d304587ddfe64")
+}
+
+func TestMergeableReadTimeHeaderAcceptsThePriorAppliedText(t *testing.T) {
+	t.Parallel()
+	requirePriorMigrationText(t, "20261210061216_pull_request_window_mergeable_read_at.up.sql", 20261210061216,
+		"522e4da9564fad206188ba6f4937c37720b4792d38f1dad608d5636e72592ce7")
+}
+
+func requirePriorMigrationText(t *testing.T, name string, version int, priorChecksum string) {
+	t.Helper()
+	declaration := "-- replaces: " + name + " sha256:" + priorChecksum + "\n"
 	text, err := migrationFiles.ReadFile("migrations/" + name)
 	if err != nil {
 		t.Fatal(err)

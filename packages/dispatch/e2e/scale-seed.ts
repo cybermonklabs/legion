@@ -231,7 +231,7 @@ interface ScaleSeed {
 }
 
 /** One comment the SQL wrote, with the `seq` of its `comment.created` event. */
-interface WrittenComment {
+export interface WrittenComment {
   readonly id: string;
   readonly seq: number;
 }
@@ -250,7 +250,10 @@ interface WrittenCopy {
 }
 
 /** `count` requests, ten at a time, each answered in the order of its index. */
-async function tenAtATime<T>(count: number, send: (index: number) => Promise<T>): Promise<T[]> {
+export async function tenAtATime<T>(
+  count: number,
+  send: (index: number) => Promise<T>
+): Promise<T[]> {
   const answered: T[] = [];
   for (let start = 0; start < count; start += 10) {
     answered.push(
@@ -302,27 +305,30 @@ function generatedDocument(number: number, blocks: number): string {
 }
 
 /**
- * The copy's comments and their `comment.created` events, in one transaction (the file's head
- * says why by SQL): the roots by the writer, a millisecond apart, then the floor's 60 replies by
- * the planner session on the oldest of them, after every root, each naming it as the comment it
- * replies to and answers. The events take the issue's next `seq`s in the comments' order, and the
+ * Comments of the issue `key` and their `comment.created` events, in one transaction (the file's
+ * head says why by SQL, and `conversation-large-seed.ts` writes its comments the same way):
+ * `inserts` are the common table expressions that insert the `count` comments, the last of them
+ * `written`, which holds each comment's `id`, `author`, `body`, `reply_to`, `answers`, `ask_id`,
+ * `turn` and `created_at`. The events take the issue's next `seq`s in the comments' order, and the
  * statement answers each comment with its event's `seq`, the oldest first. After its transaction
  * id and before its insert, the transaction moves `events_id_seq` past the block index's cursor,
  * so the events' ids are after it (the file's head says why).
  */
-async function writeComments(key: string, shape: CopyShape): Promise<WrittenComment[]> {
-  const count = shape.comments;
-  const roots = count - FLOORS.replies;
+export async function writeCommentsWithEvents(
+  key: string,
+  count: number,
+  inserts: string
+): Promise<WrittenComment[]> {
   const issue = sqlLiteral(key);
-  const at = (index: string) => `now() - (${count} - (${index})) * interval '1 millisecond'`;
   // `model.CommentEventPayload`'s fields of the comment `w` holds, as the release before the
   // block index marshals them (`commentAsThePreviousRelease`), and on a reply the thread's root,
   // as the comment route writes it (`thread_root_id`).
   const payload = `jsonb_build_object(
       'id', w.id::text, 'issue_key', ${issue}, 'artifact_id', null, 'author', w.author,
       'body', w.body, 'anchor', null, 'reply_to', w.reply_to::text, 'answers', w.answers::text,
-      'ask_id', null, 'turn', null, 'resolved', false, 'resolved_by', null, 'resolved_at', null,
-      'edited_at', null, 'deleted_at', null, 'deleted_by', null, 'suggestion', null,
+      'ask_id', w.ask_id::text, 'turn', w.turn, 'resolved', false, 'resolved_by', null,
+      'resolved_at', null, 'edited_at', null, 'deleted_at', null, 'deleted_by', null,
+      'suggestion', null,
       'created_at', to_char(w.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
       'mentions', '[]'::jsonb, 'deliveries', '[]'::jsonb, 'reply_block', null,
       'artifact_name', '', 'suppress_route', false
@@ -333,24 +339,7 @@ async function writeComments(key: string, shape: CopyShape): Promise<WrittenComm
     "select pg_current_xact_id()",
     `select setval('events_id_seq', greatest(nextval('events_id_seq'),
        (select coalesce(max(event_id), 0) + 1 from block_index_event_cursors)))`,
-    `with roots as (
-       insert into comments (issue_key, author, body, created_at)
-       select ${issue}, ${authorLiteral(WRITER)},
-              ${sqlLiteral("Comment ")} || g || ${sqlLiteral(` on the copy of ${shape.label}.`)},
-              ${at("g")}
-       from generate_series(1, ${roots}) g
-       returning id, author, body, reply_to, answers, created_at
-     ),
-     head as (select id from roots order by created_at limit 1),
-     replies as (
-       insert into comments (issue_key, author, body, reply_to, answers, created_at)
-       select ${issue}, ${authorLiteral(plannerActor)},
-              ${sqlLiteral("Reply ")} || g || ${sqlLiteral(` to the first comment on the copy of ${shape.label}.`)},
-              head.id, head.id, ${at(`${roots} + g`)}
-       from head cross join generate_series(1, ${FLOORS.replies}) g
-       returning id, author, body, reply_to, answers, created_at
-     ),
-     written as (select * from roots union all select * from replies),
+    `with ${inserts},
      bumped as (
        update issues set last_seq = last_seq + ${count} where key = ${issue}
        returning last_seq - ${count} as before
@@ -373,6 +362,43 @@ async function writeComments(key: string, shape: CopyShape): Promise<WrittenComm
     const written = /^(\d+)\|([0-9a-f-]{36})$/u.exec(line.trim());
     return written === null ? [] : [{ id: written[2] ?? "", seq: Number(written[1]) }];
   });
+}
+
+/**
+ * The copy's comments and their `comment.created` events (`writeCommentsWithEvents`): the roots
+ * by the writer, a millisecond apart, then the floor's 60 replies by the planner session on the
+ * oldest of them, after every root, each naming it as the comment it replies to and answers. No
+ * comment of a copy is on an ask, so none holds an ask or a turn.
+ */
+async function writeComments(key: string, shape: CopyShape): Promise<WrittenComment[]> {
+  const count = shape.comments;
+  const roots = count - FLOORS.replies;
+  const issue = sqlLiteral(key);
+  const at = (index: string) => `now() - (${count} - (${index})) * interval '1 millisecond'`;
+  return writeCommentsWithEvents(
+    key,
+    count,
+    `roots as (
+       insert into comments (issue_key, author, body, created_at)
+       select ${issue}, ${authorLiteral(WRITER)},
+              ${sqlLiteral("Comment ")} || g || ${sqlLiteral(` on the copy of ${shape.label}.`)},
+              ${at("g")}
+       from generate_series(1, ${roots}) g
+       returning id, author, body, reply_to, answers, null::uuid as ask_id, null::text as turn,
+                 created_at
+     ),
+     head as (select id from roots order by created_at limit 1),
+     replies as (
+       insert into comments (issue_key, author, body, reply_to, answers, created_at)
+       select ${issue}, ${authorLiteral(plannerActor)},
+              ${sqlLiteral("Reply ")} || g || ${sqlLiteral(` to the first comment on the copy of ${shape.label}.`)},
+              head.id, head.id, ${at(`${roots} + g`)}
+       from head cross join generate_series(1, ${FLOORS.replies}) g
+       returning id, author, body, reply_to, answers, null::uuid as ask_id, null::text as turn,
+                 created_at
+     ),
+     written as (select * from roots union all select * from replies)`
+  );
 }
 
 /** Fails, naming what differs, unless the API reads back each comment and event the SQL wrote on
@@ -512,7 +538,7 @@ async function writeCopy(shape: CopyShape): Promise<WrittenCopy> {
 /** Waits, reading every `DRAIN_POLL_MS` within `CURSOR_BOUND_MS`, until the server's block index
  *  has written its event cursor (`block_index_event_cursors`), and answers how long it took: the
  *  events a copy's comments write before it would start behind it (the file's head says why). */
-async function awaitBlockIndexCursor(): Promise<number> {
+export async function awaitBlockIndexCursor(): Promise<number> {
   const started = Date.now();
   for (;;) {
     const read = (await sql("select count(*) from block_index_event_cursors")).trim();
@@ -533,7 +559,7 @@ async function awaitBlockIndexCursor(): Promise<number> {
  *  has taken in what the copies wrote: no document version owes its blocks, no comment of the
  *  copies owes its own (`comment_block_state.owed_at`), and every one of them names its node.
  *  Answers how long it took. */
-async function awaitBlockIndexDrained(keys: readonly string[]): Promise<number> {
+export async function awaitBlockIndexDrained(keys: readonly string[]): Promise<number> {
   const issues = `array[${keys.map(sqlLiteral).join(", ")}]`;
   const started = Date.now();
   for (;;) {

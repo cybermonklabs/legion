@@ -519,7 +519,7 @@ func TestAReplicaClosedWhileReconnectingStaysOutOfTheGroup(t *testing.T) {
 	server.Start(t)
 	require.NoError(t, staying.Ready(testwait.Context(t)))
 	awaitStatus(t, "the closing replica reconnected", nats.CONNECTED, closing.conn)
-	require.NoError(t, closing.conn.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, closing.conn.FlushWithContext(testnats.Context(t)))
 	require.False(t, closing.sub.IsValid(), "the closing replica retained its authorization subscription across reconnect")
 	hold.release()
 	testwait.Receive(t, "the released request entered its decision", deciding)
@@ -570,7 +570,7 @@ func TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup(t *testing.T) {
 	server.Start(t)
 	require.NoError(t, staying.Ready(testwait.Context(t)))
 	awaitStatus(t, "the closing replica reconnected", nats.CONNECTED, closing.conn)
-	require.NoError(t, closing.conn.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, closing.conn.FlushWithContext(testnats.Context(t)))
 	hold.release()
 	testwait.Until(t, "the closing replica's drain to end", func() (bool, bool) {
 		valid := closing.sub.IsValid()

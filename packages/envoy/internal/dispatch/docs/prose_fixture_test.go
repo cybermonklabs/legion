@@ -14,13 +14,13 @@ func proseFixture100KiB(t *testing.T) string { return proseMarkdown(t, 100<<10) 
 
 // proseMarkdown fills up to size bytes with whole sections, each a heading, a paragraph with inline
 // marks, a list, a table and a code block (writeProseSection).
-func proseMarkdown(t *testing.T, size int) string {
+func proseMarkdown(t testing.TB, size int) string {
 	t.Helper()
 	markdown, _ := proseMarkdownMeasured(t, size)
 	return markdown
 }
 
-func proseMarkdownMeasured(t *testing.T, size int) (string, pmdoc.DocumentSize) {
+func proseMarkdownMeasured(t testing.TB, size int) (string, pmdoc.DocumentSize) {
 	t.Helper()
 	padding := " " + strings.Repeat("word ", 279) + "word"
 	var markdown, next strings.Builder

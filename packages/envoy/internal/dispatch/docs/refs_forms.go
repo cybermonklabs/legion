@@ -227,7 +227,7 @@ rows:
 				return tick, ctx.Err()
 			case err != nil:
 				s.log().Error("dispatch: refs forms index skipped text it could not index",
-					"queue", queue.Table(), "kind", source.Kind, "id", source.ID, "error", err)
+					"queue", queue.Table(), "kind", source.Kind, "id", source.ID, "error", LoggedError(err))
 			case indexed:
 				tick.Texts++
 			}
@@ -238,7 +238,7 @@ rows:
 				return tick, ctx.Err()
 			case err != nil:
 				s.log().Error("dispatch: refs forms index skipped a document it could not index",
-					"queue", queue.Table(), "artifact", source.ID, "error", err)
+					"queue", queue.Table(), "artifact", source.ID, "error", LoggedError(err))
 			case s.stillLiveAhead(liveAhead.documents, document):
 				tick.LiveAhead++
 				liveAhead.rows[document.id] = source
@@ -256,10 +256,10 @@ rows:
 					// Another build wrote an element this build does not know, during a release;
 					// a build that reads it indexes the document, which stays owed until then.
 					s.log().Warn("dispatch: refs forms index skipped a document holding an element this build cannot read",
-						"queue", queue.Table(), "artifact", source.ID, "error", err)
+						"queue", queue.Table(), "artifact", source.ID, "error", LoggedError(err))
 				case err != nil:
 					s.log().Error("dispatch: refs forms index skipped a document it could not index",
-						"queue", queue.Table(), "artifact", source.ID, "error", err)
+						"queue", queue.Table(), "artifact", source.ID, "error", LoggedError(err))
 				default:
 					drained.count(&tick)
 				}

@@ -64,7 +64,7 @@ import {
 } from "./pick-writes";
 import { isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
-import { expect, type Locator, type Page, test } from "./test";
+import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -76,7 +76,7 @@ import { asUser } from "./users";
  * shapes of card, its keys and its address, and the widths that take it away - is in
  * `inbox-reading-pane.stub.e2e.ts`; the seed both files read is in `inbox-reading-pane.ts`.
  */
-
+// SLOW(>=2s): six Inbox rows seeded, the column read at two widths, then an answer read back.
 test("the Inbox shows a decision block in the reading pane and answers it in two taps", async ({
   browser,
 }) => {
@@ -145,7 +145,7 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
     await alice.close();
   }
 });
-
+// SLOW(>=2s): six Inbox rows seeded, a version's changes read and approved, then another opened.
 test("the reading pane approves a version and marks what changed since the last approval", async ({
   browser,
 }) => {
@@ -233,6 +233,23 @@ function paneHoldsText(page: Page, text: string): Promise<boolean> {
   }, text);
 }
 
+async function openQuestionInColumns(context: BrowserContext, askId: string) {
+  const page = await context.newPage();
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto(inboxAt(askId));
+  const card = inboxPane(page).getByTestId(`ask-${askId}`);
+  const row = inboxList(page).locator(`[data-inbox-row="${askId}"]`);
+  return { card, page, row };
+}
+
+function omitsAsk(body: unknown, askId: string): boolean {
+  return Array.isArray(body) && !body.some((ask: { id: string }) => ask.id === askId);
+}
+
+function retractQuestion(askId: string, reason = "No longer needed.") {
+  return resolveAsk(askId, { kind: "retracted", reason }, session);
+}
+// SLOW(>=2s): seed the Inbox, withdraw its selected question live, and read the next pane.
 test("a question the server withdraws leaves the list at once and the next row is selected", async ({
   browser,
 }) => {
@@ -248,11 +265,7 @@ test("a question the server withdraws leaves the list at once and the next row i
 
     // The server takes the selected question away. The reader has typed nothing into it: the
     // Inbox selected its row for them when the page opened.
-    await resolveAsk(
-      seed.decisionAskId,
-      { kind: "retracted", reason: "A newer question supersedes this one." },
-      session
-    );
+    await retractQuestion(seed.decisionAskId, "A newer question supersedes this one.");
 
     // It leaves at once, with no reload and no second look: a withdrawn question with a live
     // answer form invites an answer the server refuses. The next visible row in list order is
@@ -268,7 +281,7 @@ test("a question the server withdraws leaves the list at once and the next row i
     await alice.close();
   }
 });
-
+// SLOW(>=2s): seed an anchored question, retain its draft through withdrawal, then step away.
 test("a withdrawn question the reader was answering keeps its text in the column, closed", async ({
   browser,
 }) => {
@@ -276,20 +289,12 @@ test("a withdrawn question the reader was answering keeps its text in the column
   const alice = await asUser(browser, "alice");
   const typed = "Only on a cold start, and only back to the last lease.";
   try {
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1440 });
-    const pane = inboxPane(page);
-    await page.goto(inboxAt(seed.anchoredAskId));
-    const card = pane.getByTestId(`ask-${seed.anchoredAskId}`);
+    const { card, page, row } = await openQuestionInColumns(alice, seed.anchoredAskId);
     await expect(card).toContainText(ANCHORED_QUESTION);
 
     // The reader is writing an answer to this question when the server takes it away.
     await card.locator("[data-ask-answer]").fill(typed);
-    await resolveAsk(
-      seed.anchoredAskId,
-      { kind: "retracted", reason: "Answered on another issue." },
-      session
-    );
+    await retractQuestion(seed.anchoredAskId, "Answered on another issue.");
 
     // The one exception to the rule above: the column keeps the question, shows its closed state
     // in place of the answer form, and keeps what the reader typed where they can copy it.
@@ -302,15 +307,72 @@ test("a withdrawn question the reader was answering keeps its text in the column
     // one: the question is gone from the Inbox and its row with it.
     await page.keyboard.press("j");
     await expect(selectedRow(page)).not.toHaveAttribute("data-inbox-row", seed.anchoredAskId);
-    await expect(pane.getByTestId(`ask-${seed.anchoredAskId}`)).toHaveCount(0);
-    await expect(inboxList(page).locator(`[data-inbox-row="${seed.anchoredAskId}"]`)).toHaveCount(
-      0
-    );
+    await expect(card).toHaveCount(0);
+    await expect(row).toHaveCount(0);
   } finally {
     await alice.close();
   }
 });
+// SLOW(>=2s): seed an anchored question, await its withdrawn Inbox read, then release row focus.
+test("j releases a withdrawn Inbox row that still has keyboard focus", async ({ browser }) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const { card, page, row } = await openQuestionInColumns(alice, seed.anchoredAskId);
+    await card.locator("[data-ask-answer]").fill("Keep the last lease.");
+    await row.focus();
+    await expect(row).toBeFocused();
 
+    const inboxAfterRetraction = page.waitForResponse(async (response) => {
+      if (!inboxRead(new URL(response.url())) || !response.ok()) return false;
+      return omitsAsk(await response.json(), seed.anchoredAskId);
+    });
+    await retractQuestion(seed.anchoredAskId);
+    await inboxAfterRetraction;
+    await expect(card.getByTestId("ask-resolution-badge")).toBeVisible();
+    await expect(row).toBeFocused();
+
+    await page.keyboard.press("j");
+    await expect(row).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+// SLOW(>=2s): hold the withdrawn Inbox response across a step, then deliver and remove its row.
+test("j releases a withdrawn Inbox row whose removal arrives after the step", async ({
+  browser,
+}) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  const inboxHeld = Promise.withResolvers<void>();
+  const releaseInbox = Promise.withResolvers<void>();
+  try {
+    const { card, page, row } = await openQuestionInColumns(alice, seed.anchoredAskId);
+    await card.locator("[data-ask-answer]").fill("Keep the last lease.");
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.anchoredAskId);
+
+    await page.route(inboxRead, async (route) => {
+      const response = await route.fetch();
+      if (response.ok() && omitsAsk(await response.json(), seed.anchoredAskId)) {
+        inboxHeld.resolve();
+        await releaseInbox.promise;
+      }
+      await route.fulfill({ response });
+    });
+    await retractQuestion(seed.anchoredAskId);
+    await inboxHeld.promise;
+    await row.focus();
+    await page.keyboard.press("j");
+    await expect(selectedRow(page)).not.toHaveAttribute("data-inbox-row", seed.anchoredAskId);
+
+    releaseInbox.resolve();
+    await expect(row).toHaveCount(0);
+  } finally {
+    releaseInbox.resolve();
+    await alice.close();
+  }
+});
+// SLOW(>=2s): six Inbox rows seeded, an answer refused by a route, and the Inbox read back.
 // @pr: An ask answered and refused: the server's No keeps the question in the column with a Retry, rather than losing the answer.
 test("an options-only answer the server refuses keeps its question in the column, with a Retry @pr", async ({
   browser,
@@ -363,7 +425,7 @@ test("an options-only answer the server refuses keeps its question in the column
     await alice.close();
   }
 });
-
+// SLOW(>=2s): six Inbox rows seeded and the decision block's live document drawn before Enter.
 test("Enter puts the focus in the selected decision block's answer field", async ({ browser }) => {
   const seed = await seedInbox();
   const alice = await asUser(browser, "alice");

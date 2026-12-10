@@ -4,9 +4,10 @@
 
 The `envoy-go-race/forced-order` unit runs four targets from `packages/envoy/scripts/BUILD.bazel`.
 `forced_order_test` runs the refusal harness.
-`forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./cmd/listener/` and `./internal/dispatch/legion/` against the nats-server version the workspace links.
-`forced_order_v2_15_3_test` runs hooktest and listener against v2.15.3.
-`forced_order_v2_10_29_test` runs hooktest alone against v2.10.29 and retains its `exclusive` tag because that server writes consumer state in place.
+`forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/` and `./internal/dispatch/legion/` against the nats-server version the workspace links.
+`forced_order_v2_15_3_test` runs hooktest, `./internal/bus/`, `./consumernames/` and listener against v2.15.3.
+`forced_order_v2_10_29_test` runs hooktest and `./consumernames/` against v2.10.29 and retains its `exclusive` tag because that server writes consumer state in place.
+The session consumers and the listener refuse 2.10.29, so the v2.10.29 target runs neither `internal/bus` nor listener.
 
 The linked target is the runner for both tests in `internal/dispatch/legion/forced_order_quiet_test.go`:
 
@@ -26,9 +27,13 @@ It sets `DISPATCH_TEST_DATABASE_URL`, which the `test:ci` configuration in `.baz
 The job reads the service settings back and checks the connection ceiling before the tests run.
 An absent database must not turn this proof into skipped tests.
 
-Each Go package keeps its 10-minute `GO_TEST_TIMEOUT`.
+The linked and v2.15.3 targets set Go's timeout with `-timeout 12m`.
+The other targets keep the 10-minute `GO_TEST_TIMEOUT`.
+Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3: in run 48123142241 (job 147684657931) `internal/bus` took 409 s on the linked server and 392 s on v2.15.3, and each whole step took under 8 minutes.
+A 12-minute package deadline fits the target's 900-second bound if compilation and listing take at most three minutes.
+Bazel can end a slower target before Go prints its timeout dump.
 Bazel keeps a 900-second timeout for each complete target, including host Go compilation, test listing and package execution inside that target.
-The linked target's three package deadlines are not three extra 10-minute steps outside that 900-second bound.
+A target's package deadlines are not extra steps outside that 900-second bound.
 The three non-exclusive targets can overlap, followed by the exclusive v2.10.29 target.
 If all three fit concurrently, those are two execution waves of at most 900 seconds each: 30 minutes of test actions.
 Service initialization, tool and cache setup, the service checks and Bazel analysis are outside those actions and share the unchanged 45-minute job ceiling.

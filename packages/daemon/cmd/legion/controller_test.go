@@ -251,6 +251,11 @@ func (f fixedStateSource) State(context.Context, pgx.Tx) (api.State, []supervise
 	return api.State{Repositories: api.RepositoriesView{Live: live}}, nil, nil
 }
 
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (f fixedStateSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	return f.State(ctx, tx)
+}
+
 // ObservedState answers the empty state for the observed view: `legion controller start` reads the
 // whole state.
 func (fixedStateSource) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {

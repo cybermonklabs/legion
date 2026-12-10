@@ -5,13 +5,16 @@
  * the server's own moves do to it. Each row stays at happy-dom's own 1024 px, or says where it
  * moves the window (`movableReadingPaneWidth`). The column beside the list is `Inbox.test.tsx`'s.
  */
-import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, type Mock, spyOn, test } from "bun:test";
+import type { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the motion hold's bare pointermove over the hidden list and its pointerleave, which user-event has no form for: its hover sends a fixed mouse sequence to a row, which the list's hand would hold.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { jump, onFakeClock } from "../../__tests__/fake-clock";
+import { elementPaint, elementTimingObserver, spyOnRum } from "../../__tests__/first-screen-timing";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -23,13 +26,19 @@ import {
   answerIssuePatches,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import { myRepliesKey } from "../../api/queries";
+import { inboxQuery, myRepliesKey } from "../../api/queries";
 import type { Comment, InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import { firstVisibleTarget } from "../../lib/browser-timing-draws";
+import type * as BrowserTimings from "../../lib/browser-timings";
+import * as browserTimings from "../../lib/browser-timings";
+import { FIRST_SCREEN_TARGETS } from "../../lib/browser-timings";
+import type { rumMark } from "../../lib/rum";
+import { PRESS_LIMIT_MS, TIMING_MARK } from "../../lib/timing-contract";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
-import { replyRow } from "../threads/replies-fixture";
-import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
+import { installInboxApiMocks, issueAsk, mockAskReads, secretRequest } from "./inbox-fixture";
 import {
   address,
   headings,
@@ -51,7 +60,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-installInboxApiMocks();
+const mocks = installInboxApiMocks();
 
 /** An unassigned ask row on an unassigned issue. */
 function orphanAsk(id: string, key: string, question: string): InboxRow {
@@ -2667,5 +2676,527 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
       expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
       await landsOnRow(held.next);
     });
+  }
+});
+
+// A load below 1280 px that opens a row's reading view hides the list, whose rows' ages are the
+// Inbox's first-screen target (`FIRST_SCREEN_TARGETS.inbox`). So the view's own text holds the
+// target: the owner that the pane's head names from 768 px, and the strip's title at 390 px, where
+// the head stands in the hidden More panel. Chromium reports a text's paint for the box that holds
+// the text, and `AskOwnerLink.tsx` says which box holds each owner's text (the `elementTiming` of
+// `AskOwnerLink` and of `ThreadOwnerLine`). The credential heading is a target only when requests
+// are the sole settled content. Failure lines are never targets. happy-dom lays nothing out and
+// reports no paint, so each row names the box Chromium would report, and paints it.
+
+/** The rows a load opens in its reading view, and the owner text the view draws for each. */
+const OPENED = {
+  "a Reply thread": { item: "reply:c1", owner: "CORE-1" },
+  "a document's ask": { item: "ask-d", owner: "CORE · Design notes" },
+  "an Agent row": { item: "agent:message-1", owner: "Planner" },
+  "an issue's ask": { item: "ask-a", owner: "CORE-1" },
+} as const;
+
+/** Serves the rows `OPENED` names, and what each one's pane reads. */
+function serveOpenedRows(): () => void {
+  const asks = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    // A question on a project document reaches the reader as its project's default assignee.
+    issueAsk(
+      {
+        document: { name: "Design notes", project: "CORE", slug: "design-notes" },
+        id: "ask-d",
+        issue: undefined,
+        issue_key: null,
+        question: "Does this design need review?",
+      },
+      "alice"
+    ),
+  ];
+  const spies: { mockRestore: () => void }[] = [
+    spyOn(api, "getInbox").mockResolvedValue(asks),
+    mockAskReads(asks),
+    mockIssueReads(),
+    spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: "2026-10-12T00:00:00Z",
+      limit: 200,
+      offset: 0,
+      rows: [replyRow("c1"), plannerAgentRow()],
+      total: 2,
+    }),
+    spyOn(api, "listComments").mockResolvedValue([]),
+    // An Agent row's pane reads its session's messages and the live sessions.
+    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "listAgents").mockResolvedValue([]),
+  ];
+  return () => {
+    for (const spy of spies) spy.mockRestore();
+  };
+}
+
+/** The element the first-screen watcher samples on a frame: the first visible match of the
+ *  Inbox's target (`firstVisibleTarget`). Each element is read with a box inside the window, so
+ *  `hidden` and `aria-hidden` decide, as in a browser. */
+function watchedTarget(): Element | undefined {
+  const box = spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 100, 20)
+  );
+  try {
+    return firstVisibleTarget(document, FIRST_SCREEN_TARGETS.inbox);
+  } finally {
+    box.mockRestore();
+  }
+}
+
+interface FirstScreenLoad {
+  mark: Mock<typeof rumMark>;
+  paint: (element: Element, renderTime: number) => void;
+  queryClient: QueryClient;
+}
+
+/** Waits for `ready` on the real clock, then starts the visit and runs `timed` on the held clock. */
+async function onFirstScreenOfLoad<T>(
+  key: string,
+  route: string,
+  ready: (queryClient: QueryClient) => Promise<T>,
+  timed: (loaded: T, load: FirstScreenLoad) => Promise<void>
+): Promise<void> {
+  // A static import would share the page-lifetime observer across rows.
+  const timings: typeof BrowserTimings = await import(`../../lib/browser-timings.ts?${key}`);
+  // The Inbox imports the shared module: route its holds to this row's visit in `timings`.
+  const hold = spyOn(browserTimings, "holdFirstScreenWithoutContent").mockImplementation(
+    timings.holdFirstScreenWithoutContent
+  );
+  const rum = spyOnRum("navigation");
+  const elementTiming = elementTimingObserver();
+  const originalURL = location.href;
+  const { queryClient, unmount } = renderInbox(route, { main: true });
+  try {
+    const loaded = await ready(queryClient);
+    // The held clock starts at 0, so the watcher's bound counts no real time.
+    await onFakeClock(async () => {
+      try {
+        elementTiming.observe("/", timings.observeBrowserTimings);
+        timings.startBrowserVisit("/", "/", "inbox", undefined);
+
+        await timed(loaded, {
+          mark: rum.mark,
+          paint: (element, renderTime) => {
+            elementTiming.emit([elementPaint(element, renderTime)]);
+          },
+          queryClient,
+        });
+      } finally {
+        timings.identifyBrowserUser(undefined);
+      }
+    });
+  } finally {
+    unmount();
+    hold.mockRestore();
+    elementTiming.restore();
+    history.replaceState(null, "", originalURL);
+    rum.mockRestore();
+  }
+}
+
+/** The native paint at 300 ms, delivered at 310 ms, is the visit's only first-screen mark. */
+async function timesFirstScreenOfLoad(
+  key: string,
+  route: string,
+  drawn: () => Promise<{ painted: Element; target: Element }>
+): Promise<void> {
+  await onFirstScreenOfLoad(key, route, drawn, async ({ painted, target }, { mark, paint }) => {
+    expect(watchedTarget()).toBe(target);
+    await jump(310);
+    paint(painted, 300);
+    expect(mark.mock.calls).toEqual([
+      [TIMING_MARK.firstScreen, { duration_ms: 300, render_source: "element" }],
+    ]);
+    await jump(PRESS_LIMIT_MS);
+    expect(mark).toHaveBeenCalledTimes(1);
+  });
+}
+
+test.each([
+  { pointer: "fine", row: "an issue's ask", width: 1024 },
+  { pointer: "fine", row: "a document's ask", width: 1024 },
+  { pointer: "coarse", row: "a document's ask", width: 1024 },
+  { pointer: "fine", row: "a Reply thread", width: 1024 },
+  { pointer: "fine", row: "an Agent row", width: 1024 },
+  { pointer: "coarse", row: "an issue's ask", width: 390 },
+  { pointer: "coarse", row: "a document's ask", width: 390 },
+  { pointer: "coarse", row: "a Reply thread", width: 390 },
+  { pointer: "coarse", row: "an Agent row", width: 390 },
+] as const)(
+  "a load at $width px of $row's reading view times its first screen from the paint of the owner the view draws ($pointer pointer)",
+  async ({ pointer, row, width }) => {
+    const restoreViewport = width === 390 ? phoneViewport() : () => {};
+    const restoreReads = serveOpenedRows();
+    try {
+      await timesFirstScreenOfLoad(
+        `reading-view-${width}-${row}-${pointer}`,
+        `/?item=${OPENED[row].item}`,
+        async () => {
+          const view = await screen.findByTestId("inbox-reading-view");
+          // The element that holds the owner's text: the pane's head from 768 px, the strip at
+          // 390 px.
+          const text = await waitFor(() => {
+            const owner = view.querySelector<HTMLElement>(
+              width === 390 ? "[data-inbox-reading-title]" : "#inbox-pane > header"
+            );
+            if (owner === null) throw new Error("the view has drawn no owner");
+            return within(owner).getByText(OPENED[row].owner);
+          });
+          const target = row === "a document's ask" ? text.closest("a") : text;
+          const painted = pointer === "coarse" ? text : target;
+          if (target === null || painted === null) throw new Error("the owner has no link");
+          return { painted, target };
+        }
+      );
+    } finally {
+      restoreReads();
+      restoreViewport();
+    }
+  }
+);
+
+test.each([
+  { threads: "empty", width: 1440 },
+  { threads: "empty", width: 390 },
+  { threads: "refused", width: 1440 },
+] as const)(
+  "a load at $width px with only credential content and $threads threads times the heading's native paint",
+  async ({ threads, width }) => {
+    const restoreViewport =
+      width === 390 ? phoneViewport() : movableReadingPaneWidth(width).restore;
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+    const listMyReplies = spyOn(api, "listMyReplies");
+    if (threads === "refused") {
+      listMyReplies.mockRejectedValue(new ApiError(503, { code: "TEST_REFUSED" }));
+    } else {
+      listMyReplies.mockResolvedValue({
+        as_of: "2026-10-12T00:00:00Z",
+        limit: 200,
+        offset: 0,
+        rows: [],
+        total: 0,
+      });
+    }
+    const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
+      dispatch_sign_in: false,
+      machine_code_page: false,
+    });
+    mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
+    try {
+      await timesFirstScreenOfLoad(`credential-requests-${width}-${threads}`, "/", async () => {
+        if (threads === "refused") await screen.findByText("Could not load your replies.");
+        await screen.findByRole("heading", { name: "Credential requests" });
+        await waitFor(() =>
+          expect(screen.queryByRole("status", { name: "Loading your inbox" })).toBeNull()
+        );
+        const heading = screen.getByRole("heading", { name: "Credential requests" });
+        return { painted: heading, target: heading };
+      });
+    } finally {
+      getCredentialCapabilities.mockRestore();
+      listMyReplies.mockRestore();
+      getInbox.mockRestore();
+      restoreViewport();
+    }
+  }
+);
+
+test("a listed credential request waits for the thread skeleton to settle, then times a fresh heading paint", async () => {
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const threads = holdThreadsRead();
+  const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
+    dispatch_sign_in: false,
+    machine_code_page: false,
+  });
+  mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
+  try {
+    await onFirstScreenOfLoad(
+      "credential-heading-after-skeleton",
+      "/",
+      async () => {
+        const heading = await screen.findByRole("heading", { name: "Credential requests" });
+        await screen.findByRole("status", { name: "Loading your inbox" });
+        return heading;
+      },
+      async (earlierHeading, { mark, paint }) => {
+        expect(watchedTarget()).toBeUndefined();
+        await jump(100);
+        paint(earlierHeading, 50);
+        expect(mark).not.toHaveBeenCalled();
+
+        await threads.land([]);
+        await jump(10);
+        expect(screen.queryByRole("status", { name: "Loading your inbox" })).toBeNull();
+        const heading = screen.getByRole("heading", { name: "Credential requests" });
+        // Chromium reports no paint when an already-painted heading only gains the attribute.
+        expect(heading).not.toBe(earlierHeading);
+        expect(watchedTarget()).toBe(heading);
+        await jump(310);
+        paint(heading, 400);
+        expect(mark.mock.calls).toEqual([
+          [TIMING_MARK.firstScreen, { duration_ms: 400, render_source: "element" }],
+        ]);
+        await jump(PRESS_LIMIT_MS);
+        expect(mark).toHaveBeenCalledTimes(1);
+      }
+    );
+  } finally {
+    threads.restore();
+    getCredentialCapabilities.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test.each([
+  { failure: "asks", text: "Could not load your inbox." },
+  { failure: "threads", text: "Could not load your replies." },
+  { failure: "credentials", text: "Couldn't load credential requests." },
+] as const)(
+  "a settled failure-only load showing $text ends without a measured mark, a bound or a late mark",
+  async ({ failure, text }) => {
+    const row = inboxIssue("ask-a", "CORE-1", "Which approach?");
+    const getInbox = spyOn(api, "getInbox");
+    if (failure === "asks") {
+      getInbox.mockRejectedValue(new ApiError(503, { code: "TEST_REFUSED" }));
+    } else {
+      getInbox.mockResolvedValue([]);
+    }
+    const heldThreads = failure === "credentials" ? holdThreadsRead() : undefined;
+    const listMyReplies =
+      failure === "threads"
+        ? spyOn(api, "listMyReplies").mockRejectedValue(new ApiError(503, { code: "TEST_REFUSED" }))
+        : undefined;
+    if (failure === "credentials") {
+      mocks.getCredentialPending.mockRejectedValue(
+        new ApiError(503, { code: "AGENT_SECRETS_UNAVAILABLE" })
+      );
+    }
+    try {
+      await onFirstScreenOfLoad(
+        `failure-only-${failure}`,
+        "/",
+        async () => {
+          await screen.findByText(text);
+          if (heldThreads !== undefined) {
+            await screen.findByRole("status", { name: "Loading your inbox" });
+          }
+        },
+        async (_loaded, { mark, paint, queryClient }) => {
+          if (heldThreads !== undefined) {
+            await heldThreads.land([]);
+            await jump(10);
+          }
+          expect(screen.getByText(text)).toBeInTheDocument();
+          expect(screen.queryByRole("status", { name: "Loading your inbox" })).toBeNull();
+          expect(document.querySelector(FIRST_SCREEN_TARGETS.inbox)).toBeNull();
+          expect(watchedTarget()).toBeUndefined();
+          expect(mark).not.toHaveBeenCalled();
+          await jump(PRESS_LIMIT_MS);
+          expect(mark).not.toHaveBeenCalled();
+
+          // A later successful read must not revive the ended first-screen watch.
+          act(() => queryClient.setQueryData(inboxQuery().queryKey, [row]));
+          await jump(310);
+          const target = shortRow("ask-a").querySelector("time");
+          if (target === null) throw new Error("the later row has no age");
+          expect(watchedTarget()).toBe(target);
+          paint(target, PRESS_LIMIT_MS + 300);
+          expect(mark).not.toHaveBeenCalled();
+        }
+      );
+    } finally {
+      heldThreads?.restore();
+      listMyReplies?.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
+test("a credential failure beside a held thread read keeps watching and times the thread row when it arrives", async () => {
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const threads = holdThreadsRead();
+  mocks.getCredentialPending.mockRejectedValue(
+    new ApiError(503, { code: "AGENT_SECRETS_UNAVAILABLE" })
+  );
+  try {
+    await onFirstScreenOfLoad(
+      "credential-failure-before-thread-content",
+      "/",
+      async () => {
+        await screen.findByText("Couldn't load credential requests.");
+        await screen.findByRole("status", { name: "Loading your inbox" });
+      },
+      async (_loaded, { mark, paint }) => {
+        expect(watchedTarget()).toBeUndefined();
+        await jump(100);
+        expect(mark).not.toHaveBeenCalled();
+        await threads.land([replyRow("c1")]);
+        await jump(10);
+        expect(screen.getByText("Couldn't load credential requests.")).toBeInTheDocument();
+        const target = shortRow("reply:c1").querySelector("time");
+        if (target === null) throw new Error("the thread row has no age");
+        expect(watchedTarget()).toBe(target);
+        await jump(310);
+        paint(target, 400);
+        expect(mark.mock.calls).toEqual([
+          [TIMING_MARK.firstScreen, { duration_ms: 400, render_source: "element" }],
+        ]);
+        await jump(PRESS_LIMIT_MS);
+        expect(mark).toHaveBeenCalledTimes(1);
+      }
+    );
+  } finally {
+    threads.restore();
+    getInbox.mockRestore();
+  }
+});
+
+test.each(["a list row", "an empty state", "an open reading pane"] as const)(
+  "credential content supplies no target beside %s",
+  async (content) => {
+    const row = inboxIssue("ask-a", "CORE-1", "Which approach?");
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(
+      content === "an empty state" ? [] : [row]
+    );
+    const getAsk = mockAskReads([row]);
+    const getIssue = mockIssueReads();
+    const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: "2026-10-12T00:00:00Z",
+      limit: 200,
+      offset: 0,
+      rows: [],
+      total: 0,
+    });
+    const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
+      dispatch_sign_in: false,
+      machine_code_page: false,
+    });
+    mocks.getCredentialPending.mockResolvedValue({
+      pending: [
+        secretRequest(
+          content === "an empty state"
+            ? { expires_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(), state: "expired" }
+            : {}
+        ),
+      ],
+    });
+    try {
+      await timesFirstScreenOfLoad(
+        `credential-beside-${content}`,
+        {
+          "a list row": "/",
+          "an empty state": "/",
+          "an open reading pane": "/?item=ask-a",
+        }[content],
+        async () => {
+          await screen.findByText("Credential requests");
+          let target: Element | null;
+          if (content === "an empty state") {
+            target = await screen.findByText("Nothing needs you");
+          } else if (content === "an open reading pane") {
+            const view = await screen.findByTestId("inbox-reading-view");
+            target = await waitFor(() => {
+              const owner = view.querySelector<HTMLElement>("#inbox-pane > header");
+              if (owner === null) throw new Error("the view has drawn no owner");
+              return within(owner).getByText("CORE-1");
+            });
+          } else {
+            await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
+            target = shortRow("ask-a").querySelector("time");
+          }
+          if (target === null) throw new Error("the Inbox content has no timing target");
+          expect(screen.getByText("Credential requests")).not.toHaveAttribute("elementtiming");
+          return { painted: target, target };
+        }
+      );
+    } finally {
+      getCredentialCapabilities.mockRestore();
+      listMyReplies.mockRestore();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
+test("credential content supplies no target beside a held row", async () => {
+  const user = userEvent.setup();
+  // Only a row nobody holds draws Assign to me, whose write holds the row while it is out.
+  const row = orphanAsk("ask-a", "CORE-1", "Which approach?");
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
+  const getAsk = mockAskReads([row]);
+  const getIssue = mockIssueReads();
+  const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue({
+    as_of: "2026-10-12T00:00:00Z",
+    limit: 200,
+    offset: 0,
+    rows: [],
+    total: 0,
+  });
+  const save = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
+  const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
+    dispatch_sign_in: false,
+    machine_code_page: false,
+  });
+  mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
+  try {
+    await onFirstScreenOfLoad(
+      "credential-beside-a held row",
+      "/?assignee=everyone",
+      async (queryClient) => {
+        await screen.findByText("Credential requests");
+        await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
+        // Everyone: no assignee narrowing, so the row stays listed until the server drops
+        // it. The reader's Assign to me from the view's head is still out when it does.
+        await user.click(shortRow("ask-a"));
+        const view = await screen.findByTestId("inbox-reading-view");
+        await user.unhover(shortRow("ask-a"));
+        await user.click(within(view).getByRole("button", { name: "Assign CORE-1 to me" }));
+        await waitFor(() =>
+          expect(patchIssue).toHaveBeenCalledWith("CORE-1", { assignee: "alice" }, keyedAttempt)
+        );
+        await user.click(within(view).getByRole("button", { name: "Back to the Inbox list" }));
+        await waitFor(() =>
+          expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument()
+        );
+        getInbox.mockResolvedValue([]);
+        await act(async () => {
+          await queryClient.refetchQueries({ queryKey: inboxQuery().queryKey });
+        });
+        await afterFrameAndTasks();
+        expect(rowIds()).toEqual(["ask-a"]);
+        const target = shortRow("ask-a").querySelector("time");
+        if (target === null) throw new Error("the Inbox content has no timing target");
+        return target;
+      },
+      async (target, { mark, paint }) => {
+        expect(screen.getByText("Credential requests")).not.toHaveAttribute("elementtiming");
+        expect(watchedTarget()).toBe(target);
+        await jump(310);
+        paint(target, 300);
+        expect(mark.mock.calls).toEqual([
+          [TIMING_MARK.firstScreen, { duration_ms: 300, render_source: "element" }],
+        ]);
+        await jump(PRESS_LIMIT_MS);
+        expect(mark).toHaveBeenCalledTimes(1);
+        // The write lands, so nothing of it is left out after the row.
+        await act(async () => {
+          save.resolve(narrowIssueOf(row, "alice"));
+          await save.promise;
+        });
+      }
+    );
+  } finally {
+    getCredentialCapabilities.mockRestore();
+    patchIssue.mockRestore();
+    listMyReplies.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
   }
 });

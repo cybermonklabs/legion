@@ -24,6 +24,7 @@ import {
   suggestCommand,
   unfollowCommand,
 } from "./conversation";
+import { deliveryRankCommand } from "./delivery-rank";
 import { deployCommand, deploysCommand } from "./deploy";
 import {
   artifactCommand,
@@ -40,8 +41,6 @@ import {
   issuesCommand,
   issueUpdateCommand,
   relatedCommand,
-  resultCommand,
-  resultsCommand,
   searchCommand,
 } from "./issues";
 import { mergeBotShadowCommand } from "./merge-bot-shadow";
@@ -68,6 +67,7 @@ import {
   settleCommand,
   stateCommand,
 } from "./reasoning";
+import { resultCommand, resultsCommand } from "./result-commands";
 import { reviewCommand } from "./reviews";
 import { answersCommand, inboxCommand, limitsCommand, whoamiCommand } from "./session";
 import { specFormCommand } from "./spec-form";
@@ -174,6 +174,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_claim: acting(claimCommand),
   dispatch_issues: acting(issuesCommand),
   dispatch_related: acting(relatedCommand),
+  dispatch_delivery_rank: acting(deliveryRankCommand),
   dispatch_search: reading(searchCommand),
   dispatch_project: acting(projectCommand),
   dispatch_projects: acting(projectsCommand),

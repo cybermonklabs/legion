@@ -45,6 +45,12 @@ func (state *startupState) prepareServer() {
 	})
 
 	routesHandler, background := routes.New(appCtx)
+	if err := background.PrepareOpenAPI(); err != nil {
+		slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
+		cancel()
+		waitIntakes()
+		os.Exit(1)
+	}
 	postSystemMessage.Store(&background.PostSystemMessage)
 	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
@@ -205,13 +211,14 @@ func (state *startupState) serve() {
 		embedderIdentity = embedder.Identity()
 	}
 	registration, err := joinRegistry(ctx, database, processes.Instance{
-		Commit:           buildCommit,
-		DashboardBuild:   dashboardBuild.Build,
-		SigningKeys:      signingKey.Fingerprints(),
-		SchemaVersion:    pmdoc.SchemaVersion(),
-		SchemaCreatable:  pmdoc.SchemaCreatable(),
-		EmbedderIdentity: embedderIdentity,
-		FileStore:        fileStore != nil,
+		Commit:             buildCommit,
+		DashboardBuild:     dashboardBuild.Build,
+		SigningKeys:        signingKey.Fingerprints(),
+		SchemaVersion:      pmdoc.SchemaVersion(),
+		SchemaCreatable:    pmdoc.SchemaCreatable(),
+		EmbedderIdentity:   embedderIdentity,
+		FileStore:          fileStore != nil,
+		MergeableReadSince: state.mergeableReadSince,
 	}, registryPruneLeases, announcer)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's

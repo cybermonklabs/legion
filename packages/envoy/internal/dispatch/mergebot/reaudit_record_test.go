@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// These cases retain the re-audit's queue-removal probes and its passed-run control.
 func TestReauditManualQueueRemoval(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

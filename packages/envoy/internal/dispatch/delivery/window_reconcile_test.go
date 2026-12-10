@@ -111,9 +111,10 @@ type windowTestGitHub struct {
 	dismissalsRefused bool
 	timelineReads     int // reads of a pull request's dismissal events
 	spelling          string
-	failListOf        string // A repository whose open pull request list GitHub refuses as a whole.
-	stackRefused      bool   // The list refuses its first node's stack fields.
-	directRefused     bool   // GitHub refuses every direct read as a whole
+	failListOf        string       // A repository whose open pull request list GitHub refuses as a whole.
+	stackRefused      bool         // The list refuses its first node's stack fields.
+	directRefused     bool         // GitHub refuses every direct read as a whole
+	omitDirect        map[int]bool // omit the alias entirely, without a GraphQL error
 	beforeQuery       func()
 	beforeQueue       func()
 	beforeDirect      func() // called before the fake answers a direct read, outside its lock
@@ -347,6 +348,9 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			repository := map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables)}
 			for i, n := range windowAliasNumbers(body.Variables) {
 				alias := fmt.Sprintf("p%d", i)
+				if state.omitDirect[n] {
+					continue
+				}
 				if pull, found := state.direct[n]; found {
 					repository[alias] = windowWritersPull(body.Query, pull, state.readers, "")
 					continue
@@ -1675,4 +1679,47 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 	other.handle(rulePath, serveRules)
 	r.github = other.newTestClient()
 	check("trunk", []string{"CodeQL"}, false, page{reply: `"second-installation"`, body: tool, status: 200})
+}
+
+func TestMissingDirectAliasMarksThatPullUnread(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	for _, number := range []int{7, 8, 9} {
+		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", number, "main")
+		if _, err := r.pool.Exec(t.Context(), `
+			insert into pull_request_window_facts (repo, number, head_sha, unread)
+			values ('acme/widgets', $1, $2, '{}')
+			on conflict (repo, number) do update set unread = '{}'`, number, fmt.Sprintf("head-%d", number)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake.mu.Lock()
+	for _, number := range []int{7, 8, 9} {
+		fake.direct[number] = windowTestPull(number, "main")
+	}
+	fake.omitDirect = map[int]bool{8: true}
+	fake.mu.Unlock()
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cost windowPassCost
+	if err := r.readDirect(t.Context(), repo, []int{7, 8, 9}, &cost); err != nil {
+		t.Fatal(err)
+	}
+	var unread []string
+	if err := r.pool.QueryRow(t.Context(), `select unread from pull_request_window_facts where repo = 'acme/widgets' and number = 8`).Scan(&unread); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(unread, []string{"reviews", "state"}) {
+		t.Fatalf("missing direct alias left facts readable: unread=%v, want [reviews state]", unread)
+	}
+	for _, number := range []int{7, 9} {
+		if err := r.pool.QueryRow(t.Context(), `select unread from pull_request_window_facts where repo = 'acme/widgets' and number = $1`, number).Scan(&unread); err != nil {
+			t.Fatal(err)
+		}
+		if len(unread) != 0 {
+			t.Fatalf("answered pull #%d marked unread: %v", number, unread)
+		}
+	}
 }

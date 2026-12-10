@@ -2,7 +2,7 @@ import { afterEach, beforeEach, type Mock, spyOn } from "bun:test";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { InboxRow } from "../../api/types";
+import type { CredentialPendingRow, InboxRow } from "../../api/types";
 
 /** The mocks every Inbox render needs: the signed-in login, and the credential requests waiting
  *  on it; an open ask card also reads its owner's subscribers and its backlinks. */
@@ -46,6 +46,20 @@ export function installInboxApiMocks(): InboxApiMocks {
     mocks.getReferences.mockRestore();
   });
   return mocks;
+}
+
+export function secretRequest(overrides: Partial<CredentialPendingRow> = {}): CredentialPendingRow {
+  return {
+    approve_url: "https://secrets.example.com/approve/record-1",
+    dispatch_scopes: null,
+    identifiers: ["DEMO_API_KEY"],
+    kind: "agent_secret",
+    reason: "",
+    record_id: "record-1",
+    requested_at: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+    session: { enrollment: null, request: null },
+    ...overrides,
+  };
 }
 
 /** The default assignee of the project every fixture row belongs to: the third and last step the

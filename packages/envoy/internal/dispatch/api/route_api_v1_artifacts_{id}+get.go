@@ -10,7 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/artifacts/{id}",
 	Auth:        authAny,
-	Description: "Read a document's metadata and current version.",
+	Description: "Read a document's metadata and current version. " + documentRetiredText,
 	Handler:     (*server).getArtifact,
 	Successor:   successorIs(http.MethodGet, "/artifacts/{id}"),
 	// The {id} is an artifact, looked for among every document and file, as a whole artifact id

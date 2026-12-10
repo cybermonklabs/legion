@@ -4,7 +4,10 @@
  * resolves is a patch that applies to nothing, silently. And each patch of the editor or of its
  * markdown parsers changes behaviour this package relies on, so `docs/upstream.md` lists it with
  * the test file whose rows fail without it: a patch no row holds can be lost at the next upgrade
- * and nothing reports it.
+ * and nothing reports it. The table rows exercise the two table patches:
+ * `@milkdown/preset-gfm`'s cell alignment and pasted-table width, and `prosemirror-tables`' cell
+ * selection across a missing slot and repair of an empty row. `tests/copy-selected-cells.test.ts`
+ * holds `prosemirror-tables`' copy of a missing slot as an empty cell.
  */
 
 import { expect, test } from "bun:test";

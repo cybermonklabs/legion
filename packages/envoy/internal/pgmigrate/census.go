@@ -95,7 +95,6 @@ func (l Locking) censusSettings() []setting {
 const (
 	undefinedTable  = "42P01"
 	undefinedColumn = "42703"
-	queryCanceled   = "57014"
 )
 
 // CensusOptions are the census's bounds and the triggers it has reviewed. A zero TableLimit,

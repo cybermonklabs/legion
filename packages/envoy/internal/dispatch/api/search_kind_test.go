@@ -172,7 +172,9 @@ func TestSearchByKindKeepsTheProjectLimitAndOffsetRules(t *testing.T) {
 
 // The kind filter holds in the meaning path as it does in the degraded keyword path: the query
 // shares no word with anything, so every hit here comes from a meaning leg, and a kind still
-// leaves out the item of another kind the same query matches.
+// leaves out the item of another kind the same query matches. The item beside the issue is a
+// message, a kind whose meaning arm the present's meaning statement runs: it leaves the comment
+// and document arms out (searchMeaningUnindexedKinds).
 func TestSearchKindHoldsInTheMeaningPath(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
@@ -182,35 +184,29 @@ func TestSearchKindHoldsInTheMeaningPath(t *testing.T) {
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "MEAN", title, spec)
-	comment := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
-		"body": "The rete turns freely again.",
-	}, "alice")
-	if comment.Code != http.StatusCreated {
-		t.Fatalf("create comment: status=%d body=%s", comment.Code, comment.Body.String())
-	}
-	commentID := decodeBody[model.Comment](t, comment).ID
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+commentID, angledVector(0.9, 3))
+	messageID := searchIssueMessage(t, handler, issue.Key, "alice", "The rete turns freely again.")
+	embedWindowsAs(t, database, embedder, "message_block", "message/"+messageID, angledVector(0.9, 3))
 	processAllPending(t, database, embedder)
 
 	every := searchResponse(t, handler, "q=wibbleflorp")
 	if every.Degraded != "" {
 		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", every.Degraded)
 	}
-	wantEvery := []string{"comment", "issue"}
+	wantEvery := []string{"issue", "message"}
 	if !slices.Equal(kindsPresent(every.Results), wantEvery) || every.Total != 2 || every.Reachable != 2 {
 		t.Fatalf("no kind: kinds=%v total=%d reachable=%d, want %v, 2 and 2",
 			kindsPresent(every.Results), every.Total, every.Reachable, wantEvery)
 	}
 
-	only := searchResponse(t, handler, "q=wibbleflorp&kind=comment")
+	only := searchResponse(t, handler, "q=wibbleflorp&kind=message")
 	if only.Degraded != "" {
-		t.Fatalf("kind=comment Degraded = %q, want empty", only.Degraded)
+		t.Fatalf("kind=message Degraded = %q, want empty", only.Degraded)
 	}
-	if len(only.Results) != 1 || only.Results[0].Kind != "comment" || only.Results[0].ID != commentID {
-		t.Fatalf("kind=comment results = %#v, want the one comment %s", only.Results, commentID)
+	if len(only.Results) != 1 || only.Results[0].Kind != "message" || only.Results[0].ID != messageID {
+		t.Fatalf("kind=message results = %#v, want the one message %s", only.Results, messageID)
 	}
 	if only.Total != 1 || only.Reachable != 1 {
-		t.Fatalf("kind=comment total=%d reachable=%d, want 1 and 1: the issue the query matches is left out",
+		t.Fatalf("kind=message total=%d reachable=%d, want 1 and 1: the issue the query matches is left out",
 			only.Total, only.Reachable)
 	}
 }

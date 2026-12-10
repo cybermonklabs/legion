@@ -41,11 +41,12 @@ import {
  * `actor` and the payload, each ask payload with the fields the route adds when it is read), the
  * search (`/api/v1/search/results?q=&limit=&offset=`, `{results}`) and each document version
  * (`{markdown, sha256}`); a test can have it refuse a version, or a read of the log after an
- * event, with a 403, which the client throws at once where a 5xx is tried again. The reserve's
- * decision is handed in with a sha256 of this test's own and a `confirm` that passes, as the
- * command takes one, so no `reserve-ask.ts` runs (`s10-decision.test.ts` tests that decision);
- * the registration is one made for this test's own digest over a bundle root of its own, as
- * `readCorpus`'s tests make one.
+ * event, with a 403, which the client throws at once where a 5xx is tried again, or serve a
+ * version as a stored file's bytes, an attachment that spells that version's own answer. The
+ * reserve's decision is handed in with a sha256 of this test's own and a `confirm` that passes,
+ * as the command takes one, so no `reserve-ask.ts` runs (`s10-decision.test.ts` tests that
+ * decision); the registration is one made for this test's own digest over a bundle root of its
+ * own, as `readCorpus`'s tests make one.
  *
  * The log, in order: the issues, ACME-1's primary document doc-a and ACME-3's doc-b made with
  * them; neighbours on ACME-2 the person answered; the judged request ASK_A on ACME-1, opened,
@@ -358,6 +359,10 @@ const SEARCH: Record<string, Record<string, unknown>[]> = {
 const seen: string[] = [];
 /** The document versions the fake refuses with a 403, each as `<artifact id>@<version>`. */
 const refusedVersions = new Set<string>();
+/** The document versions the fake serves as a stored file's bytes, each as
+ *  `<artifact id>@<version>`: with `Content-Disposition: attachment`, a JSON file that spells the
+ *  version's own answer, its markdown and its sha256 agreeing. */
+const storedFileVersions = new Set<string>();
 /** The reads of the log the fake refuses with a 403, by the event id each reads after. */
 const refusedLogAfter = new Set<number>();
 /** The events a test has the log hold after the fixture's, for its own runs alone. */
@@ -421,7 +426,13 @@ beforeAll(async () => {
         return Response.json({ code: "FORBIDDEN", error: "forbidden" }, { status: 403 });
       }
       const markdown = named === undefined ? undefined : DOCUMENTS[named];
-      if (markdown !== undefined) return Response.json({ markdown, sha256: sha256(markdown) });
+      if (markdown !== undefined) {
+        const stored = named !== undefined && storedFileVersions.has(named);
+        return Response.json(
+          { markdown, sha256: sha256(markdown) },
+          stored ? { headers: { "content-disposition": 'attachment; filename="file.json"' } } : {}
+        );
+      }
       return Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 });
     },
   });
@@ -1347,6 +1358,31 @@ describe("the claim's inputs, as of each request's judged moment", () => {
     expect(record.dropScanPages).toEqual(record.pages);
     return { target, argv };
   }
+
+  // A document keeps the versions of the file it was before a Markdown upload made it one, and
+  // Dispatch answers each as the file's bytes, an attachment. A JSON file can spell a version's
+  // answer whose sha256 is its markdown's, as this one does, so the request's document is never
+  // read out of it: G is a deviation, read once and never searched.
+  test("a document version Dispatch serves as a stored file's bytes makes the request a deviation, though its markdown and sha256 agree", async () => {
+    const target = join(await directory("stored-file"), "inputs");
+    const filed = decisions(() => target);
+    storedFileVersions.add("doc-g@1");
+    seen.length = 0;
+    try {
+      const argv = ["--corpus", corpus, "--draw", draw, "--out", target];
+      expect((await run(argv, filed.decide, filed.confirm)).status).toBe(0);
+    } finally {
+      storedFileVersions.delete("doc-g@1");
+    }
+    expect(await lineOf(target, ASK_G)).toMatchObject({
+      state: "deviation",
+      reason:
+        "a document: GET /api/v1/artifacts/doc-g/versions/1 answered a stored file's bytes (Content-Disposition: attachment), not a document version",
+      counts: null,
+    });
+    expect(seen.filter((path) => path === "/api/v1/artifacts/doc-g/versions/1")).toHaveLength(1);
+    expect(seen.some((path) => path.includes(G_TITLE))).toBe(false);
+  });
 
   /**
    * The first run's request files keep the scan end they were written under, G's the end `end`

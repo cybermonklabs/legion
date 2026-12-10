@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -239,7 +240,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			path := route.path(issue, document)
 			server := httptest.NewServer(handler)
 			// The hold first: closing the server waits for the held handler.
-			t.Cleanup(func() {
+			testcleanup.Add(t, func() {
 				listener.release()
 				testwait.Returns(t, "the test server's requests to end once the held send was released", server.Close)
 			})
@@ -250,7 +251,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			// clock past every timer armed on it and past the take-over window of every sender's
 			// first try: a held send's call window runs out, and a try that fails after the move
 			// starts no backoff (takeoverRetry.again). A row that passed leaves no sender waiting.
-			t.Cleanup(func() {
+			testcleanup.Add(t, func() {
 				clock.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
 					past := start.Add(listenerTakeoverWindow)
 					if n := len(armed); n > 0 && armed[n-1].After(past) {
@@ -416,7 +417,7 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 			issue := createTestIssue(t, handler, "GONE", "Clients that give up")
 			document := createProjectDocument(t, handler, "GONE", "Runbook", "# Runbook\n\nStep one.\n").ID
 			server := httptest.NewServer(handler)
-			t.Cleanup(func() {
+			testcleanup.Add(t, func() {
 				letProceed()
 				testwait.Returns(t, "the test server's requests to end once the held send was let go", server.Close)
 			})

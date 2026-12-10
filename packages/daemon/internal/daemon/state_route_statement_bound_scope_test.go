@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -26,6 +27,11 @@ type settingState struct {
 
 func (s *settingState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
 	return api.State{}, nil, s.read(ctx, tx)
+}
+
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (s *settingState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	return s.State(ctx, tx)
 }
 
 func (s *settingState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {

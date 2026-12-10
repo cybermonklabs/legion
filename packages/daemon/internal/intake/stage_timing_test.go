@@ -456,7 +456,7 @@ func TestIntakeStageTimingClassifiesDecodedFacts(t *testing.T) {
 		{"review.json", "notifications.github.sjawhar.legion.pr.42.review", "review"},
 		{"checks.json", "notifications.github.sjawhar.legion.pr.42.checks", "checks"},
 	} {
-		decoded, err := decodeMessage(row.subject, "CAPTURE", capturedRepositories, capturedGitHubEnvelope(t, row.fixture), nil)
+		decoded, err := decodeMessage(row.subject, "CAPTURE", capturedRepositories, nil, capturedGitHubEnvelope(t, row.fixture), nil)
 		if err != nil || decoded.Fact == nil {
 			t.Fatalf("decode %s: fact = %T, error = %v", row.fixture, decoded.Fact, err)
 		}
@@ -465,7 +465,7 @@ func TestIntakeStageTimingClassifiesDecodedFacts(t *testing.T) {
 			t.Errorf("%s class = %s, fact = %s, want %s and the concrete fact type", row.fixture, class, factType, row.class)
 		}
 	}
-	decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories,
+	decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, nil,
 		capturedIssueUpdatedEnvelope(t), nil)
 	if err != nil || decoded.Fact == nil {
 		t.Fatalf("decode Dispatch issue update: %v", err)

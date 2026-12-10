@@ -27,13 +27,38 @@ type policy struct {
 	// libNotes holds each path that a note of dispatch-lib's depends_on that is no module note
 	// claims, such as internal/clock.
 	libNotes map[string]bool
-	closures map[string][]string
+	// wireFamilies are the prefixes, each a claim's path and a slash, of the directory claims by
+	// which a module claims its own wire family, packages/envoy/dispatchwire/<module>.
+	wireFamilies []string
+	// eventsFiles holds the path of each claim, of any kind, by which a module claims its own events
+	// file, packages/envoy/dispatchwire/events/<module>.go.
+	eventsFiles map[string]bool
+	closures    map[string][]string
+	// fileModules is where fileModule keeps its answer for each file it has been asked of, since a
+	// caller asks Refusals, which asks fileModule, once for each import of a file. Neither it nor
+	// closures is guarded by a lock, so a policy is not safe for concurrent use.
+	fileModules map[string]fileModuleAnswer
+}
+
+// fileModuleAnswer is what fileModule gives for a file: the module, or the error.
+type fileModuleAnswer struct {
+	module string
+	err    error
 }
 
 func newPolicy(set *tables.Set, fsys fs.FS, modulePath string) (*policy, error) {
 	claims := set.ModuleClaims()
 	p := &policy{set: set, fsys: fsys, modulePath: modulePath, claims: claims, dirClaims: directoryClaims(claims),
-		importable: map[string]bool{}, libNotes: map[string]bool{}, closures: map[string][]string{}}
+		importable: map[string]bool{}, libNotes: map[string]bool{}, eventsFiles: map[string]bool{},
+		closures: map[string][]string{}, fileModules: map[string]fileModuleAnswer{}}
+	for _, c := range claims {
+		if c.Kind == tables.DirectoryClaim && c.Path == tables.WireRoot+"/"+c.Module {
+			p.wireFamilies = append(p.wireFamilies, c.Path+"/")
+		}
+		if c.Path == tables.WireRoot+"/events/"+c.Module+".go" {
+			p.eventsFiles[c.Path] = true
+		}
+	}
 	pkgs, err := set.TreePackages()
 	if err != nil {
 		return nil, err
@@ -158,11 +183,9 @@ func (p *policy) Rules() []string {
 			names = append(names, usecasePrefix+op)
 		}
 	}
-	wire, code := false, false
+	wire := len(p.wireFamilies) > 0 || len(p.eventsFiles) > 0
+	code := false
 	for _, c := range p.claims {
-		if c.Kind == tables.DirectoryClaim && c.Path == tables.WireRoot+"/"+c.Module || c.Path == tables.WireRoot+"/events/"+c.Module+".go" {
-			wire = true
-		}
 		if _, ok := tables.EnvoyRel(c.Path); ok && (c.Kind == tables.DirectoryClaim || tables.IsNonTestGo(c.Path)) {
 			code = true
 		}
@@ -184,13 +207,20 @@ func (p *policy) Rules() []string {
 // covers it. Below packages/envoy/dispatchwire a file outside a claimed directory directly under
 // the root (the kit's, lib's, or a module's own family) is held only by a claim of the file itself.
 func (p *policy) fileModule(file string) (string, error) {
-	if rest, ok := strings.CutPrefix(path.Dir(file), tables.WireRoot+"/"); ok {
-		top, _, _ := strings.Cut(rest, "/")
-		if _, claimed := p.dirClaims[tables.WireRoot+"/"+top]; !claimed && !p.claimsFile(file) {
-			return "", nil
+	answer, ok := p.fileModules[file]
+	if !ok {
+		held := true
+		if rest, below := strings.CutPrefix(path.Dir(file), tables.WireRoot+"/"); below {
+			top, _, _ := strings.Cut(rest, "/")
+			_, claimed := p.dirClaims[tables.WireRoot+"/"+top]
+			held = claimed || p.claimsFile(file)
 		}
+		if held {
+			answer.module, answer.err = p.set.ModuleOf(file)
+		}
+		p.fileModules[file] = answer
 	}
-	return p.set.ModuleOf(file)
+	return answer.module, answer.err
 }
 
 func (p *policy) claimsFile(file string) bool {
@@ -315,9 +345,8 @@ func (p *policy) usecase(dir string) string {
 
 // inWireRule says whether file is in a module's own wire family or is its own events file.
 func (p *policy) inWireRule(file string) bool {
-	return slices.ContainsFunc(p.claims, func(c tables.ModuleClaim) bool {
-		family := c.Kind == tables.DirectoryClaim && c.Path == tables.WireRoot+"/"+c.Module && strings.HasPrefix(file, c.Path+"/")
-		return family || c.Path == tables.WireRoot+"/events/"+c.Module+".go" && c.Path == file
+	return p.eventsFiles[file] || slices.ContainsFunc(p.wireFamilies, func(prefix string) bool {
+		return strings.HasPrefix(file, prefix)
 	})
 }
 

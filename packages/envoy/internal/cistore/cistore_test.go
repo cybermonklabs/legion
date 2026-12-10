@@ -32,8 +32,8 @@ func connectNATS(t testing.TB) (*natsgo.Conn, func()) {
 	return conn, conn.Close
 }
 
-// openStore opens the store on conn with the package's own options, then the caller's (WithClock
-// among them), and waits for its cache to be ready.
+// openStore opens with the test's IO timeout clock, then the caller's options, and waits for its
+// cache. An explicit WithClock replaces that default for tests that measure the store's bounds.
 func openStore(t testing.TB, conn *natsgo.Conn, options ...Option) *Store {
 	t.Helper()
 	return openStoreWithTTL(t, conn, time.Hour, options...)
@@ -42,7 +42,8 @@ func openStore(t testing.TB, conn *natsgo.Conn, options ...Option) *Store {
 // openStoreWithTTL is openStore with the bucket's expiry ttl.
 func openStoreWithTTL(t testing.TB, conn *natsgo.Conn, ttl time.Duration, options ...Option) *Store {
 	t.Helper()
-	st, err := Open(t.Context(), conn, logging.New("test"), append([]Option{WithReplicas(1), WithTTL(ttl)}, options...)...)
+	defaults := []Option{WithReplicas(1), WithTTL(ttl), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}
+	st, err := Open(t.Context(), conn, logging.New("test"), append(defaults, options...)...)
 	if err != nil {
 		t.Fatalf("open cistore: %v", err)
 	}
@@ -62,14 +63,10 @@ func standingFake() *clocktest.Fake {
 	return clocktest.New(time.Date(2026, 9, 7, 4, 0, 0, 0, time.UTC))
 }
 
-// stampsOn is a store's clock whose moments read fake and whose waits run on the real clock: the
-// moments the store stamps (a record's LastEventAt, a claim's ClaimedAt, a refreshed claim's) and
-// the moment runSummaryTick runs a pass at are fake's, which the row moves, while the backoff after
-// a lost compare-and-swap and a caller's RecordWait are pauses of the call that makes them, which
-// on fake, moved only between the row's calls, would never end. It is for a row whose store loses
-// a compare-and-swap, by design or on a defect: a stale copy's read, another writer's write.
-func stampsOn(fake *clocktest.Fake) clock.Clock {
-	return clocktest.WithNow(clock.Real(), fake.Now)
+// stampsOn keeps fake timestamps and real compare-and-swap backoffs, while IO timeouts use the
+// test's wall-clock give-up. Moving the stamp clock must not end a pending IO call.
+func stampsOn(t testing.TB, fake *clocktest.Fake) clock.Clock {
+	return clocktest.TimeoutsAtGiveUp(t, clocktest.WithNow(clock.Real(), fake.Now))
 }
 
 // recordFor returns f's error, or an error once the shared wait gives up on f's return: a record

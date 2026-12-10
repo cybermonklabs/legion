@@ -133,6 +133,7 @@ import { type MutationKey, type QueryClient, QueryClientProvider } from "@tansta
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import {
   type BodyRead,
   commentA,
@@ -164,6 +165,7 @@ import { DESKTOP_WIDTH, issue, PHONE_WIDTH, stubViewport } from "../margin/margi
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
+import { conversationCommentsQuery } from "./conversation-comments";
 import { saveCommentEdit } from "./send-request";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -328,7 +330,10 @@ async function openConversation(
       const changed = [{ ...conversationComment, body, edited_at: "2026-09-21T00:00:00Z" }];
       reads.lists.comments = changed;
       act(() => {
-        queryClient.setQueryData(["comments", "CORE-1"], changed);
+        queryClient.setQueryData(conversationCommentsQuery("CORE-1").queryKey, {
+          pageParams: [null],
+          pages: [commentThreadPage(changed)],
+        });
       });
     },
     changeUnseen: (body) => {

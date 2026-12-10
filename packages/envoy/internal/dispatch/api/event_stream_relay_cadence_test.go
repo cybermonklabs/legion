@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -230,7 +231,7 @@ func newCadenceRelay(t *testing.T, deps Deps, database *store.Store) (*eventStre
 		case <-lifetime.Done():
 		}
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		testwait.Returns(t, "the cadence relay's generation goroutines (its listener and its run) to return once its lifetime ended", relay.wait)
 	})

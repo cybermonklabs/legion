@@ -128,10 +128,10 @@ fields: `priority` for a priority-first band, `part` and `kind`, `partPlace` of 
 within its band and part, `holdsSlot`, `since` for returned work or `ownRank` and `rootKey` for
 a new start, and `reason`. `why` on any issue of your tree that is not working now says the
 same in one word and one sentence: `claim_stopped`, a claim nothing will wake; `waiting`, this
-line, or a next change whose roles' start waits for the head its last pull request merged;
-`blocked`, a Dispatch link or an open child below it; `unlisted`, an issue the record
-holds in the workflow that no admission list places. Your resume task says what answered the
-wait.
+line, or a next change whose roles' start waits for the head of the merge that change starts
+from, the newest merge of the run in the issue's own repository; `blocked`, a Dispatch link or
+an open child below it; `unlisted`, an issue the record holds in the workflow that no admission
+list places. Your resume task says what answered the wait.
 Act on neither the place nor the wait.
 A person's request after the approval becomes a requirement only in the spec, at a version they
 approve; its work goes in this tree's pull request.
@@ -196,7 +196,7 @@ line names `spec` and not `criteria`, register a root's Verification document as
 Register each on this issue's own document for that step. The tree's work waits for
 those gates, and when a gate's `design-approved` arrives, start nothing. In `merging` the work is
 already through every gate and may have merged, so register no document and ask no human to approve
-one. The merge puts the issue in `verifying`. Its first fresh read opens the production check in
+one. The last merge puts the issue in `verifying`. Its first fresh read opens the production check in
 the tester's session, where the project opens one. The issue waits in `verifying` and closes only
 after its Verification checks pass, and after that production check passes where there is one.
 
@@ -228,6 +228,8 @@ controller when Dispatch maps it to none, to file. A defect that needs a person'
 decision, a deploy window or work much larger than this tree's own, and any other problem that
 needs a decision, is a `dispatch ask`
 (`skill://legion-worker/references/findings.md`).
+An issue may have as many pull requests as its work needs, and a fix in another repository can be one of them, linked on the issue (`dispatch issue-update --issue <KEY> --external-link <url>`).
+The issue's work ends when none of its pull requests is open.
 An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.
 A product, scope, or design decision the human
 must make, yours, one a worker escalated or one a child's architect sent you, is an ask block you
@@ -243,11 +245,13 @@ A decision you send a role about a task is such a reply too: write it in that ta
 first, then send its link. A role acts on no decision that has no Dispatch record, so a decision
 you send by message alone comes back to you as a request to write it there.
 
-The merge does not close the issue: once a pull request merges while its issue awaits the merge,
+The merge does not close the issue: once a pull request merges while its issue awaits the merge and
+no other pull request of the issue is open,
 the daemon puts the issue in `verifying`. It closes only after its Verification checks pass and
 every issue beneath it has left the workflow. Where the project opens a production check, the issue
 also waits for that check to pass. That check runs in the tester's own session, on the pull request,
-and asks nothing of you. Your acceptance comes before the merge where the issue's task holds your
+and needs no acceptance from you. For a no-PR next change, coordinate independent results as `skill://legion-worker/references/next-change-with-no-pull-request.md` says.
+Your acceptance comes before the merge where the issue's task holds your
 step `acceptance:owner`: the pass of the step before it moves the issue to `accepting` (in the
 default steps, the reviewer's approval). That step's notice of it comes to you for the root, and
 for another issue when neither its own architect nor an architect between it and the root holds its
@@ -293,13 +297,12 @@ name that gap in your acceptance comment and decide there how each delivered ite
 this head; none may stay unmet. Checks you write close the `criteria` step where it is gated.
 A tester completion that rejects the implementer's results goes back to the implementer, or to
 the earlier step its completion names; a worker that reports no surface reaches the changed path gets the surface built
-in its own small pull request from the default branch, under the issue, and in a child only when the surface
-needs another repository, and waits, with its
+in its own small pull request from the default branch, under the issue, and waits, with its
 phase and its task kept, until you tell it to continue (`envoy_publish` to its role topic, which
 wakes it when its idle pod was released): once the surface's pull request
 merges.
 
-A merge is never a human to-do: open no `dispatch ask` for it. The merger merges the pull request
+A merge is never a human to-do: open no `dispatch ask` for it. The merger merges each pull request
 itself, at the head it read and under the repository's own rules. Only what no worker can do — a
 repository setting or an App permission a person must change — reaches you, from the merger.
 

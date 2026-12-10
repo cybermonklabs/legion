@@ -3,9 +3,13 @@ package pmdoc
 import (
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // A document a caller writes is stored as its rendering, so one whose rendering does not read back
@@ -31,6 +35,56 @@ func TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise(t *testing.
 		if want == ErrRenderingRefused && !strings.Contains(err.Error(), "an empty list item followed by a blank line") {
 			t.Errorf("ParseForWrite(%q) = %v, want it to name the shape its rendering holds", markdown, err)
 		}
+	}
+}
+
+// Read-back refusals keep the writer's quoted text but log only a block and difference kind
+// or a refusal class, never the document text.
+func TestARefusedWriteIsLoggedWithNoTextOfTheDocument(t *testing.T) {
+	// Not parallel: it replaces the default logger with logtest.SetDefault.
+	const address = "person-7@example.com"
+	logs := &logtest.Recorder{}
+	logtest.SetDefault(t, logs)
+	doc := &Node{Type: "doc", Children: []*Node{{
+		Type:     "paragraph",
+		Attrs:    Attrs{BlockID: Some("b1")},
+		Children: []*Node{{Type: "text", Text: "Registered by " + address + "."}},
+	}}}
+	back, err := ParseRendering("Registered by " + address + " twice.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := misreads(doc, back, skip{})
+	if len(found) != 1 {
+		t.Fatalf("the paragraph has %d misreads, want one", len(found))
+	}
+	if err := refuseMisread(found[0], nil, nil); !errors.Is(err, ErrMisreadRendering) || !strings.Contains(err.Error(), address) {
+		t.Fatalf("a paragraph stored as other words = %v; want ErrMisreadRendering quoting the text", err)
+	}
+	_, refusal := ParseRendering(":::callout{kind=\"" + address + "\"}\nRegistered.\n:::\n")
+	if err := refuseMisread(misread{}, refusal, nil); !errors.Is(err, ErrRenderingRefused) || !strings.Contains(err.Error(), address) {
+		t.Fatalf("a callout whose kind is an address = %v; want ErrRenderingRefused quoting the kind", err)
+	}
+	lines := map[string]map[string]string{}
+	for _, record := range logs.Records() {
+		if strings.Contains(record.Message, address) {
+			t.Errorf("a log message holds document text: %q", record.Message)
+		}
+		attributes := map[string]string{}
+		record.Attrs(func(attribute slog.Attr) bool {
+			attributes[attribute.Key] = attribute.Value.String()
+			if strings.Contains(attribute.Value.String(), address) {
+				t.Errorf("the line %q holds document text in %s: %q", record.Message, attribute.Key, attribute.Value.String())
+			}
+			return true
+		})
+		lines[record.Message] = attributes
+	}
+	if got, want := lines["pmdoc: refused a write whose markdown reads back otherwise"], map[string]string{"block": "b1", "difference": "paragraph text"}; !maps.Equal(got, want) {
+		t.Errorf("the misread's line holds %v, want %v", got, want)
+	}
+	if got, want := lines["pmdoc: refused a write whose markdown cannot be read back"], map[string]string{"refusal": ErrUnknownElement.Error()}; !maps.Equal(got, want) {
+		t.Errorf("the refusal's line holds %v, want %v", got, want)
 	}
 }
 

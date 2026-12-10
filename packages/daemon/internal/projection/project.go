@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -51,6 +52,13 @@ type Inputs struct {
 	Experiments []config.Experiment
 	// Claims are the supervision claims of this moment, which the claim views are built from.
 	Claims []supervise.Claim
+	// ClaimsOf, where it is set, is read for the claims in place of Claims, once the admission
+	// judgement has named the roots of the live trees (blockers.AdmissionJudgement.Live), with the
+	// records the state lists: one issue's record (the record route) reads only the claims its
+	// entry needs, its own issue's and, where its tree is live, its tree's members', beside the
+	// project's live claims (internal/daemon's source.Record), and judges liveness by the rule the
+	// quiet measure reads.
+	ClaimsOf func(issues []record.Issue, liveRoots map[string]struct{}) ([]supervise.Claim, error)
 	// Stranded are the claims the daemon judges nothing will wake (workflow.Stranded), handed
 	// in because that judgement reads the gated steps and the released wakes over the store and
 	// this package may not read internal/workflow: it is what says an issue's work has stopped
@@ -186,23 +194,31 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	for _, check := range openChecks {
 		checks[check.Issue] = append(checks[check.Issue], checkView(check))
 	}
-	// The three facts each issue's view reads of its own rows — its phase rows, its pull request and
+	// The three facts each issue's view reads of its own rows — its phase rows, its pull requests and
 	// its design gates — are each read once for every issue the state lists, before the loop below,
 	// which looks each issue up in the answers and makes no statement of its own. Each bulk read
 	// answers an issue what its read by key answers it of what this state reads
-	// (record.Store.AllPhases beside Phases, PullRequestsOf beside PullRequest, Gates beside
-	// GatesOf), and leaves the rest out: the phase rows are read for the issues of project alone,
-	// as the assignments above are, with only the columns this state reads of them
-	// (record.Store.AllPhases), the claim and the step's task among them, which name the worker on
-	// each role's step (record.WorkerClaim, below), and PullRequestsOf loads none of what each
-	// pull request remembers of its settled heads, since the state shows none of it and writes no
-	// record back. An issue holding no row has no entry, which reads as the empty list, the nil
-	// pull request and the empty gates.
+	// (record.Store.AllPhases beside Phases, PullRequestSetsAndMergesOf beside PullRequestSetsOf and
+	// MergePullRequest, Gates beside GatesOf), and leaves the rest out: the phase rows are read for
+	// the issues of project alone, as the assignments above are, with only the columns this state
+	// reads of them (record.Store.AllPhases), the claim and the step's task among them, which name
+	// the worker on each role's step (record.WorkerClaim, below), and PullRequestSetsAndMergesOf
+	// loads none of what each pull request remembers of its settled heads, since the state shows
+	// none of it and writes no record back. An issue holding no row has no entry, which reads as the
+	// empty list, the empty set, the nil merge and the empty gates.
 	phases, err := in.Store.AllPhases(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err
 	}
-	pullRequests, err := in.Store.PullRequestsOf(ctx, in.Tx, keys)
+	// Every issue's set of pull requests and its merge, by issue key, from one read of their rows
+	// for the whole state (record.Store.PullRequestSetsAndMergesOf). The set is each pull request on
+	// the branch of its plan's task and each pull request it links, in any repository
+	// (dispatch://INFRA-5910 D2), which the issue serves under `pullRequests`. The merge is the own
+	// pull request of the task that merges, or of the issue where it has no plan rows: what the
+	// issue serves as its own pull request, open or merged, the pull request whose round's wait it
+	// serves where none of its set is open (issuePullRequest), and the one pull request of the set
+	// whose decision is the reviewer's row's (reviewerOn).
+	sets, merges, err := in.Store.PullRequestSetsAndMergesOf(ctx, in.Tx, keys)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -221,6 +237,26 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		refusedBranches[refusal.Issue] = refusal
 	}
 
+	// The admission block is the one judgement of it (blockers.JudgeAdmissionUnder, which builds it
+	// with blockers.AdmissionOf), read in this transaction's snapshot like every other fact here,
+	// under the rule the state is read under (Inputs.SlotRule), so the line, the held words and the
+	// answer of `why` below place each issue by the rule that placed it in the pass. The line it
+	// judged, the mirror rows it judged the links from and the facts it read are what each issue's
+	// view below is read from, so a member's place and every issue's `why` come from the judgement
+	// whose lists the block serves. The block carries the P0 holders as well, the count admission's
+	// cap readers make (record.HoldersOf), so the number the state gives is the number the pass
+	// admitted under. It is read before the claims, since a reader of one issue's claims
+	// (Inputs.ClaimsOf) reads its tree's members only where the judgement names its tree live.
+	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)
+	if err != nil {
+		return api.State{}, err
+	}
+	claims := in.Claims
+	if in.ClaimsOf != nil {
+		if claims, err = in.ClaimsOf(issues, judged.Live); err != nil {
+			return api.State{}, err
+		}
+	}
 	// The wake each claim's own view names, read from the one list the state's `wakesWaiting` is
 	// taken from, so a claim view and that list report the same wake (api.ClaimWakes); a launch held
 	// out of the pacing is on its claim's view alone.
@@ -234,8 +270,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// the claim the admission pass weighs. Two claims can hold one role (record.WorkerClaim: a
 	// numbered agent `<role>-<n>` of it beside the role's own claim) — so the issue and the role do
 	// not name the claim, and the worker's token does.
-	entries := make(map[claim.Token]claimEntry, len(in.Claims))
-	for _, current := range in.Claims {
+	entries := make(map[claim.Token]claimEntry, len(claims))
+	for _, current := range claims {
 		entries[current.Token] = claimEntry{given: current.GivenEntry, handshake: current.Handshake}
 	}
 	// The project's token, as the claims of its issues spell it (claim.ProjectToken of the
@@ -243,8 +279,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// claim and reads as given nothing.
 	projectToken, _ := claim.ProjectToken(in.Project)
 
-	claimViews := make(map[claim.Token]api.ClaimView, len(in.Claims))
-	for _, current := range in.Claims {
+	claimViews := make(map[claim.Token]api.ClaimView, len(claims))
+	for _, current := range claims {
 		if current.Locator != nil {
 			if err := current.Locator.Validate(); err != nil {
 				return api.State{}, fmt.Errorf("project claim %s: %w", current.Token, err)
@@ -271,7 +307,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// and for the observed view of the state (Observe) alike, by the one definition both read
 	// (listIssues), and put on both views' issues by one function (putListed): the two views cannot
 	// disagree about what Dispatch observes.
-	listed, unrecorded := listIssues(issues, phases, slots, in.Claims, projectToken)
+	listed, unrecorded := listIssues(issues, phases, slots, claims, projectToken)
 
 	// The wakes the pacing holds, as the state names them beside the claim views that name
 	// their own: one list, set here, so the two readings come from one place.
@@ -419,25 +455,27 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			view.EntryQueuedAt, view.EntryConfirmedAt = handshakeTimes(workerEntry(handshakeRole).handshake, issue.Generation)
 		}
 
-		var pr *record.PullRequest
-		if recorded, found := pullRequests[issue.Key]; found {
-			pr = &recorded
+		// The issue's own pull request is its merge, open or merged, and where it has none the
+		// newest open pull request of its set (issuePullRequest), served with the decision of its
+		// own review round (reviewerOn): the plugin reads it as the task's own, and its exception
+		// for a branch GitHub deleted once that pull request merged holds only where it is merged
+		// (packages/pi-shared/src/handoff-record.ts). What the review round waits on from GitHub is
+		// that of the newest open pull request of the set, else of the merge (issuePullRequest).
+		// Each pull request of the set is served under `pullRequests`, each with the decision of
+		// its own review round (reviewerOn).
+		var merge *record.PullRequest
+		if recorded, found := merges[issue.Key]; found {
+			merge = &recorded
 		}
-		if pr != nil {
-			reviewDecision := ""
-			if reviewer.Decision != nil {
-				reviewDecision = reviewer.Decision.State
-			}
-			view.PullRequest = &api.PullRequestView{
-				Repo:           pr.Repo,
-				Number:         pr.Number,
-				Head:           pr.HeadSHA,
-				State:          string(pr.State),
-				MergeState:     string(pr.MergeState),
-				ReviewDecision: reviewDecision,
-			}
+		set := sets[issue.Key]
+		pr := issuePullRequest(set, merge)
+		own := merge
+		if own == nil {
+			own = pr
 		}
-		view.MergeWait = mergeWaitView(issue, reviewer, pr)
+		view.PullRequest = pullRequestView(own, reviewerOn(reviewer, own, merge))
+		view.PullRequests = setPullRequestViews(set, reviewer, merge)
+		view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, pr, merge), pr)
 
 		gates := gatesOf[issue.Key]
 		gate := record.SpecGate(gates)
@@ -494,19 +532,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		if issue.Project == in.Project {
 			own = append(own, issue)
 		}
-	}
-	// The admission block is the one judgement of it (blockers.JudgeAdmissionUnder, which builds it
-	// with blockers.AdmissionOf), read in this transaction's snapshot like every other fact here,
-	// under the rule the state is read under (Inputs.SlotRule), so the line, the held words and the
-	// answer of `why` below place each issue by the rule that placed it in the pass. The line it
-	// judged, the mirror rows it judged the links from and the facts it read are what each issue's
-	// view below is read from, so a member's place and every issue's `why` come from the judgement
-	// whose lists the block serves. The block
-	// carries the P0 holders as well, the count admission's cap readers make (record.HoldersOf), so
-	// the number the state gives is the number the pass admitted under.
-	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)
-	if err != nil {
-		return api.State{}, err
 	}
 	projected.Admission = api.AdmissionOf(judged.Block)
 	rows, facts, line, trees := judged.Rows, judged.Facts, judged.Line, judged.Live
@@ -653,7 +678,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// The measure is read once for the whole state (quietTrees), from the records and the claims
 	// this pass already holds, and a live root is always one of its trees whatever its own
 	// status says (record.QuietTrees), so the lookup below cannot miss.
-	quiet := quietTrees(own, in.Claims, in.Now)
+	quiet := quietTrees(own, claims, in.Now)
 	for _, issue := range own {
 		if _, live := trees[issue.Tree]; !live {
 			continue
@@ -1138,10 +1163,12 @@ func checkView(check record.ProductionCheck) api.CheckView {
 	return view
 }
 
-// mergeWaitView is what an issue's review round waits on from GitHub (api.MergeWaitView), and nil
-// for a round that waits on nothing there. The rule is classify.RoundWaitsOnMergeState, the one
-// the engine reads to decide whether this round waits on a read of GitHub (workflow's
-// reviewRound), so the view carries the object for exactly the rounds the daemon is reading for.
+// mergeWaitView is what the review round of pr, the newest open pull request of the issue's set
+// else its merge (issuePullRequest), waits on from GitHub (api.MergeWaitView), nil for a round that
+// waits on nothing there; reviewer is the reviewer's row as it bears on pr (reviewerOn). The rule is
+// classify.RoundWaitsOnMergeState, the one the engine reads to decide whether this round waits on
+// a read of GitHub (workflow's reviewRound and mergeStateOwed), so the view carries the object for
+// exactly the rounds the daemon is reading for.
 // The daemon also reads on a head move or a base push for an active pull request, to find a
 // conflict. Those reads put no wait on the view. The rule holds only for an open pull request, so
 // a record of a closed or merged one carries no wait here, and not for a head the record holds in
@@ -1176,4 +1203,78 @@ func mergeWaitView(issue record.Issue, reviewer record.PhaseRow, pr *record.Pull
 		view.ToldHead, view.ToldState = reviewer.Decision.ToldStuckHead, string(reviewer.Decision.ToldStuckState)
 	}
 	return view
+}
+
+// pullRequestView is pr as the state serves it (api.PullRequestView), nil for none: the issue's
+// own pull request and each of its set are built here alike. reviewer is the reviewer's row as it
+// bears on pr (reviewerOn), whose decision is the latest review round's.
+func pullRequestView(pr *record.PullRequest, reviewer record.PhaseRow) *api.PullRequestView {
+	if pr == nil {
+		return nil
+	}
+	view := &api.PullRequestView{
+		Repo:       pr.Repo,
+		Number:     pr.Number,
+		Head:       pr.HeadSHA,
+		State:      string(pr.State),
+		MergeState: string(pr.MergeState),
+	}
+	if reviewer.Decision != nil {
+		view.ReviewDecision = reviewer.Decision.State
+	}
+	return view
+}
+
+// issuePullRequest is the pull request whose review round's wait on GitHub an issue serves
+// (api.Issue.MergeWait), and the one it serves as its own (api.Issue.PullRequest) where it has no
+// merge: of set, its set of pull requests, the newest open one, the one GitHub changed last
+// (record.PullRequest.ChangedAfter: the later HeadUpdatedAt, a pull request with none the oldest,
+// then the higher number); where none of set is open, merge, the issue's merge; nil for neither.
+// An issue with a merge serves that merge as its own, open or merged.
+func issuePullRequest(set []record.PullRequest, merge *record.PullRequest) *record.PullRequest {
+	var newest *record.PullRequest
+	for at := range set {
+		if pr := &set[at]; pr.State == record.PullRequestOpen && (newest == nil || pr.ChangedAfter(newest)) {
+			newest = pr
+		}
+	}
+	if newest != nil {
+		return newest
+	}
+	return merge
+}
+
+// reviewerOn is the reviewer's row as it bears on pr, a pull request of the issue's set or its
+// merge, holding the decision of pr's own review round, as the workflow judges that round
+// (workflow's roundsOwn and decisionRow): for the round's own pull request, merge, the issue's
+// own, or where the issue has none, a pull request it does not link, the row itself; for a pull
+// request the issue links that is not its own, the row holding the decision pr holds itself
+// (record.PullRequest.ReviewDecision); and for another pull request on the task's branch that the
+// issue does not link, which no round reviews, the zero row. A nil pr bears the row.
+func reviewerOn(reviewer record.PhaseRow, pr, merge *record.PullRequest) record.PhaseRow {
+	switch {
+	case pr == nil, merge == nil && !pr.Linked,
+		merge != nil && pr.Number == merge.Number && strings.EqualFold(pr.Repo, merge.Repo):
+		return reviewer
+	case pr.Linked:
+		reviewer.Decision = pr.ReviewDecision
+		return reviewer
+	}
+	return record.PhaseRow{}
+}
+
+// setPullRequestViews is set, an issue's set of pull requests in its order, as the state serves it
+// under `pullRequests` (api.SetPullRequestView), nil for none: each pull request with its task,
+// whether the issue links it, and the decision of its own review round, read from reviewer, the
+// issue's reviewer's row, and merge, the issue's own pull request (reviewerOn).
+func setPullRequestViews(set []record.PullRequest, reviewer record.PhaseRow, merge *record.PullRequest) []api.SetPullRequestView {
+	if len(set) == 0 {
+		return nil
+	}
+	views := make([]api.SetPullRequestView, len(set))
+	for at := range set {
+		pr := &set[at]
+		views[at] = api.SetPullRequestView{PullRequestView: *pullRequestView(pr, reviewerOn(reviewer, pr, merge)), Task: pr.Task, Linked: pr.Linked}
+	}
+	return views
 }

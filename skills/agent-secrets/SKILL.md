@@ -13,7 +13,7 @@ Every message the client prints is explained at https://cybermonklabs.github.io/
 
 - Each granted secret reaches `<command>`'s environment under its own name. Nothing runs unless every name is granted.
 - `--reason` is necessary wherever a person or the model judge decides: such a request that carries none is denied whole. A request every name of which is granted at once needs none. Write one sentence the approver can decide on, and name in it the issue you work on.
-- Each key says who decides a request for it, beside the guidance a model judge decides by: `agent-secrets --help` names the form that prints both. Meet that guidance in `--reason`. The judge grants a request or refuses it for good (77); one it cannot decide goes to the key's person.
+- Each key says who decides a request for it, beside the guidance a model judge decides by: `secret show` prints both. Meet that guidance in `--reason`. The judge grants a request or refuses it for good (77); one it cannot decide goes to the key's person.
 - A session that must not block passes `--wait 0s` and reads the decision later: `agent-secrets --help` names the form that reads it.
   The same command run again (the same names, `--ttl` and `--target`) uses the live grant or joins the waiting request, and asks nobody again.
 - A request that waits for a person is already in that person's Dispatch Inbox, with a link to the broker's page that decides it (https://cybermonklabs.github.io/legion/broker/concepts/#approvals).
@@ -85,7 +85,8 @@ After a grant the client writes `agent-secrets: <names> from <source>` to stderr
 
 ## Where a name comes from
 
-The broker tells a session no names. A name comes from your instructions, your role prompt, a skill or the issue you work on; there is no list to browse.
+The broker tells a session no names, but where your cloud credential can read the store, the client's `secret list` lists its secrets (`agent-secrets --help`).
+Other names, such as a GitHub profile with a `source`, come from your instructions, your role prompt, a skill or the issue you work on.
 Request a secret only to use it for the work in front of you: every request is recorded against your session with its reason, and can reach a person.
 
 ## Before you say that a service is out of reach

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A page that reconnects after it missed up to 3,000 events, whose encodings total at most 16 MiB,
+  is sent the events it missed and refreshes only the reads they name. Before, a page more than 256
+  events or 1 MiB behind refreshed every read it held. A page whose live feed falls behind catches
+  up within the same limits. The limits bound the memory and the work of one catch-up, not a span of
+  time. The server logs each time the live feed drops a page that fell behind, each catch-up after
+  that, and each time it ends a page's feed as behind. Each line says how many events and bytes the
+  page was behind, and whether each count is exact, a lower bound or unknown.
+time: 2026-12-09T15:32:14Z
+custom:
+  Issue: live-replay-bound

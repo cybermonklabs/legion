@@ -24,15 +24,19 @@ The native command's anchored `--skip` leaves the following rows to the existing
   `TestWebDisplayFixture` writes the committed fixture rather than checking it, so a run here would
   ask nothing of it, and `TestTheWebFixtureFindsItsFilesFromAnyDirectory` stats that same file;
   envoy-go-build runs both as a `go_test_part`, the first with `--check`;
+
 - the backend count's tests of `cmd/cipher` and `internal/cipher/api`, which envoy-go-skips runs as
   targets of its skips unit, in one build and environment, and whose `test.log` its count step reads
   ([What the backend count counts](#what-the-backend-count-counts));
+
 - the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads.
 
 ## How the native package assignments are validated
 
 Both native callers request only the `packages/envoy` entry of `.github/go-legs.yaml`.
 `.github/scripts/go_legs.py` reads that entry and validates its package placement against `go list ./...` before printing a leg's arguments.
+The package and test listings use `go_build_tags.go_environment()`, which drops the caller's Go toolchain, platform and flag settings and disables the user's `go env -w` file with `GOENV=off`.
+The helper resolves the module's toolchain once with `go env GOROOT` before the offline package listing, then runs the listings with that binary and `GOTOOLCHAIN=local`.
 Every package has one place: one whole-package leg, all test groups of one job, or `elsewhere` with the job that runs it.
 The Envoy race and API entries remain part of that placement validation even though their jobs execute through Bazel.
 
@@ -65,7 +69,8 @@ fake, the in-process AWS store and a memory secrets file (`onEachStore`), and th
 a broker whose settings name each store, each row that runs the command reading the injection line
 that names its store's kind (`source.withSettings`), all in `./cmd/cipher/`; and
 `GET /v1/settings` answering each store's own fields beside the Google exchange audience, in
-`./internal/cipher/api/`. The two targets run only those tests, and the step counts the
+`./internal/cipher/api/`.
+The two targets run only those tests, and the step counts the
 passes of each on every store the registry's files name, so a test whose half on one store was
 skipped or removed, or that lives in neither package, reads 0 there and fails, as the
 verification's check c8 requires.
@@ -88,12 +93,13 @@ the tests it is about.
 
 ## Why the race-impossible step and job have these timeouts
 
-`docs_norace_test`'s allowance adds 103 s of measured other work, 88.6 s for settlement past ygo's queue and 35.9 s for upload past the decode cap.
-The sum is about 228 s, not a measured whole-binary duration.
+`docs_norace_test`'s allowance adds 103 s of measured other work, 88.6 s for settlement past ygo's queue, 35.9 s for upload past the decode cap, and 28.7 s for the two room-heap tests (`TestAnEditedRoomHoldsOneCopyOfItsDocument` 26.97 s and `TestABlocksReadInstallsAndReusesTheResidentEntry` 1.76 s).
+The two room-heap times are per-test times from one build Job with a 4-CPU quota and `GODEBUG=checkfinalizers=1`, not times on a CI runner.
+The sum is about 256 s, not a measured whole-binary duration.
 `api_pg_stat_test` measured up to 223 s.
-Eight minutes is twice the roughly 228 s allowance, rounded up, and `--test_timeout=480` enforces that test allowance.
+`--test_timeout=480`, eight minutes, enforces that test allowance and is about 1.87 times the 256 s sum.
 
-One measurement of the norace-target step took 322 s with its longest binary at 128 s, leaving about 194 s, about 3.2 minutes, for compilation; the step allows about 4 minutes for it.
+One measurement of the norace-target step, before the two room-heap tests joined `docs_norace_test`, took 322 s with its longest binary at 128 s, leaving about 194 s, about 3.2 minutes, for compilation; the step allows about 4 minutes for it.
 Beside the Bazel step, the job holds about 2 minutes for setup, the second Postgres's 3-minute bound, 3 minutes for the CPU record and the round-trip probe's 7 (5+2).
 
 ## What the natslive step runs

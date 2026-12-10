@@ -474,9 +474,10 @@ func (args *WebhookListenerArgs) resolve(name string) (listenerSettings, error) 
 // validate refuses the inputs NewWebhookListener cannot build a working listener from, each a
 // core.InputError naming its input: a plain input holding a seed (seededPlainInput), an omitted
 // webhooks, then each webhook's secret ARN against webhooks, then the environment's plain inputs
-// (rendering.ListenerEnv.Check), the sender limit among them, then a listed webhook without a
-// target group, the network, the token, the execution role, the namespace, the role settings and
-// the tags.
+// (rendering.ListenerEnv.Check), the sender limit among them, then a log group name that would
+// make an alarm's description longer than CloudWatch takes (rendering.CheckListenerLogGroup), then
+// a listed webhook without a target group, the network, the token, the execution role, the
+// namespace, the role settings and the tags.
 func (args *WebhookListenerArgs) validate() error {
 	if err := seededPlainInput(*args); err != nil {
 		return err
@@ -499,6 +500,9 @@ func (args *WebhookListenerArgs) validate() error {
 	// natsUrls may be known only later; the container definitions' apply refuses a bad one.
 	if err := args.environment(nil).Check(); err != nil {
 		return err
+	}
+	if err := rendering.CheckListenerLogGroup(args.LogGroupName); err != nil {
+		return core.InputErrorf("logGroupName", "logGroupName: %w", err)
 	}
 	if len(args.Webhooks) > 0 && args.TargetGroupArn == nil {
 		return core.InputErrorf("targetGroupArn", "targetGroupArn is required while webhooks lists one: a webhook's sender reaches the listener only through your load balancer's target group")

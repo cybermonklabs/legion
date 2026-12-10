@@ -149,6 +149,41 @@ for (const surface of ["document", "priority description", "issue-page row"] as 
   }
 }
 
+// SLOW(>=2s): Drives a real document's Undo and Redo through Tab and Shift+Tab on a list item.
+test("document: each Redo of Tab and Shift+Tab puts the caret where the key left it", async ({
+  page,
+}) => {
+  const editor = await openListSpec(page, "- A\n  - B\n- C\n- D\n", "D");
+  const flat: Item[] = [
+    ["A", null],
+    ["B", "A"],
+    ["C", null],
+    ["D", null],
+  ];
+  const nested: Item[] = [
+    ["A", null],
+    ["B", "A"],
+    ["C", null],
+    ["D", "C"],
+  ];
+  const caret = { anchor: ["D", 1], focus: ["D", 1] };
+  await placeCaretIn(editor, "after", "D");
+  expect(await listItems(editor)).toEqual(flat);
+  expect(await selectionInEditor(editor)).toEqual(caret);
+  for (const [step, key, items] of [
+    ["Tab", "Tab", nested],
+    ["Shift+Tab", "Shift+Tab", flat],
+    ["first Undo", "ControlOrMeta+z", nested],
+    ["second Undo", "ControlOrMeta+z", flat],
+    ["first Redo", "ControlOrMeta+Shift+z", nested],
+    ["second Redo", "ControlOrMeta+Shift+z", flat],
+  ] as const) {
+    await page.keyboard.press(key);
+    expect(await listItems(editor), step).toEqual(items);
+    expect(await selectionInEditor(editor), step).toEqual(caret);
+  }
+});
+
 // SLOW(>=2s): Drives a real document through Ctrl+M, another key, then Tab in a list item.
 test("the keyboard exit arms only the next key in a document", async ({ page }) => {
   const editor = await openListSpec(page, "- Parent\n- Target\n", "Target");

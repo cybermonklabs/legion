@@ -15,13 +15,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
 
@@ -35,7 +38,8 @@ import (
 //     bytecode (PEP 552: the magic number, the flags 0b11, the module's source hash, the marshalled
 //     code), and beside it the hash file, the two `sha256sum` lines of the module and of that
 //     bytecode, and exits 0;
-//   - any other call waits, at most 10 s, for the file BYTECODE_SWAP_GO names, where one is named,
+//   - any other call waits for the file BYTECODE_SWAP_GO names, where one is named, or exits
+//     without running the module if the owning test binary dies while it waits. Once released, it
 //     lists its own directory (mode, size and mtime of each entry), and then, where the hash file
 //     is there, reads the module and the bytecode once each and runs the code object it loads from
 //     those bytes, compiling nothing, with __cached__ the bytecode's path, only where both sha256
@@ -93,9 +97,11 @@ if args == ["--build-bytecode"]:
     sys.exit(0)
 
 go = os.environ.get("BYTECODE_SWAP_GO")
-for _ in range(1000):
-    if not go or os.path.exists(go):
-        break
+while go and not os.path.exists(go):
+    try:
+        os.kill(OWNER_PID, 0)
+    except ProcessLookupError:
+        sys.exit(1)
     time.sleep(0.01)
 
 before = listing()
@@ -133,15 +139,15 @@ sys.exit(status)
 `
 
 // bytecodeLauncher is the stand-in launcher run by python, appending each --build-bytecode run's
-// directory to the file builds names: written into the script, since the install's runs hand the
-// check none of the test's environment.
+// directory to the file builds names. It embeds that path and the Go test binary's PID, since the
+// install's runs hand the check none of the test's environment.
 func bytecodeLauncher(t *testing.T, python, builds string) string {
 	t.Helper()
 	quoted, err := json.Marshal(builds)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return "#!" + python + " -IB\nBUILDS = " + string(quoted) + "\n" + bytecodeLauncherBody
+	return "#!" + python + " -IB\nBUILDS = " + string(quoted) + "\nOWNER_PID = " + strconv.Itoa(os.Getpid()) + "\n" + bytecodeLauncherBody
 }
 
 // bytecodeProgram is a module the stand-in launcher runs: it reads its standard input, as the
@@ -251,16 +257,17 @@ func bytecodeRuns(t *testing.T, path string) []bytecodeRun {
 	return runs
 }
 
-// bytecodeShapes are the two guarded calls the rows make: a text, and a gh call that writes.
+// bytecodeShapes are the two guarded calls the rows make: a text, and a gh call that writes, each
+// under the caller's ctx.
 var bytecodeShapes = []struct {
 	name, mode string
-	write      func(t *testing.T, g *Guard) error
+	write      func(ctx context.Context, g *Guard) error
 }{
-	{"a text", "check-public-text", func(t *testing.T, g *Guard) error {
-		return g.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
+	{"a text", "check-public-text", func(ctx context.Context, g *Guard) error {
+		return g.Text(ctx, TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
 	}},
-	{"a gh call", "gh-guard", func(t *testing.T, g *Guard) error {
-		_, err := g.GhCall(bound(t), GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}, Repo: "invented-org/invented-repo", Sent: &GhSent{}})
+	{"a gh call", "gh-guard", func(ctx context.Context, g *Guard) error {
+		_, err := g.GhCall(ctx, GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}, Repo: "invented-org/invented-repo", Sent: &GhSent{}})
 		return err
 	}},
 }
@@ -353,7 +360,7 @@ func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(
 	for _, shape := range bytecodeShapes {
 		t.Run(shape.name+" runs the pair from its private copy", func(t *testing.T) {
 			base, record := t.TempDir(), filepath.Join(t.TempDir(), "record")
-			if err := shape.write(t, bytecodeGuard(t, check, manifest, bytecode, record, base)); err != nil {
+			if err := shape.write(testwait.Context(t), bytecodeGuard(t, check, manifest, bytecode, record, base)); err != nil {
 				t.Fatalf("the write under the pair = %v, want it cleared", err)
 			}
 			runs := bytecodeRuns(t, record)
@@ -396,7 +403,7 @@ func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(
 
 	t.Run("told no pair, the copy holds the four files and the module compiles", func(t *testing.T) {
 		base, record := t.TempDir(), filepath.Join(t.TempDir(), "record")
-		if err := bytecodeShapes[0].write(t, bytecodeGuard(t, check, manifest, "", record, base)); err != nil {
+		if err := bytecodeShapes[0].write(testwait.Context(t), bytecodeGuard(t, check, manifest, "", record, base)); err != nil {
 			t.Fatalf("the write with no pair told = %v, want it cleared", err)
 		}
 		runs := bytecodeRuns(t, record)
@@ -433,7 +440,7 @@ func copyTree(t *testing.T, src, dst string) {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(target, body, info.Mode().Perm())
+		return testexec.WriteFile(target, body, info.Mode().Perm())
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -490,14 +497,16 @@ func runInstalled(t *testing.T, dir, evilRan string) int {
 // and, the first time a reader closes sumsName there (readClosed) — readHeldBytecode reads the
 // bytecode and then the hash file, so the guard's read of the pair has just ended — renames pyc
 // and sums over the pair, each written beside the install first, makes the file goFile names,
-// which the stand-in waits for before it runs, counts the swap and stops watching. stop ends the
-// watch and answers the count; the test's cleanup calls it too, before watchInstall's closes the
-// descriptor the watch reads.
-func swapPairOnRead(t *testing.T, install, pycName, sumsName string, pyc, sums []byte, goFile string) (stop func() int64) {
+// which the stand-in waits for before it runs, counts the swap and stops watching. It answers the
+// context the guarded call runs under, which ends at stop or when the watch ends without its swap:
+// on an error before goFile is made, or at the test binary's deadline, so the stand-in waiting for
+// goFile is stopped with that call. stop ends the watch and answers the count; the test's cleanup
+// calls it too, before watchInstall's closes the descriptor the watch reads.
+func swapPairOnRead(t *testing.T, install, pycName, sumsName string, pyc, sums []byte, goFile string) (ctx context.Context, stop func() int64) {
 	t.Helper()
 	pycache := filepath.Join(install, bytecodeDir)
 	fd := watchInstall(t, pycache)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	var swaps atomic.Int64
 	done := make(chan struct{})
 	go func() {
@@ -527,6 +536,9 @@ func swapPairOnRead(t *testing.T, install, pycName, sumsName string, pyc, sums [
 			swaps.Add(1)
 			return false
 		})
+		if swaps.Load() == 0 {
+			cancel()
+		}
 	}()
 	stop = func() int64 {
 		cancel()
@@ -534,7 +546,7 @@ func swapPairOnRead(t *testing.T, install, pycName, sumsName string, pyc, sums [
 		return swaps.Load()
 	}
 	t.Cleanup(func() { stop() })
-	return stop
+	return ctx, stop
 }
 
 // A pair at the install that is not the one the pod's launcher built and told the role is never
@@ -670,7 +682,7 @@ func TestBytecodePairTamperedAtSourceIsNotRun(t *testing.T) {
 			evilRan := filepath.Join(t.TempDir(), "evil-ran")
 			for _, shape := range bytecodeShapes {
 				base, record := t.TempDir(), filepath.Join(t.TempDir(), "record")
-				err := shape.write(t, bytecodeGuard(t, check, manifest, tc.told, record, base, "BYTECODE_EVIL_RAN="+evilRan))
+				err := shape.write(testwait.Context(t), bytecodeGuard(t, check, manifest, tc.told, record, base, "BYTECODE_EVIL_RAN="+evilRan))
 				failed := setupFailure(t, err)
 				if failed.Why != whyOtherCheck || !strings.Contains(err.Error(), BytecodeCheckerVar+"=") ||
 					!strings.Contains(err.Error(), "could not be verified") || !strings.Contains(err.Error(), tc.want) {
@@ -712,8 +724,8 @@ func TestBytecodePairTamperedAtSourceIsNotRun(t *testing.T) {
 				base, record := t.TempDir(), filepath.Join(t.TempDir(), "record")
 				guard := bytecodeGuard(t, filepath.Join(dir, checkName), manifest, bytecode, record, base,
 					"BYTECODE_EVIL_RAN="+evilRan, "BYTECODE_SWAP_GO="+goFile)
-				stop := swapPairOnRead(t, dir, pycName, sumsName, evilPyc, evilSums, goFile)
-				err := shape.write(t, guard)
+				ctx, stop := swapPairOnRead(t, dir, pycName, sumsName, evilPyc, evilSums, goFile)
+				err := shape.write(ctx, guard)
 				if swaps := stop(); swaps != 1 {
 					t.Fatalf("the other role swapped the pair %d times, want once, so this row proves nothing (inotify saw no read of the hash file)", swaps)
 				}

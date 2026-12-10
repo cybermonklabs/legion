@@ -583,7 +583,11 @@ test("a reader's undo, through y-prosemirror's undo manager, of deleting a heade
         "the reader's undo brought the other writer's table back without the repair"
       ).toEqual(REPAIRED);
     },
-    { access: "edit", blockSchema: serverBlockSchema }
+    // The document's own editor, whose Undo is the room's (`undo: "shared"`): only there does
+    // y-prosemirror's undo manager capture a reader's edit. An editor with local Undo answers
+    // Mod-z through prosemirror-history alone, and its Yjs manager captures nothing
+    // (`connectWithLocalUndo`, ./shared-undo.ts).
+    { access: "edit", blockSchema: serverBlockSchema, undo: "shared" }
   );
 });
 

@@ -39,6 +39,7 @@ go_test(
         "enroll_test.go",
         "holds_for_its_session_test.go",
         "identity_policy_test.go",
+        "issuers_test.go",
         "kept_member_kind_test.go",
         "machine_credential_test.go",
         "operator_test.go",

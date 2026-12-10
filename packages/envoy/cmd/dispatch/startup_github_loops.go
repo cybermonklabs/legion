@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -77,14 +78,20 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	// requests, so a run missed whole on a head other webhooks recorded, and a head whose
 	// pull_request event was lost, are not repaired. It is a timer over rows the `pull_request`
 	// events write, so beside a listener that marks records a pass with no unread head reads
-	// nothing of GitHub for heads. After the heads it lists the runs of the two CI-results
-	// workflows of each project's default repository
-	// created since its last listing of them, never before 7 days ago, and in a process's first
-	// pass and once a day after those of the last 72 days, the longest a run can hold a fresh
-	// report after a re-run (cireconcile.CIResultsSweepReach), and reads each completed run whose
-	// latest attempt no read is recorded of, at most 100 a pass (cireconcile's readCIResultsRuns),
-	// with the reader ciReconciler builds on the pass's own client and the rename pairs openDatabase
-	// read.
+	// nothing of GitHub for heads. A process's first pass takes up first the heads whose record
+	// its start read found missing, newest first, then the rest, newest first. After the heads, or
+	// once only a fifth of the pass's bound is left (cireconcile.CIResultsShare), when it takes up
+	// the heads it left after them, it lists the runs of the two CI-results workflows of each
+	// project's default repository created since its last listing of them, never before 7 days
+	// ago, and in a process's first pass and once a day after those of the last 72 days, the
+	// longest a run can hold a fresh report after a re-run (cireconcile.CIResultsSweepReach), and
+	// reads each completed run whose latest attempt no read is recorded of, at most 100 a pass
+	// (cireconcile's readCIResultsRuns), with the reader ciReconciler builds on the pass's own
+	// client and the rename pairs openDatabase read. A process's first listing of each workflow
+	// lists the runs of its recent window (cireconcile's Reconciler.recentSince and recentUntil)
+	// ahead of any sweep's older windows; it moves neither the watermark nor the sweep's position,
+	// so the watermark misses no run, the sweep still lists every run of the 72 days in later
+	// passes, and its reads count among the 100.
 	ciReconcileInterval := cireconcile.Interval
 	if boot.CIReconcileInterval > 0 {
 		ciReconcileInterval = boot.CIReconcileInterval
@@ -145,7 +152,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	switch {
 	case len(mergeWindow) > 0:
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, mergeWindow, slog.Default()).
-			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck)
+			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow)
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
 		// (mergewindow.MergeWindowChannel) and by Dispatch's events, never by a request for a read.

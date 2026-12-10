@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -1139,12 +1140,13 @@ func (k callerKind) contracts(t *testing.T, contract int, claims []supervise.Cla
 	return at.restore, at.strip
 }
 
-// fixturePodOf places the fixture's pod at statePodAddr, as stateServer's own CallerPod does.
-func fixturePodOf(addr netip.Addr) (string, bool) {
+// fixturePodOf places the fixture's pod at statePodAddr, the issue pod of statePodIssue, as
+// stateServer's own CallerPod does.
+func fixturePodOf(addr netip.Addr) (runtime.CallerPod, bool) {
 	if addr == netip.MustParseAddr(statePodAddr) {
-		return statePodUID, true
+		return runtime.CallerPod{UID: statePodUID, Issue: statePodIssue}, true
 	}
-	return "", false
+	return runtime.CallerPod{}, false
 }
 
 // askedBody is the body handler answers a GET of target from this caller, which must be a 200

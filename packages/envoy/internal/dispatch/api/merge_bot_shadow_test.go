@@ -588,6 +588,82 @@ func TestTheShadowReportIncludesEarlierEntriesInACumulativeMergeGroup(t *testing
 	}
 }
 
+func TestTheShadowReportDoesNotUseAnOutcomeFromAnEarlierQueueEntry(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		conclusion string
+		verdict    string
+	}{
+		{name: "later success", conclusion: "success", verdict: "lands"},
+		{name: "later member failure", conclusion: "failure", verdict: "leaves"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			earlier := shadowOutcome(1, mergebot.OutcomeLeftOther, shadowAt(1, 20), 99, "")
+			earlier.GroupSHA = "earlier"
+			records := &shadowRecords{
+				groups: []mergebot.Group{
+					{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), BaseSHA: "old-base", Size: 4, Mode: mergebot.ModePrint, Members: []mergebot.Member{{Number: 1, Head: "h1"}}},
+					{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(2, 30), BaseSHA: "new-base", Size: 4, Mode: mergebot.ModePrint, Members: []mergebot.Member{{Number: 1, Head: "h1"}}},
+				},
+				reads: []mergebot.QueueRead{
+					shadowQueueRead(shadowAt(1, 0), "earlier", 1),
+					{Repo: shadowRepo, ReadAt: shadowAt(2, 0), Groups: []mergebot.QueueGroup{}},
+					shadowQueueRead(shadowAt(3, 0), "later", 1),
+				},
+				outcomes: []mergebot.Outcome{earlier},
+				bases:    map[string]string{"later": "new-base"},
+			}
+			if row.conclusion == "failure" {
+				records.causes = []mergebot.RunCause{{Repo: shadowRepo, Run: 101, Attempt: 1, GroupSHA: "later", At: shadowAt(3, 10), Verdict: "leaves", Named: []int{1}, Tests: []string{"//packages/envoy:api_test"}}}
+			}
+			handler, _ := shadowServer(t, records, []shadowRun{{id: 101, sha: "later", created: shadowAt(3, 1), conclusion: row.conclusion}}, nil)
+			run := shadowRunOf(t, shadowOf(t, handler, "alice"), 101)
+			if run.BotVerdict != row.verdict || len(run.Members) != 1 {
+				t.Fatalf("later run = %+v, want one known member and verdict %s", run, row.verdict)
+			}
+			if run.Members[0].Outcome != nil {
+				t.Errorf("earlier entry's outcome was attached to the later run: %+v", run.Members[0].Outcome)
+			}
+			want := mergeBotShadowDifferenceV2{Kind: "unknown", Number: 1, GitHub: "unknown", Bot: row.verdict, Reason: "outcome_not_recorded"}
+			if !slices.Contains(run.Differences, want) || slices.ContainsFunc(run.Differences, func(d mergeBotShadowDifferenceV2) bool { return d.Kind == "outcome" }) {
+				t.Errorf("later run differences = %+v, want an unknown comparison rather than an old entry's verdict", run.Differences)
+			}
+		})
+	}
+}
+
+func TestTheShadowReportComparesAnOutcomeFromACumulativePredecessor(t *testing.T) {
+	t.Parallel()
+	first := shadowOutcome(1, mergebot.OutcomeLanded, shadowAt(3, 0), 99, "")
+	first.GroupSHA = "predecessor"
+	second := shadowOutcome(2, mergebot.OutcomeLanded, shadowAt(3, 0), 101, "")
+	second.GroupSHA = "later"
+	records := &shadowRecords{
+		groups: []mergebot.Group{{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), BaseSHA: "base", Size: 4, Mode: mergebot.ModePrint, Members: []mergebot.Member{{Number: 1, Head: "h1"}, {Number: 2, Head: "h2"}}}},
+		reads: []mergebot.QueueRead{
+			shadowQueueRead(shadowAt(1, 0), "predecessor", 1),
+			{Repo: shadowRepo, ReadAt: shadowAt(2, 0), Groups: []mergebot.QueueGroup{
+				{GroupSHA: "predecessor", Entries: []mergebot.QueueEntry{{Number: 1, Head: "h1", Position: 1}}},
+				{GroupSHA: "later", Entries: []mergebot.QueueEntry{{Number: 2, Head: "h2", Position: 2}}},
+			}},
+		},
+		outcomes: []mergebot.Outcome{first, second},
+		bases:    map[string]string{"later": "base"},
+	}
+	handler, _ := shadowServer(t, records, []shadowRun{{id: 101, sha: "later", created: shadowAt(2, 1), conclusion: "success"}}, nil)
+	run := shadowRunOf(t, shadowOf(t, handler, "alice"), 101)
+	if run.BotVerdict != "lands" || len(run.Members) != 2 {
+		t.Fatalf("cumulative run = %+v, want its two known members and lands", run)
+	}
+	if run.Members[0].Outcome == nil || run.Members[0].Outcome.Kind != mergebot.OutcomeLanded || run.Members[1].Outcome == nil {
+		t.Errorf("cumulative outcomes = %+v, want both the predecessor's and this group's outcomes", run.Members)
+	}
+	if len(run.Differences) != 0 {
+		t.Errorf("cumulative differences = %+v, want the recorded outcomes compared as agreement", run.Differences)
+	}
+}
+
 func TestTheShadowReportDoesNotInventACauseFromAnEndedHead(t *testing.T) {
 	t.Parallel()
 	records := &shadowRecords{

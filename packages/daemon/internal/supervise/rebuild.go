@@ -312,6 +312,8 @@ func (m *Machine) giveBackHeld() {
 //   - mu, idle, decidingMu, deciding: the lock the decision holds, and its waiters.
 //   - ctx, deps, log: the values NewMachine was given.
 //   - onDurableState: the daemon installs it after NewMachine (internal/daemon's supervisor.add).
+//   - keptPlace: the position a suspension or stop kept for the claim's next launch
+//     (keepWakePlace), still held in memory across a refused write; a spent one reads as none (IsZero).
 //   - view: readers hold the pointer, and build publishes the rebuilt claim into it.
 //   - stopping: true only inside a runtime call of this decision.
 //   - turnsEnded: a count the daemon reads across decisions (internal/daemon's supervisor.add).

@@ -47,7 +47,9 @@ import (
 // creates and raises no bucket's stream either, so each bucket is found at its open
 // (bus.EnsureKeyValue), and a bucket the server lacks, or holds at fewer copies than
 // ENVOY_NATS_REPLICAS, ends the open naming the create or raise the server refused; no keeper
-// raises a bucket after. The client is named envoy-listener and this listener's instance. In a
+// raises a bucket after. Either client runs the consumer naming mode cfg read
+// (bus.WithConsumerNames), which the session consumers' connection takes from it
+// (connectSessionDelivery). The client is named envoy-listener and this listener's instance. In a
 // test build that set publishAckWaitBuild, the client, on either branch, waits that build's wait
 // for each stored publish's acknowledgement (publishAckWaitOptions); in every other build it waits
 // the bus's own bound. Through natsStart.options it takes storeRequestWaitBuild's wait as its
@@ -61,7 +63,7 @@ func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, st
 		return bus.ConnectOwningStream(cfg.NATSURLs, slices.Concat(listenerStreamOptions(cfg), []bus.ConnectOption{name}, publishAckWaitOptions(), start.options())...)
 	}
 	readStream := bus.WithStartCheck(func(client *bus.Client) error { return edgeStreamPresent(client, start.clock, edgeStreamRead) })
-	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithSilentCutDetection(), name, readStream}, publishAckWaitOptions(), start.options())...)
+	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithSilentCutDetection(), name, bus.WithConsumerNames(cfg.ConsumerNames), readStream}, publishAckWaitOptions(), start.options())...)
 }
 
 // edgeStreamRead bounds an edge listener's read of the stream at its start, on the start's clock

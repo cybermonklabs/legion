@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "pgstore",
+    srcs = ["pgstore.go"],
+    importpath = "github.com/sjawhar/envoy/consumernames/pgstore",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/consumernames",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "pgstore_test",
+    srcs = [
+        "memdb_test.go",
+        "pg_test.go",
+        "pgstore_test.go",
+    ],
+    embed = [":pgstore"],
+    deps = [
+        "//packages/envoy/consumernames",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

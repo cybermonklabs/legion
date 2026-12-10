@@ -409,18 +409,26 @@ export function githubDefaultBranchWorkflowSubject(
   return `${githubRepositoryPrefix(owner, repo)}.default_branch.workflow.${sanitizeSubjectSegment(workflowFilename)}.${sanitizeSubjectSegment(action)}.${sanitizeSubjectSegment(event)}`;
 }
 
-export function isGithubDefaultBranchWorkflowSubject(
-  subject: string
-): subject is GithubDefaultBranchWorkflowSubject {
+/** Reads the action of a valid default-branch workflow subject, including unknown actions. */
+export function githubDefaultBranchWorkflowAction(subject: string): string | undefined {
   const tokens = subject.split(".");
-  return (
+  if (
     tokens.length === 9 &&
     tokens[0] === "notifications" &&
     tokens[1] === "github" &&
     tokens[4] === "default_branch" &&
     tokens[5] === "workflow" &&
     tokens.every((token) => token !== "")
-  );
+  ) {
+    return tokens[7];
+  }
+  return undefined;
+}
+
+export function isGithubDefaultBranchWorkflowSubject(
+  subject: string
+): subject is GithubDefaultBranchWorkflowSubject {
+  return githubDefaultBranchWorkflowAction(subject) !== undefined;
 }
 
 export type GithubJobAction = "completed";

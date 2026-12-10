@@ -74,6 +74,22 @@ func documentDialer(t *testing.T) *gws.Dialer {
 	return &dialer
 }
 
+// authenticateHocuspocusPeer completes token authentication and returns the server's reply.
+func authenticateHocuspocusPeer(t *testing.T, connection *gws.Conn, artifactID string) (subtype uint64, scope string) {
+	t.Helper()
+	sendToken(t, connection, artifactID, "0")
+	decoder := readUntil(t, connection, 2) // Hocuspocus authentication.
+	subtype, err := decoder.ReadVarUint()
+	if err != nil {
+		t.Fatalf("read Hocuspocus authentication subtype: %v", err)
+	}
+	scope, err = decoder.ReadVarString()
+	if err != nil {
+		t.Fatalf("read Hocuspocus authentication scope: %v", err)
+	}
+	return subtype, scope
+}
+
 // awaitServerClose reads connection, discarding every frame, until the server ends the socket,
 // and fails the test, naming what, when the read ended on socketDeadline instead. The two ends
 // are different facts, and a read loop that stops at the first error cannot tell them apart: a
@@ -307,45 +323,9 @@ func TestHocuspocusAuthenticationCommunicatesSchemaReadOnly(t *testing.T) {
 	}
 	testcleanup.Add(t, func() { _ = connection.Close() })
 
-	auth := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-		encoder.WriteVarString(artifactID)
-		encoder.WriteVarUint(2) // Hocuspocus authentication message.
-		encoder.WriteVarUint(0) // Token authentication payload.
-		encoder.WriteVarString("0")
-	})
-	if err := connection.WriteMessage(gws.BinaryMessage, auth); err != nil {
-		t.Fatalf("send schema authentication: %v", err)
-	}
-
-	connection.SetReadDeadline(socketDeadline(t))
-	for {
-		_, message, err := connection.ReadMessage()
-		if err != nil {
-			t.Fatalf("read schema authentication reply: %v", err)
-		}
-		decoder := encoding.NewDecoder(message)
-		if _, err := decoder.ReadVarString(); err != nil {
-			t.Fatalf("read Hocuspocus document name: %v", err)
-		}
-		kind, err := decoder.ReadVarUint()
-		if err != nil {
-			t.Fatalf("read Hocuspocus message kind: %v", err)
-		}
-		if kind != 2 {
-			continue
-		}
-		subtype, err := decoder.ReadVarUint()
-		if err != nil {
-			t.Fatalf("read Hocuspocus authentication subtype: %v", err)
-		}
-		scope, err := decoder.ReadVarString()
-		if err != nil {
-			t.Fatalf("read Hocuspocus authentication scope: %v", err)
-		}
-		if subtype != 2 || scope != "readonly" {
-			t.Fatalf("schema authentication = subtype %d scope %q, want authenticated readonly", subtype, scope)
-		}
-		return
+	subtype, scope := authenticateHocuspocusPeer(t, connection, artifactID)
+	if subtype != 2 || scope != "readonly" {
+		t.Fatalf("schema authentication = subtype %d scope %q, want authenticated readonly", subtype, scope)
 	}
 }
 
@@ -764,6 +744,14 @@ func TestShutdownClosesDocumentPeers(t *testing.T) {
 		defer state.mu.Unlock()
 		return fmt.Sprintf("%d connections", len(state.connected)), len(state.connected) == 1
 	})
+	// Sending the Hocuspocus token, the peer's first message, clears ygo's 30-second first-read
+	// HandshakeTimeout deadline, and awaiting its authentication reply confirms ygo has read it,
+	// so awaitServerClose observes Service.Shutdown's close rather than a handshake timeout.
+	subtype, scope := authenticateHocuspocusPeer(t, connection, artifactID)
+	if subtype != 2 {
+		t.Fatalf("document authentication = subtype %d (%q), want authenticated (2)", subtype, scope)
+	}
+
 	shutdown := make(chan error, 1)
 	go func() { shutdown <- service.Shutdown(context.Background()) }()
 	awaitServerClose(t, connection, "Shutdown closing the browser's socket")

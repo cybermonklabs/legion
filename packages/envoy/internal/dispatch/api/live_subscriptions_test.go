@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -399,7 +400,7 @@ type idleWriterHold struct {
 
 func newIdleWriterHold(t *testing.T) *idleWriterHold {
 	writer := &idleWriterHold{held: make(chan struct{}), resume: make(chan struct{}), done: make(chan struct{})}
-	t.Cleanup(func() { close(writer.done) })
+	testcleanup.Add(t, func() { close(writer.done) })
 	return writer
 }
 
@@ -777,7 +778,7 @@ func TestASubscriptionsContextEndsWhenItsSocketEnds(t *testing.T) {
 				return running, nil
 			}}
 			rig := newLiveSocketRig(t, testServerOptions{testHooks: true, liveKinds: map[string]liveKind{liveEventsView: bound}}, nil)
-			t.Cleanup(func() { close(release) })
+			testcleanup.Add(t, func() { close(release) })
 			client := rig.dial(t, asUser("alice"))
 			client.send(t, liveSubscribe("e", eventsView(), ""))
 			testwait.Receive(t, "the events subscription's start", started)

@@ -246,17 +246,21 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[myAnswersV2Query](r).pageQuery
-	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset)
+	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{})
 	if err == nil && len(answers.Rows) == 0 && query.Offset > 0 {
 		var first model.MyAnswersResponse
-		first, err = s.readMyAnswers(r, caller, 1, 0)
+		first, err = s.readMyAnswers(r, caller, 1, 0, historyFilters{})
 		answers.Total = first.Total
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newPage(answers.Rows, answers.Total, query))
+	items := make([]model.MyAnswerItem, len(answers.Rows))
+	for index, row := range answers.Rows {
+		items[index] = row.MyAnswerItem
+	}
+	WriteJSON(w, http.StatusOK, newPage(items, answers.Total, query))
 }
 
 // markV2 is one mark of the caller's (the route map's section (e)): its kind, its target's id, and

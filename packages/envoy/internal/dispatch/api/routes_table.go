@@ -279,20 +279,19 @@ type routeDecl struct {
 	// (refuseNewChildP0WithoutScope). Their personal tokens hold the set each token's row
 	// names. A broker-issued token that acts for its person holds `person` alone
 	// (brokerTokenActor), except three: an approve-only token, which holds `person` and `approve`
-	// and calls only the routes that state ApproveOnly; a confirmed box sign-in's token, which
-	// holds `person` and `approve` (brokerSignInApproveScopes) and is refused 403
-	// BROWSER_SIGN_IN_REQUIRED on the routes that create or approve a credential
+	// and may call the routes of the approve list and caller-introspection routes; a confirmed
+	// box sign-in's token, which holds `person` and `approve` (brokerSignInApproveScopes) and is
+	// refused 403 BROWSER_SIGN_IN_REQUIRED on the routes that create or approve a credential
 	// (CreatesCredential, refuseLimitedToken); and a Dispatch sign-in's token, which holds the ones
 	// of `person` and `p0` its person approved; no other broker-issued token holds `p0`. The
 	// shared token, a pod's service-account token, a project-scoped session's token and a
 	// broker-issued token that names a service and no person hold none of them.
 	//
 	// The scope `read` a read-only token holds is never one of these: a scope here is one the
-	// caller must hold, and no person holds that one. The routes such a credential may call are
-	// the GET routes whose declarations class them as reads (Read), which its own gate reads
-	// (refuseLimitedToken). The scope `results` a results token holds is never one of these
-	// either: the routes that token may call are the routes that state ResultsScope, which the
-	// same gate reads.
+	// caller must hold, and no person holds that one. The limited-token gate (refuseLimitedToken)
+	// admits a read-only credential on the GET routes classed as reads (Read) and on
+	// caller-introspection routes. The scope `results` is not an OAuthScopes value either: the
+	// same gate admits a results token on routes that state ResultsScope or CallerIntrospection.
 	//
 	// A route that takes an id written short needs no scope of its own for it: the prefix layer
 	// (resolveIDPrefixes, ID) runs inside this gate - register wraps the gate around it, so a
@@ -305,11 +304,12 @@ type routeDecl struct {
 
 	// Read is the read class of a GET route: what it writes when it serves a request, the note
 	// that says so, and how it answers a read at a past time, its as_of kind (AsOf) with what it
-	// answers at a cut (AtACut) (readEntry, read_classes.go). A route a read-only credential may
-	// call is one whose class is readWritesNothing; every other route, and GET /ws/live beside
-	// them, answers such a caller 403 READ_ONLY_TOKEN before anything else the route does
-	// (refuseLimitedToken), so a route added later is closed to it until someone has read the
-	// handler and classed it here.
+	// answers at a cut (AtACut) (readEntry, read_classes.go). The limited-token gate
+	// (refuseLimitedToken) admits a read-only credential on a readWritesNothing route or a
+	// caller-introspection route. Every other route and GET /ws/live answer 403 READ_ONLY_TOKEN
+	// before anything else the route does, so a route added later is closed to it until someone
+	// has read the handler and classed it here. On a caller-introspection POST the token can
+	// reach the write layers, where signInRequired returns false.
 	//
 	// Every GET route states a class and a kind, and no other route states either: a write is not
 	// a read whatever its handler does, and register refuses to mount a table that breaks either
@@ -322,14 +322,14 @@ type routeDecl struct {
 
 	// ResultsScope is a route a results token may call: a token the secrets broker minted from a
 	// result entry for one CI run, which holds the scope results alone and names a person, one
-	// project and the run (model.Credential.ResultsOnly). Every route that does not state
-	// ResultsScope, and GET /ws/live beside them, answers such a token 403 RESULTS_ONLY_TOKEN
-	// before anything else the route does (refuseLimitedToken), so a route added later stays
-	// closed to it until its file states it. It is no value of OAuthScopes: a scope there is one
-	// the caller must hold, and no person holds results, so ResultsScope says what a credential
-	// that holds results alone may still call rather than what a route requires; for the same
-	// reason the route index (GET /api/v1), the OpenAPI document and the reference generated from
-	// it do not carry it.
+	// project and the run (model.Credential.ResultsOnly). Every route that states neither
+	// ResultsScope nor CallerIntrospection, and GET /ws/live beside them, answers such a token
+	// 403 RESULTS_ONLY_TOKEN before anything else the route does (refuseLimitedToken), so a
+	// route added later stays closed to it until its declaration admits it. It is no value of
+	// OAuthScopes: a scope there is one the caller must hold, and no person holds results, so
+	// ResultsScope says what a credential that holds results alone may still call rather than
+	// what a route requires; for the same reason the route index (GET /api/v1), the OpenAPI
+	// document and the reference generated from it do not carry it.
 	ResultsScope bool
 
 	// CreatesCredential marks a route that a box sign-in with approve cannot call
@@ -339,10 +339,10 @@ type routeDecl struct {
 	// ApproveOnly is a route an approve-only token may call: the token the secrets broker mints
 	// for a person's approve grant, binds to its own pod's key and spends through its proxy, never
 	// released (model.Credential.ApproveOnly). It acts as its person with the scopes person and
-	// approve (brokerApproveOnlyScopes), and every route that does not state ApproveOnly, and GET
-	// /ws/live beside them, answers it 403 APPROVE_ONLY_TOKEN before anything else the route does
-	// (refuseLimitedToken), so a route added later stays closed to it until its file states
-	// it.
+	// approve (brokerApproveOnlyScopes). Every route that states neither ApproveOnly nor
+	// CallerIntrospection, and GET /ws/live beside them, answers it 403 APPROVE_ONLY_TOKEN
+	// before anything else the route does (refuseLimitedToken), so a route added later stays
+	// closed to it until its declaration admits it.
 	//
 	// The routes that state it are the routes whose OAuthScopes name approve, the routes that
 	// settle what a person settles, less two: the mint and the change of a personal token, since a
@@ -409,13 +409,17 @@ func declaredRoute(name string) (routeDecl, bool) {
 	return routeDecl{}, false
 }
 
-// readClassRefusals names, sorted, every way the table's declarations fail to class their reads,
-// each line naming its route: a GET route stating no class, one whose Writes is no class at all, a
-// GET that writes (readWritesState) stating no WriteNote to name what it writes, a GET route
-// stating no as_of kind (AsOf) or one that is no kind at all, asOfCaller on a route but GET
-// /api/v1/whoami and GET /api/v2/me (asOfCallerRows), a route of kind answers stating no AtACut,
-// a route of another kind stating one, and a route that is not a GET stating any of it, which
-// would open a write to a credential minted only to read. register refuses to mount a table this
+// readClassRefusals names, sorted, the table's invalid read classes and caller-introspection
+// marks, each line naming its route. For read classes it names a GET route stating no class, one
+// whose Writes is no class at all, a GET that writes (readWritesState) stating no WriteNote to
+// name what it writes, a GET route stating no as_of kind (AsOf) or one that is no kind at all,
+// asOfCaller on a route but GET /api/v1/whoami and GET /api/v2/me (asOfCallerRows), a route of
+// kind answers stating no AtACut, a route of another kind stating one, and a route that is not a
+// GET stating any of it, which would open a write to a credential minted only to read. It also names a route stating
+// CallerIntrospection that callerIntrospectionRoutes does not name, and one stating it beside
+// CreatesCredential or CreatesCredentialStates, since the mark admits every credential class past
+// the limited-token gate (refuseLimitedToken); it does not refuse one of those routes without the
+// mark, which only refuses limited tokens there. register refuses to mount a table this
 // names anything for, so a GET route added later is served to no read-only credential and
 // answers no as_of until someone has read its handler and classed it.
 //
@@ -425,6 +429,14 @@ func readClassRefusals(routes []apiRoute) []string {
 	var refused []string
 	for _, route := range routes {
 		name, entry := route.Method+" "+route.Pattern, route.Read
+		if route.CallerIntrospection {
+			if !callerIntrospectionRoutes(name) {
+				refused = append(refused, name+": this route may not state CallerIntrospection")
+			}
+			if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
+				refused = append(refused, name+": a caller-introspection route may not create a credential")
+			}
+		}
 		if route.Method != http.MethodGet {
 			if entry != (readEntry{}) {
 				refused = append(refused, name+": a route that is not a GET states a read class, and a write is no read")
@@ -487,7 +499,7 @@ func searchRefusalDescription() string {
 // and every generated client. The rows differ in one paragraph alone, `declares`, which says
 // which of the ten members that route declares and why there are two routes.
 func searchDescription(declares string) string {
-	return fmt.Sprintf("Full-text search ?q= across issues, documents, asks, comments, and messages, within ?project= when given: every match ranked on one list across the kinds by one score, the keyword leg's length-normalised rank and the meaning leg's cosine weighted onto one scale and summed, one page of ?limit= (1-50, default 20) from ?offset=, with the total match count and how many the pages can reach (each leg's best %d). A comment's, a message's and an ask's hit carries author, the actor that wrote it. ?kind= names one of issue, document, comment, ask and message and is repeated for each kind wanted: those kinds alone are ranked, counted and paged, and with no kind named every kind is. A q that is one issue key in any form a person writes it - CORE-1042, core-1042, CORE 1042, CORE1042, or the number alone, which names that issue of the project the number is read in, or of every project at once, all of them then heading the list in project order - puts that issue first. The number is read in ?project= when the search is narrowed to one, and otherwise in ?number_project=, the project of the page the search was made from: that parameter narrows nothing at all, so a search carrying it answers every project's rows, and a request naming both reads the number in the ?project= it filters by. A q is searched as typed, websearch_to_tsquery's AND of its words, whatever its length; only a q that matches nothing at all is searched a second time for its %d rarest words ORed, rarest by the document frequency the project's own term statistics hold. The \"phrase\", OR and -word forms are read as always, and the answer's query {operators, broadened} names the forms it read and whether that second search is what answered. ?status=, ?author= and ?updated_since= narrow every leg of the search beside ?project=: the status of the issue a row belongs to (a row with no issue, such as a project document, matches none), the actor id that wrote the item a row names (a person's login or a session id; an issue's and a document's is their creator), and the RFC3339 time at or after which that item was last written. The answer's filters echoes those four and never ?number_project=, which narrowed nothing. ?keywords_only=true runs the keyword leg alone and makes no embedding call, whatever embedder the deployment configured; its answer is not stamped degraded, because nothing is unavailable - the caller asked for the words alone. The command bar sends it on every keystroke, so a person typing waits on no model call and no reader of this route should take the bar's type-ahead for the hybrid path. A request leaving it out searches as it always did, by meaning too wherever an embedder is configured. %s A q under 2 characters that is not a single ASCII digit, or a kind outside those five, is 400 INVALID_QUERY. A q over %d characters is 400 CAP_EXCEEDED, a project or number_project that is not a project key 400 INVALID_PROJECT or INVALID_NUMBER_PROJECT, a repeated, blank or unreadable status, author or updated_since 400 INVALID_STATUS, INVALID_AUTHOR or INVALID_UPDATED_SINCE, and a keywords_only that is neither true nor false 400 INVALID_KEYWORDS_ONLY. %s",
+	return fmt.Sprintf("Full-text search ?q= across issues, documents, asks, comments, and messages, within ?project= when given: every match ranked on one list across the kinds by one score, the keyword leg's length-normalised rank and the meaning leg's cosine weighted onto one scale and summed, one page of ?limit= (1-50, default 20) from ?offset=, with the total match count and how many the pages can reach (each leg's best %d). A comment's, a message's and an ask's hit carries author, the actor that wrote it. ?kind= names one of issue, document, comment, ask and message and is repeated for each kind wanted: those kinds alone are ranked, counted and paged, and with no kind named every kind is. A q that is one issue key in any form a person writes it - CORE-1042, core-1042, CORE 1042, CORE1042, or the number alone, which names that issue of the project the number is read in, or of every project at once, all of them then heading the list in project order - puts that issue first. The number is read in ?project= when the search is narrowed to one, and otherwise in ?number_project=, the project of the page the search was made from: that parameter narrows nothing at all, so a search carrying it answers every project's rows, and a request naming both reads the number in the ?project= it filters by. A q is searched as typed, websearch_to_tsquery's AND of its words, whatever its length; only a q that matches nothing at all is searched a second time for its %d rarest words ORed, rarest by the document frequency the project's own term statistics hold. The \"phrase\", OR and -word forms are read as always, and the answer's query {operators, broadened} names the forms it read and whether that second search is what answered. ?status=, ?author= and ?updated_since= narrow every leg of the search beside ?project=: the status of the issue a row belongs to (a row with no issue, such as a project document, matches none), the actor id that wrote the item a row names (a person's login or a session id; an issue's and a document's is their creator), and the RFC3339 time at or after which that item was last written. The answer's filters echoes those four and never ?number_project=, which narrowed nothing. ?keywords_only=true runs the keyword leg alone and makes no embedding call, whatever embedder the deployment configured; its answer is not stamped degraded, because nothing is unavailable - the caller asked for the words alone. The command bar sends it on every keystroke, so a person typing waits on no model call and no reader of this route should take the bar's type-ahead for the hybrid path. A request leaving it out searches by meaning too wherever an embedder is configured, except that until comments and documents have vector indexes of their own a search of the present finds them by keyword only: a hit of either carries no block_id, and a search whose ?kind= names only comments, documents or both runs the keyword leg alone, unstamped and with no embedding call. A search at a past time (?as_of=) is unchanged and searches every kind by meaning too. %s A q under 2 characters that is not a single ASCII digit, or a kind outside those five, is 400 INVALID_QUERY. A q over %d characters is 400 CAP_EXCEEDED, a project or number_project that is not a project key 400 INVALID_PROJECT or INVALID_NUMBER_PROJECT, a repeated, blank or unreadable status, author or updated_since 400 INVALID_STATUS, INVALID_AUTHOR or INVALID_UPDATED_SINCE, and a keywords_only that is neither true nor false 400 INVALID_KEYWORDS_ONLY. %s",
 		contracts.SearchKindDepth, searchBroadenWords, declares, contracts.SearchQueryMax, searchRefusalDescription())
 }
 
@@ -512,6 +524,10 @@ const unsettledText = "unsettled is true when the markdown answered equals no st
 	"document holds edits no version holds yet, or its newest version was rendered by an older build; version is " +
 	"then the newest version, not the version of this text"
 
+// resultLineMarksText is what the result record and its dry run, under /api/v1 and /api/v2, say of
+// the `…` marks of the line they answer (lineWords).
+const resultLineMarksText = "The line marks each run of consecutive dropped words with one … in its place."
+
 // goingCatalogueDescription is the description GET /api/v1/going/catalogue serves. It names no
 // count of the tool specs: the description is committed in the OpenAPI documents, where a count
 // would change with every tool spec added. The answer's own rows are the count. The tools it
@@ -529,6 +545,33 @@ func goingCatalogueDescription() string {
 func replyQuoteDescription(field, code string) string {
 	return fmt.Sprintf("Beside %[1]s, quote and occurrence name the words of that block the reply quotes: quote is a run of characters of the block's plain text, its text runs joined with no markdown marks and no heading marker, and occurrence is which match of quote in that one block it is, counted from 0 with overlapping matches counted (0 where none is sent and the block holds quote once); the reply stores both. An occurrence without quote, a quote without %[1]s, an empty quote and an occurrence below 0 are each 400 %[2]s, naming the field. A quote the block's text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more than once with no occurrence is 409 TARGET_AMBIGUOUS.",
 		field, code)
+}
+
+// blockIndexOwedDescription is what each of the ten rows whose route names a block of a document
+// says of a block of a document whose block index is owed (blockIndexOwed): what is the row's own
+// words for the block, which "of a document" follows, and naming what the refusal names, with the
+// blocks that answer in its place (blockIndexOwedResolved). Its Retry-After is
+// blockIndexOwedRetryAfter, the header the refusal sends. It is one definition, as
+// replyQuoteDescription is, so that the ten rows state one rule and one number.
+func blockIndexOwedDescription(what, naming string) string {
+	return fmt.Sprintf("%s of a document whose block index is owed - its newest version is not indexed - is 409 BLOCK_INDEX_OWED with Retry-After: %d, naming %s",
+		what, blockIndexOwedRetryAfter, naming)
+}
+
+// blockIndexOwedResolved is what the refusal names on nine of those rows, the blocks that answer in
+// its place (owedBlock), and the blocks the caller may not see, which answer it as a block the
+// document does not hold does (refs.OwedBlockNode); the pre-mortem conversion's names its entry as
+// well, and no decision or reading is a check.
+const blockIndexOwedResolved = "the document and that version, but for a decision or a reading whose node the store holds, not gone, and the caller may see, which answers that node: a write of more than 2,000 blocks states one for each decision and reading its version holds. A block the caller may not see, of a document the caller may see, is that 409, as a block the document does not hold is, and once the document is indexed both answer as a block nobody holds"
+
+// referenceBlockIndexOwedDescription is blockIndexOwedDescription as both reference reads state it
+// (GET /api/v1/references and GET /api/v2/references), with the decisions and readings they refuse
+// that the other rows answer - one the owed version does not hold, whose node an earlier version's
+// typed-node pass left standing (blockWithText) - and the text and the last change they answer of
+// a block that answers.
+func referenceBlockIndexOwedDescription() string {
+	return blockIndexOwedDescription("An unpinned reference to a block", blockIndexOwedResolved) +
+		". A decision or a reading the owed version does not hold is that 409 as well, though its node stands: a write that runs no typed-node pass, an older build's among them, leaves the nodes an earlier version stated. A decision or a reading that answers carries its text as the owed version holds it and the last change the index records for it when it indexes that version, but for one whose text only another renderer version's respelling moved, whose last change answers the owed version while the index is owed."
 }
 
 // threadPageDescription is what each of the three issue thread lists says of its page
@@ -612,9 +655,8 @@ func patternThenMethod(leftPattern, leftMethod, rightPattern, rightMethod string
 	return cmp.Or(strings.Compare(leftPattern, rightPattern), strings.Compare(leftMethod, rightMethod))
 }
 
-// byPatternThenMethod is the one order (patternThenMethod) for the declarations. routes() sorts
-// what it mounts with it, and so does the results refusal, whose message promises the order
-// routes() mounts them in (resultsOnlyRefusal).
+// byPatternThenMethod is the order routes() sorts the declarations in (patternThenMethod).
+// The results refusal walks the mounted rows in routes() order (resultsOnlyRefusal).
 func byPatternThenMethod(left, right routeDecl) int {
 	return patternThenMethod(left.Pattern, left.Method, right.Pattern, right.Method)
 }

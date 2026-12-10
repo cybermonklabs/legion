@@ -12,7 +12,8 @@
 -- The default then becomes true, so each row written after this migration by a run's start
 -- (record.Postgres.MarkRunStarted, at an issue's first phase and for each issue above it) walks
 -- the retro beside the merge. The release's other insert of a row, the start of a retro step of a
--- run that has none (record.Postgres.MarkRetroStarted), writes false itself: such a run stands in
+-- run that has none (record.Postgres.MarkRunStarted with besideMerge false, called from workflow's
+-- markRunStartedAtRetro), writes false itself: such a run stands in
 -- the retro of the release before. A run with no row has not started, and walks the line of the
 -- release before until its start writes its row.
 --

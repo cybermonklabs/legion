@@ -71,11 +71,8 @@ type Readiness struct {
 //     answer, and a head GitHub has not answered, are not that answer (LeftOutNotMergeable).
 //   - Its checks were read at this head (LeftOutFactChecks), and a success stands there for ci-ok
 //     (LeftOutCIOKNotPassed) and for each required check (LeftOutCheckNotPassed, the check in
-//     Check) but the two Dispatch posts of its own judgement: the window's check
-//     (mergewindow.CheckRunName), and the bot's (mergewindow.BotCheckRunName), which passes on a
-//     head only after that head's group passed, so no read before a group counts it. The
-//     window's own verdict of this pass, which the
-//     admission carries, is the same judgement as its check run and is fresher than it. A check
+//     Check), excluding mergewindow.CheckRunName and mergewindow.BotCheckRunName.
+//     Counting either as a required check would make readiness circular. A check
 //     still running, one the record holds no conclusion of, a skipped one and a cancelled one are
 //     no success (the strict-success output of delivery.windowCheckResults).
 //   - Its issue's acceptance and before_merge results were read (LeftOutFactIssueResults) and

@@ -11,9 +11,13 @@ A gap that a result lists, and that its author could close with the data and too
   what it `serves`, its `surface` (`browser`, `cli` or `api`), its `run`, its `when` (`before_merge`, `after_merge` or `default_branch`) and its `negative_control`.
   The architect writes the checks; one carrying `ci_check` is CI's (`skill://legion-worker/references/ci-checks.md`).
 
-- **A result** is one run of one check: `dispatch result --issue <issue> --check <block id> --role <your role> --verdict pass --commit <sha>`, with `--surface`, `--run`, `--observed` and `--negative-control`.
+- **A result** is one run of one check: `dispatch result --issue <issue> --check <block id> --verdict pass --commit <sha>`, with `--surface`, `--run`, `--observed` and `--negative-control`.
   These refuse a bare `-`: use `--run-file` and its kin, one reading stdin per call.
   Put the printed line into the body unchanged.
+
+- Dispatch records the role that your session holds on the issue; the Legion daemon gives your session that role.
+  Pass no `--role`: the command does not send it.
+  If the answer says that your result has no role, do what the answer says: it says when a second record helps.
 
 - The surface is production-like (the real-process harness, a sandbox repository, a real browser, a development stack, staging) and has the resource the change touches;
   `--run` or `--observed` links to the run.
@@ -41,6 +45,8 @@ A gap that a result lists, and that its author could close with the data and too
   Where work merged into an integration branch, the default branch uses that branch's newest recorded landing whose final head holds the work's merge.
   The newest counting result chooses the commit whose verdicts decide the check.
   A pass and a fail at that commit leave the check not known until one is retracted.
+
+For a next change with no pull request, follow `skill://legion-worker/references/next-change-with-no-pull-request.md`.
 
 ## The rules every phase's evidence follows
 

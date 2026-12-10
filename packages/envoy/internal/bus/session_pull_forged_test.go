@@ -296,3 +296,38 @@ func TestAMessageInAPullsInboxNamingAnotherConsumersAckIsNotDeliveredAndAcksNoth
 	requireHeld("handed to the pull's inbox")
 	requireOneLine(t, logs, "WARN", pullDroppedLine, one, map[string]any{"consumer": "s-" + one, "reply": ack})
 }
+
+// HeardServer tells a pull that has heard the server from one that has not by whether receive took
+// anything of the server's, not by the moment it took it at: a clock may read any moment, the zero
+// time among them, and a heartbeat taken at that moment is heard all the same. Each row starts a
+// pull on a fake at its origin, asks before the server sent anything, hands receive a heartbeat as
+// nats.go decodes the server's (a status with no reply, Status 100), asks again at once, and asks
+// once more after the fake has moved, for the span on the pull's clock since that heartbeat.
+func TestAPullThatHeardAHeartbeatAtTheZeroTimeHasHeardTheServer(t *testing.T) {
+	t.Parallel()
+	const moved = 7 * time.Second
+	for _, row := range []struct {
+		name   string
+		origin time.Time
+	}{
+		{"at the zero time", time.Time{}},
+		{"at a moment past it", time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pullClock := clocktest.New(row.origin)
+			pull := &SessionPull{inbox: "_INBOX.heard", clock: pullClock, wake: make(chan struct{}, 1)}
+			if ago, heard := pull.HeardServer(); heard {
+				t.Fatalf("before the server sent anything, HeardServer answered %s ago, want not heard", ago)
+			}
+			pull.receive(&nats.Msg{Subject: pull.inbox, Header: nats.Header{"Status": {pullStatusHeartbeat}, "Description": {"Idle Heartbeat"}}})
+			if ago, heard := pull.HeardServer(); !heard || ago != 0 {
+				t.Fatalf("at once after a heartbeat at %s, HeardServer answered %s, heard %t; want 0s, heard", row.origin, ago, heard)
+			}
+			pullClock.Advance(moved)
+			if ago, heard := pull.HeardServer(); !heard || ago != moved {
+				t.Fatalf("%s after a heartbeat at %s, HeardServer answered %s, heard %t; want %s, heard", moved, row.origin, ago, heard, moved)
+			}
+		})
+	}
+}

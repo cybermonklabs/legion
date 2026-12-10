@@ -1,8 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
+import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { waitFor } from "@testing-library/react";
 
 import { installResizeObserver } from "../../__tests__/scroll-box";
-import { cancelBlockScroll, scrollBlockToTop } from "./scroll-block";
+import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "./scroll-block";
 
 const CONTAINER_TOP = 100;
 
@@ -48,6 +49,29 @@ test("a block id a CSS selector would read as syntax is found by its own name", 
 
   expect(scrollBlockToTop("ship it.now", container)).toBe(true);
   expect(container.scrollTop).toBe(120);
+});
+
+// happy-dom lays nothing out, so each box is the one stated: the block's own lies far below its
+// fold, where the browser would lay out the hidden content it holds.
+test("a block a fold hides is scrolled to its fold's top, and its own box is never read", () => {
+  const container = document.createElement("div");
+  container.getBoundingClientRect = () => ({ top: CONTAINER_TOP }) as DOMRect;
+  container.scrollTop = 60;
+  const hidden = document.createElement("ul");
+  hidden.setAttribute(OUTLINE_HIDDEN_ATTR, "");
+  hidden.setAttribute("hidden", "until-found");
+  hidden.getBoundingClientRect = () => ({ top: CONTAINER_TOP + 240 }) as DOMRect;
+  const block = document.createElement("li");
+  block.setAttribute("data-block-id", "inside");
+  const blockBox = mock(() => ({ top: CONTAINER_TOP + 900 }) as DOMRect);
+  block.getBoundingClientRect = blockBox;
+  hidden.append(block);
+  container.append(hidden);
+
+  scrollElementToTop(block, container);
+
+  expect(container.scrollTop).toBe(300);
+  expect(blockBox).not.toHaveBeenCalled();
 });
 
 // The skip's re-run watches the document drawn in the column, so a card, a picture or a font

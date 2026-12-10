@@ -382,3 +382,78 @@ func TestGitHubPublishedLineNamesKeyTargetAndResult(t *testing.T) {
 		})
 	}
 }
+
+// A merge group's github published line names the group as well, after the fields every line has:
+// its head and base SHA and ref and the reason GitHub gives for a destroyed group, each quoted
+// (%q), so a reader of the listener's log can tie each stored acknowledgement to one group, and a
+// base ref holding a `"` and a key-like `=`, which git allows in a ref, is read as one base_ref=
+// holding it whole beside the line's one reason=. A group whose checks are requested has no reason,
+// and its line writes reason="" rather than dropping the key. A push's line names none of the five
+// (a real NATS server).
+func TestAMergeGroupsPublishedLineNamesItsHeadBaseAndReason(t *testing.T) {
+	logged := captureLog(t)
+	handler := GitHubHandler("s", "@legion", "", githubStream(t), &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+	destroyed := mergeGroupBody()
+	destroyed["action"] = "destroyed"
+	destroyed["reason"] = "dequeued"
+	keyLikeBase := mergeGroupBody()
+	keyLikeBase["action"] = "destroyed"
+	keyLikeBase["reason"] = "dequeued"
+	keyLikeBase["merge_group"].(map[string]any)["base_ref"] = `refs/heads/x"reason="y`
+	for _, row := range []struct {
+		delivery, action, reason string
+		body                     map[string]any
+	}{
+		{"d-checks-requested", "checks_requested", "", mergeGroupBody()},
+		{"d-destroyed", "destroyed", "dequeued", destroyed},
+		{"d-key-like-base-ref", "destroyed", "dequeued", keyLikeBase},
+	} {
+		logged.Reset()
+		body := withInstallation(t, row.body, 1001)
+		topics := githubTopics(t, "merge_group", body)
+		postDelivery(t, handler, "merge_group", row.delivery, body, appDelivery("5341240"))
+		lines := linesStarting(logged.String(), "github published ")
+		if len(topics) == 0 || len(lines) != len(topics) {
+			t.Fatalf("the %s merge group logged %d github published lines for the %d topics %v, want one for each:\n%s",
+				row.action, len(lines), len(topics), topics, logged.String())
+		}
+		group := row.body["merge_group"].(map[string]any)
+		for i, line := range lines {
+			fields := logFields(line)
+			// The fields every line has, then the group's five, in the order the line writes them.
+			want := []string{
+				"delivery=" + strconv.Quote(row.delivery), "event=merge_group", "action=" + row.action, "topic=" + topics[i],
+				"key=" + strconv.Quote("github."+row.delivery), "target_id=" + strconv.Quote("5341240"), "result=stored", "resent=false",
+				"head_sha=" + strconv.Quote(group["head_sha"].(string)), "head_ref=" + strconv.Quote(group["head_ref"].(string)),
+				"base_sha=" + strconv.Quote(group["base_sha"].(string)), "base_ref=" + strconv.Quote(group["base_ref"].(string)),
+				"reason=" + strconv.Quote(row.reason),
+			}
+			last := -1
+			for _, field := range want {
+				key, _, _ := strings.Cut(field, "=")
+				at := slices.Index(fields, field)
+				if n := fieldCount(fields, key); n != 1 || at < 0 {
+					t.Errorf("a reader of %q finds %d %s= fields, want one holding %s", line, n, key, field)
+				} else if at < last {
+					t.Errorf("a reader of %q finds %s before a field the line writes ahead of it", line, field)
+				}
+				last = at
+			}
+		}
+	}
+
+	logged.Reset()
+	postDelivery(t, handler, "push", sharedDelivery, withInstallation(t, githubFixture(t, "push"), 1001), appDelivery("5341240"))
+	lines := linesStarting(logged.String(), "github published ")
+	if len(lines) == 0 {
+		t.Fatalf("the push logged no github published line:\n%s", logged.String())
+	}
+	for _, line := range lines {
+		fields := logFields(line)
+		for _, key := range []string{"head_sha", "head_ref", "base_sha", "base_ref", "reason"} {
+			if n := fieldCount(fields, key); n != 0 {
+				t.Errorf("a reader of the push's line %q finds %d %s= fields, want none", line, n, key)
+			}
+		}
+	}
+}

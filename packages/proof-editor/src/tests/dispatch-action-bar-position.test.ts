@@ -122,6 +122,7 @@ function createActionBarView(document: FakeDocument) {
     state,
     editable: true,
     coordsAtPos: () => selection,
+    domAtPos: () => ({ node: { nodeType: 1, closest: () => null }, offset: 0 }),
     hasFocus: () => true,
   } as unknown as EditorView;
 
@@ -231,6 +232,7 @@ function makeView(
   return {
     dom: { getBoundingClientRect: () => editor },
     coordsAtPos: (pos: number) => (pos === 0 ? coords.from : coords.to),
+    domAtPos: () => ({ node: { nodeType: 1, closest: () => null }, offset: 0 }),
   } as unknown as EditorView;
 }
 

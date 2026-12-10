@@ -78,7 +78,7 @@ func tagPairs(tags map[string]string) string {
 // and a write another writer raced answers secretstore.ErrTagsChanged, which the retag prints,
 // exiting 1. A write that landed with an error (AWS: a race beside that writer's, or a read-back
 // that failed; secretstore.TagsLanded), and one whose answer leaves open whether it landed (a
-// service fault, an outage, a lost connection; secretstore.TagsUnknown), also ask the broker to
+// service fault, an outage, a lost connection; secretstore.OutcomeUnknown), also ask the broker to
 // reread, and the retag says what it knows of the write and never what the tags held before it.
 //
 // A retag that leaves the secret a type is refused, before anything is written, by a broker whose
@@ -479,7 +479,7 @@ func reportRewriteFailure(s *secretSession, stderr io.Writer, form, name, rewrit
 // has no per-secret condition on secretmanager.secrets.update, so a deployment instead grants that
 // permission at all only to administrators for the secrets it protects this way. A write that
 // landed was not refused, whatever its read-back answered, and AccessDenied does not read a
-// write whose outcome is open (secretstore.TagsUnknown) as one.
+// write whose outcome is open (secretstore.OutcomeUnknown) as one.
 func reportSetFailure(s *secretSession, stderr io.Writer, form, name, unchecked, owner string, held secretstore.HeldTags, err error) {
 	fmt.Fprintf(stderr, "agent-secrets %s: %v; looked in %s\n", form, s.refusedAs(err), s.storeName())
 	if unchecked != "" && secretstore.Landed(err) {

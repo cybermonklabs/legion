@@ -20,15 +20,24 @@ import (
 // corpus's document tokens, and TestRendererVersionGoldenHoldsTheCorpus holds this build to both.
 // A hash also moves when the corpus itself gains or loses a document, which changes nothing a
 // stored rendering holds: that writes the new hash and leaves this number where it is. Only a
-// change to what the renderer writes of a document the corpus already held raises it, and a change
-// to the parser can be one: the writer keeps a run's spelling only where the run reads back as
-// written (inlineWithEscapes), so a parser change that moves what a run reads back as moves what
-// the renderer writes of it, and raises this number too.
+// change to what the renderer writes of a document raises it, whether or not the corpus holds such
+// a document, and a change to the parser can be one: the writer keeps a run's spelling only where
+// the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
+// reads back as moves what the renderer writes of it, and raises this number too.
+//
+// Version 6 writes a paragraph line with its colon escaped where the browser editor's reading
+// would refuse it as a directive after whitespace it trims, such as a no-break space.
+//
+// Version 5 writes inline HTML right after a hard break in a paragraph four columns in where Go's
+// reader would read that line at its start as a block of HTML (indentHTMLLine), and judges each
+// later line of such a value after the line above it (writeInlineHTML). Earlier builds at version 4
+// wrote every one of those lines as the tree holds them and later ones as version 5 does, so a
+// rendering stamped 4 can hold either.
 //
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 4
+const RendererVersion = 6
 
 type renderer struct {
 	b                bytes.Buffer
@@ -40,6 +49,9 @@ type renderer struct {
 	labelBrackets labelBrackets
 	// heldLineStart is the current line's first text character, held until the line is written.
 	heldLineStart *lineCandidate
+	// textFrom is where the inline run being written begins in the markdown: its textblock's text,
+	// past the markers that open the block's first line (writeInlineRun).
+	textFrom int
 	// htmlLineAt is where the line inline HTML opens after a hard break starts, past the
 	// textblock's prefix, until that line ends (indentHTMLLine), and 0 otherwise: the break is
 	// written before any such line, so none starts at the markdown's first byte.
@@ -343,15 +355,9 @@ func (r *renderer) blocksNoTrailing(nodes []*Node, prefix string) {
 // two lists side by side read back as one.
 func otherListMarkers(blocks []*Node) []bool {
 	other := make([]bool, len(blocks))
-	previous := -1
+	var markers listMarkers
 	for index, block := range blocks {
-		if block.Type == "paragraph" && len(block.Children) == 0 {
-			continue
-		}
-		if isList(block) && previous >= 0 && blocks[previous].Type == block.Type {
-			other[index] = !other[previous]
-		}
-		previous = index
+		other[index] = markers.next(markerClass(block))
 	}
 	return other
 }
@@ -394,7 +400,7 @@ func (r *renderer) block(n *Node, prefix string) {
 	}
 	switch n.Type {
 	case "paragraph":
-		r.inline(n.Children, prefix)
+		r.paragraphInline(n.Children, prefix)
 	case "heading":
 		r.heading(n, prefix)
 	case "blockquote":
@@ -573,7 +579,7 @@ func (r *renderer) heading(n *Node, prefix string) {
 		if level == 1 {
 			underline = "==="
 		}
-		r.inline(n.Children, prefix)
+		r.setextInline(n.Children, prefix)
 		r.writeSyntax("\n" + prefix + underline)
 	default:
 		r.writeSyntax(strings.Repeat("#", level) + " ")

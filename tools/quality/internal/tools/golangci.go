@@ -655,6 +655,8 @@ func golangciParse(module string, exit int, report, stderr []byte) ([]diag.Findi
 // It uses go install outside any workspace and with no GOFLAGS when that binary does not exist.
 // The install builds into a directory of its own and renames it into place, so a binary there
 // is always a whole one.
+// It logs whether it found or installed the binary, so a job's log shows whether an earlier
+// step's binary was reused.
 func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 	cache, err := filepath.Abs(env.Cache)
 	if err != nil {
@@ -684,6 +686,7 @@ func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 	dir := filepath.Join(cache, "golangci-lint-"+GolangciVersion+"-"+goVersion)
 	bin := filepath.Join(dir, "golangci-lint")
 	if golangciIsFile(bin) {
+		log.Printf("quality: golangci-lint %s built with %s found at %s; installed none", GolangciVersion, goVersion, bin)
 		return bin, nil
 	}
 	out, err = command(ctx, staging, goEnv, "go", "install", golangciPackage+"@"+GolangciVersion)
@@ -699,10 +702,12 @@ func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 	if err := os.Rename(staging, dir); err != nil {
 		// Another report installed the same release with the same Go version first.
 		if golangciIsFile(bin) {
+			log.Printf("quality: golangci-lint %s built with %s lost the install race; using %s", GolangciVersion, goVersion, bin)
 			return bin, nil
 		}
 		return "", err
 	}
+	log.Printf("quality: golangci-lint %s built with %s installed into %s", GolangciVersion, goVersion, dir)
 	return bin, nil
 }
 

@@ -1,4 +1,5 @@
 import type { DOMSerializer, ProseMirrorNode } from "@legion/proof-editor/display";
+import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import {
   type ReactNode,
   type RefObject,
@@ -20,6 +21,7 @@ import {
 import { drawCodeHighlights } from "./code-highlighting";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
+import { useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
 import {
   type MarkdownEngine,
@@ -767,8 +769,9 @@ export function useRenderedMarkdown(
         notifyRendered();
       };
       const layoutBatch = (): void => {
-        // Pay layout for this batch, not for all batches on the next geometry read.
-        element.getBoundingClientRect();
+        // Pay layout for a visible batch, not for all batches on the next geometry read.
+        // A folded body owes no layout until it is shown.
+        if (element.closest(`[${OUTLINE_HIDDEN_ATTR}]`) === null) element.getBoundingClientRect();
       };
       if (retained === undefined) {
         blockPaint.current = undefined;
@@ -932,11 +935,13 @@ export function useRenderedMarkdown(
     return registerBodyReferences(element, referenceAnchors);
   }, [referenceAnchors, root]);
 
+  const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
+
   return {
     isFallback,
     isPending,
     portals: [
-      ...referenceAnchors.map(
+      ...portals.references.map(
         ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
           createPortal(
             <RefLink
@@ -952,7 +957,7 @@ export function useRenderedMarkdown(
             preserving ? `ref-${portalKey(host)}` : key
           )
       ),
-      ...pictureAnchors.map(({ anchor, caption, key, route }) =>
+      ...portals.pictures.map(({ anchor, caption, key, route }) =>
         createPortal(
           <DispatchPicture caption={caption} route={route} variant={pictures} />,
           anchor,

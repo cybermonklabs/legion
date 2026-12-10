@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -249,14 +250,13 @@ func TestTheRecordKeepsWhetherItsPullRequestMergedOrClosed(t *testing.T) {
 	}
 }
 
-// The notice that tells the architect above a child that the child left the workflow keeps its
-// first sentence, "<KEY> is <status>", and names after it what the move leaves for that architect
-// to act on (dispatch://INFRA-3178/spec R4): the child's pull request while it is open, since the
-// daemon closes no pull request, and each recorded issue under the child that is not done, with
-// its status and in key order, since the move ends the child alone. A pull request that merged or
-// closed, an issue under the child that is done and an issue outside the child's subtree are not
-// named, and a child with nothing to name gets the first sentence alone, which every earlier reader
-// of the notice reads.
+// The notice that tells the architect above a child that the child left the workflow names the
+// child and its status, then what the move leaves for that architect to act on
+// (dispatch://INFRA-3178/spec R4): the child's open pull requests, a linked one of a second
+// repository among them, since the daemon closes no pull request, and each recorded issue under
+// the child that is not done, with its status and in key order, since the move ends the child
+// alone. A pull request that merged or closed, an issue under the child that is done and an issue
+// outside the child's subtree are not named.
 func TestTheNoticeOfAChildsMoveNamesItsOpenPullRequestAndEachIssueUnderItNotDone(t *testing.T) {
 	t.Parallel()
 	member := func(key, parent string, at phase.Phase, status string) record.Issue {
@@ -274,22 +274,28 @@ func TestTheNoticeOfAChildsMoveNamesItsOpenPullRequestAndEachIssueUnderItNotDone
 		name   string
 		status string
 		// pr is the state of the child's pull request #43, "" for none.
-		pr    record.PullRequestState
-		under []record.Issue
-		kind  record.NoticeKind
-		want  string
+		pr record.PullRequestState
+		// linked says the child links acme/deploy#6990, open.
+		linked bool
+		under  []record.Issue
+		kind   record.NoticeKind
+		// named is each name the notice holds, in that order, and unnamed each name it holds none of.
+		named, unnamed []string
 	}{
 		{name: "an open pull request", status: "done", pr: record.PullRequestOpen, kind: "child-closed",
-			want: "LEGION-209 is done. Its pull request #43 is open"},
+			named: []string{"LEGION-209", "done", "sjawhar/legion#43"}},
 		{name: "issues under it", status: "done", under: under, kind: "child-closed",
-			want: "LEGION-209 is done. Under it, not done: LEGION-210 (in_progress), LEGION-211 (backlog), LEGION-213 (todo)"},
+			named:   []string{"LEGION-209", "done", "LEGION-210", "in_progress", "LEGION-211", "backlog", "LEGION-213", "todo"},
+			unnamed: []string{"LEGION-212", "LEGION-214"}},
 		{name: "an open pull request and an issue under it", status: "triage", pr: record.PullRequestOpen, under: under[:1], kind: "child-status",
-			want: "LEGION-209 is triage. Its pull request #43 is open. Under it, not done: LEGION-210 (in_progress)"},
+			named: []string{"LEGION-209", "triage", "sjawhar/legion#43", "LEGION-210", "in_progress"}},
 		{name: "nothing to name beside a closed pull request", status: "backlog", pr: record.PullRequestClosed, under: under[2:3], kind: "child-status",
-			want: "LEGION-209 is backlog"},
+			named: []string{"LEGION-209", "backlog"}, unnamed: []string{"#43", "LEGION-212"}},
 		{name: "nothing to name beside a merged pull request", status: "done", pr: record.PullRequestMerged, under: under[4:], kind: "child-closed",
-			want: "LEGION-209 is done"},
-		{name: "nothing to name at all", status: "icebox", kind: "child-status", want: "LEGION-209 is icebox"},
+			named: []string{"LEGION-209", "done"}, unnamed: []string{"#43", "LEGION-214"}},
+		{name: "nothing to name at all", status: "icebox", kind: "child-status", named: []string{"LEGION-209", "icebox"}},
+		{name: "an open pull request and a linked one of a second repository", status: "triage", pr: record.PullRequestOpen, linked: true,
+			kind: "child-status", named: []string{"LEGION-209", "triage", "acme/deploy#6990", "sjawhar/legion#43"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -303,11 +309,16 @@ func TestTheNoticeOfAChildsMoveNamesItsOpenPullRequestAndEachIssueUnderItNotDone
 				seedPR(t, pool, record.PullRequest{State: tc.pr, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", MergeSHA: "merge-43", Failing: []string{}})
 			}
 			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
+			seq := int64(2)
+			if tc.linked {
+				linkDeploy(t, pool, applyFacts(t, pool, engine), "LEGION-209", "LEGION-208", seq, "fix/deploy")
+				seq++
+			}
 			kind := "issue.updated"
 			if tc.status == record.DoneStatus {
 				kind = "issue.closed"
 			}
-			move := intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: kind, Status: tc.status, Title: "LEGION-209", Parent: "LEGION-208", Rank: "V"}
+			move := intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: seq, Type: kind, Status: tc.status, Title: "LEGION-209", Parent: "LEGION-208", Rank: "V"}
 			if result, err := intake.ApplyFact(context.Background(), pool, "dispatch", "child-moves", move, engine, admissionStub{}); err != nil || result.Refusal != nil {
 				t.Fatalf("ApplyFact = %#v, %v", result, err)
 			}
@@ -317,12 +328,14 @@ func TestTheNoticeOfAChildsMoveNamesItsOpenPullRequestAndEachIssueUnderItNotDone
 					told = append(told, notice)
 				}
 			}
-			if len(told) != 1 || told[0].Kind != tc.kind || told[0].Reason != tc.want {
+			if len(told) != 1 || told[0].Kind != tc.kind || !namesInOrder(told[0].Reason, tc.named...) ||
+				slices.ContainsFunc(tc.unnamed, func(name string) bool { return strings.Contains(told[0].Reason, name) }) {
 				var got []string
 				for _, notice := range told {
 					got = append(got, string(notice.Kind)+": "+notice.Reason)
 				}
-				t.Fatalf("the notices of the child's move to %s = %q, want one %s reading %q", tc.status, got, tc.kind, tc.want)
+				t.Fatalf("the notices of the child's move to %s = %q, want one %s naming %q in that order and none of %q",
+					tc.status, got, tc.kind, tc.named, tc.unnamed)
 			}
 		})
 	}
@@ -331,11 +344,12 @@ func TestTheNoticeOfAChildsMoveNamesItsOpenPullRequestAndEachIssueUnderItNotDone
 // A child its owning architect, or a person, closed done while its pull request was open leaves
 // that pull request open: the daemon changes no pull request. Here the child awaited its merge,
 // so its pull request may stand in the merge queue, and the queue merges it after the close. That
-// merge is recorded, with its merge commit, and the architect is told pr-merged, as for the merge
-// of any issue that does not await it (merged), and nothing else is written: the child is not
-// closed again, no status is written to Dispatch, so the child is not reopened, no claim is
-// stopped or started, and no production check opens (dispatch://INFRA-3178/spec R4). The record
-// is the same whoever wrote the done, so a person's done stands in for the owner's here.
+// merge is recorded, with its merge commit, and the architect is told pr-merged naming that pull
+// request, as for the merge of any issue that does not await it (merged), and nothing else is
+// written: the child is not closed again, no status is written to Dispatch, so the child is not
+// reopened, no claim is stopped or started, and no production check opens
+// (dispatch://INFRA-3178/spec R4). The record is the same whoever wrote the done, so a person's
+// done stands in for the owner's here.
 func TestAMergeOfTheOpenPullRequestOfAClosedChildClosesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -396,9 +410,8 @@ func TestAMergeOfTheOpenPullRequestOfAClosedChildClosesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collect the rows the merge added: %v", err)
 	}
-	want := []added{{kind: "notice", notice: "pr-merged", reason: "pull request #43 merged while LEGION-209 was in done, not merging"}}
-	if !slices.Equal(got, want) {
-		t.Fatalf("the rows the merge added = %+v, want the pr-merged notice alone, %+v", got, want)
+	if len(got) != 1 || got[0].kind != "notice" || got[0].notice != "pr-merged" || !strings.Contains(got[0].reason, "sjawhar/legion#43") {
+		t.Fatalf("the rows the merge added = %+v, want the pr-merged notice alone, naming sjawhar/legion#43", got)
 	}
 	if check := productionCheck(t, pool, "LEGION-209"); check != nil {
 		t.Fatalf("the production check of the child = %+v, want none: its done came before the merge", check)

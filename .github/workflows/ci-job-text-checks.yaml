@@ -22,8 +22,9 @@ name: CI job text-checks
 # server, a container or a database, so none of them belongs in a Postgres-backed product
 # suite, where it waited behind that suite's fixtures and ran again on every change to the
 # module. Each module keeps its own package of them, internal/textcheck, and this job runs those
-# three packages, those checks' tests, those two pins, and every test that reads the whole tree
-# (`//:tree` in its data) that lint does not run itself: the daemon's credential check
+# three packages, those checks' tests, those two pins, the daemon's claims inventory walk
+# (`textcheck_claims_walk_test`), and every test that reads the whole tree (`//:tree` in its data)
+# that lint does not run itself: the daemon's credential check
 # (`textcheck_repository_walk_test`), Envoy's test-support and program check (envoy's
 # `textcheck_go_list_test`), Envoy's census of the key-set routes' callers
 # (`textcheck_packages_walk_test`), the daemon plan-route code census (`api_census_test`), the
@@ -98,6 +99,7 @@ jobs:
         //packages/envoy/infra/internal/textcheck:textcheck_test
         //packages/daemon/internal/textcheck:textcheck_test
         //packages/daemon/internal/textcheck:textcheck_go_list_test
+        //packages/daemon/internal/textcheck:textcheck_claims_walk_test
         //packages/daemon/internal/textcheck:textcheck_repository_walk_test
         //tools/...
         //packages/envoy/internal/dispatch/api:api_source_guards_test

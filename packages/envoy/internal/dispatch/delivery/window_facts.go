@@ -87,6 +87,7 @@ type WindowFacts struct {
 	StackBaseRef          *string
 	Unread                []string
 	Mergeable             string
+	MergeableReadAt       time.Time
 	approvalHistory       *windowApprovalHistory // nil until a complete, current historical read
 	approvalCheck         *windowApprovalCheckRead
 	approvalCheckAnswered int64
@@ -891,11 +892,12 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 		var checkHead, checkName, checkConclusion *string
 		var checkRun, checkApp *int64
 		var checkCompleted *time.Time
+		var mergeableReadAt *time.Time
 		if err := row.Scan(&p.Head.Repo, &p.Head.Number, &p.Head.HeadSHA, &p.Head.HeadRef, &p.Head.BaseRef, &p.Head.State,
 			&p.Head.IssueKey, &p.Head.AttributionSource, &p.Head.Title, &p.Head.URL,
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
-			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &p.cross, &p.closedRead, &f.Mergeable,
+			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
 			&checksHead, &settlement, &checksUnread, &p.linkedFrom, &history,
 			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered); err != nil {
 			return p, err
@@ -909,6 +911,9 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			return p, nil
 		}
 		f.HeadSHA = *factsHead
+		if mergeableReadAt != nil {
+			f.MergeableReadAt = *mergeableReadAt
+		}
 		if checkHead != nil && checkName != nil {
 			f.approvalCheck = &windowApprovalCheckRead{head: *checkHead, name: *checkName}
 			if checkRun != nil && checkApp != nil {
@@ -1007,7 +1012,7 @@ func windowPullRequestsQuery(linkedFrom string) string {
 				when f.conflicting_head = h.head_sha and f.conflicting_base_ref = h.base_ref then $3::text
 				when f.mergeable_head = h.head_sha and f.mergeable_base_ref = h.base_ref then $4::text
 				else $5::text
-			end,
+			end, f.mergeable_read_at,
 			c.head_sha, c.settlement, coalesce(c.unread, true),
 			` + linkedFrom + `,
 			case when f.approval_history_at = f.updated_at then f.approval_history end,

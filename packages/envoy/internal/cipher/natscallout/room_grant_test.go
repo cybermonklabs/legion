@@ -58,7 +58,7 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 	}
 	flush := func(t *testing.T, nc *nats.Conn) {
 		t.Helper()
-		require.NoError(t, nc.FlushWithContext(testwait.Context(t)))
+		require.NoError(t, nc.FlushWithContext(testnats.Context(t)))
 	}
 	flushDispatch := func(t *testing.T, nc *nats.Conn, errs <-chan error) {
 		t.Helper()

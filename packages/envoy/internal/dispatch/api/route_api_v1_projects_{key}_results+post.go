@@ -18,8 +18,8 @@ var _ = declareRoute(routeDecl{
 	// A CI job's result of a check of the spec files writes the results of the project its path
 	// names, which must be the one project its results token names.
 	WriteClass: scopeProject,
-	// The one route a results token may call (refuseLimitedToken): it writes the result of the run
-	// the broker minted that token for.
+	// The one results-list route (refuseLimitedToken): it writes the result of the run the
+	// broker minted that token for. A results token can also call caller-introspection routes.
 	ResultsScope: true,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: model.SpecCheckResult{}, Request: specCheckResultInput{},

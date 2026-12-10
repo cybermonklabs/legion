@@ -23,13 +23,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"limit 1 to 200 (default 50) and offset; total the exact count " +
 			"of the edges the filters keep. 404 NOT_FOUND for a node nothing holds, 409 ID_AMBIGUOUS for a short id two items " +
 			"carry; an after above the highest event id written, or an after or a before that is no integer of 0 or more, is " +
-			"400 POSITION_INVALID naming the parameter and source_seq.",
+			"400 POSITION_INVALID naming the parameter and source_seq. " + referenceBlockIndexOwedDescription(),
 		Handler:  s.listReferencesV2,
 		Resource: "references", Kind: kindLog, Position: sourceSeqPosition,
 		Query: referencesV2Query{},
 		Shape: routeShape{Status: http.StatusOK, Response: referencesV2{}},
 		Refusals: listRefusals(positionRefusal, referenceInvalidRefusal,
 			apicode.Refusal{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},
+			apicode.Refusal{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 			refPrefixAmbiguousRefusal),
 	}
 })

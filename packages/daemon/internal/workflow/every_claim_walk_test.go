@@ -325,7 +325,12 @@ func retroEndSparesSecondClaim(t *testing.T) {
 	}
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
-		if err := records.MarkRetroStarted(t.Context(), tx, child.Key, child.Generation, child.Tree, checkOpened); err != nil {
+		// A run the record holds no row of gets its start at the retro's first, on the line of the
+		// release before, as the workflow's markRunStartedAtRetro writes it; a row it holds keeps it.
+		if err := records.MarkRunStarted(t.Context(), tx, child.Key, child.Generation, child.Tree, checkOpened, false); err != nil {
+			return err
+		}
+		if err := records.MarkRetroStarted(t.Context(), tx, child.Key, child.Generation, checkOpened); err != nil {
 			return err
 		}
 		return records.OpenRetroAfterClose(t.Context(), tx, child.Key, child.Generation, child.Tree, checkOpened,

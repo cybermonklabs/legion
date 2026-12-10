@@ -142,6 +142,15 @@ harness_test(
     ],
 )
 
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the version-read test for
+# lib/dispatch-export.sh, which near-copy-replay.sh and related-recall.sh share (the real curl
+# against a fake Dispatch in Python on 127.0.0.1; no stack).
+harness_test(
+    name = "dispatch_export_test",
+    src = "dispatch-export.test.sh",
+    data = [":files"],
+)
+
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the stack and broker-start test for
 # lib/check-stack.sh and lib/exec-env.sh, which judge-check.sh and proxy-chain-check.sh share, and
 # judge-check.sh's result (a stand-in broker; no stack). A case reads the policy loader's source.
@@ -476,9 +485,19 @@ exports_files(
 # runs: when go.mod moves to a version testdata/hooked has no hooks for, the script refuses it and
 # the run fails until the hooks are ported. The v2.15.3 runs hook the clustered hub's server.
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
-# cmd/listener's row runs on the linked server and v2.15.3 alone: it holds the hooked server where
+# envoy's runs on the linked server and on v2.15.3 take the hooks' own tests (hooktest), the
+# session consumers' rows (internal/bus), the naming protocol's rows (consumernames) and the
+# listener durable's (cmd/listener), with go test's -timeout at 12 minutes, since every row of
+# internal/bus and consumernames runs on one copy, an R1 cluster and R3: internal/bus took 409 s
+# on the linked server and 392 s on v2.15.3 in run 48123142241 (job 147684657931). A 12-minute
+# package deadline fits the target's 900-second bound when compilation and listing take at most
+# three minutes. If they take longer, Bazel can end the target before Go prints its timeout dump.
+# The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
+# refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
-# yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing).
+# yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing), so the rows
+# of both packages would all skip there, and forced-order.sh fails a package whose every
+# forced-order test skipped.
 # keep
 harness_test(
     name = "forced_order_daemon_test",
@@ -537,7 +556,11 @@ harness_test(
     args = [
         "-C",
         "packages/envoy",
+        "-timeout",
+        "12m",
         "./internal/testnats/hooktest/",
+        "./internal/bus/",
+        "./consumernames/",
         "./cmd/listener/",
         "./internal/dispatch/legion/",
     ],
@@ -548,6 +571,8 @@ harness_test(
         ":forced_order_linked_go_srcs",
         "//:go_work",
         "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/consumernames:all_files",
+        "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/dispatch/legion:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
@@ -568,7 +593,11 @@ harness_test(
         "packages/envoy",
         "-server",
         "2.15.3",
+        "-timeout",
+        "12m",
         "./internal/testnats/hooktest/",
+        "./internal/bus/",
+        "./consumernames/",
         "./cmd/listener/",
     ],
     checkout = True,
@@ -577,6 +606,8 @@ harness_test(
         ":forced_order_go_srcs",
         "//:go_work",
         "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/consumernames:all_files",
+        "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
@@ -602,12 +633,14 @@ harness_test(
         "-server",
         "2.10.29",
         "./internal/testnats/hooktest/",
+        "./consumernames/",
     ],
     checkout = True,
     data = [
         ":files",
         ":forced_order_go_srcs",
         "//:go_work",
+        "//packages/envoy/consumernames:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
@@ -626,6 +659,8 @@ go_srcs(
     deps = [
         "//packages/daemon/internal/testnats:testnats_test",
         "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/consumernames:consumernames_test",
+        "//packages/envoy/internal/bus:bus_test",
         "//packages/envoy/internal/testnats/hooktest:hooktest_test",
     ],
 )

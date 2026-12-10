@@ -1,13 +1,28 @@
 # phase-entry-converge.sh
 
-- `phase-entry-converge.sh`
+The proof runs the whole daemon that `legion start` boots.
+It uses the caller's PostgreSQL server and starts its own `nats-server`.
+The implementer's push and GitHub's synchronize arrive as GitHub envelopes.
+Each role uses the daemon's HTTP routes and worker stream for registration, turns, completions and backward moves.
 
-  the work of a phase entry reaches the worker that entry names, driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, with the implementer's push and its synchronize as GitHub envelopes and each role's registration, turns, completions and backward moves over the daemon's own HTTP routes and worker stream:
-  the tester's start waits for the launch the daemon's wake pacing holds, with entry 1's task queued on its claim;
-  the launch runs while the implementer is still in its turn, so that task stays held, and the issue's phase changes twice — the tester's own backward move and the implementer's push and completion — which raises the tester's phases row to entry 2 with that entry's own task while its claim still holds the task of entry 1;
-  once both turns end the tester is sent the task it held, the completion it reports for that work is refused `409 HANDOFF_STALE_ENTRY` naming both entries and recording nothing, and the entry the phase is on reaches the same connection as a task of its own, whose completion is taken;
-  a start row deleted from the outbox before any lane ran it loses no work, since with no fact of the project arriving the daemon's own entry sweep sends that entry's task to the implementer's live connection;
-  and one read of `GET /legion/v1/state` carries the issue's `phaseEntry` and `givenEntry`
+Run one checks three stages:
+
+1. The implementer takes and confirms its initial task before completing in that task's still-open turn.
+   The tester's start waits for its paced launch, with entry 1's task queued on its claim.
+
+2. The tester starts its own turn and moves the issue back to implementing.
+   The driver requires the task of that entry and generation, then waits for its start row to be consumed.
+
+3. The driver takes the issue-lane lock before the implementer's second push and completion create testing entry 2.
+   The lock prevents entry 2's start from replacing the tester's unconfirmed, undelivered task of entry 1.
+   The old-head completion is attributed to that held task and refused `409 HANDOFF_STALE_ENTRY`.
+   Both turns end under the lock, and both obsolete tasks must retire unsent before the driver releases it.
+   Entry 2's task then reaches the same tester connection and its completion is accepted.
+   The driver rejects the obsolete delivery ID.
+
+Run two deletes a start row before any lane runs it.
+With no further project fact, the daemon's entry sweep sends that entry's task to the implementer's live connection.
+The final check reads the issue's `phaseEntry` and `givenEntry` from `GET /legion/v1/state`.
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -37,18 +52,49 @@ the implementer's push and GitHub's synchronize of the pull request, as `notific
 the daemon's own HTTP routes for each role's registration, readiness, grants, completions and backward moves;
 and the daemon's worker stream for each role's turns, which the driver speaks as `legion worker-shim` does.
 The daemon is held to six wakes a minute in bursts of one (`convergeWakeRate`, `convergeWakeBurst`), so the boot's relaunch spends the burst and the next role's launch waits ten seconds, which is the wait run one's first check reads.
+
+The implementer first takes the initial task that the workflow's ready repair sends through the real worker stream.
+The reader sends a prompt response and `AgentStart` with that prompt's delivery ID.
+The driver requires the same implementing delivery to be durably confirmed on a working claim before the first completion.
+The supervisor can handle the turn start before the prompt response, so confirmation does not require `DeliveredAt` to be populated.
+The implementer keeps that task's turn open until both completions and the tester's stale completion finish.
+An untaken initial task could otherwise remain pending in implementing and prevent the backward entry's task from being queued.
+
 The daemon sends no role a task that adopts the issue's working copy while another role of the issue is in a turn (`internal/supervise`'s `sendPending`), so the implementer, which goes on in the turn its first completion was made from, keeps the task of entry 1 on the tester's claim once the launch has run, and the tester makes its backward move from a turn of its own.
 The engine takes a backward move from no role but the one running the issue's phase (`internal/workflow`'s `Engine.backward`, `BACKWARD_REFUSED`), so the move back of run one is the tester's, in `testing`, and the move back of run two is the reviewer's, in `reviewing`, each over `POST /legion/v1/phase/backward`.
+
+Run one takes the issue-lane advisory transaction lock only after the implementing entry's start is consumed.
+It holds the lock across the second implementing completion, the entry reads, the old-head completion and both turn ends.
+Before the old-head completion, the driver requires `phaseEntry=2`, `givenEntry=1` and the original tester task.
+That task must be unconfirmed, undelivered and in the issue's current generation and testing phase.
+The claim must have `ServingGeneration=0`, so `Claim.ServingAt` attributes the completion to the held task's entry.
+
+Open turns alone do not preserve that attribution, because `queue` can replace an unconfirmed obsolete task.
+The refusal must name entries 1 and 2 and the old and current heads.
+The tester's phase row must contain no verdict, handoff commit or handoff record.
+The issue must remain in testing on entry 2.
+
+The driver ends both turns while the lock remains held.
+It waits for both obsolete tasks to retire and requires that neither connection received a prompt.
+Only then does it release the lock and accept entry 2's task on the tester's existing connection.
+Both lock-held scenarios retain rollback cleanup on every exit.
+This checks completion attribution to a held task and the dropping of obsolete work.
+The separate [`behind-entry-fence.sh`](./behind-entry-fence.md) proof retains the already-served stale-head and backward-move refusal cases.
+
 The entry sweep's period is a Go constant with a test override the driver sets (`convergeEntrySweep`, two seconds), since the minute the shipped binary keeps (`entrySweepInterval`) would be most of the run;
 nothing else of the sweep is changed.
 
 | step | driven by | read back as |
 | :--- | :--- | :--- |
-| `run1-the-testers-start-waits-for-the-launch-the-pace-holds` | the seeded implementer's `handoff_complete` at the first head, from a turn of its own that it goes on in, which hands testing to the tester and queues its claim entry 1's task while the pace holds its launch | the tester's launch still waiting (`GET /legion/v1/state`'s `wakesWaiting`), no process started for it, and its claim holding the task of entry 1, the state reading `phaseEntry` 1 and `givenEntry` 1 |
-| `run1-the-phase-changes-twice-while-the-testers-claim-holds-the-task-of-entry-1` | the pace letting the launch run and the tester's registration and readiness; then the tester's `POST /legion/v1/phase/backward` to `implementing` from a turn of its own, and the implementer's push of a second head, GitHub's synchronize and its completion there, still in its first turn | the tester sent nothing over three seconds, its claim holding the task of entry 1 unsent; the implementer's new entry's task held on its claim; then the tester's phases row on entry 2 with that entry's own task, the claim still holding the task of entry 1, the state reading `phaseEntry` 2 and `givenEntry` 1, and the one start row of entry 2 waiting behind the task the claim holds |
-| `run1-the-held-task-is-refused-and-the-entry-the-phase-is-on-is-worked` | the end of the tester's turn, then of the implementer's; the tester's turn on the task it is sent and its completion for that work; then the turn's end and its completion of the task that follows | the tester sent the delivery of entry 1 its claim held, the implementer's task of the phase the issue left dropped unsent, and the state reading `phaseEntry` 2 and `givenEntry` 1; that completion refused `409 HANDOFF_STALE_ENTRY`, naming both entries and leaving the issue in `testing`; then a task of its own for entry 2 on the same connection, the state reading 2 and 2, and the completion of that work taken, with the issue in `reviewing` |
+| `run1-the-testers-start-waits-for-the-launch-the-pace-holds` | the implementer taking and confirming its initial task over the worker stream, then completing at the first head while keeping that task's turn open, which hands testing to the tester and queues entry 1's task while the pace holds its launch | the same initial implementing delivery durably confirmed on the working claim, the tester's launch still waiting (`GET /legion/v1/state`'s `wakesWaiting`), no tester process started, its claim holding entry 1's task, and the state reading `phaseEntry` 1 and `givenEntry` 1 |
+| `run1-the-testers-backward-move-queues-the-implementing-entry` | the paced launch, the tester's registration and readiness, and its own turn's `POST /legion/v1/phase/backward` to `implementing` | no tester prompt over three seconds, entry 1's task held unsent, and the pending implementing task matching the entry and generation raised by the move, with the correct phase and reason; the state reads matching `phaseEntry` and `givenEntry`, and the start row is consumed before the lock |
+| `run1-the-held-entry-is-refused-and-dropped-unsent-before-entry-2-is-worked` | the issue-lane lock, the implementer's second push and completion, the tester's old-head completion, both turn ends under the lock, then release and entry 2's completion | `phaseEntry=2` and `givenEntry=1`, the original tester task unconfirmed and undelivered with `ServingGeneration=0`, exact `409 HANDOFF_STALE_ENTRY` naming both entries and heads, no tester verdict or handoff recorded, and the issue still in testing on entry 2; both obsolete tasks retire unsent before release; entry 2's task reaches the same connection, never with the old delivery ID, the state reads 2 and 2, and its completion moves the issue to reviewing |
 | `run2-a-start-row-deleted-before-any-lane-ran-it-loses-no-work` | the driver holding the advisory lock a lane takes before it claims a lifecycle row of the issue (`record.Postgres.ClaimRow`) and driving the reviewer's `POST /legion/v1/phase/backward` to `implementing` from its review task's turn, which raises the implementer's entry and writes that entry's start row; then deleting that row, letting the lock go, and nothing at all | the daemon's own entry sweep sending that entry's task, with the reviewer's reason behind its `Reason:` label, to the implementer's live connection, with no fact of the project arriving after the delete |
 | `the-state-carries-the-phase-entry-and-the-entry-the-role-was-given` | one `GET /legion/v1/state` | the issue carrying `phaseEntry` and `givenEntry`, the two numbers a reader tells a role holding its work from one the daemon has still to reach by |
+
+Run two drains unread implementer prompts while the issue-lane lock is held.
+The recovered task must name an `outbox:<id>` row above the deleted row and include the reviewer's reason.
+These controls reject an older prompt that could otherwise be mistaken for the sweep's delivery.
 
 What the proof stands in for lies outside the rule:
 the broker is a native `nats-server`, GitHub is `liveGitHub` (in `internal/daemon/live_issue_proof_test.go`), a REST stand-in for the one pull request the proof drives, which answers that pull request's state, head, base and `mergeable`, the last mergeable throughout, its reviews as none and any repository with `main` as its default branch, and serves no branch rule at all, Dispatch is the board the whole-daemon drivers share (`liveDispatch`, in `internal/daemon/dispatch_board_test.go`), which holds the handoff record each completion names and takes the reason each backward move posts, the two Apps' tokens are placeholders, and no agent runs:

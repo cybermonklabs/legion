@@ -17,9 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The commits of a next change's branch: the head its last pull request merged, the base's head
-// after the squash of that merge, a commit pushed on the branch after the merge, and a commit that
-// holds the base's head.
+// The commits of a next change's branch: the head of the merge the change starts from, the base's
+// head after the squash of that merge, a commit pushed on the branch after the merge, and a commit
+// that holds the base's head.
 var (
 	nextMergedHead = strings.Repeat("1", 40)
 	nextBaseHead   = strings.Repeat("2", 40)
@@ -196,15 +196,15 @@ func (r *nextBranchRig) told() [][2]string {
 	return notices
 }
 
-// mergedFrom is the branch row's start of a next change whose last pull request merged
-// nextMergedHead into base.
+// mergedFrom is the branch row's start of a next change that starts from a merge of nextMergedHead
+// into base.
 func mergedFrom(base string) *record.BranchFrom {
 	return &record.BranchFrom{Base: base, MergedHead: nextMergedHead}
 }
 
-// The branch of a next change that stands at the head its last pull request merged moves to the
-// head of the base that pull request merged into, with one forced move made only while the branch
-// still points at the merged head, and nobody is told.
+// The branch of a next change that stands at the merged head of the merge the change starts from
+// moves to the head of that merge's base, with one forced move made only while the branch still
+// points at the merged head, and nobody is told.
 func TestABranchAtTheMergedHeadMovesToTheBase(t *testing.T) {
 	t.Parallel()
 	r := newNextBranchRig(t, map[string]string{"main": nextBaseHead, nextBranch: nextMergedHead}, nil)

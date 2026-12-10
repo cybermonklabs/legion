@@ -32,10 +32,8 @@ codex plugin marketplace add cybermonklabs/legion
 codex plugin add codex-envoy@legion-plugins
 ```
 
-The package's `bin/dispatch` is the `dispatch` command for a terminal, and its npm `bin`. The
-plugin's `dispatch` tool ends a command after 120 s and refuses `dispatch proxy` and
-`dispatch login`, so those run there, such as the device login of a machine with no identity of
-its own:
+The package's `bin/dispatch` is the `dispatch` command for a terminal, and its npm `bin`.
+The plugin's `dispatch` tool ends a command after 13 min 20 s, room for a write Dispatch is still running to settle, and refuses `dispatch proxy` and `dispatch login`, so those run there, such as the device login of a machine with no identity of its own:
 
 ```bash
 "${CODEX_HOME:-$HOME/.codex}"/plugins/cache/legion-plugins/codex-envoy/<version>/bin/dispatch login --device --person <address>

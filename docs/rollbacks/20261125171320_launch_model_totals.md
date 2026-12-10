@@ -1,7 +1,7 @@
 20261125171320_launch_model_totals adds the table `claim_launches` and the column `step_starts.start_totals`, and touches none of the six, so the block holds over it.
-A rollback past it first runs the way back of [its own section](#rolling-back-the-release-that-counts-each-steps-models), which drops both and deletes its version row.
+A rollback past it runs the way back of [its own section](#rolling-back-the-release-that-counts-each-steps-models), which drops both and deletes its version row, at the place the paragraph below gives.
 
-A rollback of a store that the release that counts each step's models migrated runs [its way back](#rolling-back-the-release-that-counts-each-steps-models), which deletes the row of 20261125171320, before every other way back in [`docs/rollbacks/`](README.md), the line of [`20261127193428_claim_left`](20261127193428_claim_left.md)'s among them.
+A rollback of a store that the release that counts each step's models migrated runs [its way back](#rolling-back-the-release-that-counts-each-steps-models), which deletes the row of 20261125171320, after the ways back the rollback runs of the releases that reached main later, newest first, and before the way back of every older release in [`docs/rollbacks/`](README.md), the line of [`20261127193428_claim_left`](20261127193428_claim_left.md)'s among them, since the release of `20261127193428_claim_left` reached main before this one, despite its higher stamp.
 
 # Rolling back the release that counts each step's models
 

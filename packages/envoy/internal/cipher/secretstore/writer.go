@@ -127,12 +127,12 @@ func (e TagsLanded) Error() string { return e.Err.Error() }
 // Unwrap is the error, so errors.Is still finds ErrTagsChanged through it.
 func (e TagsLanded) Unwrap() error { return e.Err }
 
-// TagsUnknown is a store write's error that leaves open whether the write landed: the store answered
+// OutcomeUnknown is a store write's error that leaves open whether the write landed: the store answered
 // with no definite refusal, which may follow a call it carried out. It has no Unwrap: the store's
 // error is in its text alone, so no reader of a refusal takes an open outcome for one.
-type TagsUnknown struct{ Err error }
+type OutcomeUnknown struct{ Err error }
 
-func (e TagsUnknown) Error() string {
+func (e OutcomeUnknown) Error() string {
 	return e.Err.Error() + "; the store's answer leaves open whether this write landed"
 }
 
@@ -142,7 +142,7 @@ func Landed(err error) bool {
 }
 
 func Unknown(err error) bool {
-	var unknown TagsUnknown
+	var unknown OutcomeUnknown
 	return errors.As(err, &unknown)
 }
 

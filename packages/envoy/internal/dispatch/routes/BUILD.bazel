@@ -12,6 +12,7 @@ go_library(
         "page_headers.go",
         "router.go",
         "rum.go",
+        "service_desc.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/routes",
     visibility = ["//packages/envoy:__subpackages__"],

@@ -127,7 +127,7 @@ started=()
 trap '{ for p in \${started[@]+"\${started[@]}"}; do stop_tree "$p"; done; } 2>/dev/null' EXIT
 # args_laid_out PID holds once PID's command line reads: the kernel names an exec's program
 # (/proc/<pid>/exe) before it lays out that program's arguments, and /proc/<pid>/cmdline reads
-# nothing until then (environ_laid_out, lib/process-tree.sh, tells why).
+# nothing until then.
 args_laid_out() { local -a words; process_args "$1" words; }
 spawn() {
   "$@" </dev/null >/dev/null 2>&1 &

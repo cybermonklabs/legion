@@ -28,6 +28,8 @@ import {
   DispatchServiceError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
+  stillRunningText,
+  writeStillRunning,
 } from "@legion/envoy-client/dispatch-http"
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
@@ -181,6 +183,9 @@ function mayHaveBeenPosted(error: unknown): boolean {
 }
 
 export function replyWarning(messageId: string, error: unknown): string {
+  if (writeStillRunning(error)) {
+    return `a reply to message ${messageId} ${stillRunningText(error.running.told)} on Dispatch under key ${error.key}`
+  }
   if (error instanceof DispatchWriteLandedError) {
     return `a reply to message ${messageId} landed on Dispatch, which gave no copy of its answer — ${error.message}`
   }
@@ -190,13 +195,17 @@ export function replyWarning(messageId: string, error: unknown): string {
   return `a reply to message ${messageId} was not posted — ${messageFor(error)}`
 }
 
-/** What stderr says of a BTW answer to message `messageId` whose post ended in `error`. One
- *  Dispatch made and gave no copy of its answer for (`DispatchWriteLandedError`) answered the
- *  attempt, so no error reply follows it; one that may have landed (`mayHaveBeenPosted`: a
- *  `DispatchWriteUnsettledError`, a 5xx or a 408) may or may not have been posted, and the line
- *  says so; any other was not posted, whether Dispatch refused it or it never reached Dispatch, and
- *  the error's message says which. */
+/** What stderr says of a BTW answer to message `messageId` whose post ended in `error`. One a
+ *  named deadline ended while Dispatch is, or may be, still running it (`writeStillRunning`) is
+ *  named with its key, and nothing more is posted for it. One Dispatch made and gave no copy of
+ *  its answer for (`DispatchWriteLandedError`) answered the attempt, so no error reply follows it;
+ *  one that may have landed (`mayHaveBeenPosted`: a `DispatchWriteUnsettledError`, a 5xx or a
+ *  408) may or may not have been posted, and the line says so; any other was not posted, whether
+ *  Dispatch refused it or it never reached Dispatch, and the error's message says which. */
 export function btwAnswerWarning(messageId: string, error: unknown): string {
+  if (writeStillRunning(error)) {
+    return `a BTW answer to message ${messageId} ${stillRunningText(error.running.told)} on Dispatch under key ${error.key}; nothing more is posted`
+  }
   if (error instanceof DispatchWriteLandedError) {
     return `a BTW answer to message ${messageId} landed on Dispatch, which gave no copy of its answer — ${error.message}`
   }
@@ -210,7 +219,8 @@ export function btwAnswerWarning(messageId: string, error: unknown): string {
  *  it, so the frame is answered at once. A question `ask` could not answer, and an answer whose
  *  post Dispatch refused or that never reached it, is answered with the error that stopped it,
  *  and that error reply is all that is said of it. A reply Dispatch made and gave no copy of its
- *  answer for (`DispatchWriteLandedError`) answered the attempt, so no error reply follows it.
+ *  answer for (`DispatchWriteLandedError`) answered the attempt. A reply still running on
+ *  Dispatch may settle it later, so neither gets another error reply under a new key.
  *  Stderr gets a line (`btwAnswerWarning`) only where the last post made for the BTW ended in an
  *  error: that landed reply, or an error reply that failed too. Every host of this package
  *  answers a BTW through it (`./codex/codex-user-turns`). */
@@ -227,7 +237,7 @@ export function answerBtw(
     try {
       await reply(delivery, { body: await ask(delivery.body) })
     } catch (error) {
-      if (error instanceof DispatchWriteLandedError) throw error
+      if (error instanceof DispatchWriteLandedError || writeStillRunning(error)) throw error
       await reply(delivery, { error: messageFor(error) })
     }
   })().catch((error: unknown) => {
@@ -519,11 +529,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     await reply(delivery, { ...result, followUp }, acceptingSessionId)
   }
 
-  /** Posts one reply to a delivery, naming on stderr how it ended (`replyWarning`): posted, where
-   *  Dispatch made it and gave no copy of its answer (`DispatchWriteLandedError`), and the error's
-   *  message says what was made; may or may not have been posted, where `mayHaveBeenPosted` says
-   *  an attempt may have reached Dispatch; and not posted otherwise, which Dispatch refused or
-   *  never received. */
+  /** Posts one reply to a delivery, naming on stderr how it ended (`replyWarning`): still running
+   *  on Dispatch under its key, where a named deadline ended it (`writeStillRunning`); posted,
+   *  where Dispatch made it and gave no copy of its answer (`DispatchWriteLandedError`), and the
+   *  error's message says what was made; may or may not have been posted, where
+   *  `mayHaveBeenPosted` says an attempt may have reached Dispatch; and not posted otherwise,
+   *  which Dispatch refused or never received. */
   const answer = async (
     delivery: DispatchDelivery,
     body: string | undefined,

@@ -381,8 +381,10 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 // before the cut. A comment edited after the cut, whose window from before the edit is still
 // stored, is found by the keyword arm alone, ranking as a keyword-only search ranks it; a comment
 // whose window was embedded after the cut is not found by meaning; a comment the cut left alone is
-// found by meaning. The present search finds all three by meaning, so the cut is what leaves them
-// out.
+// found by meaning. A search at a later cut, after the edit and the late embedding, finds all
+// three by meaning, the edited comment ranking above its keywords alone, so the earlier cut is
+// what leaves them out. The control is a cut and not the present: the present's meaning
+// statement reads no comment window (searchMeaningUnindexedKinds), and a cut's comment arm does.
 func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASME", "Rig the schooner", "The rigging plan.")
@@ -401,24 +403,25 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	// block-index tick windows its new text; the embedder takes the late comment's window now.
 	w.edit(t, "/api/v1/comments/"+changed, "The mast needs new rope and tar.")
 	processAllPending(t, w.database, w.embedder)
-	w.settle(t)
+	// The later cut stands after every write of the test: its comment arm walks the same stored
+	// windows as the earlier cut's, and no comment changed after it.
+	later := w.cut(t)
+	w.fill(t, later)
 
-	now := searchAnswer{SearchResponse: w.searchNow(t, meaning(searchAtCutQuery))}
+	after := w.searchAt(t, meaning(searchAtCutQuery), later)
 	for _, id := range []string{unchanged, changed, late} {
-		if now.hit("comment", id) == nil {
-			t.Fatalf("the present meaning search misses the comment %s: %+v", id, now.Results)
+		if after.hit("comment", id) == nil {
+			t.Fatalf("the meaning search at the later cut misses the comment %s: %+v", id, after.Results)
 		}
 	}
-	// "rope" matches the edited comment's words at the cut, and its window by meaning at the
-	// present: at the cut it ranks as the keyword arm alone ranks it.
-	nowRope := searchAnswer{SearchResponse: w.searchNow(t, meaning("rope"))}
-	nowKeywords := searchAnswer{SearchResponse: w.searchNow(t, keywords("rope"))}
-	if nowRope.hit("comment", changed) == nil || nowKeywords.hit("comment", changed) == nil ||
-		nowRope.hit("comment", changed).Rank <= nowKeywords.hit("comment", changed).Rank {
-		t.Fatalf("at the present the edited comment's window does not add to its rank for \"rope\": %+v, %+v", nowRope.Results, nowKeywords.Results)
+	// "rope" matches the edited comment's words at both cuts, and its window by meaning at the
+	// later cut: at the earlier cut it ranks as the keyword arm alone ranks it.
+	laterRope := w.searchAt(t, meaning("rope"), later)
+	laterKeywords := w.searchAt(t, keywords("rope"), later)
+	if laterRope.hit("comment", changed) == nil || laterKeywords.hit("comment", changed) == nil ||
+		laterRope.hit("comment", changed).Rank <= laterKeywords.hit("comment", changed).Rank {
+		t.Fatalf("at the later cut the edited comment's window does not add to its rank for \"rope\": %+v, %+v", laterRope.Results, laterKeywords.Results)
 	}
-
-	w.fill(t, cut)
 
 	at := w.searchAt(t, meaning(searchAtCutQuery), cut)
 	if at.Degraded != "" {
@@ -780,7 +783,9 @@ func requireNotFilled(t *testing.T, handler http.Handler, target string) *httpte
 
 // TestAPastTimeSearchFindsNoPostDeletedAfterTheCut (decision 14): a comment and an issue message
 // their author deletes after the cut give no hit and no snippet at the cut, by keyword or by
-// meaning, though the search read at the cut found them; the fill read both deletes.
+// meaning, though the same searches at the cut, read before the deletes, found them; the fill
+// read both deletes. The control is the search at the cut and not one of the present, whose
+// meaning statement reads no comment window (searchMeaningUnindexedKinds).
 func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASDL", "Count the shorebirds", "The count's notes.")
@@ -790,13 +795,14 @@ func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 	w.embedPost(t, "message", message, angledVector(0.85, 3))
 	processAllPending(t, w.database, w.embedder)
 	cut := w.cut(t)
+	w.fill(t, cut)
 	then := map[string]searchAnswer{}
 	for _, q := range []url.Values{keywords("zebrafinch"), keywords("kingfisher"), meaning(searchAtCutQuery)} {
-		then[q.Encode()] = searchAnswer{SearchResponse: w.searchNow(t, q)}
+		then[q.Encode()] = w.searchAt(t, q, cut)
 	}
 	if then[keywords("zebrafinch").Encode()].hit("comment", comment) == nil || then[keywords("kingfisher").Encode()].hit("message", message) == nil ||
 		then[meaning(searchAtCutQuery).Encode()].hit("comment", comment) == nil || then[meaning(searchAtCutQuery).Encode()].hit("message", message) == nil {
-		t.Fatalf("the search read at the cut misses a post it must find: %+v", then)
+		t.Fatalf("the search at the cut, read before the deletes, misses a post it must find: %+v", then)
 	}
 	awaitDatabasePast(t, w.database, cut.Time())
 
@@ -865,8 +871,9 @@ func TestAPastTimeSearchFindsAnEditedMessageByItsTextThen(t *testing.T) {
 // TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch: an edit after the cut that changes
 // only case and punctuation keeps the comment's search vector, but its text is not the text at
 // the cut, so the meaning search at the cut uses none of its windows, though its window was
-// embedded before the cut and the present search finds it. The keyword search at the cut still
-// finds it by its words then.
+// embedded before the cut and a search at a later cut, after the edit, finds the comment by it.
+// The keyword search at the cut still finds it by its words then. The control is a cut and not
+// the present, whose meaning statement reads no comment window (searchMeaningUnindexedKinds).
 func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASCP", "Rig the schooner", "The rigging plan.")
@@ -876,11 +883,11 @@ func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 	cut := w.cut(t)
 	awaitDatabasePast(t, w.database, cut.Time())
 	w.edit(t, "/api/v1/comments/"+comment, "the keel needs fresh varnish!")
-	w.settle(t)
-	if now := (searchAnswer{SearchResponse: w.searchNow(t, meaning(searchAtCutQuery))}); now.hit("comment", comment) == nil {
-		t.Fatalf("the present meaning search misses the comment by its window: %+v", now.Results)
+	later := w.cut(t)
+	w.fill(t, later)
+	if after := w.searchAt(t, meaning(searchAtCutQuery), later); after.hit("comment", comment) == nil {
+		t.Fatalf("the meaning search at a cut after the edit misses the comment by its window: %+v", after.Results)
 	}
-	w.fill(t, cut)
 
 	var sameVector, embeddedBefore bool
 	if err := w.database.Pool.QueryRow(t.Context(), `

@@ -809,3 +809,94 @@ func TestALaterWriteThatCopiesAMatchedUUIDActsAsOnMain(t *testing.T) {
 	}
 	copiedWarned(t, &logged, write, 30)
 }
+
+// The event of a child's change's own todo write is Dispatch's newest observation of the child,
+// and it names the child's links (intake.DispatchIssue.LinksKnown): a person edited the child,
+// then linked acme/deploy#6990, just before the write landed. The record takes those links as it
+// takes the links of any newer observation, whatever its status shows, while the event moves
+// nothing else and its identity is matched at its sequence. Promoted into planning, the child
+// takes the link. The event of the person's edit, an observation from before the link, names the
+// child's links as none; delivered after the marked one, it is below the record's sequence, so the
+// sequence fence keeps it from taking the link away, and the link's read then puts the pull
+// request in the child's set. Back in verifying after its change ended, the child takes the link
+// as one that holds its close until its read, at the entry it stood at, so a passing read of its
+// checks does not close it.
+func TestAMarkedNextChangeWriteKeepsTheLinksItsFreshObservationShows(t *testing.T) {
+	t.Parallel()
+	marked := func(rig *waitRig, write string, seq int64) intake.DispatchIssue {
+		event := rig.markedEvent(waitChild, write, seq)
+		event.Links, event.LinksKnown = []intake.PullRequestLink{deployLink}, true
+		return event
+	}
+	linksTaken := func(t *testing.T, rig *waitRig, after string) {
+		t.Helper()
+		if links := storedLinks(t, rig.pool, waitChild); len(links) != 1 || links[0].Repo != deployLink.Repo || links[0].Number != deployLink.Number {
+			t.Fatalf("the links of %s after %s are %+v, want %s alone, as the marked event names them", waitChild, after, links, linkedPR)
+		}
+	}
+
+	t.Run("promoted into planning", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRig(t, "")
+		write := promotedChild(t, rig)
+		before := rig.standing(waitChild)
+		shown := rig.issue(waitChild)
+		event := marked(rig, write, shown.LastDispatchSeq+3)
+		rig.fact(event)
+		rig.movedNothing(waitChild, before, event)
+		linksTaken(t, rig, "the marked event")
+
+		// The person's edit, two sequences below the marked event and one below the link's own, came
+		// before the link: it names the child's links, and they are none.
+		late := event
+		late.Seq, late.Status, late.WriteID, late.WriteSeq, late.DaemonActor, late.PersonActor = event.Seq-2, shown.DispatchStatus, "", 0, false, "a-person"
+		late.Links = nil
+		rig.fact(late)
+		rig.movedNothing(waitChild, before, event)
+		linksTaken(t, rig, "the person's late event")
+
+		rig.fact(linkRead(waitChild, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/kept"))
+		if pr := storedPullRequest(t, rig.pool, deployLink.Repo, deployLink.Number); pr == nil || pr.Issue != waitChild || !pr.Linked {
+			t.Fatalf("%s after the read of its link is %+v, want it recorded as %s's, linked", linkedPR, pr, waitChild)
+		}
+		if set := pullRequestSetOf(t, rig.pool, waitChild); !slices.Contains(set, linkedPR) {
+			t.Fatalf("the set of %s after the read of its link is %v, want it to hold %s", waitChild, set, linkedPR)
+		}
+		if got := rig.issue(waitChild); got.Generation != before.generation || got.NextChange != before.nextChange || got.Phase != phase.Planning ||
+			got.Status != "in_progress" {
+			t.Fatalf("%s after the read of its link stands at generation %d (change %d) in %s with %s, want change %d in planning with in_progress",
+				waitChild, got.Generation, got.NextChange, got.Phase, got.Status, before.nextChange)
+		}
+	})
+
+	t.Run("in verifying after the change ended", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRig(t, "")
+		startedChange(t, rig, waitChild)
+		write := rig.keepWrite(waitChild)
+		rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+		rig.stands(waitChild, phase.Verifying, "testing")
+		before := rig.standing(waitChild)
+		entered := rig.stored(waitChild).Entered
+		event := marked(rig, write, rig.issue(waitChild).LastDispatchSeq+1)
+		rig.fact(event)
+
+		linksTaken(t, rig, "the marked event")
+		// The link the event names queues its notice: the one change the event may make to how the
+		// child stands.
+		before.notices = rig.standing(waitChild).notices
+		rig.movedNothing(waitChild, before, event)
+		held := rig.stored(waitChild)
+		if !held.Entered.Equal(entered) || held.Closed != nil || len(held.PullRequests) != 1 || held.PullRequests[0].Repo != deployLink.Repo ||
+			held.PullRequests[0].Number != deployLink.Number || held.PullRequests[0].Hold != record.PullRequestHoldUnread {
+			t.Fatalf("%s's stored wait after the marked event = %+v, want its entry at %s kept and its close held by %s, its read owed", waitChild, held,
+				entered, linkedPR)
+		}
+
+		rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+		rig.stands(waitChild, phase.Verifying, "testing")
+		if closed := rig.stored(waitChild).Closed; closed != nil {
+			t.Fatalf("%s closed at %s on a passing read while %s, which it links, is unread", waitChild, closed, linkedPR)
+		}
+	})
+}

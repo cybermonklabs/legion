@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // askPartLayout reads an ask's parts as one line: its current parts in order, each as
@@ -341,7 +342,7 @@ func TestARestoredDecidedWordingMovesTheAsksPartRevision(t *testing.T) {
 		// Settling past the run (pastTheRun), so no settlement restores the wording before the
 		// test's own restoration does.
 		documentService = docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: pastTheRun})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Restored wording", "A spec")

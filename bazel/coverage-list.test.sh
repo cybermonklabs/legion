@@ -496,7 +496,7 @@ echo "case: native-output jobs need no unit, while graph-backed jobs still do"
 root="$work/root-native"
 cp -R "$script_dir/testdata/coverage-list-native" "$root"
 mkdir -p "$root/.github/scripts" "$root/scripts" "$work/native-bin"
-cp "$script_dir/../.github/scripts/go_legs.py" "$root/.github/scripts/"
+cp "$script_dir/../.github/scripts/"{go_legs,go_build_tags}.py "$root/.github/scripts/"
 touch "$root/scripts/own.test.sh" "$root/scripts/modelled.test.sh" "$root/scripts/full.test.sh"
 cat > "$work/native-bin/bazel" <<'STUB'
 #!/usr/bin/env bash
@@ -528,6 +528,7 @@ cat > "$work/native-bin/go" <<'STUB'
 #!/usr/bin/env bash
 if [ "${NATIVE_INVENTORY_FAIL:-}" = go ]; then exit 42; fi
 case "$1 $2" in
+  "env GOROOT") printf '\n' ;; # No root binary: toolchain_go falls back to this stand-in on PATH.
   "list -e") printf '%s\n' "$PWD/a" "$PWD/b" "$PWD/docs" "$PWD/fresh" ;;
   "test -list") printf '%s\n' TestOne TestTwo TestFresh ;;
   *) echo "unexpected Go inventory: $*" >&2; exit 2 ;;

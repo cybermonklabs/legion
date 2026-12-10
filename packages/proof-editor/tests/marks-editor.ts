@@ -13,12 +13,15 @@ import { withDomGlobals } from "./paste";
 
 /**
  * The keydown each chord `press` sends, as a browser reports it. A browser reports Shift+Z as key
- * "Z" with key code 90; prosemirror-keymap finds "Mod-Shift-z" through the key code. An arrow
- * keeps its key name with Shift held, as prosemirror-tables' keymap reads it ("Shift-ArrowDown").
+ * "Z" with key code 90; prosemirror-keymap finds "Mod-Shift-z" through the key code. With Caps
+ * Lock on it reports Shift+Z as key "z": prosemirror-keymap finds "Mod-Shift-z" by that name, and
+ * then "Mod-z" where that binding declines the key. An arrow keeps its key name with Shift held,
+ * as prosemirror-tables' keymap reads it ("Shift-ArrowDown").
  */
 const KEYS = {
   "Mod-z": { key: "z", keyCode: 90, ctrlKey: true, shiftKey: false },
   "Mod-Shift-z": { key: "Z", keyCode: 90, ctrlKey: true, shiftKey: true },
+  "Mod-Shift-z with Caps Lock": { key: "z", keyCode: 90, ctrlKey: true, shiftKey: true },
   "Mod-y": { key: "y", keyCode: 89, ctrlKey: true, shiftKey: false },
   Backspace: { key: "Backspace", keyCode: 8, ctrlKey: false, shiftKey: false },
   Enter: { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: false },
@@ -30,6 +33,39 @@ const KEYS = {
   "Shift-ArrowUp": { key: "ArrowUp", keyCode: 38, ctrlKey: false, shiftKey: true },
   "Shift-ArrowRight": { key: "ArrowRight", keyCode: 39, ctrlKey: false, shiftKey: true },
 } as const;
+
+/**
+ * Offers a keydown of `key`, with the modifiers and key code `held` gives, to `view` as
+ * ProseMirror's own keydown listener does: to every `handleDOMEvents` keydown handler, shared or
+ * local undo's among them, and where none takes it or prevents it and the view is editable, to
+ * every plugin's `handleKeyDown` in order (the editor's tableKeyboardPlugin takes Backspace there
+ * first: on a row selection it deletes the selected rows). A key a keymap takes is prevented.
+ * It calls them itself rather than through that listener, so it skips the listener's read of the
+ * page's selection. The task checkboxes' and the link card's keydown handlers ask whether the
+ * event is a `KeyboardEvent`, a global a browser has and Bun does not, so for the press that global
+ * is the window's. True where a handler or a keymap took the key.
+ */
+export function press(view: EditorView, key: string, held: KeyboardEventInit): boolean {
+  const event = new window.KeyboardEvent("keydown", {
+    bubbles: true,
+    cancelable: true,
+    key,
+    ...held,
+  });
+  return withDomGlobals(["KeyboardEvent"], () => {
+    if (
+      view.someProp(
+        "handleDOMEvents",
+        (handlers) => handlers.keydown?.(view, event) || event.defaultPrevented
+      )
+    )
+      return true;
+    if (!view.editable) return false;
+    const taken = view.someProp("handleKeyDown", (handleKeyDown) => handleKeyDown(view, event));
+    if (taken) event.preventDefault();
+    return taken === true;
+  });
+}
 
 export function keyEvent(chord: keyof typeof KEYS): KeyboardEvent {
   return new window.KeyboardEvent("keydown", {
@@ -63,10 +99,10 @@ export function typeText(view: EditorView, text: string): void {
 export interface MarksEditor {
   readonly handle: ProofEditorHandle;
   readonly view: EditorView;
-  /** Offers the key to the view and its plugins as a reader's keydown reaches them (each
-   *  `handleDOMEvents.keydown`, then `handleKeyDown`). Mod+Z takes ProseMirror history first in
-   *  local mode; in shared mode it takes Yjs first, falling back to ProseMirror on an empty
-   *  stack. */
+  /** Presses a chord of `KEYS` in the editor as a reader does (`press`): each
+   *  `handleDOMEvents.keydown`, then `handleKeyDown`. An editor with shared undo answers Undo and
+   *  Redo through Yjs first (`withSharedUndoKeys`), and one with local undo through ProseMirror
+   *  history first (`withLocalUndoKeys`). */
   press(chord: keyof typeof KEYS): void;
   depths(): { history: number; yjs: number };
   readonly ydoc: Y.Doc;
@@ -113,24 +149,8 @@ export async function withMarksEditor(
         }),
         handle,
         press: (chord) => {
-          const event = keyEvent(chord);
-          // What ProseMirror's own keydown listener does with the event (prosemirror-view's
-          // `dispatchEvent`): it offers the event to each plugin's handleDOMEvents.keydown, and
-          // only when none of them takes it, by returning true or preventing its default, does
-          // its keydown handler offer it to every plugin's handleKeyDown in order. The editor's
-          // tableKeyboardPlugin takes Backspace there first: on a row selection it deletes the
-          // selected rows. happy-dom does not deliver a synthetic keydown to that listener, so the
-          // harness makes the calls itself. The task checkboxes' and the link card's keydown
-          // handlers ask whether the event is a `KeyboardEvent`, a global a browser has and Bun
-          // does not, so for the press that global is the window's.
-          withDomGlobals(["KeyboardEvent"], () => {
-            const taken = view.someProp("handleDOMEvents", (handlers) =>
-              handlers.keydown ? handlers.keydown(view, event) || event.defaultPrevented : false
-            );
-            if (!taken) {
-              view.someProp("handleKeyDown", (handleKeyDown) => handleKeyDown(view, event));
-            }
-          });
+          const { key, ...held } = KEYS[chord];
+          press(view, key, held);
         },
         view,
         ydoc,

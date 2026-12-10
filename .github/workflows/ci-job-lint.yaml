@@ -678,7 +678,7 @@ jobs:
           if-no-files-found: error
 
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
-      # The report writes the conclusion beside summary.md: success, neutral (a PARTIAL row and no
+      # The report's conclusion is beside check-summary.md: success, neutral (a PARTIAL row and no
       # FAILED one) or failure (a FAILED row, or a path with no class or an unknown one). A report
       # its 15-minute bound ended wrote none, and is posted as failure. After the quality report's
       # wait, so the report has ended, or been named unfinished, before this reads its conclusion.
@@ -689,7 +689,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CHECK_NAME: quality-report
-          SUMMARY_FILE: ${{ runner.temp }}/quality/summary.md
+          SUMMARY_FILE: ${{ runner.temp }}/quality/check-summary.md
           DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           EXTERNAL_ID: quality-report:${{ github.run_id }}
         run: |

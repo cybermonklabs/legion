@@ -4,7 +4,7 @@
 // rows, and it loads the row-deadline preload (`@legion/test-fixtures/row-deadline`) their waits
 // end by.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, rm, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import {
   type EnvoyStack,
@@ -19,18 +19,13 @@ import { type StallProxy, startStallProxy } from "@legion/envoy-client/test/stal
 import { FREEZE_HEARTBEAT_MS, runFreezeScenario } from "@legion/envoy-client/test/stall-scenario"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
-import { type ModCallArguments, modSocketPath } from "../hooks/mod-protocol"
+import type { ModCallArguments } from "../hooks/mod-protocol"
 import { startFakeMod } from "./fake-mod"
+import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
-
-/** Where the socket homes are made. A mod socket is `<home>/claude-envoy/ce-<hash>.sock`, and that
- *  whole path has 100 bytes to fit in (`MOD_SOCKET_PATH_MAX_BYTES`): under `tmpdir()` a deep
- *  `TMPDIR` (a dev box's `/mnt/scratch/...`, a Legion pod's) leaves none, so the homes go under
- *  `/tmp`, whatever `TMPDIR` is, as channel-fatal-exit.test.ts's do. */
-const SOCKET_ROOT = "/tmp"
 
 /** What one `session.message` the server made carries: the message's own words, which the mod
  *  writes into the session as the prompt of a new turn or as a row of the turn running
@@ -110,7 +105,7 @@ async function startChannelServer(
   try {
     const proxy = await startStallProxy(stack.natsHostPort)
     releases.push(() => proxy.close())
-    const home = await mkdtemp(join(SOCKET_ROOT, "claude-envoy-stall-"))
+    const home = await modSocketScratch("claude-envoy-stall-")
     releases.push(() => rm(home, { recursive: true, force: true }))
     const configDirectory = join(home, "claude-config")
     await mkdir(configDirectory)
@@ -150,8 +145,7 @@ async function startChannelServer(
       await Promise.race([server.exited, killed.promise])
       clearTimeout(killer)
     })
-    const socketPath = modSocketPath(sessionID, { XDG_RUNTIME_DIR: home })
-    if (socketPath === undefined) throw new Error("the session names no mod socket")
+    const socketPath = sessionModSocket(sessionID, { XDG_RUNTIME_DIR: home })
     // Read before the probe below, so a server that writes while it starts never blocks on a
     // full pipe.
     const stderr = collected(server.stderr)

@@ -108,8 +108,9 @@
 // No Go test runs the engine. testdata/engine-answers.json holds the engine's
 // answer to each question the tests ask it (a markdown's reading, an Update
 // result's y-prosemirror decoding, the browser edit of one document, the
-// entity names the engine decodes and the markdown the live Proof editor
-// writes for a document's JSON (serialize)), each beside its input, and gen.ts
+// entity names the engine decodes, the markdown the live Proof editor writes
+// for a document's JSON (serialize) and the markdown its headless engine
+// writes for one (serialize-headless)), each beside its input, and gen.ts
 // writes and checks it with the other fixtures. A test whose question the file
 // does not answer fails; record and answer the questions again with
 //

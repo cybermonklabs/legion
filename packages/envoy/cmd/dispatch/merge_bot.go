@@ -83,3 +83,16 @@ func startMergeBotLoop(bot *mergebot.Bot, repos []string, start func()) {
 		}
 	}
 }
+
+// mergeBotReadSince enables the process barrier only when a served repository is in print mode.
+// The same zero/nonzero result controls both snapshot interpretation and freshness reads.
+func mergeBotReadSince(ctx context.Context, pool *store.Pool, repos []string, modes mergebot.Modes) (time.Time, error) {
+	for _, repo := range repos {
+		if modes.Of(repo) == mergebot.ModePrint {
+			var since time.Time
+			err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&since)
+			return since, err
+		}
+	}
+	return time.Time{}, nil
+}

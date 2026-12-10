@@ -64,6 +64,13 @@ func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, rep
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
+	if !a.mergeableReadSince.IsZero() {
+		for _, p := range read.PullRequests {
+			if f := p.Facts; f != nil && f.Mergeable == mergewindow.MergeableYes && f.MergeableReadAt.Before(a.mergeableReadSince) {
+				f.Mergeable = mergewindow.MergeableUnknown
+			}
+		}
+	}
 	in := WindowSnapshotInput(read, repo)
 	var keys []string
 	for _, p := range in.PullRequests {
