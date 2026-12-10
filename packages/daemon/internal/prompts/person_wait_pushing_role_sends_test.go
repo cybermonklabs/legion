@@ -111,17 +111,30 @@ func TestEveryPushRuleOfThePersonsWaitKeepsTheWorkPreservingPush(t *testing.T) {
 }
 
 // sentBeforeTheWaitWords is the exception every statement that the wait sends a pushing role no
-// merge-forward message carries: a worker held for a merge whose ask reached its role before the
-// wait began is held as ever (workflow's holdStartedWorker reads record.MergeForward.Unsent), since
-// that role may be merging in the workspace the worker shares.
-const sentBeforeTheWaitWords = "save the hold of a merge asked for before the wait began"
+// merge-forward message carries: the merge-forward messages of a merge whose ask reached its role
+// before the wait began go as ever, since that role may be merging in the workspace the worker
+// shares. The worker is held for it (workflow's holdStartedWorker reads record.MergeForward.Unsent),
+// told when it lands (mergeForwardLanded) and told when it is no longer the role's work
+// (withdrawalOwed).
+const sentBeforeTheWaitWords = "save the hold, the landed message and the withdrawal of a merge asked for before the wait began"
+
+// neverReachedStopWords is the condition the worker's statement that the wait tells a pushing role
+// no stop carries: a stop the wait holds is of a merge whose ask never reached the role.
+const neverReachedStopWords = "of a merge whose ask never reached it tells it no stop"
 
 // Each statement a pushing role reads that the wait sends it no merge-forward message names the
-// one it still sends: the hold of a merge asked for before the wait began. internal/textcheck holds
-// the worker skill's statement to the same words.
-func TestEveryNoMergeForwardStatementOfTheWaitKeepsTheHoldOfAnEarlierAsk(t *testing.T) {
+// ones it still sends: the hold, the landed message and the withdrawal of a merge asked for before
+// the wait began. The worker's statement of the merges the wait asks of no role (go/worker-common.md)
+// says too that the stop it holds is of a merge whose ask never reached the role. internal/textcheck
+// holds the worker skill's statement to the same words.
+func TestEveryNoMergeForwardStatementOfTheWaitKeepsTheMessagesOfAnEarlierAsk(t *testing.T) {
 	assertParagraphsHold(t, []promptRow{
 		goRow("worker-common.md", "when the daemon wakes and tells no role that pushes and sends no merge-forward message either"),
+		goRow("worker-common.md", "it asks no such role to merge"),
 		roleRow("merger.md", "While the wait lasts the daemon sends you no merge-forward message"),
+		roleRow("core/implementer.md", "While the wait lasts the daemon sends you no merge-forward message"),
 	}, personWaitWords, sentBeforeTheWaitWords)
+	assertParagraphsHold(t, []promptRow{
+		goRow("worker-common.md", "it asks no such role to merge"),
+	}, neverReachedStopWords)
 }

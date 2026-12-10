@@ -81,15 +81,16 @@ func TestTheSkillsPushRuleOfThePersonsWaitKeepsTheWorkPreservingPush(t *testing.
 }
 
 // sentBeforeTheWaitWords is the exception the worker skill's statement that the wait sends a
-// pushing role no merge-forward message carries: a worker held for a merge whose ask reached its
-// role before the wait began is held as ever. internal/prompts holds the role prompts' statements
-// to the same words.
-const sentBeforeTheWaitWords = "save the hold of a merge asked for before the wait began"
+// pushing role no merge-forward message carries: the hold, the landed message and the withdrawal
+// of a merge whose ask reached its role before the wait began go as ever. internal/prompts holds
+// the role prompts' statements to the same words.
+const sentBeforeTheWaitWords = "save the hold, the landed message and the withdrawal of a merge asked for before the wait began"
 
 // The worker skill's statement that the daemon sends a pushing role no merge-forward message while
-// the tree waits on a person names the one it still sends, as internal/prompts holds the role
-// prompts' statements to: the hold of a merge asked for before the wait began.
-func TestTheSkillsNoMergeForwardStatementKeepsTheHoldOfAnEarlierAsk(t *testing.T) {
+// the tree waits on a person names the ones it still sends, as internal/prompts holds the role
+// prompts' statements to: the hold, the landed message and the withdrawal of a merge asked for
+// before the wait began.
+func TestTheSkillsNoMergeForwardStatementKeepsTheMessagesOfAnEarlierAsk(t *testing.T) {
 	const file = "skills/legion-worker/references/conflicts-and-rewrites.md"
 	paragraph := skillParagraph(t, file, "Until the person answers, the daemon sends a role that pushes no merge-forward message")
 	if !strings.Contains(paragraph, sentBeforeTheWaitWords) {
