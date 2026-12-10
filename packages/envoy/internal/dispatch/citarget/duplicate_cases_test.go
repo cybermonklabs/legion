@@ -9,10 +9,10 @@ func TestRepeatedQualifiedCasesAreNotAnExactCasePass(t *testing.T) {
 	if err := ValidateReport(report.Records, report.Summaries); err != nil {
 		t.Fatalf("real runner duplicates must not drop target observations: %v", err)
 	}
-	if answer := Derive([]Report{report}, nil, report.Repository, "head", target, "", ""); answer.State != "pass" {
+	if answer := derive(t, []Report{report}, nil, "head", "", ""); answer.State != "pass" {
 		t.Fatalf("target's own pass was lost: %+v", answer)
 	}
-	if answer := Derive([]Report{report}, nil, report.Repository, "head", target, "suite / repeated", ""); answer.State != "no_result" {
+	if answer := derive(t, []Report{report}, nil, "head", "suite / repeated", ""); answer.State != "no_result" {
 		t.Fatalf("ambiguous exact case became a pass: %+v", answer)
 	}
 }

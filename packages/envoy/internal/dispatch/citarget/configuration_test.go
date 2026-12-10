@@ -39,7 +39,7 @@ func TestConfigurationSelectorMatchesAtEveryHead(t *testing.T) {
 		{name: "without a selector failures still dominate", reports: []Report{race, plainFail}, want: "fail"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			answer := Derive(row.reports, row.selections, "example/repository", "head", target, "", row.selector)
+			answer := derive(t, row.reports, row.selections, "head", "", row.selector)
 			if answer.State != row.want {
 				t.Fatalf("configuration %q: %+v, want %s", row.selector, answer, row.want)
 			}

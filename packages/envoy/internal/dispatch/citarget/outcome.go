@@ -9,10 +9,35 @@ import (
 	"strings"
 )
 
-// MaxBaseLinks is deliberately conservative: twice the measured 1,997-commit
-// main-history envelope is 3,994. The six available daily full runs did not yet
-// cover fourteen days. A missing terminal pass at this bound proves nothing.
+// MaxBaseLinks bounds the explicit nonselection links one derivation follows. It comes from a
+// substitute measurement of main's history, because fourteen days of daily full runs did not yet
+// exist: the enclosing range of main from 83927ddfc65210bfceaf3358865d31da95510e2a to
+// f6e969538d9747d457ad3cf40e39593b7e7e07c6, which spans the daily runs rather than one interval
+// between two consecutive runs, held 1,997 commits; twice that is 3,994, and the next power of
+// two is 4,096. Repeating the read found seven daily full runs, whose consecutive intervals were
+// 51, 57, 134, 117, 96 and 217 commits, and 2,214 commits from
+// 83927ddfc65210bfceaf3358865d31da95510e2a to ecd205863fe5f5778b4f87bb82027163b295f310; that is
+// still fewer than fourteen days, so the bound stays 4,096. It rises, to the next power of two
+// above twice the largest interval, only once fourteen days of intervals exist and twice the
+// largest exceeds 4,096; it is never lowered. A missing terminal pass at this bound proves
+// nothing.
 const MaxBaseLinks = 4096
+
+// MaxTargetRows (N_t) bounds the target rows the store holds for one (repository, commit,
+// target), across every job, unit, configuration, invocation and attempt. The producer inventory
+// at commit 8a85297312e35912e01f87cb489389df14e1b210 counted 48 jobs, 69 configured
+// test-producer groups and 441 test targets, and at most 6 (job, unit, bazel_configuration)
+// groups report one target at one commit: //packages/contracts:build is reported by contracts,
+// envoy-client, envoy-session-stall, pi-envoy, pi-legion and pi-legion-build, each in its plain
+// configuration. Eight times 6 is 48, and the next power of two is 64.
+const MaxTargetRows = 64
+
+// MaxSelectionReports (N_s) bounds the selection reports the store holds for one (repository,
+// commit), across configuration profiles. At the same inventory commit the one admitted
+// selection producer, job changes of .github/workflows/ci.yaml, emits 10 profiles: plain (the
+// empty configuration), e2e, memory, multiprocess, natslive, pulumilive, race, serverchange,
+// smoke and twobuild. Eight times 10 is 80, and the next power of two is 128.
+const MaxSelectionReports = 128
 
 type ConfigurationID struct {
 	ID string `json:"id"`
@@ -36,6 +61,21 @@ type Record struct {
 	Cases     []Case   `json:"cases"`
 }
 
+// Canonical is the record's one stored spelling: Bazel's main-repository label spelling
+// normalized, and an absent tag or case list written as an empty one. Validation, derivation and
+// the store's contradiction check all compare this spelling, so a canonical label and an absent
+// list never read as a contradiction of an identical observation.
+func (r Record) Canonical() Record {
+	r.ID.Label = NormalizeLabel(r.ID.Label)
+	if r.Tags == nil {
+		r.Tags = []string{}
+	}
+	if r.Cases == nil {
+		r.Cases = []Case{}
+	}
+	return r
+}
+
 // Summary is Bazel's completed TestSummary, not a job or reporter verdict.
 // Total includes raw retry attempts; Runs and Shards describe the final grid.
 type Summary struct {
@@ -45,6 +85,12 @@ type Summary struct {
 	Runs          int    `json:"runs"`
 	Shards        int    `json:"shards"`
 	Total         int    `json:"total"`
+}
+
+// Canonical is the summary's one stored spelling, its label normalized as Record.Canonical's.
+func (s Summary) Canonical() Summary {
+	s.Label = NormalizeLabel(s.Label)
+	return s
 }
 
 // Header contains verified run facts. None of these fields is caller authority.
@@ -77,13 +123,34 @@ type SelectedTarget struct {
 	Selected bool     `json:"selected"`
 	Tags     []string `json:"tags"`
 }
+
+// Selection is one selection report's rows. CheckRunID is the verified check run that reported
+// it, the one order among selection reports at a head.
 type Selection struct {
 	Repository    string           `json:"repository"`
 	Commit        string           `json:"commit"`
 	Base          string           `json:"base"`
 	Configuration string           `json:"configuration"`
+	CheckRunID    int64            `json:"check_run_id"`
 	Targets       []SelectedTarget `json:"targets"`
 }
+
+// Evidence is what the store holds for one target at one commit: the target's report rows, its
+// selection rows, and whether a batch refused at a stored bound left that commit's permanent
+// overflow mark for the target (TargetOverflow) or for the commit's selections
+// (SelectionOverflow). The store holds at most MaxTargetRows report rows and
+// MaxSelectionReports selection rows of one target at one commit.
+type Evidence struct {
+	Reports           []Report
+	Selections        []Selection
+	TargetOverflow    bool
+	SelectionOverflow bool
+}
+
+// Source reads the Evidence of the target at one commit, already scoped to the canonical
+// repository. Derive asks it for one commit at a time, the head first, and at most
+// MaxBaseLinks+1 commits in all.
+type Source func(commit string) (Evidence, error)
 
 // Answer retains the deciding failure's real job metadata, never the target in
 // its place. Evidence includes every effective source, not just the explanation.
@@ -151,57 +218,30 @@ func failed(status string) bool {
 }
 
 type groupKey struct{ job, unit, configuration string }
-type headData struct {
-	groups     map[groupKey][]Report
-	selections []Selection
-}
 
-// Derive reads one in-memory snapshot, loaded by the store in a batched query.
-// Attempt precedence is deliberately not report-arrival order and not a Bazel
-// retry number. The latter is folded separately for each configured run/shard.
-func Derive(reports []Report, selections []Selection, repository, commit, label, test, configuration string) Answer {
+// Derive walks the target's stored evidence one commit at a time, from commit back through
+// explicit nonselection links, and holds only the current commit's evidence. Within one
+// (job, unit, configuration) at a commit the highest verified check-run ID is newest, across
+// workflow runs and reruns; run attempts and report arrival order decide nothing. Bazel's own
+// retry number is folded separately for each configured run/shard.
+func Derive(read Source, commit, label, test, configuration string) (Answer, error) {
 	label = NormalizeLabel(label)
 	configuration = ConfigurationKey(configuration)
-	heads := map[string]*headData{}
-	head := func(commit string) *headData {
-		if heads[commit] == nil {
-			heads[commit] = &headData{groups: map[groupKey][]Report{}}
-		}
-		return heads[commit]
-	}
-	for _, report := range reports {
-		if !strings.EqualFold(report.Repository, repository) || !hasTarget(report, label) {
-			continue
-		}
-		key := groupKey{report.Job, report.Unit, report.Configuration}
-		groups := head(report.Commit).groups
-		held := groups[key]
-		if len(held) == 0 || attemptOrder(report.Header, held[0].Header) > 0 {
-			groups[key] = []Report{report}
-		} else if attemptOrder(report.Header, held[0].Header) == 0 {
-			groups[key] = append(held, report)
-		}
-	}
-	for _, selection := range selections {
-		if strings.EqualFold(selection.Repository, repository) {
-			head(selection.Commit).selections = append(head(selection.Commit).selections, selection)
-		}
-	}
 	answer := Answer{State: "no_result", Target: label, Test: test}
 	seen := map[string]bool{}
 	current, external := commit, false
 	for links := 0; ; links++ {
 		if seen[current] {
 			answer.Detail = "selection base cycle at " + current
-			return answer
+			return answer, nil
 		}
 		seen[current] = true
-		data := heads[current]
-		if data == nil {
-			answer.Detail = "no report or explicit nonselection at " + current
-			return answer
+		evidence, err := read(current)
+		if err != nil {
+			return Answer{}, err
 		}
-		for _, group := range data.groups {
+		groups := newestGroups(evidence.Reports, label)
+		for _, group := range groups {
 			for _, report := range group {
 				for _, record := range report.Records {
 					if NormalizeLabel(record.ID.Label) == label && slices.Contains(record.Tags, "external") {
@@ -210,27 +250,14 @@ func Derive(reports []Report, selections []Selection, repository, commit, label,
 				}
 			}
 		}
-		var bases []string
-		selected := false
-		for _, selection := range data.selections {
-			for _, target := range selection.Targets {
-				if NormalizeLabel(target.Label) != label {
-					continue
-				}
-				external = external || slices.Contains(target.Tags, "external")
-				if configuration != "" && selection.Configuration != configuration {
-					continue
-				}
-				if target.Selected {
-					selected = true
-				} else if !slices.Contains(bases, selection.Base) {
-					bases = append(bases, selection.Base)
-				}
-			}
+		selected, bases := newestSelection(evidence.Selections, label, configuration, &external)
+		if len(groups) == 0 && len(evidence.Selections) == 0 && !evidence.TargetOverflow && !evidence.SelectionOverflow {
+			answer.Detail = "no report or explicit nonselection at " + current
+			return answer, nil
 		}
 		var passes, failures []Answer
 		var absent []string
-		for key, group := range data.groups {
+		for key, group := range groups {
 			outcome := groupOutcome(group, label, test, external)
 			switch outcome.State {
 			case "fail":
@@ -244,6 +271,12 @@ func Derive(reports []Report, selections []Selection, repository, commit, label,
 					absent = append(absent, outcome.Detail)
 				}
 			}
+		}
+		// A refused target batch left this commit's evidence incomplete: a stored newest failure
+		// still decides, and nothing else here gives a pass or permits a base.
+		if len(failures) == 0 && evidence.TargetOverflow {
+			answer.Detail = fmt.Sprintf("target reports at %s passed the per-target bound of %d rows, so %s gives no pass", current, MaxTargetRows, current)
+			return answer, nil
 		}
 		if len(failures) > 0 || len(passes) > 0 {
 			deciding := passes
@@ -262,33 +295,107 @@ func Derive(reports []Report, selections []Selection, repository, commit, label,
 				result.State = "no_result"
 				result.Detail = "base target failed at " + current + ": " + result.Detail
 			}
-			return result
+			return result, nil
 		}
 		if len(absent) > 0 {
 			slices.Sort(absent)
 			answer.Detail = absent[0]
-			return answer
+			return answer, nil
+		}
+		if evidence.SelectionOverflow {
+			answer.Detail = fmt.Sprintf("selection reports at %s passed the per-commit bound of %d reports, so no nonselection there permits a base", current, MaxSelectionReports)
+			return answer, nil
 		}
 		if selected {
 			answer.Detail = "selected target has no report at " + current
-			return answer
+			return answer, nil
 		}
 		if len(bases) != 1 {
 			answer.Detail = "no explicit nonselection at " + current
 			if len(bases) > 1 {
 				answer.Detail = "conflicting selection bases at " + current
 			}
-			return answer
+			return answer, nil
 		}
 		if links == MaxBaseLinks {
 			answer.Detail = fmt.Sprintf("no terminal pass within the %d-link selection base bound", MaxBaseLinks)
-			return answer
+			return answer, nil
 		}
 		if answer.Base == "" {
 			answer.Base = bases[0]
 		}
 		current = bases[0]
 	}
+}
+
+// newestGroups keeps, for each (job, unit, configuration) that reports the target, only the
+// reports of its highest check-run ID. GitHub numbers check runs in the order it creates them, a
+// rerun's included, while a run attempt counts only within one workflow run.
+func newestGroups(reports []Report, label string) map[groupKey][]Report {
+	groups := map[groupKey][]Report{}
+	for _, report := range reports {
+		if !hasTarget(report, label) {
+			continue
+		}
+		key := groupKey{report.Job, report.Unit, report.Configuration}
+		held := groups[key]
+		switch {
+		case len(held) == 0 || report.CheckRunID > held[0].CheckRunID:
+			groups[key] = []Report{report}
+		case report.CheckRunID == held[0].CheckRunID:
+			groups[key] = append(held, report)
+		}
+	}
+	return groups
+}
+
+// newestSelection decides selection at one commit. Within each configuration only the selection
+// rows of its highest check-run ID count, and older rows decide nothing, their graph tags
+// included. For each configuration the check accepts, the newest rows decide whether the target
+// was selected and which base it names; equally new rows that disagree name every base they
+// hold, so a conflict gives no base. The newest rows of every configuration mark the target
+// external where their graph tags say so, which only ever removes a reused pass.
+func newestSelection(selections []Selection, label, configuration string, external *bool) (selected bool, bases []string) {
+	type newest struct {
+		checkRun           int64
+		external, selected bool
+		bases              []string
+	}
+	picks := map[string]*newest{}
+	for _, selection := range selections {
+		for _, target := range selection.Targets {
+			if NormalizeLabel(target.Label) != label {
+				continue
+			}
+			pick := picks[selection.Configuration]
+			switch {
+			case pick == nil || selection.CheckRunID > pick.checkRun:
+				pick = &newest{checkRun: selection.CheckRunID}
+				picks[selection.Configuration] = pick
+			case selection.CheckRunID < pick.checkRun:
+				continue
+			}
+			pick.external = pick.external || slices.Contains(target.Tags, "external")
+			if configuration != "" && selection.Configuration != configuration {
+				continue
+			}
+			if target.Selected {
+				pick.selected = true
+			} else if !slices.Contains(pick.bases, selection.Base) {
+				pick.bases = append(pick.bases, selection.Base)
+			}
+		}
+	}
+	for _, pick := range picks {
+		*external = *external || pick.external
+		selected = selected || pick.selected
+		for _, base := range pick.bases {
+			if !slices.Contains(bases, base) {
+				bases = append(bases, base)
+			}
+		}
+	}
+	return selected, bases
 }
 
 func hasTarget(report Report, label string) bool {
@@ -304,16 +411,9 @@ func hasTarget(report Report, label string) bool {
 	}
 	return false
 }
-func attemptOrder(a, b Header) int {
-	if n := cmp.Compare(a.RunAttempt, b.RunAttempt); n != 0 {
-		return n
-	}
-	return cmp.Compare(a.CheckRunID, b.CheckRunID)
-}
+
+// answerOrder is the explanation order: the greatest (check_run_id, report_id).
 func answerOrder(a, b Answer) int {
-	if n := cmp.Compare(a.RunAttempt, b.RunAttempt); n != 0 {
-		return n
-	}
 	if n := cmp.Compare(a.CheckRunID, b.CheckRunID); n != 0 {
 		return n
 	}
@@ -396,6 +496,7 @@ func invocationOutcome(reports []Report, label, test string, external bool) Answ
 			if NormalizeLabel(summary.Label) != label {
 				continue
 			}
+			summary = summary.Canonical()
 			if held, present := summaries[summary.Configuration]; present && held != summary {
 				answer.Detail = "contradictory immutable completed summaries for " + label
 				return answer
@@ -409,6 +510,7 @@ func invocationOutcome(reports []Report, label, test string, external bool) Answ
 			if NormalizeLabel(record.ID.Label) != label {
 				continue
 			}
+			record = record.Canonical()
 			if held, ok := raw[record.ID]; ok && !sameRecord(held, record) {
 				answer.Detail = "contradictory immutable Bazel result identities for " + label
 				return answer
@@ -426,10 +528,9 @@ func invocationOutcome(reports []Report, label, test string, external bool) Answ
 		if failed(final.record.Status) {
 			keepFailure(final.source, "target "+label+" concluded "+final.record.Status)
 		}
-		if test != "" {
-			if status, unique := uniqueCase(final.record.Cases, test); unique && status == "fail" {
-				keepFailure(final.source, fmt.Sprintf("target %s case %q failed", label, test))
-			}
+		// A failing copy of the named case fails wherever it is, repeated or not.
+		if test != "" && slices.ContainsFunc(final.record.Cases, func(c Case) bool { return c.Name == test && c.Status == "fail" }) {
+			keepFailure(final.source, fmt.Sprintf("target %s case %q failed", label, test))
 		}
 	}
 	if failure != nil {
@@ -467,6 +568,17 @@ func invocationOutcome(reports []Report, label, test string, external bool) Answ
 			return answer
 		}
 	}
+	type runKey struct {
+		configuration string
+		run           int
+	}
+	// cases counts, for each configured run, the effective records' copies of the named case
+	// across that run's shards, and the status of the last copy seen.
+	type caseCopies struct {
+		count  int
+		status string
+	}
+	cases := map[runKey]caseCopies{}
 	for key, final := range effective {
 		record := final.record
 		if _, ok := summaries[key.configuration]; !ok || record.Status != "PASSED" {
@@ -483,10 +595,23 @@ func invocationOutcome(reports []Report, label, test string, external bool) Answ
 			return answer
 		}
 		if test != "" {
-			if status, unique := uniqueCase(record.Cases, test); !unique || status != "pass" {
-				answer.Detail = fmt.Sprintf("target %s has no unique terminal pass of case %q", label, test)
-				return answer
+			run := runKey{key.configuration, key.run}
+			copies := cases[run]
+			for _, result := range record.Cases {
+				if result.Name == test {
+					copies.count++
+					copies.status = result.Status
+				}
 			}
+			cases[run] = copies
+		}
+	}
+	// The grid above is complete, so every configured run is a key here. Exactly one shard of
+	// each run gives the case's one terminal pass; the other shards may lack the case.
+	for _, copies := range cases {
+		if copies.count != 1 || copies.status != "pass" {
+			answer.Detail = fmt.Sprintf("target %s has no unique terminal pass of case %q in every configured run", label, test)
+			return answer
 		}
 	}
 	slices.Sort(answer.Execution)
@@ -495,25 +620,16 @@ func invocationOutcome(reports []Report, label, test string, external bool) Answ
 	return answer
 }
 
-// uniqueCase reports a status only when the selector names exactly one case.
-func uniqueCase(cases []Case, test string) (status string, unique bool) {
-	matches := 0
-	for _, result := range cases {
-		if result.Name == test {
-			matches++
-			status = result.Status
-		}
-	}
-	return status, matches == 1
-}
-
 func answerFrom(header Header, label, test string) Answer {
 	return Answer{State: "no_result", Target: label, Test: test, ReportID: header.ID,
 		JobName: header.JobName, JobURL: header.JobURL, RunID: header.RunID,
 		RunAttempt: header.RunAttempt, CheckRunID: header.CheckRunID}
 }
 
+// sameRecord is the one comparison of two observations of one immutable result identity, in
+// their canonical spelling (Record.Canonical): validation and derivation both use it.
 func sameRecord(a, b Record) bool {
+	a, b = a.Canonical(), b.Canonical()
 	return a.ID == b.ID && a.Status == b.Status && a.Execution == b.Execution &&
 		slices.Equal(a.Tags, b.Tags) && slices.Equal(a.Cases, b.Cases)
 }

@@ -59,8 +59,8 @@ func targetConfigurationRows(t *testing.T) {
 				post(actionsPullHead, "", "FAILED")
 			}
 			if row.twoLinks {
-				postTargetSelection(t, rig, actionsPullHead, actionsQueueCommit, row.selectionConfig, []string{})
-				postTargetSelection(t, rig, actionsQueueCommit, actionsScheduleCommit, row.secondConfig, []string{})
+				postTargetSelection(t, rig, targetLink{head: actionsPullHead, base: actionsQueueCommit, configuration: row.selectionConfig, tags: []string{}, checkRun: 146600000001})
+				postTargetSelection(t, rig, targetLink{head: actionsQueueCommit, base: actionsScheduleCommit, configuration: row.secondConfig, tags: []string{}, checkRun: 146600000002})
 			} else if row.base {
 				rig.github.parents[actionsMergeCommit] = []string{actionsScheduleCommit, actionsPullHead}
 				rig.github.compares["main..."+actionsScheduleCommit] = "behind"

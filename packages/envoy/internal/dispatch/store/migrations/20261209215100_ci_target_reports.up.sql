@@ -3,10 +3,23 @@
 -- rows commit atomically. Duplicate identical deliveries may append another
 -- report; the writer refuses contradictory immutable invocation identities.
 --
+-- Every repository column holds the name GitHub gave the verified run, never
+-- renamed, since a run under a former name is a run of another repository.
+-- The writers hold two stored bounds under an advisory lock of that name, in
+-- lower case, and the commit: at most 64 target rows for one (repository,
+-- commit, target) and at most 128 selection reports for one (repository,
+-- commit), each counted by that exact name without case
+-- (citarget.MaxTargetRows and citarget.MaxSelectionReports). A batch past
+-- either bound is refused whole, and the same transaction commits a permanent
+-- overflow mark: one for each target the refused target batch carried, or one
+-- for the commit of a refused selection report. A selection report's check
+-- run, which orders selection reports at one head, is header->>'check_run_id'.
+--
 -- These are new empty tables; no existing application row is read or rewritten.
 -- The indexes are built before any report can be written. No existing request
 -- waits for an index build or data rewrite. Roll back the image alone, leaving
--- all tables and rows intact; the previous image neither reads nor writes them.
+-- all five tables and their rows, overflow marks included, intact; the previous
+-- image neither reads nor writes them.
 create table ci_target_reports (
     id uuid primary key default gen_random_uuid(),
     project_key text not null,
@@ -54,6 +67,18 @@ create table ci_selection_rows (
 );
 create index ci_selection_rows_target on ci_selection_rows(target,report_id);
 
+-- A mark is written once (on conflict do nothing) and never removed. A target
+-- mark names its target; a selection mark names the commit alone (target '').
+create table ci_report_overflow (
+    kind text not null check (kind in ('target','selection')),
+    repository text not null,
+    commit_sha text not null,
+    target text not null,
+    recorded_at timestamptz not null default now(),
+    primary key(commit_sha,kind,target,repository),
+    check ((kind = 'selection') = (target = ''))
+);
+
 create function ci_report_is_immutable() returns trigger language plpgsql as $$
 begin
     raise exception 'CI target and selection reports are immutable: append a new report';
@@ -66,4 +91,6 @@ create trigger ci_target_rows_immutable before update or delete on ci_target_row
 create trigger ci_selection_reports_immutable before update or delete on ci_selection_reports
     for each row execute function ci_report_is_immutable();
 create trigger ci_selection_rows_immutable before update or delete on ci_selection_rows
+    for each row execute function ci_report_is_immutable();
+create trigger ci_report_overflow_immutable before update or delete on ci_report_overflow
     for each row execute function ci_report_is_immutable();

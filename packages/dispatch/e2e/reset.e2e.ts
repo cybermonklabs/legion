@@ -53,6 +53,7 @@ const reportTables = [
   "ci_target_rows",
   "ci_selection_reports",
   "ci_selection_rows",
+  "ci_report_overflow",
 ];
 const reportStatements = [
   `with report as (
@@ -68,6 +69,8 @@ const reportStatements = [
     returning id)
   insert into ci_selection_rows (report_id,target,selected,tags)
     select id,'//reset:test',false,'[]' from report`,
+  `insert into ci_report_overflow (kind,repository,commit_sha,target)
+    values ('target','acme/reset','${"1".repeat(40)}','//reset:test')`,
 ];
 /** The statements that write the issue the pairs are of and its events, in one multi-row insert:
  *  two sessions, the first with two events, and a person's event, which names no pair. */

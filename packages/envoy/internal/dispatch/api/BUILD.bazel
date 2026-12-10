@@ -991,6 +991,7 @@ go_test(
         "chosen_label_trees_test.go",
         "ci_check_test.go",
         "ci_reconcile_passes_test.go",
+        "ci_target_bounds_test.go",
         "ci_target_configuration_test.go",
         "ci_target_not_found_test.go",
         "ci_target_reports_test.go",

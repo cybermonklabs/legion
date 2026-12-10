@@ -2431,7 +2431,9 @@ const (
 // open or merged pull request of the issue, or none in the check's `ci_repo` where it carries one
 // (the case not_derived_at), Commit is that commit and Repo is not set: Dispatch read no check run
 // there. Result is the id of the derived CheckResult, set only for a pass or fail:
-// `ci-run:<check-run>:…` for a job, or `ci-run:target:<report>:…` for a target.
+// `ci-run:<check-run>:…` for a job, or `ci-run:target:<check-run>:…` for a target, the deciding
+// report's verified check run, followed by the check's document and block, the repository and
+// the head.
 // Readers pick a head's derived result by this id, never by the words of Line.
 type CheckCI struct {
 	Run    string `json:"run"`

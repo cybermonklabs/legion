@@ -26,6 +26,7 @@ func targetReportBody(commit string) map[string]any {
 
 func TestTargetReportAuthenticationAndAttribution(t *testing.T) {
 	t.Parallel()
+	targetCapacityRows(t)
 	t.Run("anonymous target and selection reports require authentication", func(t *testing.T) {
 		rig := newActionsResultsRig(t)
 		for _, report := range []struct {
@@ -176,6 +177,7 @@ func TestSelectionReportIsAnExplicitComplement(t *testing.T) {
 	t.Parallel()
 	selectionRecordedComparisonRows(t)
 	selectionAtomicComplementRows(t)
+	selectionCapacityRows(t)
 	rig := newActionsResultsRig(t)
 	token := rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath))
 	body := map[string]any{

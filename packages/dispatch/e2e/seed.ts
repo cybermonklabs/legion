@@ -296,19 +296,21 @@ const storeDeletes = [
 const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }];
 
 // The append-only CI report tables (migration 20261209215100): a target report's header and its
-// rows, and a selection report's header and its rows. A row trigger on each
+// rows, a selection report's header and its rows, and the overflow marks a report refused at a
+// stored bound leaves. A row trigger on each
 // (`ci_report_is_immutable`) refuses the UPDATE or DELETE of any row, so the delete that empties
 // the closure would fail on them; and left, a report one scenario wrote would decide the check of
 // a later scenario that names the same target at the same repository and head, as the rows of
 // e2e/verification.e2e.ts do. A TRUNCATE fires no row trigger, and the migration declares no
-// TRUNCATE trigger, so the reset empties the four in one TRUNCATE (`resetDatabaseOnce`) and the
+// TRUNCATE trigger, so the reset empties the five in one TRUNCATE (`resetDatabaseOnce`) and the
 // production triggers stay as they are. It names no CASCADE: a table whose foreign key reached
-// one of the four would fail the reset, naming that table, rather than be emptied unseen.
+// one of the five would fail the reset, naming that table, rather than be emptied unseen.
 const appendOnlyTables = [
   "ci_target_rows",
   "ci_target_reports",
   "ci_selection_rows",
   "ci_selection_reports",
+  "ci_report_overflow",
 ];
 
 // The tables the reset touches beside the closure: the store's two, the write-backs and the
@@ -829,7 +831,7 @@ ${appendOnlyTables
           END IF;
         END LOOP;
         -- The append-only report tables (appendOnlyTables, above this function), which refuse the
-        -- deletes above: one TRUNCATE of the four, under the locks the block took, and only where
+        -- deletes above: one TRUNCATE of the five, under the locks the block took, and only where
         -- the first pass counted a row in one, as the deletes empty only the tables holding rows.
         IF reports_held THEN
           TRUNCATE ${appendOnlyTables.join(", ")};

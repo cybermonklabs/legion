@@ -6582,16 +6582,40 @@ Target batches contain the unit, Bazel configuration and invocation, every raw `
 Selection batches name the tested tree, compared base, target universe with graph tags, reached targets, and their complete explicit complement.
 Overlapping, incomplete and oversized batches are refused without partial writes.
 
-Migration `20261209215100` creates the append-only tables `ci_target_reports`, `ci_target_rows`, `ci_selection_reports` and `ci_selection_rows`.
-No retention deletion is installed; a binary rollback leaves these tables and their rows in place.
+A report, a selection report and an overflow mark keep the repository GitHub named their verified run by, compared without case, and nothing renames it: GitHub names a renamed repository's runs by its new name, so a run under a former name is a run of another repository (`specresults.IsProjectsDefaultRepository`).
+Two stored bounds hold what one commit can carry under each such name.
+The target route stores at most 64 target rows for one `(repository, commit, target)`, across every job, unit, configuration, invocation and attempt, identical retries included (`citarget.MaxTargetRows`).
+The selection route stores at most 128 selection reports for one `(repository, commit)`, across configurations (`citarget.MaxSelectionReports`).
+Each constant's comment records the producer inventory it was measured from.
+A batch past either bound is refused whole with `400 CAP_EXCEEDED`, naming the bound's value and the commit, and stores none of its rows.
+The same transaction commits a permanent overflow mark in `ci_report_overflow`: one for each target the refused target batch carried, not only the full one, or one for the commit of a refused selection report.
+A mark is written once and never removed.
+Each writer checks its bound under a transaction advisory lock of its bound, the run's repository name in lower case and the commit, taken before the target writer's invocation lock, so concurrent writes cannot pass a bound; every process that accepts a name takes that one lock and counts that name's rows alone, whatever rename pairs its boot read.
+A read resolves only the requested head's repository, which a pull request names, to its current name, and matches stored reports, selection reports and marks by that exact name, so a former name's evidence, marks and bounds never reach the current repository's result.
+
+Migration `20261209215100` creates the append-only tables `ci_target_reports`, `ci_target_rows`, `ci_selection_reports`, `ci_selection_rows` and `ci_report_overflow`.
+No retention deletion is installed; a binary rollback leaves these tables and their rows, the marks included, in place.
 The three target selectors remain reader-only at schema 16, so this release creates no document content that requires schema 17.
 CI jobs use the existing `dispatch-results` action and `ci-report` reporter for both report modes.
 Only an authenticated report POST's own router refusal, `404 NOT_FOUND` with `no route for …`, is a temporary compatibility skip.
 The notice names the method, full route with the actual project key and `404 NOT_FOUND`, but not the server's private URL.
 The reporter marks it `not_reported`, counts no stored report and continues; it sends no route-index probe.
 Resource 404s, authentication refusals, proxy refusals and lost answers remain errors.
+
 The outcome helper folds final Bazel retries separately from CI attempts, gives effective failures precedence, refuses external reuse, and follows only explicit nonselection links, bounded at 4,096.
-The results read fetches that chain in one database statement and names the immediate base and terminal source commit.
+Within one `(repository, commit, job, unit, bazel_configuration, target)` the report of the highest verified check-run ID is the newest, across workflow runs and reruns; a run attempt and the order reports arrived in decide nothing.
+A failure is explained by the failing report of the greatest `(check_run_id, report_id)`.
+At one head the selection report of the highest check-run ID, for each configuration the check accepts, decides whether the target was selected and which base it names; equally new reports that disagree give no base.
+An older selection report decides nothing, its graph tags included: only the newest selection rows of each configuration, and the effective target reports of each commit the walk reads, mark a target external.
+A report at the head decides whatever a selection report says.
+At a commit with a target's overflow mark, a stored newest failure still fails at the head and denies a borrowed pass at a base; otherwise the commit gives no pass, with a reason naming the bound, its value and the commit.
+At a commit with a selection overflow mark, no nonselection there permits a base, and a report at the head still decides.
+An exact case passes only where, in each configured Bazel run, exactly one shard holds the case's one terminal pass; a failing copy anywhere fails.
+
+The results read walks that chain one commit at a time, inside one read-only repeatable-read transaction, so every commit is read from one snapshot.
+Each commit's read takes every stored row of the target under the requested repository's name, at most 64 target rows and 128 selection rows by the writers' bounds, and its marks, and drops none, so one derivation reads at most 4,097 × 192 rows, and keeps only the current commit's rows.
+It names the immediate base and, where it is a further ancestor, the terminal source commit.
+The derived result's id keeps the `ci-run:target:` prefix and names the deciding report's check run, as a job check's id names its check run, so an identical delivery retry derives the same result, though the explaining report may change, and a newer check run derives another; `run` is the target the check selects, and the deciding job is in `job_name`, `job_url` and the run identities.
 Past-time reads remain stored-result-only and derive no target result from observations written later.
 
 ### The view over the store

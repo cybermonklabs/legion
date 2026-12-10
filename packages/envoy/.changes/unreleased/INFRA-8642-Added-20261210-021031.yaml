@@ -10,6 +10,14 @@ body: |-
   stores nothing of it.
   When an older server's router refuses a report POST with 404 NOT_FOUND, the reporter names
   its actual project route and status and continues as not_reported, never as stored.
+  Within one job, unit, configuration and target at a commit, the report of the highest check
+  run is the newest, across workflow runs and reruns; at a head, the newest selection report
+  decides selection and base, and an older one decides nothing. Dispatch stores at most 64
+  target rows for one target at one commit and 128 selection reports at one commit: a report
+  past either bound is refused whole with 400 CAP_EXCEEDED, naming the bound, and leaves a
+  permanent mark under which that commit gives no pass. A stored newest failure at a marked
+  requested head still fails that head; one at a marked base only denies the borrowed pass and
+  never fails the requested head.
 
   Apply `legion-envoy-v35.152.0`, the first release that holds migration
   `20261209083726_primary_version_issue_lock_order`, before this release. While the question-map
