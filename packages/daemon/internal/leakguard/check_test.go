@@ -255,8 +255,6 @@ func TestACopyFileIsWrittenOnlyWhereNothingIsAndOfItsModeExactly(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The umask took the owner's read off the copy's directory too (0300), and the removal of
-		// the test's directory must list it.
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 		for _, name := range ManifestFiles {
 			want := os.FileMode(0o400)
