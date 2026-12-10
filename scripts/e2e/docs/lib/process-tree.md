@@ -18,7 +18,7 @@ Each walk's substitution exits with its reader's own status by name (`|| exit "$
 
   print PID's parent, its process group, and each of its children, one a line, from that process's own `/proc/PID/stat` (read whole and past its last `) `, since a command name may hold both and a newline) and every thread's `/proc/PID/task/*/children`.
   None reads every process of the machine, as procps-ng's `ps -p` and `pgrep -P` do: one `ps -o args= -p PID` opened `/proc/<pid>/stat` 12,564 times at about 13,000 processes.
-  Each prints nothing, and succeeds, for a process that is gone, so a caller under `set -e` may assign its answer bare; a host with no `/proc` asks `ps` and `pgrep`, and `lib/process-tree.test.ts` holds the `ps` path to the same answers.
+  Each prints nothing, and succeeds, for a process that is gone, so a caller under `set -e` may assign its answer bare; a host with no `/proc` asks `ps` and `pgrep`.
   [`signalable`](#libprocess-treesh), `stop_tree` (below), `stop_pid` (below), the skill-scenario rig's `stop_env_processes` and `replace-blocks.sh` (`proc_group`, for its own shell's group and its Dispatch instance's) use them.
   `proc_children` asks `pgrep` as well where a process's `task/<tid>/children` file is missing (a kernel built without `CONFIG_PROC_CHILDREN`), so `stop_tree` never leaves the children of such a process running, and fails with 2 on a `pgrep` that exits above 1 and on a `/proc` that cannot be read
 
@@ -65,21 +65,16 @@ Each walk's substitution exits with its reader's own status by name (`|| exit "$
   On a mismatch at the second read it thaws PID only when its own SIGSTOP stopped it: a process that was stopped already stays stopped.
   A stopped process cannot end and hand its pid to another between the check and the signal
 
-- `env_of PID NAME`, `env_has PID NAME`, `process_args PID ARRAY`
+- `process_args PID ARRAY`
 
-  read PID's environment or command line whole, in the calling shell, with no pipe between the read and the check: `env_of` prints every value of NAME, `env_has` is 0 when NAME is there, 1 when it is not and 2 when the environment cannot be read, so an absence holds only on 1.
-  Each reader of an environment turns xtrace off for itself, so a run under `bash -x` writes no value of it into its transcript
-
-- `environ_laid_out PID`
-
-  succeeds once PID's environment holds a variable.
-  Linux names the program an exec starts in `/proc/<pid>/exe` before it lays out that program's arguments and environment: the command line reads empty until the environment's bounds are first set, and the environment until its end is, so `env_of` and `env_has` answer 2 there for a process that will run with a full environment.
-  It fails, too, for a process that has gone and for one started with an empty environment
+  reads PID's command line whole into ARRAY, in the calling shell, with no pipe between the read and the check.
+  It fails when the command line cannot be read or holds no argument
 
 - `names_dir DIR NAME… PID`, `procs_naming DIR NAME…`
 
   are whether PID's environment gives one of the NAMEs the value DIR or a path under it, and `PID START` for every process whose environment does, read from every process of the machine (one `grep` per `xargs` batch, then each match read whole), failing with 2 when the walk could not read the machine.
-  Both refuse an empty DIR with 2: `NAME=` followed by any absolute path would match it
+  Both refuse an empty DIR with 2: `NAME=` followed by any absolute path would match it.
+  `names_dir` turns xtrace off for itself (`local -; set +x`), so a run under `bash -x` writes none of the environment's values into its transcript
 
 - `marked_processes DIR`, `stop_marked_processes DIR`
 
@@ -98,10 +93,6 @@ Each walk's substitution exits with its reader's own status by name (`|| exit "$
 
   the POSIX sh a tmux pane's command runs as `sh -c "$record_pid_sh" record-pid FILE COMMAND…`:
   it writes its own pid and start time to FILE through a rename and execs COMMAND, so FILE names COMMAND's own process.
-
-- `recorded_pid FILE EXE`
-
-  prints the pid FILE names while that very process runs EXE (its `/proc/<pid>/exe`): it fails before FILE is written, once the process has ended, and for a pid the kernel has since given to another process, of EXE or not, whose start time is not the one FILE holds
 
 - `launched PID EXE…`
 
@@ -135,13 +126,6 @@ Each walk's substitution exits with its reader's own status by name (`|| exit "$
 
   prints the program a Legion process this shell starts runs for `omp_invocation: mise x PIN -- omp`: `LEGION_OMP_PATH`'s real path when it is set, since it outranks the invocation, and PIN's own `bin/omp` otherwise
 
-`lib/process-tree.test.ts` (`bun test scripts/e2e/lib`) runs each against processes it starts, under an `ERR` trap that prints:
-the pid file names the process the command execs into and nothing once it ends; a pid running another program, and one of the same program with another start time, are refused;
-`launched` finds a program below `bash` and `sh -c`, and beside a helper child of its parent, which `child_of` refuses as two children, and refuses two matches, none, and a tree where only another program runs;
-and the processes of the rows that start a line or a helper are gone when they end;
-and `first_native` takes the first program itself on PATH, in a directory whose name holds a space, past a script and a mise shim.
-Its process-scan rows put a `ps`, `pgrep` and `pkill` on `PATH` that log each call and run nothing: `signalable` refuses the calling shell and, asked from a child shell that does not lead its group, that group's leader, `stop_tree` leaves a process whose parent is not the one it is given and then ends a parent and its two children, `proc_describe` prints nothing for a pid that runs nothing, and none of them starts any of the three.
-Where `strace` is on the host, a traced row holds that they open no other process's `/proc` entry, list no directory but the asked processes' `task` directories, and read no other `/proc` file than `/proc/stat` and bash's own `/proc/self/maps`; against the helpers before them each row fails.
 `lib/claude-backend-guards.test.ts` finds a pane's Claude Code under its bridge when its path holds a space and when it runs under another name, which the lookup by `argv[0]` before it did not;
 answers nothing while the bridge's child is still the bridge's own fork, the first wrapper of a chain of two (bash) or the second (sh), and then names the program the chain ends in;
 and takes a pane's Claude Code for its agent where that Claude Code, under another name, runs an Oh My Pi below itself, an Oh My Pi the lookup before it took for the agent
