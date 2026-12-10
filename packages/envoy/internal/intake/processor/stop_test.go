@@ -5,6 +5,7 @@ package processor_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -65,9 +66,10 @@ func newServer(logs *logtest.Buffer) *processor.Server {
 // and INFRA-8590's route policy, by its state (R19): starting, with an Error naming what it waits
 // for (200, 503), and naming each wait as the start moves on; healthy once ready (200, 200);
 // degraded with its required gate nats failing while its NATS connection is down (200, 503);
-// degraded with its required gate accepting failing from the first signal (200, 503), which a
-// start that ends after the signal does not make ready. The processor never answers unhealthy,
-// which the policy answers 503 on both routes. A request other than GET is refused.
+// degraded naming why the hand-over's reader cannot read while it stalls, and healthy again once it
+// reads (R11); degraded with its required gate accepting failing from the first signal (200, 503),
+// which a start that ends after the signal does not make ready. The processor never answers
+// unhealthy, which the policy answers 503 on both routes. A request other than GET is refused.
 func TestTheProcessorAnswersHealthByItsState(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -76,17 +78,27 @@ func TestTheProcessorAnswersHealthByItsState(t *testing.T) {
 		s.Waiting("waiting for the hook list")
 		requireHealth(t, s, listenerwire.HealthStarting, 200, 503, "waiting for the hook list")
 
-		var connected sync.Mutex
+		var state sync.Mutex
 		up := true
-		s.Ready(func() bool { connected.Lock(); defer connected.Unlock(); return up }, nil)
+		var stall error
+		s.Ready(func() bool { state.Lock(); defer state.Unlock(); return up },
+			func() error { state.Lock(); defer state.Unlock(); return stall }, nil)
 		requireHealth(t, s, listenerwire.HealthHealthy, 200, 200)
-		connected.Lock()
+		state.Lock()
 		up = false
-		connected.Unlock()
+		state.Unlock()
 		requireHealth(t, s, listenerwire.HealthDegraded, 200, 503, "required gate nats failing")
-		connected.Lock()
+		state.Lock()
 		up = true
-		connected.Unlock()
+		state.Unlock()
+		requireHealth(t, s, listenerwire.HealthHealthy, 200, 200)
+		state.Lock()
+		stall = errors.New("read envoy_ci_state: nats: stream not found")
+		state.Unlock()
+		requireHealth(t, s, listenerwire.HealthDegraded, 200, 503, "the hand-over's reader cannot read", "read envoy_ci_state: nats: stream not found")
+		state.Lock()
+		stall = nil
+		state.Unlock()
 		requireHealth(t, s, listenerwire.HealthHealthy, 200, 200)
 
 		answer := httptest.NewRecorder()
@@ -98,7 +110,7 @@ func TestTheProcessorAnswersHealthByItsState(t *testing.T) {
 		require.NoError(t, serviceboot.Run(signalled, processor.DrainLimit, s.Stop))
 		requireHealth(t, s, listenerwire.HealthDegraded, 200, 503, "required gate accepting failing")
 		s.Waiting("waiting for something else")
-		s.Ready(func() bool { return true }, nil)
+		s.Ready(func() bool { return true }, nil, nil)
 		requireHealth(t, s, listenerwire.HealthDegraded, 200, 503, "required gate accepting failing")
 	})
 }
@@ -172,7 +184,7 @@ func TestTheProcessorStopStateTable(t *testing.T) {
 				defer close(release)
 				drained := false
 				if row.ready {
-					s.Ready(func() bool { return true }, func(ctx context.Context) error {
+					s.Ready(func() bool { return true }, nil, func(ctx context.Context) error {
 						if row.stuck {
 							<-release
 							return nil
@@ -217,7 +229,7 @@ func TestTheProcessorStopStateTable(t *testing.T) {
 			return hold
 		}})
 		s := processor.NewServer("127.0.0.1:0", p.Metrics, rig.Logger())
-		s.Ready(func() bool { return true }, p.Drain)
+		s.Ready(func() bool { return true }, p.Stalled, p.Drain)
 		requireHealth(t, s, listenerwire.HealthHealthy, 200, 200)
 		testwait.Until(t, "the held records' timer to take its lease", func() (string, bool) {
 			holder, _, written := heldLease(t, rig)

@@ -52,14 +52,6 @@ var specMetrics = map[string][]string{
 	"envoy_intake_handover_blind_starts_total":    nil,
 }
 
-// laterMetrics are the rows of specMetrics whose code another task of the plan writes, which
-// registers each with that code: the processor at this head registers none of them, and the test
-// reads each one's labels once it does.
-var laterMetrics = map[string]string{
-	"envoy_intake_handover_conflicts_total":    "p-handover, the hand-over's reader (R11)",
-	"envoy_intake_handover_blind_starts_total": "p-handover, the hand-over's reader (R11)",
-}
-
 // listenerMetrics are the metrics the processor keeps under the listener's names, with their
 // labels: the summary loop's gauge of the records a head-gated listener left unsettled.
 var listenerMetrics = map[string][]string{
@@ -131,12 +123,13 @@ func (f publisherFunc) PublishEachWithin(ctx context.Context, item contracts.Env
 // copy more than 72 hours after it was stored, processing a delivery of each route and one from a
 // hook not on its hook list, publishing a CI-lane observation, counting a CI gap and holding a
 // delivery whose envelope NATS refuses for good, another meeting a full held bucket, one sweeping
-// the configured App's hook through a stand-in GitHub, and one whose Cipher refuses its App
-// entry's grant and whose covered list names an account its installations do not. Each metric
-// the processors register under envoy_intake_ is a row of the spec, each of its series carries
-// exactly the row's labels, and each row the processor's code at this head counts is registered;
-// the rows another task's code counts are named with that task. The processor's one metric under
-// the listener's name keeps the listener's.
+// the configured App's hook through a stand-in GitHub once the stopped marker hands the loops over,
+// whose hand-over reader then counts a change of envoy_ci_state that no intake processor or
+// Dispatch fallback marked, and one whose Cipher refuses its App entry's grant and whose covered
+// list names an account its installations do not. Each metric the processors register under
+// envoy_intake_ is a row of the spec, each of its series carries exactly the row's labels, and
+// each row of the spec is registered. The processor's one metric under the listener's name keeps
+// the listener's.
 func TestEveryProcessorMetricHasTheNameAndLabelsTheSpecGives(t *testing.T) {
 	t.Parallel()
 	rig := stateRig(t)
@@ -179,6 +172,16 @@ func TestEveryProcessorMetricHasTheNameAndLabelsTheSpecGives(t *testing.T) {
 			n := intaketest.Count(sweeping.Metrics, github.CallsMetric, map[string]string{"call": github.CallSweep, "answer": "200"})
 			return n, n >= 1
 		})
+		// The sweep runs, so the hand-over's record and the reader's first cursors are written:
+		// a write of a replica outside intake mode, with no mark, is a conflict the reader counts.
+		ciState, err := githubRig.JS.KeyValue(bus.CIStateBucket)
+		require.NoError(t, err)
+		_, err = ciState.Put("acme.widgets.pr7.abcdef", []byte(`{"checks":{}}`))
+		require.NoError(t, err)
+		testwait.Until(t, "the unmarked write counted under envoy_ci_state", func() (int64, bool) {
+			n := intaketest.Count(sweeping.Metrics, handover.ConflictsMetric, map[string]string{"bucket": bus.CIStateBucket})
+			return n, n >= 1
+		})
 		refusing := githubRig.StartProcessor(t, proctest.ProcessorSetup{
 			Holder: "refused", Cipher: refusingCipher(t), Installations: map[string]string{"acme": "1"},
 			ReadProfile: proctest.ExampleReadProfile, Covered: func(context.Context) ([]string, error) { return []string{"nobody/thing"}, nil },
@@ -218,16 +221,11 @@ func TestEveryProcessorMetricHasTheNameAndLabelsTheSpecGives(t *testing.T) {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(specMetrics)) {
-		if _, ok := registered[name]; ok {
-			continue
+		if _, ok := registered[name]; !ok {
+			t.Errorf("the processor does not register %s, a metric of the spec's processor rows", name)
 		}
-		if task, later := laterMetrics[name]; later {
-			t.Logf("%s is not registered at this head: %s counts it", name, task)
-			continue
-		}
-		t.Errorf("the processor does not register %s, a metric of the spec's processor rows", name)
 	}
-	for _, name := range []string{"envoy_intake_held_retry_lag_seconds", "envoy_intake_ci_published_total", "envoy_intake_ci_pending_copies", "envoy_intake_ci_gaps_total", "envoy_intake_store_full_refusals_total", "envoy_intake_held_deliveries", "envoy_intake_processed_total", "envoy_intake_late_copies_total", "envoy_intake_unlisted_hook_deliveries_total", github.CallsMetric, github.GrantRefusalsMetric, github.ReadGrantRefusalsMetric} {
+	for _, name := range []string{"envoy_intake_held_retry_lag_seconds", "envoy_intake_ci_published_total", "envoy_intake_ci_pending_copies", "envoy_intake_ci_gaps_total", "envoy_intake_store_full_refusals_total", "envoy_intake_held_deliveries", "envoy_intake_processed_total", "envoy_intake_late_copies_total", "envoy_intake_unlisted_hook_deliveries_total", github.CallsMetric, github.GrantRefusalsMetric, github.ReadGrantRefusalsMetric, handover.ConflictsMetric, handover.BlindStartsMetric} {
 		require.Contains(t, registered, name)
 	}
 }

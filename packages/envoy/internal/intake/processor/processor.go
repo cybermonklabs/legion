@@ -12,8 +12,10 @@
 // sweep is built for or a second App (sweep.Plan), counts each stored delivery whose hook is not
 // on the list, and, once the hand-over lets it (internal/intake/handover), runs the sweep of each
 // hook on the list (internal/intake/sweep), the reconcile of the repositories Dispatch covers
-// (internal/intake/reconcile), and the answers to the CI store's verify and read requests of the
-// repositories it covers (internal/intake/reads).
+// (internal/intake/reconcile), the answers to the CI store's verify and read requests of the
+// repositories it covers (internal/intake/reads), and the hand-over's reader, which counts each
+// change of the CI state and redelivery buckets that no intake processor or Dispatch fallback
+// marked.
 package processor
 
 import (
@@ -217,9 +219,11 @@ type Processor struct {
 	readGrants  *github.ReadGrants
 	adminGitHub http.RoundTripper
 	// sweeps is the sweep of each hook on the list (sweep.Plan), none where the processor has no
-	// transport to GitHub; handover is the hand-over they, the reconcile and the reads wait for.
+	// transport to GitHub; handover is the hand-over they, the reconcile and the reads wait for, and
+	// reader its reader, which runs once the hand-over lets the loops start.
 	sweeps   []*sweep.Sweeper
 	handover *handover.Handover
+	reader   *handover.Reader
 	// pulls is the processor's record of pull requests, from the reconcile's listings and the
 	// pull_request deliveries it processed since; answers answers the CI store's reads, reconciler
 	// reconciles the covered repositories, and answerer answers Dispatch's coverage asks. Each is nil
@@ -371,17 +375,19 @@ func New(config Config) (*Processor, error) {
 
 // Run hosts the fold on envoy_ci_state and its summary loop, and takes the stored deliveries of
 // both durables and processes each, until ctx ends or Drain stops it; once the hand-over lets it,
-// it runs the sweep of each hook too (runSweeps), and the reconcile and the reads (runReads). An
-// end of ctx is a kill: it returns once its pulls, its sweeps, its reconcile and its reads, the
-// deliveries in hand and the summary loop have stopped, and a delivery in hand is not
-// acknowledged, so its durable gives it again after its acknowledgement wait. Drain stops the
-// pulls, the sweeps, the reconcile and the reads alone, and Run returns once each delivery in hand
-// is processed to its end.
+// it runs the sweep of each hook too (runSweeps), the reconcile and the reads (runReads), and the
+// hand-over's reader (runReader). An end of ctx is a kill: it returns once its pulls, its sweeps,
+// its reconcile, its reads and its reader, the deliveries in hand and the summary loop have
+// stopped, and a delivery in hand is not acknowledged, so its durable gives it again after its
+// acknowledgement wait. Drain stops the pulls, the sweeps, the reconcile, the reads and the reader
+// alone, and Run returns once each delivery in hand is processed to its end.
 func (p *Processor) Run(ctx context.Context) error {
 	p.running.Store(true)
 	defer close(p.done)
+	// The fold writes envoy_ci_state through the processor's marked handle, as the reconcile and
+	// the reads do, so the hand-over's reader counts none of its writes (R11).
 	fold, err := cistore.Open(ctx, p.config.Bus.Connection(), p.config.Logger,
-		cistore.WithKeyValue(p.buckets.ciState), cistore.WithVerify(p.config.Verify), cistore.WithClock(p.config.Clock),
+		cistore.WithKeyValue(p.buckets.ciState.MarkedBy(bus.IntakeProcessorMark)), cistore.WithVerify(p.config.Verify), cistore.WithClock(p.config.Clock),
 		cistore.WithMergeWindowApp(p.config.MergeWindowApp))
 	if err != nil {
 		return fmt.Errorf("intake processor: host the CI fold on %s: %w", bus.CIStateBucket, err)
@@ -412,6 +418,7 @@ func (p *Processor) Run(ctx context.Context) error {
 	pulls.Go(func() { p.lane.Run(pulling, ctx) })
 	pulls.Go(func() { p.runSweeps(pulling) })
 	pulls.Go(func() { p.runReads(pulling) })
+	pulls.Go(func() { p.runReader(pulling) })
 	pulls.Go(func() { p.runGrants(pulling) })
 	for _, route := range delivery.Routes() {
 		pulls.Go(func() { p.pull(pulling, ctx, route, ci, &handling) })

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -28,6 +27,15 @@ const (
 	operationKey   = "KV-Operation"
 	cursorPrefix   = "handover.cursor."
 	redeliveryName = "envoy_webhook_redelivery"
+)
+
+// The reader's metrics (the spec's "Names a reader needs").
+const (
+	// ConflictsMetric counts by bucket each run of changes that neither the processor nor a
+	// Dispatch fallback marked while the taken-over record is present.
+	ConflictsMetric = "envoy_intake_handover_conflicts_total"
+	// BlindStartsMetric counts each start of the reader more than BlindAfter after its last read.
+	BlindStartsMetric = "envoy_intake_handover_blind_starts_total"
 )
 
 // The reader's bounds (R11).
@@ -62,8 +70,11 @@ type Cursor struct {
 
 // ReaderConfig is one processor's hand-over reader.
 type ReaderConfig struct {
-	// Streams reads each bucket's stream (KV_<bucket>) with an ordered, headers-only consumer.
-	Streams jetstream.JetStream
+	// Streams reads each bucket's stream (KV_<bucket>): its info, and its changes with nats.go's
+	// ordered, headers-only push consumer, whose calls (the consumer's create and delete and its
+	// flow control) the processor's grant holds on the buckets the reader reads
+	// (natsgrant.IntakeProcessor), as the key-value watch's are.
+	Streams nats.JetStreamContext
 	// State is envoy_intake_state, which keeps each bucket's cursor (CursorKey).
 	State nats.KeyValue
 	// Buckets is the buckets read, Buckets where nil.
@@ -114,8 +125,8 @@ func NewReader(config ReaderConfig) (*Reader, error) {
 	}
 	return &Reader{
 		config:    config,
-		conflicts: config.Metrics.NewCounter("envoy_intake_handover_conflicts_total", "Runs of changes of a CI bucket that neither the intake processor nor a Dispatch fallback marked while the taken-over record is present, by bucket."),
-		blind:     config.Metrics.NewCounter("envoy_intake_handover_blind_starts_total", "Starts of the hand-over's reader more than 72 hours after its last read, whose span may hold uncounted changes."),
+		conflicts: config.Metrics.NewCounter(ConflictsMetric, "Runs of changes of a CI bucket that neither the intake processor nor a Dispatch fallback marked while the taken-over record is present, by bucket."),
+		blind:     config.Metrics.NewCounter(BlindStartsMetric, "Starts of the hand-over's reader more than 72 hours after its last read, whose span may hold uncounted changes."),
 		lastRun:   map[string]time.Time{},
 	}, nil
 }
@@ -238,17 +249,15 @@ func (r *Reader) readBucket(ctx context.Context, bucket string) error {
 	if start > last {
 		return r.save(bucket, cursor.Sequence)
 	}
-	consumer, err := r.config.Streams.OrderedConsumer(ctx, "KV_"+bucket, jetstream.OrderedConsumerConfig{
-		DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
-		OptStartSeq:   start,
-		HeadersOnly:   true,
-	})
+	consumer, err := r.config.Streams.SubscribeSync("$KV."+bucket+".>", nats.BindStream("KV_"+bucket), nats.OrderedConsumer(),
+		nats.HeadersOnly(), nats.StartSequence(start), nats.Context(ctx))
 	if err != nil {
 		return err
 	}
+	defer func() { _ = consumer.Unsubscribe() }()
 	accounted := cursor.Sequence
 	for accounted < last {
-		msg, err := consumer.Next(jetstream.FetchMaxWait(fetchWait))
+		msg, err := consumer.NextMsg(fetchWait)
 		if err != nil {
 			_ = r.save(bucket, accounted)
 			return err
@@ -269,16 +278,16 @@ func (r *Reader) readBucket(ctx context.Context, bucket string) error {
 }
 
 // change accounts one change of bucket and reports whether it opened a run, which it counted.
-func (r *Reader) change(bucket string, msg jetstream.Msg, meta *jetstream.MsgMetadata) bool {
-	key := strings.TrimPrefix(msg.Subject(), "$KV."+bucket+".")
-	switch writer := msg.Headers().Get(writerHeader); {
+func (r *Reader) change(bucket string, msg *nats.Msg, meta *nats.MsgMetadata) bool {
+	key := strings.TrimPrefix(msg.Subject, "$KV."+bucket+".")
+	switch writer := msg.Header.Get(writerHeader); {
 	case writer == processorMark, writer == fallbackMark:
 		return false
 	case bucket == redeliveryName && key == MarkerKey:
 		// The stopped replica's rewrite of the marker, every 10 minutes: no loop's write.
 		return false
 	}
-	operation := msg.Headers().Get(operationKey)
+	operation := msg.Header.Get(operationKey)
 	if operation == "" {
 		operation = "PUT"
 	}
@@ -286,7 +295,7 @@ func (r *Reader) change(bucket string, msg jetstream.Msg, meta *jetstream.MsgMet
 	previous, open := r.lastRun[bucket]
 	r.lastRun[bucket] = meta.Timestamp
 	r.mu.Unlock()
-	fields := []any{"bucket", bucket, "key", key, "operation", operation, "sequence", meta.Sequence.Stream, "writer", msg.Headers().Get(writerHeader)}
+	fields := []any{"bucket", bucket, "key", key, "operation", operation, "sequence", meta.Sequence.Stream, "writer", msg.Header.Get(writerHeader)}
 	if open && meta.Timestamp.Sub(previous) <= RunGap {
 		r.config.Logger.Warn("intake handover reader: a further change of the run of unmarked changes counted above", fields...)
 		return false
@@ -298,11 +307,7 @@ func (r *Reader) change(bucket string, msg jetstream.Msg, meta *jetstream.MsgMet
 
 // bounds is the last and the first sequence bucket's stream holds now.
 func (r *Reader) bounds(ctx context.Context, bucket string) (last, first uint64, err error) {
-	stream, err := r.config.Streams.Stream(ctx, "KV_"+bucket)
-	if err != nil {
-		return 0, 0, err
-	}
-	info, err := stream.Info(ctx)
+	info, err := r.config.Streams.StreamInfo("KV_"+bucket, nats.Context(ctx))
 	if err != nil {
 		return 0, 0, err
 	}

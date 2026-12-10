@@ -9,7 +9,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -19,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // readerRig is one row's stores for the hand-over's reader: the declared stores and
@@ -26,7 +26,6 @@ import (
 // handles of each bucket the reader reads, a replica outside intake mode's unmarked handle of each,
 // and the processor's envoy_intake_state.
 type readerRig struct {
-	streams             jetstream.JetStream
 	state               natsgo.KeyValue
 	processor, fallback map[string]bus.KeyValue
 	unmarked            map[string]bus.KeyValue
@@ -44,11 +43,9 @@ func newReaderRig(t *testing.T) *readerRig {
 	testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, History: 1, TTL: 7 * 24 * time.Hour, Storage: natsgo.FileStorage})
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	streams, err := jetstream.New(conn)
-	require.NoError(t, err)
 	state, err := js.KeyValue(bus.IntakeStateBucket)
 	require.NoError(t, err)
-	rig := &readerRig{streams: streams, state: state, processor: map[string]bus.KeyValue{}, fallback: map[string]bus.KeyValue{}, unmarked: map[string]bus.KeyValue{},
+	rig := &readerRig{state: state, processor: map[string]bus.KeyValue{}, fallback: map[string]bus.KeyValue{}, unmarked: map[string]bus.KeyValue{},
 		clock: clocktest.New(time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)), logs: &logtest.Buffer{}, registry: metrics.New(), conn: conn, js: js}
 	for _, bucket := range handover.Buckets {
 		plain, err := bus.OpenKeyValue(t.Context(), conn, js, bucket)
@@ -64,7 +61,7 @@ func newReaderRig(t *testing.T) *readerRig {
 // registry, so the counts of a restarted reader add to the ones before.
 func (r *readerRig) reader(t *testing.T) *handover.Reader {
 	t.Helper()
-	reader, err := handover.NewReader(handover.ReaderConfig{Streams: r.streams, State: r.state, Clock: r.clock,
+	reader, err := handover.NewReader(handover.ReaderConfig{Streams: r.js, State: r.state, Clock: r.clock,
 		Logger: slog.New(slog.NewJSONHandler(r.logs, nil)), Metrics: metrics.New()})
 	require.NoError(t, err)
 	return reader
@@ -115,6 +112,35 @@ func put(t *testing.T, kv bus.KeyValue, key, value string) uint64 {
 	revision, err := kv.Put(key, []byte(value))
 	require.NoError(t, err, "put %s", key)
 	return revision
+}
+
+// cursors is each bucket's cursor the reader keeps in envoy_intake_state, decoded.
+func (r *readerRig) cursors(t *testing.T) map[string]handover.Cursor {
+	t.Helper()
+	cursors := map[string]handover.Cursor{}
+	for _, bucket := range handover.Buckets {
+		entry, err := r.state.Get(handover.CursorKey(bucket))
+		require.NoError(t, err, "the cursor of %s", bucket)
+		var cursor handover.Cursor
+		require.NoError(t, json.Unmarshal(entry.Value(), &cursor), "the cursor of %s does not decode", bucket)
+		cursors[bucket] = cursor
+	}
+	return cursors
+}
+
+// opened is the key each run of foreign changes opened at, by bucket, in the order written logs
+// them: the key of each ERROR line a reader wrote as it counted a run.
+func opened(t *testing.T, written string) map[string][]string {
+	t.Helper()
+	runs := map[string][]string{}
+	for _, line := range logtest.JSONLines(t, written) {
+		if line["level"] != "ERROR" || !strings.Contains(fmt.Sprint(line["msg"]), "a change no intake processor or Dispatch fallback marked") {
+			continue
+		}
+		bucket := fmt.Sprint(line["bucket"])
+		runs[bucket] = append(runs[bucket], fmt.Sprint(line["key"]))
+	}
+	return runs
 }
 
 const (
@@ -284,7 +310,7 @@ func handOverReaderRows(t *testing.T) {
 		t.Parallel()
 		rig := newReaderRig(t)
 		const absent = "envoy_handover_absent"
-		reader, err := handover.NewReader(handover.ReaderConfig{Streams: rig.streams, State: rig.state, Buckets: []string{ciState, absent}, Clock: rig.clock,
+		reader, err := handover.NewReader(handover.ReaderConfig{Streams: rig.js, State: rig.state, Buckets: []string{ciState, absent}, Clock: rig.clock,
 			Logger: slog.New(slog.NewJSONHandler(rig.logs, nil)), Metrics: metrics.New()})
 		require.NoError(t, err)
 		_, err = rig.state.Put(handover.CursorKey(absent), []byte(`{"sequence":0,"at":"2026-12-07T12:00:00Z"}`))
@@ -298,6 +324,37 @@ func handOverReaderRows(t *testing.T) {
 		testnats.CreateKeyValueOn(t, rig.conn, &natsgo.KeyValueConfig{Bucket: absent, History: 1, Storage: natsgo.FileStorage})
 		read(t, reader)
 		require.NoError(t, reader.Stalled(), "readiness still names the stall once the reader reads")
+	})
+	t.Run("a change the bucket removes for its age (1 second here) before the reader reads it: not counted, and the reader goes on from the bucket's first sequence", func(t *testing.T) {
+		t.Parallel()
+		rig := newReaderRig(t)
+		const aged = "envoy_handover_aged"
+		bucket := testnats.CreateKeyValueOn(t, rig.conn, &natsgo.KeyValueConfig{Bucket: aged, History: 1, TTL: time.Second, Storage: natsgo.FileStorage})
+		reader, err := handover.NewReader(handover.ReaderConfig{Streams: rig.js, State: rig.state, Buckets: []string{aged}, Clock: rig.clock,
+			Logger: slog.New(slog.NewJSONHandler(rig.logs, nil)), Metrics: metrics.New()})
+		require.NoError(t, err)
+		require.NoError(t, reader.FirstCursors(t.Context()))
+		removed, err := bucket.Put("removed.for.its.age", []byte("{}"))
+		require.NoError(t, err)
+		testwait.Until(t, "the bucket to remove the change for its age", func() (string, bool) {
+			info, err := rig.js.StreamInfo("KV_" + aged)
+			if err != nil {
+				return err.Error(), false
+			}
+			return fmt.Sprintf("first sequence %d, last %d, messages %d", info.State.FirstSeq, info.State.LastSeq, info.State.Msgs), info.State.FirstSeq > removed
+		})
+		read(t, reader)
+		require.Empty(t, conflicts(t, reader), "a change the bucket removed for its age was counted")
+		later, err := bucket.Put("after.the.removal", []byte("{}"))
+		require.NoError(t, err)
+		read(t, reader)
+		require.Equal(t, map[string]int{aged: 1}, conflicts(t, reader), "the change after the removal, from the bucket's first sequence on, was not counted")
+		require.Equal(t, map[string][]string{aged: {"after.the.removal"}}, opened(t, rig.logs.String()), "a run opened at a change the reader did not read from the bucket's first sequence")
+		entry, err := rig.state.Get(handover.CursorKey(aged))
+		require.NoError(t, err)
+		var cursor handover.Cursor
+		require.NoError(t, json.Unmarshal(entry.Value(), &cursor))
+		require.Equal(t, later, cursor.Sequence, "the cursor is not at the change read after the removal")
 	})
 }
 
@@ -328,4 +385,67 @@ func TestOnlyAnUnmarkedChangeIsAConflict(t *testing.T) {
 			require.Equal(t, map[string]int{bucket: 1}, conflicts(t, reader), "the unmarked change of a replica outside intake mode")
 		})
 	}
+}
+
+// Each bucket the reader reads keeps a cursor of its own in envoy_intake_state,
+// handover.cursor.<bucket> (R11): a change of one bucket alone moves that bucket's cursor to the
+// change's stream sequence, stamped with the time of the read, and leaves every other bucket's
+// sequence where it stood; and a reader that starts again resumes each bucket from its own cursor,
+// though the buckets' streams stand at different sequences, so it counts each bucket's change made
+// while it was stopped and reads no change it had accounted before. The cursor of
+// envoy_ci_evidence joins with dispatch://INFRA-8376's bucket (handover.Buckets).
+func TestEachBucketKeepsItsOwnCursor(t *testing.T) {
+	t.Parallel()
+	for _, changed := range handover.Buckets {
+		t.Run("a change of "+changed+" moves its own cursor alone", func(t *testing.T) {
+			t.Parallel()
+			rig := newReaderRig(t)
+			reader := rig.reader(t)
+			rig.handedOver(t, reader)
+			before := rig.cursors(t)
+			rig.clock.Advance(time.Minute)
+			sequence := put(t, rig.unmarked[changed], "own.cursor", "{}")
+			read(t, reader)
+			after := rig.cursors(t)
+			for _, bucket := range handover.Buckets {
+				if bucket != changed {
+					require.Equal(t, before[bucket].Sequence, after[bucket].Sequence, "a change of %s moved the cursor of %s", changed, bucket)
+					continue
+				}
+				require.Equal(t, sequence, after[bucket].Sequence, "the cursor of %s names no sequence of its change", bucket)
+				require.True(t, after[bucket].At.Equal(rig.clock.Now()), "the cursor of %s holds the time %s, not the time of the read, %s", bucket, after[bucket].At, rig.clock.Now())
+			}
+			require.Equal(t, map[string]int{changed: 1}, conflicts(t, reader))
+		})
+	}
+	t.Run("a restart resumes each bucket from its own cursor", func(t *testing.T) {
+		t.Parallel()
+		rig := newReaderRig(t)
+		reader := rig.reader(t)
+		rig.handedOver(t, reader)
+		// A run the first reader accounts sets envoy_ci_state's cursor past
+		// envoy_webhook_redelivery's, so a bucket resumed from the other's cursor either reads
+		// that run again or misses its own change.
+		for i := range 5 {
+			put(t, rig.unmarked[ciState], fmt.Sprintf("acme.widgets.%d.accounted", i), "{}")
+		}
+		read(t, reader)
+		require.Equal(t, map[string]int{ciState: 1}, conflicts(t, reader))
+		accounted := rig.cursors(t)
+		require.Greater(t, accounted[ciState].Sequence, accounted[redelivery].Sequence, "the two buckets' cursors stand at one sequence")
+		const whileStopped = "changed.while.stopped"
+		last := map[string]uint64{}
+		for _, bucket := range handover.Buckets {
+			last[bucket] = put(t, rig.unmarked[bucket], whileStopped, "{}")
+		}
+		from := rig.logs.Len()
+		restarted := rig.reader(t)
+		read(t, restarted)
+		require.Equal(t, map[string]int{ciState: 1, redelivery: 1}, conflicts(t, restarted), "the restarted reader did not count each bucket's change made while it was stopped")
+		require.Equal(t, map[string][]string{ciState: {whileStopped}, redelivery: {whileStopped}}, opened(t, rig.logs.String()[from:]),
+			"the restarted reader opened a run at a change it had accounted before")
+		for bucket, cursor := range rig.cursors(t) {
+			require.Equal(t, last[bucket], cursor.Sequence, "the cursor of %s after the restart's read", bucket)
+		}
+	})
 }

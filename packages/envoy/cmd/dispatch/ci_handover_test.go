@@ -1,13 +1,22 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"log/slog"
 	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,6 +28,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -134,6 +149,9 @@ const coveredRepository = "Acme/Widgets"
 // once by a later ask's answer that names it ended and no answer of that ask names covered, and by
 // nothing else: not a foreign answer, not an answer to an ask older than 2 minutes, not a clock
 // skewed from the server's and not a stale stream leader, since coverage rests on no store read.
+// Its row read spans takeover holds the view's one use that a read can outlast: a head the verify
+// loop read from GitHub while its repository was not covered is not written once the view covers
+// it, since the coverage gate asks again just before each write (readSpansTakeover).
 func TestDispatchKeepsTheRepositoriesIntakeDoesNotCover(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -234,6 +252,127 @@ func TestDispatchKeepsTheRepositoriesIntakeDoesNotCover(t *testing.T) {
 			t.Error("coverage lasted 2 minutes past the replica's last answered ask")
 		}
 	})
+	t.Run("read spans takeover: a head read before coverage begins is not written after it", func(t *testing.T) {
+		readSpansTakeover(t, now)
+	})
+}
+
+// readSpansTakeover is the row read spans takeover of TestDispatchKeepsTheRepositoriesIntakeDoesNotCover,
+// on a NATS server of its own: a verify pass of a replica under DISPATCH_CI_LOOPS=intake, through
+// the fallback writer and the replica's coverage view (cireconcile.Reconciler.Covered), answers a
+// verify request of the covered repository and one of a repository no answer covers. The fake
+// GitHub holds the covered head's read of its check runs until the stub's covering answer has
+// reached the view: the read began before coverage, and the write comes after it, so the coverage
+// gate refuses that write and the request's delete (cireconcile.ErrCovered), and nothing of the
+// covered head is written. The other repository's head is written, marked dispatch-fallback, by the
+// same pass: the control that the pass writes.
+func readSpansTakeover(t *testing.T, now time.Time) {
+	t.Helper()
+	_, url := testnats.Start(t)
+	makeCIStateBucket(t, url)
+	client := startDispatchStream(t, []string{url}, nil)
+	rig := newCoverageRig(t, url, now)
+	covered := contracts.CIHead{Owner: "Acme", Repo: "Widgets", Number: "7", SHA: "abcdef1234567890abcdef1234567890abcdef12"}
+	uncovered := contracts.CIHead{Owner: "Acme", Repo: "Gadgets", Number: "8", SHA: "0123456789abcdef0123456789abcdef01234567"}
+	reading, release := make(chan struct{}), make(chan struct{})
+	var held, released sync.Once
+	releaseRead := func() { released.Do(func() { close(release) }) }
+	t.Cleanup(releaseRead)
+	write := func(w http.ResponseWriter, status int, payload any) {
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Errorf("encode the fake GitHub's answer: %v", err)
+			return
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, http.StatusOK, map[string]any{"id": 1, "app_slug": "takeover", "permissions": map[string]string{"checks": "read", "pull_requests": "read", "contents": "read"}})
+	})
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, http.StatusCreated, map[string]any{"token": "ghs_takeover", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)})
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, r *http.Request) {
+		if strings.EqualFold(r.PathValue("repo"), covered.Repo) {
+			held.Do(func() {
+				close(reading)
+				<-release
+			})
+		}
+		write(w, http.StatusOK, map[string]any{"total_count": 1, "check_runs": []map[string]any{{
+			"id": 11, "name": "build", "head_sha": r.PathValue("sha"), "status": "completed", "conclusion": "success",
+			"completed_at": "2026-12-07T11:59:00Z", "app": map[string]any{"id": 777},
+		}}})
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-suites", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, http.StatusOK, map[string]any{"total_count": 0, "check_suites": []any{}})
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+	})
+	github := githubtest.Serve(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	_, pemText := githubapptest.Key(t)
+	app, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.takeover", PEM: pemText}, github.URL)
+	if err != nil {
+		t.Fatalf("the App's GitHub client: %v", err)
+	}
+	logs := &logtest.Buffer{}
+	reconciler := &cireconcile.Reconciler{
+		GitHub: app, Open: fallbackOpen(client, newCIVerifyWatch()), Logger: slog.New(slog.NewJSONHandler(logs, nil)),
+		Covered: rig.view.Covered,
+	}
+	conn := testnats.Connect(t, url)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket, err := js.KeyValue(bus.CIStateBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := func(head contracts.CIHead) string { return cistore.Key(head.Owner, head.Repo, head.Number, head.SHA) }
+	for _, head := range []contracts.CIHead{covered, uncovered} {
+		request, err := json.Marshal(map[string]any{"kind": "verify", "owner": head.Owner, "repo": head.Repo, "number": head.Number, "sha": head.SHA, "generation": 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := bucket.Put("verify."+key(head), request); err != nil {
+			t.Fatalf("write the verify request of %s/%s, as the listener writes one: %v", head.Owner, head.Repo, err)
+		}
+	}
+	verified := make(chan struct{})
+	go func() {
+		defer close(verified)
+		reconciler.Verify(context.Background())
+	}()
+	testwait.Receive(t, "the verify pass to read the covered repository's head from GitHub", reading)
+	if rig.view.Covered(coveredRepository) {
+		t.Fatal("the view covered the repository before the read began")
+	}
+	rig.stub.covers([]string{"acme/widgets"}, nil)
+	rig.ask(t)
+	rig.becomes(t, coveredRepository, true)
+	releaseRead()
+	testwait.Receive(t, "the verify pass to end", verified)
+
+	if _, err := bucket.Get(key(covered)); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Errorf("the verify pass wrote the head of %s, which came to be covered after its read began (%v):\n%s", coveredRepository, err, logs.String())
+	}
+	if _, err := bucket.Get("verify." + key(covered)); err != nil {
+		t.Errorf("the verify pass deleted the covered head's request after coverage began: %v", err)
+	}
+	if !strings.Contains(logs.String(), cireconcile.ErrCovered.Error()) {
+		t.Errorf("no refused write of the covered head names the coverage gate:\n%s", logs.String())
+	}
+	record, err := js.GetLastMsg("KV_"+bus.CIStateBucket, "$KV."+bus.CIStateBucket+"."+key(uncovered))
+	if err != nil {
+		t.Fatalf("the verify pass wrote no record of %s/%s, which no answer covers: %v\n%s", uncovered.Owner, uncovered.Repo, err, logs.String())
+	}
+	if got := record.Header.Get(bus.WriterHeader); got != bus.DispatchFallbackMark.String() {
+		t.Errorf("the record of %s/%s carries %s %q, want %s", uncovered.Owner, uncovered.Repo, bus.WriterHeader, got, bus.DispatchFallbackMark)
+	}
 }
 
 // Each write and request delete of a replica under DISPATCH_CI_LOOPS=intake goes through the
@@ -301,8 +440,9 @@ func TestDispatchsFallbackWritesCarryItsMark(t *testing.T) {
 }
 
 // coverageGrants is every grant natsgrant renders, keyed by the call that builds it, as
-// natsgrant's own grantTable keys them; a grant added to natsgrant joins it here too, beside its
-// row there (natsgrant's TestTheGrantTableNamesEveryGrant).
+// natsgrant's own grantTable keys them. natsgrantGrants holds it to natsgrant's source, so a grant
+// function added to natsgrant fails TestOnlyDispatchAndTheProcessorHoldTheCoverageAsk until it has
+// a row here too, beside its row there (natsgrant's TestTheGrantTableNamesEveryGrant).
 func coverageGrants(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
 	session, err := natsgrant.Session("ses_a")
@@ -341,6 +481,43 @@ func coverageGrants(t *testing.T) map[string]natsgrant.Permissions {
 	return grants
 }
 
+// natsgrantGrants is each exported function a non-test Go file of natsgrant declares that returns
+// Permissions, by the file that declares it, read from the source by go/ast as natsgrant's own
+// TestTheGrantTableNamesEveryGrant reads it (dispatch_test's data holds natsgrant's go_files).
+func natsgrantGrants(t *testing.T) map[string]string {
+	t.Helper()
+	dir := filepath.Join("..", "..", "natsgrant")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("list natsgrant's files: %v", err)
+	}
+	files := token.NewFileSet()
+	declared := map[string]string{}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(files, filepath.Join(dir, name), nil, 0)
+		if err != nil {
+			t.Fatalf("parse natsgrant's %s: %v", name, err)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || !fn.Name.IsExported() || fn.Type.Results == nil {
+				continue
+			}
+			if result, ok := fn.Type.Results.List[0].Type.(*ast.Ident); ok && result.Name == "Permissions" {
+				declared[fn.Name.Name] = name
+			}
+		}
+	}
+	if len(declared) == 0 {
+		t.Fatalf("natsgrant's files in %s declare no grant function: the reading enumerated nothing", dir)
+	}
+	return declared
+}
+
 // reachingSubject is each entry of allow, a subscribe entry's queue group left out, that admits a
 // subject pattern also matches, unless an entry of deny refuses every subject pattern matches.
 func reachingSubject(allow, deny []string, pattern string) []string {
@@ -360,8 +537,10 @@ func reachingSubject(allow, deny []string, pattern string) []string {
 // Dispatch's grant and the processor's alone hold the coverage ask, each its own half of it:
 // Dispatch publishes the ask and subscribes its own machine's reply family, which no other
 // machine's reply reaches, and holds no subject of the processor's state bucket; the processor
-// subscribes the ask and publishes every answer. The walk takes every grant natsgrant renders. The
-// control is a grant of every subject, which holds both halves.
+// subscribes the ask and publishes every answer. The walk takes every grant natsgrant renders: each
+// exported grant function natsgrant's source declares is a row of coverageGrants, and each row
+// names one, so a grant added to natsgrant fails here until the walk takes it. The control is a
+// grant of every subject, which holds both halves.
 func TestOnlyDispatchAndTheProcessorHoldTheCoverageAsk(t *testing.T) {
 	t.Parallel()
 	ask := bus.IntakeCoverageAskSubject
@@ -376,6 +555,22 @@ func TestOnlyDispatchAndTheProcessorHoldTheCoverageAsk(t *testing.T) {
 		}
 	}
 	grants := coverageGrants(t)
+	walked := map[string]bool{}
+	for call := range grants {
+		name, _, _ := strings.Cut(call, "(")
+		walked[name] = true
+	}
+	declared := natsgrantGrants(t)
+	for _, name := range slices.Sorted(maps.Keys(declared)) {
+		if !walked[name] {
+			t.Errorf("natsgrant's %s declares the grant %s, which the walk does not take: add its row to coverageGrants", declared[name], name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(walked)) {
+		if declared[name] == "" {
+			t.Errorf("the walk takes %s, which natsgrant declares as no grant", name)
+		}
+	}
 	var machines []string
 	for _, call := range slices.Sorted(maps.Keys(grants)) {
 		name, argument, _ := strings.Cut(call, "(")

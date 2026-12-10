@@ -488,13 +488,13 @@ func TestTheIntakeProcessorTakesItsReadProfileAndDispatchAddress(t *testing.T) {
 		})
 	}
 	for name, value := range map[string]string{
-		"empty":                 "",
-		"no scheme":             "dispatch.internal.example",
-		"another scheme":        "ftp://dispatch.internal.example",
-		"no host":               "https:///api",
-		"userinfo":              "https://" + "example-user" + ":" + "example-cred" + "@dispatch.internal.example",
-		"a query":               "https://dispatch.internal.example/?example=query",
-		"a fragment":            "https://dispatch.internal.example/#example-fragment",
+		"empty":          "",
+		"no scheme":      "dispatch.internal.example",
+		"another scheme": "ftp://dispatch.internal.example",
+		"no host":        "https:///api",
+		"userinfo":       "https://" + "example-user" + ":" + "example-cred" + "@dispatch.internal.example",
+		"a query":        "https://dispatch.internal.example/?example=query",
+		"a fragment":     "https://dispatch.internal.example/#example-fragment",
 	} {
 		t.Run("dispatchUrl with "+name, func(t *testing.T) {
 			t.Parallel()

@@ -186,7 +186,7 @@ func open(ctx context.Context, values processor.Values, server *processor.Server
 		return err
 	}
 	keep = true
-	server.Ready(client.Connected, running.Drain)
+	server.Ready(client.Connected, running.Stalled, running.Drain)
 	return nil
 }
 

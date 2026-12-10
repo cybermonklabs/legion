@@ -50,22 +50,54 @@ func (p *Processor) openSweeps(planned []hooks.Hook, transport http.RoundTripper
 }
 
 // gate makes the hand-over the sweeps, the reconcile and the reads wait for (handover.Await),
-// once.
+// once, with its reader (handover.Reader), counting on the processor's registry, whose first
+// cursors the hand-over writes with its record (handover.Config.Cursors).
 func (p *Processor) gate() error {
 	if p.handover != nil {
 		return nil
+	}
+	reader, err := handover.NewReader(handover.ReaderConfig{
+		Streams: p.config.Bus.JS(),
+		State:   p.buckets.state.Legacy(),
+		Clock:   p.config.Clock,
+		Logger:  p.config.Logger.Slog(),
+		Metrics: p.config.Metrics,
+	})
+	if err != nil {
+		return fmt.Errorf("intake processor: %w", err)
 	}
 	gate, err := handover.New(handover.Config{
 		Redelivery: p.buckets.redelivery.Legacy(),
 		State:      p.buckets.state.Legacy(),
 		Clock:      p.config.Clock,
 		Logger:     p.config.Logger.Slog(),
+		Cursors:    reader.FirstCursors,
 	})
 	if err != nil {
 		return fmt.Errorf("intake processor: %w", err)
 	}
-	p.handover = gate
+	p.handover, p.reader = gate, reader
 	return nil
+}
+
+// runReader waits for the hand-over (handover.Await), then runs its reader until ctx ends, so each
+// run of changes of the CI state and redelivery buckets that neither the processor nor a Dispatch
+// fallback marked is logged at ERROR and counted; none runs where the processor has no hand-over
+// (gate).
+func (p *Processor) runReader(ctx context.Context) {
+	if p.reader == nil || p.handover.Await(ctx) != nil {
+		return
+	}
+	p.reader.Run(ctx)
+}
+
+// Stalled is why the hand-over's reader could not read at its last read, nil once it reads and
+// where the processor runs no reader: the program's readiness names it (Server.Ready).
+func (p *Processor) Stalled() error {
+	if p.reader == nil {
+		return nil
+	}
+	return p.reader.Stalled()
 }
 
 // runSweeps waits for the hand-over (handover.Await) and for the grant of the App's profile entry

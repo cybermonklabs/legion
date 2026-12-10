@@ -23,11 +23,13 @@ const (
 )
 
 // The health answers' Error of the processor's states (R19): what a starting processor waits for,
-// and the required gate that fails from the first signal on.
+// the required gate that fails from the first signal on, and the gate of the hand-over's reader,
+// which names why the reader cannot read (handover.Reader.Stalled).
 const (
 	waitingForStores = "waiting for NATS and the processor's stores and durables"
 	stoppingGate     = "required gate accepting failing: processor stopping"
 	natsGate         = "required gate nats failing"
+	readerGate       = "gate handover_reader failing: the hand-over's reader cannot read"
 )
 
 // Server serves the processor's metrics, GET /healthz and GET /readyz on its metrics port with
@@ -42,6 +44,7 @@ type Server struct {
 	mu        sync.RWMutex
 	health    listenerwire.Health
 	connected func() bool
+	stalled   func() error
 	drain     func(context.Context) error
 	stopping  bool
 }
@@ -94,23 +97,25 @@ func (s *Server) Waiting(reason string) {
 }
 
 // Ready declares the processor ready once its stores are open and its hook list read: connected
-// is read without network I/O, and drain is the processor's stop, which Stop runs. A stop that won
-// a race with the start keeps it from becoming ready.
-func (s *Server) Ready(connected func() bool, drain func(context.Context) error) {
+// and stalled, why the hand-over's reader could not read (Processor.Stalled, nil where it reads),
+// are read without network I/O, and drain is the processor's stop, which Stop runs. A stop that
+// won a race with the start keeps it from becoming ready.
+func (s *Server) Ready(connected func() bool, stalled func() error, drain func(context.Context) error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.drain = drain
 	if s.stopping {
 		return
 	}
-	s.connected = connected
+	s.connected, s.stalled = connected, stalled
 	s.health = listenerwire.Health{Status: listenerwire.HealthHealthy}
 	s.logger.Info(ReadyLine)
 }
 
 // HealthHandler serves the metrics and the health wire contract by INFRA-8590's route policy:
-// starting and degraded answer /healthz 200 and /readyz 503, healthy 200 on both, and a healthy
-// processor whose NATS connection is down answers degraded with its required gate nats failing.
+// starting and degraded answer /healthz 200 and /readyz 503, healthy 200 on both, a healthy
+// processor whose NATS connection is down answers degraded with its required gate nats failing,
+// and one whose hand-over reader stalled answers degraded naming the stall.
 func (s *Server) HealthHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", s.registry.Handler())
@@ -122,10 +127,15 @@ func (s *Server) HealthHandler() http.Handler {
 				return
 			}
 			s.mu.RLock()
-			health, connected := s.health, s.connected
+			health, connected, stalled := s.health, s.connected, s.stalled
 			s.mu.RUnlock()
 			if health.Status == listenerwire.HealthHealthy && connected != nil && !connected() {
 				health = listenerwire.Health{Status: listenerwire.HealthDegraded, Error: natsGate}
+			}
+			if health.Status == listenerwire.HealthHealthy && stalled != nil {
+				if err := stalled(); err != nil {
+					health = listenerwire.Health{Status: listenerwire.HealthDegraded, Error: readerGate + ": " + err.Error()}
+				}
 			}
 			status := http.StatusOK
 			if health.Status == listenerwire.HealthUnhealthy || (path == "/readyz" && health.Status != listenerwire.HealthHealthy) {

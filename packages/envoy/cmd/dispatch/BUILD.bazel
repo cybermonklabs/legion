@@ -250,6 +250,7 @@ go_test(
         "nosniff_test.go",
         "older_build_test.go",
         "one_answer_test.go",
+        "one_writer_test.go",
         "outbox_load_steps_test.go",
         "parallel_rule_memory_test.go",
         "parallelism_memory_test.go",
@@ -365,6 +366,9 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
+        # ci_handover_test.go's natsgrantGrants parses every non-test Go file of natsgrant, so a
+        # grant function added there fails the coverage ask's walk until it has a row.
+        "//packages/envoy/natsgrant:go_files",  # keep
     ],
     embed = [":dispatch_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
@@ -482,7 +486,130 @@ go_test(
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
-    ],
+    ] + select({
+        "@rules_go//go/platform:aix": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # keep
@@ -554,15 +681,16 @@ filegroup(
 )
 
 # The commands built through cmdtest.BuildCommand with the host go: cmd/dev-oidc-issuer
-# (served_addresses_e2e_test.go) and cmd/github-native-cost (native_receipts_test.go).
-# These are their sources (bazel/go:srcs.bzl), not Bazel-built binaries, so dispatch_test's
-# Bazel build compiles neither command.
+# (served_addresses_e2e_test.go), cmd/github-native-cost (native_receipts_test.go) and
+# cmd/intake-processor (one_writer_test.go). These are their sources (bazel/go:srcs.bzl), not
+# Bazel-built binaries, so dispatch_test's Bazel build compiles none of these commands.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/github-native-cost",
+        "//packages/envoy/cmd/intake-processor",
     ],
 )
 
