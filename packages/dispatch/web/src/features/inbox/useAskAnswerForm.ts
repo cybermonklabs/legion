@@ -603,17 +603,24 @@ export function useAskAnswerForm({
       setPick((current) => ({ ...current, held: false, selected: ["Request changes"] }));
     }
   }, [formRefusal, setPick]);
-  // Once the question changed under the reader's pick, the pick keeps only the options the
-  // question as it reads now still offers, as a change of a recorded answer does (`startChanging`).
+  // The pick keeps only the options the question as drawn offers, as a change of a recorded answer
+  // does (`startChanging`), and at most one on an ask that takes one: whenever those options
+  // change, not only after a refused edit, since a draft picked before an edit the reader never
+  // sent comes back to a card drawn for the edited question. Where the trim leaves nothing and the
+  // box holds the reader's words, the action holds, as after a refused edit (`held`).
   const offeredOptions = displayedAsk.options;
+  const takesSeveral = displayedAsk.multiple;
+  const boxHoldsWords = ownWords(answerText).trim() !== "";
   useLayoutEffect(() => {
-    if (!askChanged) return;
     const offered = new Set((offeredOptions ?? []).map((option) => option.label));
     setPick((current) => {
-      const kept = current.selected.filter((label) => offered.has(label));
-      return kept.length === current.selected.length ? current : { ...current, selected: kept };
+      const stillOffered = current.selected.filter((label) => offered.has(label));
+      const kept = takesSeveral ? stillOffered : stillOffered.slice(0, 1);
+      if (kept.length === current.selected.length) return current;
+      const held = current.held || (kept.length === 0 && !current.other && boxHoldsWords);
+      return { ...current, held, selected: kept };
     });
-  }, [askChanged, offeredOptions, setPick]);
+  }, [boxHoldsWords, offeredOptions, setPick, takesSeveral]);
   // A kept answer's pick is the reader's, as its words are, and its Retry sends it again. Where
   // the ask's draft holds no pick (it went with another tab, say), the request the answer was kept
   // as gives it back, once for each such request this card takes up: one that ended without

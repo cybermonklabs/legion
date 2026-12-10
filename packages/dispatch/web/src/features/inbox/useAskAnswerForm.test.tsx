@@ -972,6 +972,125 @@ for (const { name, ask, pick, box, selected } of [
   });
 }
 
+/** Picks `picks` on a card drawn for `open` and writes `words` in its box, then leaves without
+ *  sending: the card unmounts and the pick and the words stay the ask's draft. */
+async function pickAndLeave(
+  open: Ask,
+  client: QueryClient,
+  picks: readonly string[],
+  words: string
+): Promise<void> {
+  const user = userEvent.setup();
+  const first = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />, client);
+  try {
+    const card = within(first.view.container);
+    for (const pick of picks) {
+      await user.click(await card.findByRole(open.multiple ? "checkbox" : "radio", { name: pick }));
+    }
+    if (words !== "") {
+      await user.click(card.getByLabelText(ASK_FORM_WORDS.your_answer));
+      await user.paste(words);
+    }
+  } finally {
+    first.view.unmount();
+  }
+}
+
+// The reader picks an option and leaves without sending; the agent edits the ask and drops that
+// option. A card drawn again for the edited ask trims the draft's pick to the options it offers,
+// so no dropped option is sent in one press: with an empty box the action asks back, and Ask back
+// over the empty box refuses.
+test("a card drawn again for an edit that dropped the picked option picks none, and asks back over an empty box", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const edited: Ask = {
+    ...open,
+    edited_at: "2026-10-09T00:00:00Z",
+    options: [{ label: "Ship now" }, { label: "Hold" }],
+  };
+  const answerAsk = answerAskAnswers();
+  const posted = answerIssueComments();
+  const client = signedInClient();
+  await pickAndLeave(open, client, ["Ship"], "");
+  const again = renderCard(<AskCard ask={edited} initialThread={thread(edited, [])} />, client);
+  try {
+    const card = within(again.view.container);
+    expect(await card.findByRole("radio", { name: /^Ship now/ })).not.toBeChecked();
+    expect(card.getByRole("radio", { name: "Hold" })).not.toBeChecked();
+    expect(card.getByLabelText(ASK_FORM_WORDS.placeholder.ask_back)).toHaveValue("");
+    const action = card.getByRole("button", { name: ASK_FORM_WORDS.ask_back });
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    await userEvent.setup().click(action);
+    expect(answerAsk).not.toHaveBeenCalled();
+    expect(posted).not.toHaveBeenCalled();
+  } finally {
+    writesOf(client).clear();
+    again.view.unmount();
+  }
+});
+
+// With words in the box beside the dropped option, the card holds the action as after a refused
+// edit: Answer, refused, so the words are sent neither as an answer nor as a question back.
+test("a card drawn again for an edit that dropped the picked option holds the action over the reader's words", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const edited: Ask = {
+    ...open,
+    edited_at: "2026-10-09T00:00:00Z",
+    options: [{ label: "Ship now" }, { label: "Hold" }],
+  };
+  const answerAsk = answerAskAnswers();
+  const posted = answerIssueComments();
+  const client = signedInClient();
+  await pickAndLeave(open, client, ["Ship"], "Ship it today.");
+  const again = renderCard(<AskCard ask={edited} initialThread={thread(edited, [])} />, client);
+  try {
+    const card = within(again.view.container);
+    expect(await card.findByRole("radio", { name: /^Ship now/ })).not.toBeChecked();
+    expect(card.getByLabelText(ASK_FORM_WORDS.your_answer)).toHaveValue("Ship it today.");
+    const action = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    expect(card.queryByRole("button", { name: ASK_FORM_WORDS.ask_back })).toBeNull();
+    await userEvent.setup().click(action);
+    expect(answerAsk).not.toHaveBeenCalled();
+    expect(posted).not.toHaveBeenCalled();
+  } finally {
+    writesOf(client).clear();
+    again.view.unmount();
+  }
+});
+
+// On an ask that takes several options, the options the edit still offers stay picked and the one
+// it dropped goes, so the answer names only options the question has.
+test("a card drawn again for an edit of a several-option ask keeps the picks it still offers", async () => {
+  const open = answeredAsk({
+    answer: null,
+    multiple: true,
+    options: [{ label: "Alpha" }, { label: "Beta" }, { label: "Gamma" }],
+    state: "open",
+  });
+  const edited: Ask = {
+    ...open,
+    edited_at: "2026-10-09T00:00:00Z",
+    options: [{ label: "Beta" }, { label: "Gamma" }],
+  };
+  const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  const posted = answerIssueComments();
+  const client = signedInClient();
+  await pickAndLeave(open, client, ["Alpha", "Beta"], "");
+  const again = renderCard(<AskCard ask={edited} initialThread={thread(edited, [])} />, client);
+  try {
+    const card = within(again.view.container);
+    expect(await card.findByRole("checkbox", { name: "Beta" })).toBeChecked();
+    expect(card.getByRole("checkbox", { name: "Gamma" })).not.toBeChecked();
+    await userEvent.setup().click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(answerAsk.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ selected: ["Beta"] }));
+    expect(posted).not.toHaveBeenCalled();
+  } finally {
+    writesOf(client).clear();
+    again.view.unmount();
+  }
+});
+
 // A reload sends a kept answer again, and Dispatch may refuse that send with a refusal that keeps
 // the ask open, before any card takes the write up. The page drawn after the reload still draws
 // the reader's pick beside their words, from the tab, so its action answers.
