@@ -2098,8 +2098,14 @@ Closing the terminal leaves the project without one, and the daemon logs
   The lane holds at most one minute of the pacing at a time, so its `plugin-refresh` wakes are the
   share of that count the pacing holds now, not a second number beside it: a claim keeps its place
   in the count until the wake it is reserved for has run.
+  A worker whose relaunch waits for its turn, or for the background work its process reported,
+  to end holds no such wake: it stays in the count, and in the lane's stale set, until its
+  relaunch runs, so the count can stand above the wakes for as long as that work runs.
+  The daemon's log names why such a claim waits ([A tree does not move after a
+  restart](/legion/legion/troubleshooting/#a-tree-does-not-move-after-a-restart)).
   It is 0 whenever no session is on an earlier plugin, which is every moment but the minutes
-  after a boot onto a new plugin contract.
+  after a boot onto a new plugin contract, and longer where a held worker's reported work runs
+  longer.
 
   The `consumer` lines are the lag of the daemon's durable consumers on the
   `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),

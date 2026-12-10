@@ -1434,6 +1434,23 @@ provider_keys:
   be lost. The old session's transcript stays in the session store. A session that never finished
   a turn, the controller's first or a fresh one, is not replaced: the keeper retries it with its
   waits, and one Error line says so and names, as `oldSession`, the session a fresh one replaced.
+- **A pane on an older plugin contract is relaunched onto the current one.** A pane whose plugin
+  registered a daemon API contract other than the daemon's own, as every running pane has once the
+  daemon moves to a release with a new contract, is relaunched onto the host's `pi-legion`, or a
+  Claude Code pane onto what `LEGION_CLAUDE_PLUGIN_DIR` holds (`docs/kubernetes.md`, "Contract
+  discipline"). The controller's pane is relaunched at once, mid-turn, and a background job the
+  controller runs ends with it. A worker's pane is relaunched only once no turn runs and the last
+  activity report its plugin sent since its last turn began names no background work running (an
+  async job, a subagent, a Claude Code background task). A worker's pane out of a turn that waits
+  for such a report logs `supervise: the process speaks another plugin contract; its relaunch waits
+  for the work its process reported`, with `hold=` naming why, once for each change of hold or
+  generation, and its plugin's ready and activity reports are served meanwhile. The relaunch
+  follows within a minute, plus the pacing's wait, after a report that names no work running. A
+  pane that has sent no report, such as a Claude Code pane that has run no turn, waits until it
+  reports: to relaunch it sooner, suspend its claim and resume it (`legion claims suspend`, then
+  `legion claims resume`), which stops whatever it still runs. A job that a turn starts after the
+  turn's last report of no running work, and that no report names before the turn ends, is not
+  waited for.
 
 ## How workspaces are provisioned on the host
 

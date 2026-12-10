@@ -1194,14 +1194,17 @@ That is how many sessions are still on an earlier plugin and waiting for the lan
 them, one paced wake each.
 It falls to 0 as the wave drains.
 A number that stands still over several minutes while no `plugin-refresh` wake waits is most often
-a stale claim whose relaunch waits for a turn to end: the lane cuts no turn, so such a claim keeps
-its place in the count and takes its one wake at the turn's end.
+a stale worker whose relaunch waits for its turn, or for the background work its process reported,
+to end: the lane cuts no worker's turn and ends no work a worker reported, so such a claim keeps
+its place in the count and takes its one wake once that wait ends.
 Read the claim the count still names (`legion state --json | jq '.issues'`): a claim in `working`
-is that wait, and nothing is owed of you.
-Only a count that stands still while every claim it names is idle is the reading worth acting on:
-the daemon can relaunch no session onto a plugin at all, and its log says so once per claim at boot
-(`this daemon knows no plugin versions to relaunch it onto`), which under Kubernetes means
-`runtime.kubernetes.plugins` names no plugin pair.
+is the wait for its turn, and nothing is owed of you.
+An idle claim whose relaunch waits for its work wrote the hold line below, whose `hold=` says what
+it waits for and what, if anything, is owed of you.
+Only a count that stands still while every claim it names is idle and none of them wrote that line
+is the reading worth acting on: the daemon can relaunch no session onto a plugin at all, and its
+log says so once per claim at boot (`this daemon knows no plugin versions to relaunch it onto`),
+which under Kubernetes means `runtime.kubernetes.plugins` names no plugin pair.
 
 That reading has a second cause, and the daemon keeps no record of it.
 The lane's relaunch of a claim is refused for as long as the launch path refuses it — a tree
@@ -1223,11 +1226,13 @@ The lines name a claim, and each says less than the whole:
 
 - **`supervise: the process speaks another plugin contract; relaunching it onto the current
   plugin`** at Warn, with `claim=`, is written once for each relaunch the lane starts, so a claim
-  whose relaunch is refused has no such line at all.
+  whose relaunch is refused, or held, has no such line at all.
 
 - **`api: refused a call from a process on another plugin contract`** at Warn, with `claim=` and
   `route=`, is what the stale process's own `legion` calls are answered with, so a process that is
   idle writes none, and the line says the claim is stale rather than that it is stuck.
+  Its `claims/ready` and `claims/activity` are served and write no such line, and so is its
+  re-registration while its relaunch is held.
 
 - **`supervise: an event failed`** at Error, with `claim=`, `event=supervise.StalePlugin` and the
   refusal under `error=`, is what each refused attempt leaves behind.
@@ -1237,6 +1242,48 @@ The lines name a claim, and each says less than the whole:
 So read the two together: a `claimsToRefresh` that does not fall while every claim it names is
 idle, and, in the log, either the boot's one line per claim for the degraded daemon above or
 `supervise: an event failed` naming the claim whose relaunch keeps being refused.
+
+A worker's relaunch also waits for the background work its process reported, as it waits for its
+turn, and two more lines show that wait.
+The project controller's relaunch waits for neither: it ends the controller's turn and any
+background job the controller runs, since the controller reports no activity.
+
+- **`supervise: the process speaks another plugin contract; its relaunch waits for the work its
+  process reported`** at Info, with `claim=`, is written once for each change of `hold=` or of the
+  claim's `generation=`, not at every sweep.
+  `hold=` says why the relaunch waits.
+  `background` is a report that names work of the process's own still running, whose kinds are
+  under `kinds=` (`async-job`, `subagent`, `claude-background-task`): nothing is owed of you, since
+  the process reports again when that work ends, and the relaunch follows within a minute, plus
+  the pacing's wait.
+  `unreported` is no report at this generation, or none dated at or after the start of the claim's
+  last turn (compare `reportedAt=` with `lastTurnStart=`): a worker that has sent no report in its
+  launch, such as a Claude Code role under tmux that has run no turn, waits on its old plugin until
+  it reports.
+  Where that wait does not end, suspend the claim and resume it (`legion claims suspend`, then
+  `legion claims resume`), which stops the old process and whatever it still runs, and launches
+  one on the current plugin.
+  `read-failed` is a read of the report that the store did not answer, with the store's error under
+  `error=`: look at the daemon's database, since each sweep reads again and the relaunch follows
+  the first read that finds no work running.
+  `trigger=` names what found the claim: `boot`, `sweep`, `registration`, `activity` (a report of
+  the process) or `wake` (the paced wake's read just before it launched).
+  While the relaunch waits, the process's `claims/ready` and `claims/activity` are served, its other
+  `legion` calls are refused as above, and it is handed no task.
+
+- **`daemon: the stale-plugin pass posted its claims`** at Info, with `trigger=` (`boot` or
+  `sweep`), `posted=`, `credited=` and `uncredited=`, is written by each pass that posts at least
+  one stale claim.
+  `uncredited=` counts the claims posted with no credit of the refresh gate: the project
+  controller's, a claim in a turn, and a claim held for its report or for the lack of one.
+  A line at every sweep with `credited=0`, and no `supervise: the stale-plugin refresh gate is
+  full` line beside it, says that every claim the pass posted waits on a turn or on its process's
+  report: read their hold lines, and act only on an `unreported` that does not end or on a
+  `read-failed`.
+
+A job that a turn starts after the turn's last report of no running work, and that no report names
+before the turn ends, is not waited for: the turn's end decides from that last report and can
+relaunch the process over the job.
 
 A restart re-adopts every process still running, but a claim with no process runs again only when
 something starts it. A worker is started by the workflow when its phase begins, a tree's architect
@@ -1879,7 +1926,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   A start with no end means the turn is running, or that it ended another way: look for
   `supervise: process died`, `supervise: the agent's turn has not ended; suspending it mid-turn`,
   `supervise: claim failed`, `supervise: the agent reported its exit`, `supervise: the process
-  speaks another plugin contract; relaunching it onto the current plugin`, or `supervise: the
+  speaks another plugin contract; relaunching it onto the current plugin` (the project
+  controller's alone, since a worker's relaunch waits for its turn to end), or `supervise: the
   update round is over for this claim`, each of which says what became of the turn instead.
 - **`supervise: the agent's busy answer records the claim working; its task waits for the end of
   the turn the agent is in`** at Info, with the `delivery` and the prompts still `outstanding`, is

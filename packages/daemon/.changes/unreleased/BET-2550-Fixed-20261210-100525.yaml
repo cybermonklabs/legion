@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    An automatic plugin-contract refresh no longer ends the background work a worker's process
+    reported, such as an async job or a subagent: the relaunch waits until the process reports
+    that no such work runs, and the old plugin's ready, activity reports and re-registration are
+    served while it waits. The project controller keeps its immediate refresh.
+time: 2026-12-10T10:05:25Z
+custom:
+    Issue: BET-2550
