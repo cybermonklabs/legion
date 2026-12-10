@@ -228,9 +228,9 @@ func TestTheGitHubLinkCallbackRelaysOnlyASignedStateToAServedOrigin(t *testing.T
 		t.Fatal(err)
 	}
 	good := rig.startAt(t, linkOrigin, rig.cookies).state
-	// One hex digit of the MAC changed to another digit, so the MAC's bytes change.
+	// The MAC's last hex digit changed to another digit, so the MAC's bytes change.
 	altered := []byte(good)
-	if at := len(altered) - 5; altered[at] == '0' {
+	if at := len(altered) - 1; altered[at] == '0' {
 		altered[at] = '1'
 	} else {
 		altered[at] = '0'
