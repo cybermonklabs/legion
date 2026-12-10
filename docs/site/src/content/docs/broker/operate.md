@@ -879,14 +879,25 @@ key that carries one is decided by its tier alone. A broker of this release refu
 file whose `proxy` block still sets `judge` or `guidance`, naming the source tags to set instead,
 refuses either field at a profile's top level as an unknown field, and does not start with such a
 file.
-Before you roll this release out, retag each key the judge is to decide
-(`agent-secrets secret retag <NAME> --tier judge --max-grant <1s to 15m> --guidance '<text>'`) and
-take the two fields out of the file. A profile's fingerprint no longer holds its source's judge
-seconds: a `proxy` block holds a fixed `"judge": null` in their place, and a judge-tier profile, or
-a profile of a judge-tier source, holds its effective tier and `max-grant`. So each live grant of
-a profile whose source carried a numeric `judge` tag, or that is judge tier now, ends at its next
-release on a broker of this release, while a profile that is neither keeps its fingerprint and its
-grants.
+Take the two fields out of the file before you roll this release out. Retag each key the judge is
+to decide (`agent-secrets secret retag <NAME> --tier judge --max-grant <1s to 15m> --guidance '<text>'`,
+run with this release's `agent-secrets`, since an older one refuses `--tier judge`) only once every
+broker runs this release: a broker of an earlier release refuses a `tier=judge` key at load
+(`tier-tag-malformed`), so a key retagged sooner is unserved on each pod that still runs one until
+the rollout ends. Set no profile's `tier` to `judge` in the profiles file before then either: a
+broker of an earlier release refuses that profile's `tier` as neither `agent` nor `human`, and
+does not start with the file. Until then a key that keeps its numeric `judge` tag is served at its
+own tier, `agent` or `human`, by each broker of this release. A broker rolled back past this
+release likewise serves no `tier=judge` key, does not start with a profiles file that gives a
+profile `"tier": "judge"`, and releases no grant of a request decided key by key, whose
+`agent-secrets-record/v2` records it cannot read. A profile's fingerprint no longer holds its
+source's judge seconds: a `proxy` block holds a fixed `"judge": null` in their place. It holds the
+profile's effective tier and `max-grant` only where that effective tier is judge (the profile's
+own `tier`, or its source's where it sets none), so a profile of another tier, such as a
+human-tier profile of a judge-tier source, keeps its fingerprint when only its source's tier moves
+to or from judge. So each live grant of a profile whose source carried a numeric `judge` tag, or
+whose effective tier is judge, ends at its next release on a broker of this release, while any
+other profile keeps its fingerprint and its grants.
 
 Whoever can get a token for a listed account logs in as its service. Kubernetes access control on
 the daemon's namespace is that boundary: anyone who may create pods there naming the account,

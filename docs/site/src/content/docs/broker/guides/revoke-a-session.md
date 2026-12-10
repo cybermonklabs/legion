@@ -40,10 +40,12 @@ Nobody operates such a session and nobody approved such a grant, so without this
 what a pod had taken. A pod whose account the broker's `BROKER_POD_OPERATORS` maps to a person is
 that person's session here: its grants are listed to that person, as their own sessions' are
 ([Concepts](/legion/broker/concepts/#a-persons-pod)). Each row names its enrollment, its secrets,
-how it was **Granted** (**Automatically**, or **Approved by** whoever decided it: an email,
-`judge:<model id>` where the model judge decided every key of yours in it in an approver's stead,
-or `broker:aggregate` where its keys were decided by different actors), and when it was
-created and expires. Click
+how it was **Granted**, and when it was created and expires. **Granted** reads **Automatically**,
+or **Approved by** whoever decided it for a grant decided whole. For a grant whose keys were
+decided one by one, such as one the model judge decided, it holds instead one entry for each of its
+keys the broker shows you, joined by `;`: `<NAME>: granted by <actor>`, the actor `judge:<model id>` or
+`human:<login>`, and `<NAME>: automatic` for a key the policy gave without asking. You see every
+key of it when you operate its session, and otherwise only its granted keys you may revoke. Click
 **Revoke** to end one at once; the session's next read of it is refused `GRANT_NOT_LIVE`. The
 broker allows it when you are the grant's approver or the person its session acts for, whatever
 project the grant touches and whether or not Dispatch answers: you are named on the grant, and a

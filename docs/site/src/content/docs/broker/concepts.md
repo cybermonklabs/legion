@@ -708,8 +708,9 @@ marked with tags or annotations:
   Set it with `agent-secrets secret create|retag --default-grant session`.
 - **`guidance`** is required on every `tier=judge` source (and on any source that serves a
   judge-tier profile): nonblank instructions to the model judge of at most 2,000 Unicode code
-  points (`guidance-required` if absent or only white space or format characters, `guidance-too-long` above 2,000 code
-  points). Guidance is not part of the policy version or profile fingerprint, so a valid
+  points (`guidance-required` if absent or only white space, control or format characters,
+  `guidance-too-long` above 2,000 code points). Guidance is not part of the policy version or
+  profile fingerprint, so a valid
   guidance-only edit ends no live grant. Guidance is not a secret: `GET /v1/settings` returns it
   for served judge keys. Set it with `agent-secrets secret create|retag --guidance '<text>'`, and
   remove it after moving off judge tier with `--guidance none`. Numeric `judge` tags are ignored
@@ -2321,10 +2322,12 @@ hold `//`.
 
 A name's fingerprint is part of what a grant of it was decided under. For a name behind a kind it
 holds the kind and that kind's `allow`, and the secret's `proxy-narrowed` tag; for a profile it
-also holds the profile's whole entry, its own `allow` included, and, where the profile or its
-source is judge tier, the profile's effective tier and `max-grant`. It never holds a key's
-guidance. So an edit of one profile's entry ends that profile's grants and no others, any change
-of a judge profile's effective tier or `max-grant` ends that profile's grants, a retag of a
+also holds the profile's whole entry, its own `allow` included, and, where the profile's effective
+tier is judge (its own `tier`, or its source's where it sets none), its effective tier and
+`max-grant`. A profile of another tier holds neither, so a human-tier profile of a judge-tier
+source keeps its fingerprint when only its source's tier moves to or from judge. It never holds a
+key's guidance. So an edit of one profile's entry ends that profile's grants and no others, any
+change of a judge profile's effective tier or `max-grant` ends that profile's grants, a retag of a
 secret's `proxy` or `proxy-narrowed` tag ends the grants of its names, and an edit of a kind's
 `allow` ends the grants of every name behind that kind. A kind that loses a host or a header ends
 those grants too; a kind that only gains a host or a header ends none. A profile's `proxy` block
@@ -2743,10 +2746,13 @@ recorded key decisions` otherwise; each key's own actor is on its **Key decision
 row records `broker:per-key` as its approver, and each key keeps its own approver: the secret's
 owner, a group, or `anyone` for a shared secret. So each person who may decide a key lists the
 grant and can end it, and a judged grant of a shared secret is on every signed-in person's page.
-There the row reads **Approved by** `judge:<model id>` when all of that person's keys in it have
-that actor, and `broker:aggregate` for a mix. Each owner lists and revokes only their own judged
-keys. Revoking one owner's key in a multi-owner grant stops the aggregate grant without changing
-another owner's key decision or ending unrelated grants.
+There the row's **Granted** cell holds one entry for each key of the grant that person sees, joined
+by `;`: `<NAME>: granted by <actor>`, the actor `judge:<model id>` or `human:<login>`, and
+`<NAME>: automatic` for a key the policy gave without asking; it names neither `broker:per-key`
+nor `broker:aggregate`. The session's operator sees every key of the grant, and an owner who does
+not operate it sees only the granted keys they may revoke. Each owner lists and revokes only their
+own judged keys. Revoking one owner's key in a multi-owner grant stops the aggregate grant without
+changing another owner's key decision or ending unrelated grants.
 
 Each key's decision is checked against its own content-addressed scoped record and deciding actor
 (`judge:<model id>` or `human:<login>`) at every release, reuse and proxy connection. The chain

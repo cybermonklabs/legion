@@ -263,7 +263,8 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   and the memory store it holds up to 2,000 Unicode code points. On AWS Secrets Manager it is a tag
   value, so it holds at most 256 characters from AWS's allowed character set (`_ . : / = + - @`,
   letters, digits and spaces). A value past either limit is refused before anything is written. At
-  judge tier, missing guidance or guidance of only white space or format characters is refused before anything is written
+  judge tier, missing guidance or guidance of only white space, control or format characters is
+  refused before anything is written
   (`guidance-required`); `--guidance ''` is the same as leaving the flag off. The judge shows
   guidance to its model and `GET /v1/settings` returns it for served judge
   keys, so never put secrets in guidance. A profile inherits its source's guidance and cannot set

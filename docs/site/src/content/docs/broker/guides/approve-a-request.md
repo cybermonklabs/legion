@@ -45,10 +45,12 @@ is read-only and says the judge is deciding it. Each of your keys has its own **
 row, which names `judge:<model id>` for a key the judge decided. The request's **State** line
 names the judge (`approved by the model judge judge:<model id> at <time>`) only when every key of
 yours in the request has that actor, and reads `approved by the recorded key decisions` otherwise.
-Each owner still lists and revokes their own judged keys on Settings, where the row reads
-**Approved by** `judge:<model id>` for keys the judge alone decided and `broker:aggregate` for a
-mix, or with `agent-secrets grant revoke`
-([revoke a session or a grant](/legion/broker/guides/revoke-a-session/)). Revoking your key in a
+Each owner still lists and revokes their own judged keys on Settings, or with
+`agent-secrets grant revoke` ([revoke a session or a grant](/legion/broker/guides/revoke-a-session/)).
+On Settings the grant's **Granted** cell holds one entry for each of its keys the broker shows you,
+joined by `;`: `<NAME>: granted by judge:<model id>` for a key the judge decided,
+`<NAME>: granted by human:<login>` for one a person approved, and `<NAME>: automatic` for one the
+policy gave without asking. Revoking your key in a
 multi-owner judged grant ends that aggregate grant without changing another owner's key decision
 or unrelated grants, and withholds nothing.
 [Concepts](/legion/broker/concepts/#the-model-judge) says what the judge checks before it asks a

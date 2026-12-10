@@ -3,20 +3,40 @@ body: |-
   `agent-secrets secret create` and `retag` write a judge-tier key with `--tier judge`, `--guidance`
   and `--max-grant`; the `--judge` flag and the numeric `judge` tag are gone. A judge-tier key
   needs `guidance` of at most 2,000 Unicode code points that holds a character a reader sees (white
-  space and format characters alone are blank) and an explicit `max-grant` from `1s` to `15m`. The
-  policy load refuses a judge-tier `azure-login`, `admin`, `anthropic-federation` or service-owned
-  key. The model judge decides each key of a request in a call of its own, reads a reply that names
-  a member twice as no verdict, and stores each key's result (migration `0060_judge_key_records`).
+  space, control and format characters alone are blank) and an explicit `max-grant` from `1s` to
+  `15m`. The policy load refuses a judge-tier `azure-login`, `admin`, `anthropic-federation` or
+  service-owned key. The model judge decides each key of a request in a call of its own, reads a
+  reply that names a member twice as no verdict, and stores each key's result (migration
+  `0060_judge_key_records`).
   It hands only the undecided keys to their people, and it leaves to a person each key whose stated
   use is to approve a seed run or a pull request that changes `root/`. A request whose keys are all
   granted but whose final grant check failed for a cause that can pass later stays pending, and the
   sweeper runs the check again. Each owner lists, revokes and dismisses only the judge's grants and
-  expired requests on its own keys. `GET /v1/settings` adds `judge`, and `secret show` names the
+  expired requests on its own keys. `GET /v1/settings` adds `judge`; each `judge_keys` entry adds
+  `tier`, `max_grant`, `max_grant_source` and `max_grant_from` beside `seconds`, `guidance` and
+  `source`, and a broker that runs no judge leaves `judge_keys` out. `secret show` names the
   effective tier and cap of a key of any tier, and why where the broker reports none; for a name
   that is no stored secret and no judge profile the broker lists, it says so and that `show` of a
   profile's source prints its policy. `airlock-mutants.sh` holds each mutant to both
   `patch --fuzz=0` and `git apply --check`, and `judge-check.sh` adds the checks `a1` to `a6` and
   `b1` to `b5`.
+
+  A request the judge was chosen for is decided key by key. Its create and status answers, its
+  record lookup, its `GET /v1/pending` row and its grant's `GET /v1/grants` row carry
+  `decision_mode: per-key` and `keys`, each key the caller may see with its own approver,
+  controller, result and actor; the grant row also carries `revoke_names`, the keys the caller may
+  revoke, and `revoke_whole`, true for the operator of the grant's session. Such a request's record
+  and grant name `broker:per-key` as their `approver`, which is no person, and its create and
+  status answers carry `approver: null`, so an `agent-secrets` of an earlier release says the
+  broker does not say whose approval it waits on. A granted per-key request's `decision.by` is
+  `broker:aggregate`, and its grant row's `decided_by` is the one actor of the keys the caller
+  sees, or `broker:aggregate` where they differ.
+
+  A broker of an earlier release refuses a `tier=judge` key at load (`tier-tag-malformed`) and does
+  not start with a profiles file that gives a profile `"tier": "judge"`, and its `agent-secrets`
+  refuses `--tier judge`: move keys and profiles to judge tier only once every broker runs this
+  release. A broker rolled back past this release serves no `tier=judge` key and releases no
+  per-key grant, whose `agent-secrets-record/v2` records it cannot read.
 time: 2026-12-09T09:53:28Z
 custom:
   Issue: judge-tier-per-key

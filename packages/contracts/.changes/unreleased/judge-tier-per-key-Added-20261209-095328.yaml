@@ -1,7 +1,9 @@
 kind: Added
 body: |-
-  The Dispatch API schemas declare each credential request's and live grant's per-key fields:
-  `decision_mode`, `keys`, `revoke_names` and `revoke_whole`.
+  The Dispatch API schemas declare the per-key fields of a request the secrets broker decides key
+  by key: `decision_mode` and `keys` (`KeyDecisionResp`, one key's own decision) on
+  `CredentialPendingRow` and `RecordResponse`, and those two with `revoke_names` and `revoke_whole`
+  on `ApproverGrantResp`.
 time: 2026-12-09T09:53:28Z
 custom:
   Issue: judge-tier-per-key
