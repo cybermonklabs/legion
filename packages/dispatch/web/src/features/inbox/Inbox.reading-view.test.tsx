@@ -919,9 +919,12 @@ test("at 390 px a refused Dismiss of the open row ends its name at the refusal: 
   const width = movableReadingPaneWidth(390);
   const threads = serveHeldDismiss();
   const { unmount } = renderInbox("/?group=none");
+  let moving: number | undefined;
   try {
     const mark = await markTwoThreads(user);
     travel();
+    // Keep moving through the waits too, so a slow frame cannot end the hold before `rest`.
+    moving = window.setInterval(travel, 100);
     await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
     travel();
     await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
@@ -936,6 +939,7 @@ test("at 390 px a refused Dismiss of the open row ends its name at the refusal: 
     expect(viewRow()).toBe("reply:c2");
     expect(placeOf(document.activeElement)).toBe(placeOf(mark));
     // The pointer rests, and the read the list adopts holds every row again.
+    window.clearInterval(moving);
     rest();
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c2", "reply:c3"]));
     expect(viewRow()).toBe("reply:c2");
@@ -949,6 +953,7 @@ test("at 390 px a refused Dismiss of the open row ends its name at the refusal: 
     expect(placeOf(document.activeElement)).toBe("the body");
     expect(viewRow()).toBe("reply:c2");
   } finally {
+    window.clearInterval(moving);
     unmount();
     width.restore();
     threads.restore();
