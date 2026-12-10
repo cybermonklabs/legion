@@ -13,9 +13,6 @@ import { DIALOG_SCOPE, type KeyBinding, useKeymap, useKeymapScope } from "./keym
  *  reader whose default font is not 16 px a band of widths in which neither is drawn - from
  *  1280 px to 1599 px at a 20 px default, and from 960 px to 1279 px at a 12 px one. */
 export const COMPACT_VIEWPORT_QUERY = "(width < 80rem)";
-/** `COMPACT_VIEWPORT_QUERY`'s width in rem, for a reader that compares a frame's width with it.
- *  The query stays a string literal, which is how the composer census knows it reads the width. */
-export const COMPACT_VIEWPORT_REM = 80;
 /** Below Tailwind's `md`: a phone, where a margin thread opens full-screen. */
 export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";
 /** styles.css's `narrow-or-short` variant, as a query: a phone, or any screen shorter than 500 px

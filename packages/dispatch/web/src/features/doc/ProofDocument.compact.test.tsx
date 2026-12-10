@@ -29,63 +29,66 @@ beforeEach(() => {
   answerRequests(...documentSurfaceHandlers());
 });
 
+// The presence rule is the device's (the comment over `awareness` in `ProofDocument.tsx`): it
+// reads the window and never the frame the document stands in. Beside the issue page's property
+// sidebar a 1280 px window leaves a 928 px body frame, narrower than 80rem, and that page still
+// publishes its presence; a frame as wide as a desktop's inside a phone's window publishes none.
+// Each row first holds the stub to the window it says it reads.
 test.each([
   { compact: true, frame: undefined, windowWidth: 390 },
-  { compact: true, frame: 1279, windowWidth: 1440 },
-  { compact: false, frame: 1280, windowWidth: 390 },
-])("ProofDocument chooses cursor decorations by layout width: %o", async (row) => {
-  const { compact, frame, windowWidth } = row;
-  const clientWidth = Object.getOwnPropertyDescriptor(document.documentElement, "clientWidth");
-  Object.defineProperty(document.documentElement, "clientWidth", {
-    configurable: true,
-    value: windowWidth,
-  });
-  const runtime = fakeDocumentRuntime();
-  const queryClient = createQueryClient();
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown: "",
-    token: "sha256:empty-spec",
-    version: null,
-    unsettled: true,
-  });
-  const view = render(
-    <MemoryRouter>
-      <QueryClientProvider client={queryClient}>
-        <DocumentRuntime.Provider value={runtime.runtime}>
-          <MarginProvider>
-            <ProofDocument
-              artifact={artifact}
-              highlight={undefined}
-              isClosed={false}
-              owner={{ key: "CORE-1", kind: "issue" }}
-              onVersionChange={() => {}}
-              showDiff={false}
-              user={{ event_head: "0", kind: "user", login: "alice" }}
-            />
-          </MarginProvider>
-        </DocumentRuntime.Provider>
-      </QueryClientProvider>
-    </MemoryRouter>,
-    frame === undefined ? undefined : frameAt(frame)
-  );
-
-  try {
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    runtime.sync();
-    await waitFor(() => expect(runtime.editors).toHaveLength(1));
-    expect(runtime.editors[0]?.options.awareness).toBe(
-      compact ? null : runtime.connections[0]?.awareness
-    );
-  } finally {
-    view.unmount();
-    getArtifactText.mockRestore();
-    if (clientWidth === undefined) {
-      Reflect.deleteProperty(document.documentElement, "clientWidth");
-    } else {
-      Object.defineProperty(document.documentElement, "clientWidth", clientWidth);
+  { compact: true, frame: 1440, windowWidth: 390 },
+  { compact: false, frame: 928, windowWidth: 1280 },
+])(
+  "ProofDocument chooses cursor decorations by the window's width, whatever its frame: %o",
+  async (row) => {
+    const { compact, frame, windowWidth } = row;
+    const restore = stubReader(windowWidth, 16);
+    const runtime = fakeDocumentRuntime();
+    const queryClient = createQueryClient();
+    const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown: "",
+      token: "sha256:empty-spec",
+      version: null,
+      unsettled: true,
+    });
+    try {
+      expect(window.matchMedia(COMPACT_VIEWPORT_QUERY).matches).toBe(compact);
+      const view = render(
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            <DocumentRuntime.Provider value={runtime.runtime}>
+              <MarginProvider>
+                <ProofDocument
+                  artifact={artifact}
+                  highlight={undefined}
+                  isClosed={false}
+                  owner={{ key: "CORE-1", kind: "issue" }}
+                  onVersionChange={() => {}}
+                  showDiff={false}
+                  user={{ event_head: "0", kind: "user", login: "alice" }}
+                />
+              </MarginProvider>
+            </DocumentRuntime.Provider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+        frame === undefined ? undefined : frameAt(frame)
+      );
+      try {
+        await waitFor(() => expect(runtime.connections).toHaveLength(1));
+        runtime.sync();
+        await waitFor(() => expect(runtime.editors).toHaveLength(1));
+        expect(runtime.editors[0]?.options.awareness).toBe(
+          compact ? null : runtime.connections[0]?.awareness
+        );
+      } finally {
+        view.unmount();
+      }
+    } finally {
+      getArtifactText.mockRestore();
+      restore();
     }
   }
-});
+);
 
 /** A browser window `widthPx` wide whose reader set a default font of `fontPx`: every media
  *  query is answered as that window and that font answer it (`stubViewport`), and the page's

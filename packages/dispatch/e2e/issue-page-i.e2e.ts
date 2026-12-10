@@ -178,13 +178,17 @@ interface OpenedTree {
  *  that the page's opening put the focus on a row of its own and that the focus then left for the
  *  page itself (`gotoIssue`, `expectOpeningLanded`, `focusThePage`): each row below asserts the
  *  key or the tree property it is about first, and `expectTreeDrawn` after it. The suite's
- *  `test` has emptied the database before the row. */
-async function openTree(browser: Browser): Promise<OpenedTree> {
+ *  `test` has emptied the database before the row. The page is 1280 by 900 unless the row names
+ *  another `size`. */
+async function openTree(
+  browser: Browser,
+  size: { readonly height: number; readonly width: number } = { height: 900, width: 1280 }
+): Promise<OpenedTree> {
   const seeded = await seedWholeIssue();
   const context = await asUser(browser, "alice");
   await withIssuePage(context, "alice");
   const page = await context.newPage();
-  await page.setViewportSize({ height: 900, width: 1280 });
+  await page.setViewportSize({ height: size.height, width: size.width });
   await gotoIssue(page, `/issues/${seeded.key}/conversation`);
   await expectOpeningLanded(page);
   await focusThePage(page);
@@ -3341,7 +3345,12 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
 // SLOW(>=2s): the whole issue seeded and loaded in a context of its own, then some twenty keys
 // pressed with every row read again after most of them, and a caret put in a node.
 test("the tree's keys move, fold, zoom and open the focused node", async ({ browser }) => {
-  const { context, page, seeded } = await openTree(browser);
+  // The keys run where the whole tree is drawn. At 1440 px the property sidebar beside the body
+  // leaves a body frame B of 1088 px, so the Contents pane stands beside the tree and the tree is
+  // not read one node at a time (`page-frame.tsx`'s `useContentsPaneFit`). At 1280 px B is 928 px,
+  // under the pane's 64rem, so there the tree is read one node at a time: Right zooms into a
+  // branch, and Left on the zoom's child says the tree is zoomed to its parent already.
+  const { context, page, seeded } = await openTree(browser, DESKTOP);
   try {
     const order = await visibleIds(page);
     expect(

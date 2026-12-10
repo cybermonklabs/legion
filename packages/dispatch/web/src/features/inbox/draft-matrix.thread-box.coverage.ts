@@ -166,12 +166,10 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("DocumentPane | ThreadBody | conditional | !(paneBody === undefined) ? …", {
     reason: REASONS[10],
   }),
-  ...answers("ProofDocument | - | form | (!page || compact) ? …", {
-    reason: REASONS[21],
-  }),
-  ...answers("ProofDocument | - | form | (frame === undefined) ? …", {
-    reason: REASONS[21],
-  }),
+  ...answers(
+    "ProofDocument | - | form | (!page || (globalThis.document.documentElement.clientWidth > 0 && window.matchMedia(COMPACT_VIEWPORT_QUERY).matches)) ? …",
+    { reason: REASONS[21] }
+  ),
   // The ask's card, which a decision block's thread opens its document inside.
   ...answers("DocumentPane | ThreadBody | conditional | (around === undefined) ? …", {
     reason: REASONS[15],
