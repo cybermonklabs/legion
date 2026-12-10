@@ -17,6 +17,7 @@ go_library(
         "pull_request_writes.go",
         "pull_requests_token.go",
         "request_counter.go",
+        "workflow_run_context.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapp",
     visibility = ["//packages/envoy:__subpackages__"],
