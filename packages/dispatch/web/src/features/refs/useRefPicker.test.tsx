@@ -19,6 +19,8 @@ import type {
   SearchResponse,
   SearchResult,
 } from "../../api/types";
+import * as readersPlace from "../doc/readers-place";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { RefPickerList } from "./RefPickerList";
@@ -242,12 +244,15 @@ const answerSearch = async (query: string): Promise<SearchResponse> =>
 function renderHost({
   agents = [planner, worker],
   noIssue = false,
+  noTooltips = false,
   onRows,
   searchAnswer = answerSearch,
 }: {
   agents?: Agent[];
   /** The box belongs to no issue: it offers everyone who has signed in. */
   noIssue?: boolean;
+  /** The issue page draws directory details whole, so a refresh can change row heights. */
+  noTooltips?: boolean;
   /** Handed the rows of every render of the host (`Host`). */
   onRows?: (rows: readonly RefPickerRow[]) => void;
   searchAnswer?: typeof api.search;
@@ -262,10 +267,11 @@ function renderHost({
   const listAgentArtifacts = spyOn(api, "listAgentArtifacts").mockResolvedValue([shot]);
   const search = spyOn(api, "search").mockImplementation(searchAnswer);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const host = <Host issueKey={noIssue ? undefined : "CORE-1"} onRows={onRows} />;
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <Host issueKey={noIssue ? undefined : "CORE-1"} onRows={onRows} />
+        {noTooltips ? <NoTooltips>{host}</NoTooltips> : host}
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -782,6 +788,143 @@ test("the picker filters as the reader types, moves with the arrows and takes th
   await waitFor(() =>
     expect(comment.value).toBe("[@bob@example.com](dispatch://person/bob@example.com)")
   );
+});
+
+test("typing that keeps the active option's id and position does not scroll it again", async () => {
+  const user = userEvent.setup();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  try {
+    renderHost();
+    const comment = await field();
+    await user.click(comment);
+    await user.keyboard("@");
+    await waitFor(() => expect(drawnRows()).toHaveLength(6));
+
+    const first = screen.getByRole("option", { selected: true });
+    expect(placed).toHaveBeenLastCalledWith(first, { block: "nearest" });
+    placed.mockClear();
+
+    // Filtering redraws the list, but Planner remains the active option.
+    await user.keyboard("plann");
+    expect(screen.getByRole("option", { selected: true })).toBe(first);
+    expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]);
+    expect(placed).not.toHaveBeenCalled();
+
+    await user.keyboard("{ArrowDown}");
+    const second = screen.getByRole("option", { selected: true });
+    expect(second.id).not.toBe(first.id);
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(second, { block: "nearest" });
+
+    // Returning to an earlier id is a new selection too.
+    await user.keyboard("{ArrowUp}");
+    expect(placed).toHaveBeenCalledTimes(2);
+    expect(placed).toHaveBeenLastCalledWith(first, { block: "nearest" });
+  } finally {
+    placed.mockRestore();
+  }
+});
+
+test("a kept active option scrolls again when a refreshed party list moves its position", async () => {
+  const user = userEvent.setup();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  try {
+    const page = renderHost();
+    const comment = await field();
+    await user.click(comment);
+    await user.keyboard("@");
+    await waitFor(() => expect(drawnRows()).toHaveLength(6));
+    await user.keyboard("{ArrowDown}");
+
+    const active = screen.getByRole("option", { selected: true });
+    expect(active).toHaveTextContent("Worker");
+    expect(screen.getAllByRole("option").indexOf(active)).toBe(1);
+    placed.mockClear();
+
+    // A newly seen agent sorts ahead of both existing sessions; the selected session stays.
+    page.listAgents.mockResolvedValue([
+      planner,
+      worker,
+      {
+        ...worker,
+        last_seen: planner.last_seen + 1_000,
+        session_id: "observer-session",
+        title: "Observer",
+      },
+    ]);
+    await act(async () => {
+      await page.client.refetchQueries({ queryKey: ["agents"] });
+    });
+    await waitFor(() =>
+      expect(drawnRows().slice(0, 3)).toEqual([
+        "Agents: Observer",
+        "Agents: Planner",
+        "Agents: Worker",
+      ])
+    );
+
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(screen.getAllByRole("option").indexOf(active)).toBe(2);
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
+  } finally {
+    placed.mockRestore();
+  }
+});
+
+test("a kept active option scrolls when a preceding directory grows at the same id and index", async () => {
+  const user = userEvent.setup();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  try {
+    const page = renderHost({ noTooltips: true });
+    const comment = await field();
+    await user.click(comment);
+    await user.keyboard("@");
+    await waitFor(() => expect(drawnRows()).toHaveLength(6));
+    await user.keyboard("{ArrowDown}");
+    const active = screen.getByRole("option", { selected: true });
+    const before = screen.getAllByRole("option")[0];
+    expect(active).toHaveTextContent("Worker");
+    expect(screen.getAllByRole("option").indexOf(active)).toBe(1);
+    expect(before).toHaveTextContent(planner.dir);
+    expect(before?.querySelector("[title]")).toBeNull();
+    placed.mockClear();
+
+    const directory = "/workspaces/a-directory-with-wrapped-details/".repeat(20);
+    page.listAgents.mockResolvedValue([{ ...planner, dir: directory }, worker]);
+    await act(async () => {
+      await page.client.refetchQueries({ queryKey: ["agents"] });
+    });
+    await waitFor(() => expect(before).toHaveTextContent(directory));
+    expect(screen.getAllByRole("option")[0]).toBe(before);
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(screen.getAllByRole("option").indexOf(active)).toBe(1);
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
+
+    // A new answer with the same prefix content needs no second placement.
+    placed.mockClear();
+    await act(async () => {
+      await page.client.refetchQueries({ queryKey: ["agents"] });
+    });
+    expect(placed).not.toHaveBeenCalled();
+
+    // The active row's own wrapped detail can grow without changing its place, too.
+    page.listAgents.mockResolvedValue([
+      { ...planner, dir: directory },
+      { ...worker, dir: directory },
+    ]);
+    await act(async () => {
+      await page.client.refetchQueries({ queryKey: ["agents"] });
+    });
+    await waitFor(() => expect(active).toHaveTextContent(directory));
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(screen.getAllByRole("option").indexOf(active)).toBe(1);
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
+  } finally {
+    placed.mockRestore();
+  }
 });
 
 test("Tab takes the highlighted row, and a party is written as the mention naming the party", async () => {

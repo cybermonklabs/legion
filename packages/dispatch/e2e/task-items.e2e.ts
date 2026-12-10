@@ -233,8 +233,7 @@ for (const colorScheme of ["light", "dark"] as const) {
   });
 }
 
-// @pr: The task-item family's one row on the lane: a reply under a document's decision draws its checkboxes with no bullet.
-test("a reply under a decision inside a document shows the checkboxes with no bullet @pr", async ({
+test("a reply under a decision inside a document shows the checkboxes with no bullet", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });

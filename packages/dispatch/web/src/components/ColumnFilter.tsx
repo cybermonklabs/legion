@@ -37,6 +37,9 @@ export interface ColumnFilterProps<TData> {
   /** The values whose rows are not loaded yet: each says `not loaded` rather than count them as
    *  none, as Status does for Done before the closed issues are read. */
   readonly unloaded: readonly string[];
+  /** When the filter applies, where the table's rows are still loading (`DataTable`'s `waits`):
+   *  words its trigger adds to its name, as `Filter Assignee once every issue is in`. */
+  readonly waits?: string;
 }
 
 /**
@@ -54,9 +57,11 @@ export function ColumnFilter<TData>({
   onOpenChange,
   size = "comfortable",
   unloaded,
+  waits,
 }: ColumnFilterProps<TData>): ReactNode {
   const meta = column.columnDef.meta;
   const name = String(column.columnDef.header);
+  const named = `Filter ${name}${waits === undefined ? "" : ` ${waits}`}`;
   if (meta?.text) {
     const value = (column.getFilterValue() as string | undefined) ?? "";
     return (
@@ -67,7 +72,7 @@ export function ColumnFilter<TData>({
         label={<FunnelIcon />}
         onOpenChange={onOpenChange}
         open={open}
-        title={`Filter ${name}`}
+        title={named}
       >
         {() => (
           <input
@@ -129,9 +134,7 @@ export function ColumnFilter<TData>({
       options={options}
       searchLabel={`Search ${name}`}
       selected={picks}
-      triggerAriaLabel={
-        picks.length === 0 ? `Filter ${name}` : `Filter ${name}: ${picks.length} picked`
-      }
+      triggerAriaLabel={picks.length === 0 ? named : `${named}: ${picks.length} picked`}
       triggerClassName={filterTrigger(picks.length > 0, size)}
     >
       <FunnelIcon />

@@ -29,13 +29,16 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -359,7 +362,7 @@ func buildShotCorpus(t *testing.T, handler http.Handler) shotCorpus {
 	if named.Code != http.StatusOK {
 		t.Fatalf("read the names of %s's blocks: status=%d body=%s", corpus.issue, named.Code, named.Body.String())
 	}
-	targets := decodeBody[model.ReferenceTargets](t, named).Targets
+	targets := decodeBody[displaymodel.ReferenceTargets](t, named).Targets
 	if len(targets) != len(corpus.statements) {
 		t.Fatalf("the batch of %d statements answered %d members: %#v", len(corpus.statements), len(targets), targets)
 	}
@@ -614,8 +617,8 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	seedPipelineFixture(t, database, pipelineSettings())
 	upsertPR(t, database, hubPR(1, pipelineFixtureTime(32, 10, 0)))
 	socketServer := httptest.NewServer(handler)
-	t.Cleanup(socketServer.Close)
-	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(socketServer.URL, "http")+"/ws/live", http.Header{"Cookie": {cookie.String()}}).servedBy(database).read()
+	testcleanup.Add(t, socketServer.Close)
+	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(socketServer.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{"Cookie": {cookie.String()}}).servedBy(database).read()
 	runsRead := false
 	for _, kind := range listed.Live {
 		view, held := views[kind]
@@ -646,10 +649,10 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	// pool, by a document service of the test's own: the test server's names no identity for its
 	// sockets.
 	documents := docs.New(docs.Deps{Store: traced, Identity: cookies, Settle: 20 * time.Millisecond})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 	sockets := &servedSockets{finished: make(map[string]chan struct{})}
 	roomServer := httptest.NewServer(sockets.serve(documents.ServeHTTP))
-	t.Cleanup(roomServer.Close)
+	testcleanup.Add(t, roomServer.Close)
 	statements.watch()
 	page := &syncedPeer{
 		wsURL: "ws" + strings.TrimPrefix(roomServer.URL, "http") + "/ws/doc/" + corpus.spec, sockets: sockets,

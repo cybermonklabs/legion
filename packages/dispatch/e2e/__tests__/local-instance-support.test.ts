@@ -465,15 +465,16 @@ const supportModule = new URL("../local-instance-support.ts", import.meta.url).p
 
 describe("agentViewRefusal", () => {
   const SESSION = "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01";
+  const WEB_BUILD = "/assets/index-test.js";
   const servers: FakeDispatchServer<unknown>[] = [];
   afterEach(() => {
     for (const server of servers.splice(0)) server.stop();
   });
 
-  /** The answer `agentViewRefusal` gives for `sessionId` against `baseUrl` with `boundMs`, read
-   *  from a process with the runtime's own WebSocket: its refusal, or null for none, and how long
-   *  the call took there, in whole milliseconds rounded up. `prelude` is script that process runs
-   *  before it imports `agentViewRefusal`. */
+  /** The answer `agentViewRefusal` gives for `sessionId` against `baseUrl` within `boundMs`,
+   *  read from a process with the runtime's own WebSocket: its refusal, or null for none,
+   *  and how long the call took there, in whole milliseconds rounded up. `prelude` is script
+   *  that process runs before it imports `agentViewRefusal`. */
   async function answerFrom(
     baseUrl: string,
     headers: Record<string, string>,
@@ -486,7 +487,7 @@ describe("agentViewRefusal", () => {
       `const { agentViewRefusal } = await import(${JSON.stringify(supportModule)});\n` +
       "const started = performance.now();\n" +
       `const answer = await agentViewRefusal(${JSON.stringify(baseUrl)}, ` +
-      `${JSON.stringify(headers)}, ${JSON.stringify(sessionId)}, ${boundMs});\n` +
+      `${JSON.stringify(headers)}, ${JSON.stringify(sessionId)}, ${JSON.stringify(WEB_BUILD)}, ${boundMs});\n` +
       "const elapsedMs = Math.ceil(performance.now() - started);\n" +
       "process.stdout.write(JSON.stringify({ elapsedMs, refusal: answer ?? null }));\n";
     const { code, named, stderr, stdout } = await runBounded({
@@ -533,7 +534,6 @@ describe("agentViewRefusal", () => {
   ): Promise<string | null> {
     return (await answerFrom(baseUrl, headers, sessionId, bounds.short)).refusal;
   }
-
   /** A Dispatch whose live socket answers the agent view's subscribe with `answer`, recording the
    *  headers of the upgrade and every frame it was sent. */
   function dispatchAnswering(

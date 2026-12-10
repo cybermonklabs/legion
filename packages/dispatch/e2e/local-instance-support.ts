@@ -13,6 +13,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
+import { LIVE_SOCKET_WEB_BUILD_PARAM } from "@legion/contracts/dispatch-api-limits";
 import { shellQuote } from "../scripts/shell-quote";
 import type { Ask, InboxRow } from "../web/src/api/types";
 import { splitDatabaseUrl } from "./pg-url";
@@ -587,21 +588,23 @@ const BunWebSocket = WebSocket as unknown as new (
 /**
  * Why a seeded session's live view (`/agents/<id>/live`) would read "This session's conversation
  * is unavailable", or undefined when Dispatch carries it: it subscribes the agent view on the live
- * socket as the page does, under `headers` (a signed-in person's cookie), and reads Dispatch's
- * first frame for it. A session id that is not a uuid is refused there (`SESSION_ID_INPUT`), which
- * is how a seed of named sessions passes every HTTP check and still has no live view. `boundMs` is
- * how long that first frame may take before its absence is the refusal, which then names what the
- * socket did receive: the frames of other subscriptions, or nothing. It reads no more than once:
- * one subscription, one timer.
+ * socket as the page does, under `headers` (a signed-in person's cookie) and `webBuild` (the
+ * current SPA's entry chunk in `web_build`), and reads Dispatch's first frame for it. A session id
+ * that is not a uuid is refused there (`SESSION_ID_INPUT`), which is how a seed of named sessions
+ * passes every HTTP check and still has no live view. `boundMs` is how long that first frame may
+ * take before its absence is the refusal, which then names what the socket did receive: the frames
+ * of other subscriptions, or nothing. It reads no more than once: one subscription, one timer.
  */
 export async function agentViewRefusal(
   baseUrl: string,
   headers: Record<string, string>,
   sessionId: string,
+  webBuild: string,
   boundMs: number
 ): Promise<string | undefined> {
   const socketUrl = new URL("/ws/live", baseUrl);
   socketUrl.protocol = socketUrl.protocol === "https:" ? "wss:" : "ws:";
+  socketUrl.searchParams.set(LIVE_SOCKET_WEB_BUILD_PARAM, webBuild);
   const sub = "local-instance-smoke";
   const answered = Promise.withResolvers<string | undefined>();
   const socket = new BunWebSocket(socketUrl.href, { headers });
