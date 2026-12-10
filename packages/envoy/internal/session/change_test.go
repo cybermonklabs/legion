@@ -151,7 +151,7 @@ func TestOnChangeReportsALapseOncePruneLapsedFindsIt(t *testing.T) {
 	}
 }
 
-// lapseRecorder is what OnLapse reported, in order.
+// lapseRecorder is the ids one of the registry's hooks reported (OnLapse, OnDelete), in order.
 type lapseRecorder struct {
 	mu     sync.Mutex
 	lapsed []string
@@ -337,4 +337,184 @@ func TestOnLapseReportsALapsedEntryAndNoDelete(t *testing.T) {
 			t.Fatalf("OnLapse reported %v for the registry's own delete, want nothing", got)
 		}
 	})
+}
+
+// A delete or purge marker the session bucket's watcher delivers for a row the copy holds reaches
+// OnDelete once, and OnLapse not at all: it is a delete another listener made, whose consumer
+// delete this listener never sees. Nothing else that removes a row reaches it: a marker for a key
+// the copy holds no row for, a malformed put and a put that is not its key's registration, a lapse
+// and a completed read's sweep, which are OnLapse's, and this registry's own delete - Delete,
+// DeleteIf and the reaper's - including its marker delivered while that delete is in flight,
+// between its bucket call and its fix of the copy, and delivered again once it has finished.
+func TestOnDeleteReportsADeliveredDeleteThisRegistryDidNotMake(t *testing.T) {
+	t.Parallel()
+	const ttl = time.Minute
+	// holding is a registry built from a struct literal that reads time from now and whose copy
+	// holds a watched row for each of sessionIDs, written at now's reading, with what OnDelete and
+	// OnLapse report from here on.
+	holding := func(t *testing.T, now func() time.Time, sessionIDs ...string) (r *SessionRegistry, deletes, lapses *lapseRecorder) {
+		t.Helper()
+		r = newTestRegistry(ttl)
+		r.now = now
+		written := now()
+		for i, sessionID := range sessionIDs {
+			r.applyWatched(watchedPut(t, sessionID, uint64(i+1), written, SessionEntry{Port: i + 1, UpdatedAt: written.UnixMilli()}))
+		}
+		deletes, lapses = &lapseRecorder{}, &lapseRecorder{}
+		t.Cleanup(r.OnDelete(deletes.record))
+		t.Cleanup(r.OnLapse(lapses.record))
+		return r, deletes, lapses
+	}
+	for _, row := range []struct {
+		name   string
+		marker func(key string, revision uint64) watchedEntry
+	}{
+		{"a delivered delete marker of a held row", watchedDelete},
+		{"a delivered purge marker of a held row", watchedPurge},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, deletes, lapses := holding(t, time.Now, "ses_ended")
+			marker := row.marker("ses_ended", 2)
+
+			// The second delivery finds no row: the first removed it.
+			r.applyWatched(marker)
+			r.applyWatched(marker)
+
+			if got := deletes.read(); !slices.Equal(got, []string{"ses_ended"}) {
+				t.Fatalf("OnDelete reported %v for the marker delivered twice, want [ses_ended] once", got)
+			}
+			if got := lapses.read(); len(got) != 0 {
+				t.Fatalf("OnLapse reported %v for a delivered marker, want nothing", got)
+			}
+		})
+	}
+	t.Run("a marker for a key the copy holds no row for", func(t *testing.T) {
+		t.Parallel()
+		r, deletes, _ := holding(t, time.Now, "ses_held")
+
+		r.applyWatched(watchedDelete("ses_never_held", 2))
+		r.applyWatched(watchedPurge("ses_never_held", 3))
+
+		if got := deletes.read(); len(got) != 0 {
+			t.Fatalf("OnDelete reported %v for markers of a key the copy held no row for, want nothing", got)
+		}
+	})
+	t.Run("a malformed put and a put that is not its key's registration", func(t *testing.T) {
+		t.Parallel()
+		now := time.Now()
+		r, deletes, _ := holding(t, time.Now, "ses_malformed", "ses_unbound")
+
+		r.applyWatched(watchedEntry{key: "ses_malformed", value: []byte("not a record"), revision: 3, created: now, op: natsgo.KeyValuePut})
+		r.applyWatched(watchedPut(t, "ses_unbound", 4, now, SessionEntry{SessionID: "ses_other", MachineID: "m1", UpdatedAt: now.UnixMilli()}))
+
+		if size := r.CacheSize(); size != 0 {
+			t.Fatalf("the copy holds %d rows after two puts it does not keep, want none", size)
+		}
+		if got := deletes.read(); len(got) != 0 {
+			t.Fatalf("OnDelete reported %v for two puts the copy does not keep, want nothing", got)
+		}
+	})
+	t.Run("a lapse PruneLapsed finds and a completed read's sweep", func(t *testing.T) {
+		t.Parallel()
+		// The registry reads the fake and arms its expiry timer on the real clock, a minute away,
+		// so PruneLapsed and the read are what remove the rows.
+		fake := clocktest.New(time.Now())
+		r, deletes, lapses := holding(t, fake.Now, "ses_lapsed")
+		fake.Advance(ttl + time.Second)
+		r.PruneLapsed()
+		r.applyWatched(watchedPut(t, "ses_swept", 2, fake.Now(), SessionEntry{Port: 2, UpdatedAt: fake.Now().UnixMilli()}))
+
+		r.sweep()
+
+		if got := lapses.read(); !slices.Equal(got, []string{"ses_lapsed", "ses_swept"}) {
+			t.Fatalf("OnLapse reported %v, want the lapse and the read's removal [ses_lapsed ses_swept]", got)
+		}
+		if got := deletes.read(); len(got) != 0 {
+			t.Fatalf("OnDelete reported %v for a lapse and a read's removal, want nothing", got)
+		}
+	})
+	for _, row := range []struct {
+		name string
+		stop func(t *testing.T, r *SessionRegistry, now *clock, sessionID string)
+	}{
+		{"Delete", func(t *testing.T, r *SessionRegistry, _ *clock, sessionID string) {
+			if err := r.Delete(testwait.Context(t), sessionID); err != nil {
+				t.Fatalf("delete %s: %v", sessionID, err)
+			}
+		}},
+		{"DeleteIf", func(t *testing.T, r *SessionRegistry, now *clock, sessionID string) {
+			outcome, err := r.DeleteIf(testwait.Context(t), sessionID, DeleteConditions{NotRegisteredAfter: now.Now().UnixMilli()})
+			if err != nil || outcome != EntryDeleted {
+				t.Fatalf("conditionally delete %s: %s, %v; want %s", sessionID, outcome, err, EntryDeleted)
+			}
+		}},
+		{"the reaper's delete", func(t *testing.T, r *SessionRegistry, now *clock, sessionID string) {
+			// Past reapingRegistry's two-minute gone horizon.
+			now.advance(3 * time.Minute)
+			if reaped := r.ReapSessions(testwait.Context(t), SessionReaper{}); reaped != 1 {
+				t.Fatalf("the reaper's pass deleted %d records, want %s's", reaped, sessionID)
+			}
+		}},
+	} {
+		t.Run("this registry's own delete, "+row.name+", with its marker delivered in flight and after", func(t *testing.T) {
+			t.Parallel()
+			client := setupNATS(t)
+			now := &clock{}
+			r := reapingRegistry(t, client, now)
+			const sessionID = "ses_stopped_here"
+			if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
+				t.Fatalf("put %s: %v", sessionID, err)
+			}
+			delivering := &deliveringDeleteKV{KeyValue: r.watcher.KV().Legacy(), t: t, r: r, key: sessionID, delivered: make(chan natsgo.KeyValueEntry, 1)}
+			useKV(t, r, delivering)
+			deletes := &lapseRecorder{}
+			t.Cleanup(r.OnDelete(deletes.record))
+			changes, _ := watchSessionChanges(t, r)
+
+			row.stop(t, r, now, sessionID)
+
+			marker := testwait.Receive(t, "the marker "+sessionID+"'s delete delivered from its bucket call", delivering.delivered)
+			if marker == nil {
+				t.FailNow()
+			}
+			// Whichever removed the row - the marker delivered in flight, the watcher's own delivery
+			// of it or the delete's fix of the copy - reported OnDelete's functions before OnChange's.
+			awaitSessionChange(t, changes, func(c sessionChange) bool { return c.sessionID == sessionID && !c.live }, "the removal of "+sessionID)
+			r.applyWatched(marker)
+
+			if got := deletes.read(); len(got) != 0 {
+				t.Fatalf("OnDelete reported %v for this registry's own delete, want nothing", got)
+			}
+		})
+	}
+}
+
+// deliveringDeleteKV is a session bucket whose delete of key, once the bucket has stored its
+// marker, hands that marker to r's copy as the bucket's watcher delivers it (sessionCache.Apply)
+// and only then answers, so the delivery lands between the registry's bucket call and its fix of
+// the copy, where a watcher quick enough delivers it. It sends each marker it delivered on
+// delivered, nil where the key's history ended in none. Every other call is the bucket's own.
+type deliveringDeleteKV struct {
+	natsgo.KeyValue
+	t         *testing.T
+	r         *SessionRegistry
+	key       string
+	delivered chan natsgo.KeyValueEntry
+}
+
+func (kv *deliveringDeleteKV) Delete(key string, opts ...natsgo.DeleteOpt) error {
+	if err := kv.KeyValue.Delete(key, opts...); err != nil || key != kv.key {
+		return err
+	}
+	history, err := kv.KeyValue.History(key)
+	if err != nil || len(history) == 0 || history[len(history)-1].Operation() != natsgo.KeyValueDelete {
+		kv.t.Errorf("the history of %s after its delete ends in no delete marker (read: %v)", key, err)
+		kv.delivered <- nil
+		return nil
+	}
+	marker := history[len(history)-1]
+	kv.r.applyWatched(marker)
+	kv.delivered <- marker
+	return nil
 }

@@ -286,8 +286,9 @@ func newSweepLoopClock() *clocktest.Fake {
 }
 
 // startLoop starts the rig's sweep loop on clk, with the deployed interval and a phase of the
-// rig's own, hooking the sweep on the rig's session cache's lapses as main does; a rig whose sweep
-// is nil, an edge listener's, runs the retry by name alone. The loop ends with the row.
+// rig's own, hooking the sweep on the rig's session cache's lapses and observed deletes as main
+// does; a rig whose sweep is nil, an edge listener's, runs the retry by name alone. The loop ends
+// with the row.
 func (rig *sweepRig) startLoop(t *testing.T, clk *clocktest.Fake) *sweepLoop {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -801,9 +802,12 @@ func TestTheSweepKeepsItsCauseUntilAPassFinishes(t *testing.T) {
 
 // A consumer whose delete failed - the reaper's, a clean stop's or a sweep pass's - keeps its
 // name, and the next interval deletes it by that name with no list, on a shared listener and on an
-// edge one, which runs no pass. The retry is the same delete: it confirms against the bucket's
-// leader that no record stands, so the consumer of a session that registered again meanwhile
-// stays, and it records the consumer's resume floor before it removes it.
+// edge one, which runs no pass. So does, on a shared listener, the consumer of a session whose
+// record the reaper of another listener deleted while that listener's user may not delete session
+// consumers: its delete is refused and keeps no name there, and the shared listener reads the
+// record's end as a delete it observed and did not make. The retry is the same delete: it confirms
+// against the bucket's leader that no record stands, so the consumer of a session that registered
+// again meanwhile stays, and it records the consumer's resume floor before it removes it.
 func TestAFailedConsumerDeleteIsTriedAgainByNameWithNoList(t *testing.T) {
 	t.Parallel()
 	const gone, back = "ses_sweep_retry_gone", "ses_sweep_retry_back"
@@ -845,6 +849,51 @@ func TestAFailedConsumerDeleteIsTriedAgainByNameWithNoList(t *testing.T) {
 		}
 		failDeletes(t, rig, func() { loop.intervals(t, 1) })
 	}
+	// refusedElsewhere is the reaper of another listener on the rig's server whose user may not
+	// read or delete a session consumer: the server refuses each such call as it refuses every
+	// call a grant leaves out (bus.ErrPublishDenied), so that listener keeps no name, and the rig's
+	// listener reads each record's end as a delete it observed (session.SessionRegistry.OnDelete),
+	// which arms no list.
+	refusedElsewhere := func(t *testing.T, rig *sweepRig, loop *sweepLoop) {
+		loop.intervals(t, 1)
+		reaping := newSweepRigVia(t, rig.url, rig.url, time.Hour, heldSweepClock())
+		for _, sessionID := range []string{gone, back} {
+			testwait.Until(t, "the reaping listener's copy to hold the record of "+sessionID, func() (session.State, bool) {
+				_, state := reaping.harness.sessions.Lookup(sessionID)
+				return state, state == session.Live
+			})
+		}
+		// For the work of one delivery OnChange's functions run after OnDelete's, so a record the
+		// rig's copy reports gone here is one whose name the sweep has kept already (keepObserved).
+		ended := make(chan string, 16)
+		stop := rig.harness.sessions.OnChange(func(sessionID string) {
+			if _, state := rig.harness.sessions.Lookup(sessionID); state == session.Gone {
+				select {
+				case ended <- sessionID:
+				default:
+				}
+			}
+		})
+		defer stop()
+		refused := func(string) error { return fmt.Errorf("the grant leaves the call out: %w", bus.ErrPublishDenied) }
+		reaping.deps.consumers.consumers.SetInfoFault(refused)
+		reaping.deps.consumers.consumers.SetDeleteSendFault(refused)
+		reaping.now.advance(sweepLapse)
+		reaped := reaping.harness.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{
+			DeleteConsumer: func(ctx context.Context, sessionID string) {
+				reaping.deps.consumers.deleteConsumer(ctx, reaping.deps, sessionID, nil)
+			},
+		})
+		if reaped != 2 {
+			t.Fatalf("the reaping listener deleted %d records, want both sessions'", reaped)
+		}
+		if !reaping.deps.consumers.grantRefused() {
+			t.Fatal("the reaping listener's consumer delete started no refusal episode")
+		}
+		for seen := map[string]bool{}; !seen[gone] || !seen[back]; {
+			seen[testwait.Receive(t, "the rig's copy to read the records of "+gone+" and "+back+" gone", ended)] = true
+		}
+	}
 	for _, row := range []struct {
 		name string
 		edge bool
@@ -853,6 +902,7 @@ func TestAFailedConsumerDeleteIsTriedAgainByNameWithNoList(t *testing.T) {
 		{"the reaper's, on a shared listener", false, reaper},
 		{"a clean stop's, on a shared listener", false, cleanStop},
 		{"a sweep pass's, on a shared listener", false, sweepPass},
+		{"the reaper's on another listener without the consumer grant, on a shared listener", false, refusedElsewhere},
 		{"the reaper's, on an edge listener", true, reaper},
 		{"a clean stop's, on an edge listener", true, cleanStop},
 	} {

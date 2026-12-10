@@ -1,10 +1,12 @@
 // The delete of a session's consumer: the one body every delete this listener makes goes
 // through (deleteConsumer, tryDelete), the goroutine a deregistration hands its own delete to
 // (deleteAfterAnswer), the shutdown's wait for those goroutines (awaitDeletes), and the names of
-// the consumers whose delete failed, which the next interval deletes by name (failedDeletes,
-// retryFailedDeletes). The fields that wait counts and holds off (deleteMu, deletes, deletesOff)
-// and the names (failed) stay where the type they belong to is declared (sessionDelivery,
-// session_delivery.go).
+// the consumers the next interval deletes by name (failedDeletes, retryFailedDeletes). Two kinds
+// of name are kept: one whose delete failed, on every listener (tryDelete), and, on a listener
+// that runs the sweep's passes, one whose session's record another listener deleted, as this
+// listener's session copy observed (keepObserved). The fields that wait counts and holds off
+// (deleteMu, deletes, deletesOff) and the names (failed) stay where the type they belong to is
+// declared (sessionDelivery, session_delivery.go).
 //
 // Four callers reach the delete, and each gives it the consumer's info when it holds one:
 //   - the deregistration, through deleteAfterAnswer, off the goroutine that answered the client
@@ -13,7 +15,7 @@
 //     (sessionConsumerSweep.pass, session_consumer_sweep.go);
 //   - the session reaper, for each record a pass deleted, holding no info
 //     (session.SessionReaper.DeleteConsumer, wired in main.go);
-//   - the retry by name of a delete that failed (retryFailedDeletes), holding no info.
+//   - the retry by name of each name kept (retryFailedDeletes), holding no info.
 //
 // Each delete confirms under the session's lock that the session bucket holds no record of the
 // session, records the consumer's resume floor and removes the consumer in one bus call
@@ -57,16 +59,21 @@ const (
 	consumerNotTried
 )
 
-// failedDeletes is the session consumers whose delete failed, by session id, and so by consumer
-// name (bus.SessionConsumerName): a delete by the reaper, a clean stop, a sweep pass or the retry
-// itself, on any listener, whose read of the session's record did not answer or whose delete call
-// failed (tryDelete). Each interval of the sweep's loop deletes those names again
-// (retryFailedDeletes), with no list of the stream's consumers, on every listener, the edge
-// included, which runs no sweep pass: a consumer a failed delete left standing would otherwise
-// wait for the server's inactive threshold, which records no resume floor. A delete the server
-// refused for want of a grant keeps no name: a listener whose user may not delete session
-// consumers would hold every such name for good, and the refusal episode's one warning says that
-// such a consumer waits out the threshold.
+// failedDeletes is the session consumers the next interval deletes by name, by session id, and so
+// by consumer name (bus.SessionConsumerName). It keeps two kinds. One is a consumer whose delete
+// failed: a delete by the reaper, a clean stop, a sweep pass or the retry itself, on any listener,
+// whose read of the session's record did not answer or whose delete call failed (tryDelete). The
+// other, on a listener that runs the sweep's passes, is the consumer of a session whose record's
+// delete or purge this listener's session copy observed and did not make (keepObserved): the
+// listener that made it may have deleted no consumer, as one whose user may not manage session
+// consumers does not, and the record's end arms no list. Each interval of the sweep's loop deletes
+// those names (retryFailedDeletes), with no list of the stream's consumers, on every listener, the
+// edge included, which runs no sweep pass and keeps names of the first kind alone: a consumer no
+// delete reached would otherwise wait for the server's inactive threshold, which records no resume
+// floor. A delete the server refused for want of a grant keeps no name, and nor does an observed
+// delete while a refusal episode stands: a listener whose user may not delete session consumers
+// would hold every such name for good, and the refusal episode's one warning says that such a
+// consumer waits out the threshold.
 type failedDeletes struct {
 	mu  sync.Mutex
 	ids map[string]struct{}
@@ -108,14 +115,17 @@ func (f *failedDeletes) take(n int) []string {
 	return taken
 }
 
-// retryFailedDeletes deletes, by name, the consumer of each session whose delete failed since the
-// last interval (failedDeletes), at most sessionConsumerSweepCap of them, as a pass deletes at most
-// that many, through the same delete every caller makes (tryDelete): under the session's lock,
-// after the bucket's leader confirms it holds no record of the session, recording the consumer's
-// resume floor and giving the consumer back to a session that registered meanwhile. It lists
-// nothing. A name whose delete fails again is kept again; one whose session's record now stands is
-// dropped, since that consumer is the registration's. Every listener runs it at each interval of
-// the sweep's loop (startSessionConsumerSweep), the edge included.
+// retryFailedDeletes deletes, by name, the consumer of each session whose name was kept since the
+// last interval (failedDeletes) - one whose delete failed, and one whose record another listener
+// deleted (keepObserved) - at most sessionConsumerSweepCap of them, as a pass deletes at most that
+// many, through the same delete every caller makes (tryDelete): under the session's lock, after
+// the bucket's leader confirms it holds no record of the session, recording the consumer's resume
+// floor and giving the consumer back to a session that registered meanwhile. It lists nothing. A
+// name whose delete fails again is kept again. One whose session's record now stands is dropped,
+// since that consumer is the registration's, and so is one whose consumer is gone already, which
+// the bus delete answers deleted with no error (bus.SessionConsumers.Delete): an observed delete
+// whose own listener deleted the consumer costs one try and no more. Every listener runs it at
+// each interval of the sweep's loop (startSessionConsumerSweep), the edge included.
 //
 // While a refusal episode stands it makes no call and keeps every name, as the pass does
 // (grantRefused). A delete the server refuses drops that name and starts the episode, and the
@@ -134,6 +144,22 @@ func (m *sessionDelivery) retryFailedDeletes(ctx context.Context, d *listenerDep
 			return
 		}
 	}
+}
+
+// keepObserved keeps sessionID's name for the next interval's retry by name (failedDeletes,
+// retryFailedDeletes): this listener's session copy observed a delete or purge of the session's
+// record that this listener did not make (session.SessionRegistry.OnDelete). The listener that
+// made it may have deleted no consumer - one whose user may not manage session consumers has that
+// delete refused, which keeps no name - and the record's end arms no list of the sweep, so without
+// this the consumer would wait out the server's inactive threshold and go with no resume floor.
+// A listener that runs the sweep's passes hooks it (startSessionConsumerSweep). It keeps nothing on
+// a listener with no session-consumer connection, whose retry makes no call, nor while a refusal
+// episode stands (grantRefused), as failedDeletes says.
+func (m *sessionDelivery) keepObserved(sessionID string) {
+	if m == nil || m.consumers == nil || m.grantRefused() {
+		return
+	}
+	m.failed.keep(sessionID)
 }
 
 // awaitDeletes stops starting consumer deletes off a handler's goroutine and waits, within ctx,

@@ -442,18 +442,26 @@ type SessionRegistry struct {
 
 	log *slog.Logger
 
-	// changeMu guards onChange and onLapse, the functions OnChange and OnLapse registered, each by
-	// its registration number.
+	// changeMu guards onChange, onLapse and onDelete, the functions OnChange, OnLapse and OnDelete
+	// registered, each by its registration number.
 	changeMu   sync.Mutex
 	onChange   map[uint64]func(sessionID string)
 	onLapse    map[uint64]func(sessionID string)
+	onDelete   map[uint64]func(sessionID string)
 	nextChange uint64
 
-	// changed is every session the work under r.mu changed, and lapsed every session whose entry
-	// it dropped at its deadline or for lack of evidence in a completed read (lapsedLocked,
-	// sweptLocked). unlockAndNotify reports them once the lock is released. Guarded by r.mu.
+	// changed is every session the work under r.mu changed, lapsed every session whose entry it
+	// dropped at its deadline or for lack of evidence in a completed read (lapsedLocked,
+	// sweptLocked), and deleted every session whose entry a delivered delete or purge marker
+	// removed while no delete of this registry's own was in flight for it (sessionCache.Apply).
+	// unlockAndNotify reports them once the lock is released. Guarded by r.mu.
 	changed []string
 	lapsed  []string
+	deleted []string
+	// ownDeletes counts, by session, the deletes of this registry's own in flight, from before
+	// each one's first bucket call until it has fixed the copy or returned any other way
+	// (beginOwnDeleteLocked, endOwnDelete). Guarded by r.mu.
+	ownDeletes map[string]int
 
 	// leaderSeam is a test-only, per-session override of the leader read StoredByWriter makes
 	// (bus.KeyValue.NewestFromLeader). Its zero value, the production value, overrides nothing, so
@@ -483,20 +491,40 @@ func (r *SessionRegistry) OnChange(changed func(sessionID string)) (stop func())
 // removal reports a lapse, regardless of the cached deadline: the server and local clocks have
 // no declared skew bound. A read may therefore report one after a bucket recreation or restore,
 // or after an outage long enough for a delete marker to expire, as well as after MaxAge expiry.
-// A delivered delete or purge, this registry's own delete and an eviction of a malformed value
-// report only OnChange. A caller whose work normally goes with a session's delete, such as its
-// consumer's delete, hears here of the records no observed delete took.
+// A delivered delete or purge raises no lapse: it reaches OnDelete, when it removed an entry while
+// no delete of this registry's own was in flight for the session, and OnChange. This registry's
+// own delete and an eviction of a malformed value report only OnChange. A caller whose work
+// normally goes with a session's delete, such as its consumer's delete, hears here of the records
+// no delete took, and from OnDelete of the deletes another listener made.
 //
 // lapsed runs as OnChange's functions run: outside the registry's lock, on the goroutine that
 // dropped the entry, the watcher's, the expiry timer's or a caller's of PruneLapsed, and it must
-// not block. For the work of one hold of the lock it runs before OnChange's functions do, so a
-// lapse reported to OnChange has reached OnLapse already. stop unregisters it.
+// not block. For the work of one hold of the lock it runs before OnDelete's and OnChange's
+// functions do, so a lapse reported to OnChange has reached OnLapse already. stop unregisters it.
 func (r *SessionRegistry) OnLapse(lapsed func(sessionID string)) (stop func()) {
 	return r.register(&r.onLapse, lapsed)
 }
 
-// register adds f to hooks, OnChange's or OnLapse's, under a registration number of its own, and
-// returns the function that removes it.
+// OnDelete registers deleted to be called with a session's id after a delete or purge marker the
+// watcher delivered removed the session's cached entry while this registry had no delete of its
+// own in flight for the session (beginOwnDeleteLocked): a delete another listener made, whose work
+// that listener may not have finished. A caller whose work goes with a session's delete, such as
+// its consumer's delete, hears here of the deletes it did not make. Nothing else reports here: a
+// lapse (OnLapse), a completed read's removal, an eviction of a malformed value or of a put that
+// is not its key's registration, a marker for a key the copy held no entry for, and this
+// registry's own delete (Delete, DeleteIf, the reaper's), whose marker the watcher can deliver
+// before that delete has fixed the copy itself.
+//
+// deleted runs as OnChange's functions run: outside the registry's lock, on the watcher's
+// goroutine, and it must not block. For the work of one hold of the lock it runs after OnLapse's
+// functions and before OnChange's, so a delete reported to OnChange has reached OnDelete already.
+// stop unregisters it.
+func (r *SessionRegistry) OnDelete(deleted func(sessionID string)) (stop func()) {
+	return r.register(&r.onDelete, deleted)
+}
+
+// register adds f to hooks, OnChange's, OnLapse's or OnDelete's, under a registration number of
+// its own, and returns the function that removes it.
 func (r *SessionRegistry) register(hooks *map[uint64]func(string), f func(sessionID string)) (stop func()) {
 	r.changeMu.Lock()
 	defer r.changeMu.Unlock()
@@ -539,8 +567,8 @@ func (r *SessionRegistry) PruneLapsed() {
 	}
 }
 
-// notify calls the functions hooks holds, OnChange's or OnLapse's, for each of sessionIDs. Callers
-// must not hold r.mu.
+// notify calls the functions hooks holds, OnChange's, OnLapse's or OnDelete's, for each of
+// sessionIDs. Callers must not hold r.mu.
 func (r *SessionRegistry) notify(hooks *map[uint64]func(string), sessionIDs []string) {
 	if len(sessionIDs) == 0 {
 		return
@@ -578,15 +606,18 @@ func (r *SessionRegistry) lapsedLocked(sessionID string) {
 
 // unlockAndNotify releases r.mu and calls OnLapse's functions for every session whose entry the
 // work under that lock dropped at its deadline or for lack of evidence in a completed read
-// (lapsedLocked, sweptLocked), then OnChange's for every session that work changed: each row the
-// copy stored or removed for the bucket's sake and each the cache removed itself at its lapse.
-// Every write site defers it in place of r.mu.Unlock, so no path changes the copy without
-// reporting it. Callers hold r.mu for writing.
+// (lapsedLocked, sweptLocked), then OnDelete's for every session whose entry a delivered delete or
+// purge marker removed while no delete of this registry's own was in flight for it
+// (sessionCache.Apply), then OnChange's for every session that work changed: each row the copy
+// stored or removed for the bucket's sake and each the cache removed itself at its lapse. Every
+// write site defers it in place of r.mu.Unlock, so no path changes the copy without reporting it.
+// Callers hold r.mu for writing.
 func (r *SessionRegistry) unlockAndNotify() {
-	changed, lapsed := r.changed, r.lapsed
-	r.changed, r.lapsed = nil, nil
+	changed, lapsed, deleted := r.changed, r.lapsed, r.deleted
+	r.changed, r.lapsed, r.deleted = nil, nil, nil
 	r.mu.Unlock()
 	r.notify(&r.onLapse, lapsed)
+	r.notify(&r.onDelete, deleted)
 	r.notify(&r.onChange, changed)
 }
 
@@ -729,13 +760,26 @@ func (c sessionCache) BeginRead(read kvwatch.Read) {
 }
 
 // Apply takes one record the read delivered (kvwatch.Copy.Delivered), and logs a value it could not
-// decode, which evicted the session.
+// decode, which evicted the session. A delete or purge marker that removed the entry the copy held
+// is reported to OnDelete, unless a delete of this registry's own is in flight for the session
+// (beginOwnDeleteLocked), whose marker it can be.
 func (c sessionCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	r := c.r
 	r.mu.Lock()
 	defer r.unlockAndNotify()
+	// held is whether a marker finds an entry to remove; a put is no delete.
+	held := false
+	if entry.Op != kvwatch.OpPut {
+		_, held = r.cache.Get(entry.Key)
+	}
 	if err := r.cache.Delivered(entry); err != nil {
 		r.logger().Warn("session registry watcher evicted malformed value", slog.String("key", entry.Key), slog.Uint64("revision", entry.Revision), slog.String("error", err.Error()))
+	}
+	if held && r.ownDeletes[entry.Key] == 0 {
+		// A marker older than the entry's revision is fenced out and removes nothing.
+		if _, kept := r.cache.Get(entry.Key); !kept {
+			r.deleted = append(r.deleted, entry.Key)
+		}
 	}
 }
 

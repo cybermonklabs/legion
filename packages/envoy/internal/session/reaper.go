@@ -222,11 +222,16 @@ func (r *SessionRegistry) goneCandidates(now time.Time) []goneCandidate {
 // only sessions whose records it really took away.
 //
 // The copy is told what the delete did either way, so the row and the key's revision fence follow
-// the bucket without waiting for the watcher's own delivery.
+// the bucket without waiting for the watcher's own delivery. From before the first bucket call
+// until it returns, the session is marked as this registry's own delete (beginOwnDeleteLocked), so
+// that delivery, when it comes before the copy is told, reports no delete another listener made
+// (OnDelete).
 func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidate) (bool, error) {
-	r.mu.RLock()
+	r.mu.Lock()
 	kv, epoch := r.watcher.Handle()
-	r.mu.RUnlock()
+	r.beginOwnDeleteLocked(candidate.sessionID)
+	r.mu.Unlock()
+	defer r.endOwnDelete(candidate.sessionID)
 	revision := candidate.revision
 	if revision == 0 {
 		judged, err := r.judgeGone(ctx, kv, candidate.sessionID)

@@ -4,10 +4,11 @@
 // pass after this task gains its machine's durable binding reads the list the relays made then,
 // and every other list is armed by a session record that lapsed with no delete, or by a pass that
 // could not finish. The same loop deletes by name, with no list, the consumer of each session
-// whose delete failed (sessionDelivery.retryFailedDeletes), on every listener; an edge listener
-// runs that retry and no pass. The sweep is the bound behind the deregistration's and the
-// reaper's own deletes (session_consumer_delete.go), which reach only a record that a delete
-// took.
+// whose delete failed (sessionDelivery.retryFailedDeletes), on every listener, and, on a listener
+// that runs the passes, of each session whose record's delete its session copy observed and it did
+// not make (sessionDelivery.keepObserved); an edge listener runs that retry and no pass. The sweep
+// is the bound behind the deregistration's and the reaper's own deletes
+// (session_consumer_delete.go), which reach only a record that a delete took.
 
 package main
 
@@ -27,9 +28,12 @@ import (
 // defaultSessionConsumerSweepInterval is the sweep's interval when
 // ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL names no other period. A record the session reaper deletes
 // takes a consumer-delete attempt with it, or leaves its name for the next interval's retry when
-// that delete failed. A record the bucket's own maximum age drops lapses in the session cache
-// with no delete, found at its deadline or absent from a completed read after recovery; either
-// arms the next pass's list (session.SessionRegistry.OnLapse).
+// that delete failed. A delete of a record that another listener made leaves the session's name,
+// on every listener that runs the passes, for one try by name at the next interval
+// (session.SessionRegistry.OnDelete): the listener that made it may have deleted no consumer, as
+// one whose user may not manage session consumers does not. A record the bucket's own maximum age
+// drops lapses in the session cache with no delete, found at its deadline or absent from a
+// completed read after recovery; either arms the next pass's list (session.SessionRegistry.OnLapse).
 // The pass deletes only where the bucket answers nats.ErrKeyNotFound; its cap and any failed
 // prerequisite leave work for later intervals. The server's inactive threshold includes one
 // sweep interval and a margin for those later attempts (inactiveThresholdFor, main.go), and
@@ -66,10 +70,13 @@ type sweptSessions interface {
 	Lookup(sessionID string) (session.SessionEntry, session.State)
 }
 
-// sessionLapses is the session cache's report of each record that lapsed with no delete
-// (session.SessionRegistry.OnLapse), which arms the sweep's next list.
-type sessionLapses interface {
+// sessionRecordEnds is the session cache's report of the records that left it with no delete this
+// listener made (session.SessionRegistry): each that lapsed with no delete at all (OnLapse), which
+// arms the sweep's next list, and each another listener deleted (OnDelete), whose consumer name
+// the next interval's retry by name tries (sessionDelivery.keepObserved).
+type sessionRecordEnds interface {
 	OnLapse(lapsed func(sessionID string)) (stop func())
+	OnDelete(deleted func(sessionID string)) (stop func())
 }
 
 // sessionConsumerSweep deletes the consumers of sessions that have ended. A session that
@@ -140,15 +147,18 @@ func newSessionConsumerSweep(edge *edgeGrant, delivery *sessionDelivery, session
 
 // startSessionConsumerSweep runs, every interval at the phase phase in it (startSweep,
 // sweepPhase) on clk, under the context the listener's other KV loops run under, the retry by
-// name of every consumer whose delete failed (sessionDelivery.retryFailedDeletes), and then a
-// pass of sweep where the listener runs one (newSessionConsumerSweep), whose lapse cause it hooks
-// on lapses until ctx ends. The retry runs first, so a consumer it deletes is one the pass's list
-// no longer holds. Main runs it on the real clock.
-func startSessionConsumerSweep(ctx context.Context, clk clock.Clock, delivery *sessionDelivery, deps *listenerDeps, sweep *sessionConsumerSweep, lapses sessionLapses, interval, phase time.Duration) <-chan struct{} {
+// name of every consumer name kept for it (sessionDelivery.retryFailedDeletes), and then a pass of
+// sweep where the listener runs one (newSessionConsumerSweep). Such a listener hooks on ends, until
+// ctx ends, the sweep's lapse cause (lapsed) and the keep of the consumer name of each record
+// delete its session copy observed and it did not make (sessionDelivery.keepObserved), which the
+// next interval's retry tries once; an edge listener hooks neither. The retry runs first, so a
+// consumer it deletes is one the pass's list no longer holds. Main runs it on the real clock.
+func startSessionConsumerSweep(ctx context.Context, clk clock.Clock, delivery *sessionDelivery, deps *listenerDeps, sweep *sessionConsumerSweep, ends sessionRecordEnds, interval, phase time.Duration) <-chan struct{} {
 	if sweep == nil {
 		return startSweep(ctx, clk, interval, phase, func(ctx context.Context) { delivery.retryFailedDeletes(ctx, deps) })
 	}
-	context.AfterFunc(ctx, lapses.OnLapse(sweep.lapsed))
+	context.AfterFunc(ctx, ends.OnLapse(sweep.lapsed))
+	context.AfterFunc(ctx, ends.OnDelete(delivery.keepObserved))
 	return startSweep(ctx, clk, interval, phase, func(ctx context.Context) {
 		delivery.retryFailedDeletes(ctx, deps)
 		sweep.pass(ctx)
