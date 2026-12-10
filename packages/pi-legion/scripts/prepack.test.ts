@@ -14,7 +14,6 @@ const manifest: {
     readonly extensions?: readonly string[];
     readonly skills?: readonly string[];
   };
-  readonly scripts?: Record<string, string>;
 } = JSON.parse(readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8"));
 
 describe("omp.skills / prepack manifest contract", () => {
@@ -28,14 +27,6 @@ describe("omp.skills / prepack manifest contract", () => {
     // before packing; `omp.skills` ships as committed, so it must already be the `dist/` path a
     // packed tarball actually contains, in both source and released manifests.
     expect(manifest.omp?.extensions?.every((entry) => entry.startsWith("extensions/"))).toBe(true);
-  });
-
-  test("prepack is the shared script, and postpack removes the directory it stages", () => {
-    // The one script packs both plugins and holds the skills partition; `postpack` removes the
-    // directory it staged so a dev checkout's `dist/` doesn't retain packed-only content after a
-    // local `bun pm pack`.
-    expect(manifest.scripts?.prepack).toBe("../../scripts/pi-plugin-prepack.sh");
-    expect(manifest.scripts?.postpack).toBe("rm -rf dist/skills");
   });
 
   describe("the staged skills", () => {

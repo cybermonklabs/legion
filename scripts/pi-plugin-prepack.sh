@@ -87,11 +87,15 @@ fi
 
 # The Envoy plugin ships the Dispatch CLI as a second bundle, built by envoy-client's
 # scripts/build-dispatch-cli.sh. Its manifest build chains the two, and a forwarded --metafile
-# argument would describe only the last bundle, so each gets its own here.
+# argument would describe only the last bundle, so each gets its own here. The extension bundle is
+# built with the flags of the manifest's `build`, as the Legion plugin's `bun run build` is, its
+# whitespace minified among them: every identifier, function name and literal stays, so a stack
+# trace still names each function, but its line and column point into the minified bundle, which
+# ships no source map. The Dispatch CLI's build is its own script's, unminified.
 metafiles=$(mktemp -d)
 trap 'rm -rf "$metafiles"' EXIT
 if [ "$name" = "@sjawhar/pi-envoy" ]; then
-  bun build extensions/envoy.ts --outdir dist --target bun --format esm --external @oh-my-pi/pi-ai --external @oh-my-pi/pi-coding-agent --external @oh-my-pi/pi-tui --external @oh-my-pi/pi-utils --metafile="$metafiles/envoy.json"
+  bun build extensions/envoy.ts --outdir dist --target bun --format esm --minify-whitespace --external @oh-my-pi/pi-ai --external @oh-my-pi/pi-coding-agent --external @oh-my-pi/pi-tui --external @oh-my-pi/pi-utils --metafile="$metafiles/envoy.json"
   "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" dist "$metafiles/dispatch.json"
   bun "$root/scripts/third-party-notices.ts" "$metafiles/envoy.json" "$metafiles/dispatch.json" dist/THIRD_PARTY_NOTICES
 else

@@ -77,6 +77,11 @@ the daemon API contract the plugin was built against into the manifest's `legion
 bundle inlines it. The committed manifest declares none, so a plugin linked from the checkout
 declares no contract and the boot gate refuses it.
 
+The prepack builds `extensions/legion.ts` with `bun run build`, so a local build and a pack use the
+same flags: the bundle's whitespace is minified (`--minify-whitespace`) and no source map ships.
+Every identifier, function name and literal stays, so a stack trace from the plugin still names
+each function, but its line and column point into the minified `dist/legion.js`.
+
 ## Development install
 
 The repository root `package.json` loads `../pi-envoy/extensions/envoy.ts` for dev sessions inside

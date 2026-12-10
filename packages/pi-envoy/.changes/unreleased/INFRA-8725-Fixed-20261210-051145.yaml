@@ -2,7 +2,9 @@ kind: Fixed
 body: |-
   The plugin's bundle no longer carries the modules of `@legion/contracts` it never reads (the
   Dispatch text references and reading surfaces among them), so each omp process parses less
-  code at its start.
+  code at its start. The bundle is also built with its whitespace minified, which keeps every
+  identifier, function name and literal: a stack trace from the plugin still names each function,
+  but its line and column point into the minified `dist/envoy.js`, and no source map ships.
 time: 2026-12-10T05:11:45Z
 custom:
     Issue: INFRA-8725

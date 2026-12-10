@@ -662,6 +662,11 @@ GitHub release notes.
 Packing with the committed source manifest is refused by the prepack, because such a tarball would
 point OMP at an extension file it does not contain.
 
+The prepack and `bun run build` build `extensions/envoy.ts` with the same flags, its whitespace
+minified (`--minify-whitespace`) and no source map: every identifier, function name and literal
+stays, so a stack trace from the plugin still names each function, but its line and column point
+into the minified `dist/envoy.js`. The Dispatch CLI's `dist/dispatch.js` is built unminified.
+
 ## The `dispatch` command
 
 The extension registers no Dispatch tool. Agents reach Dispatch through the `dispatch` command in
