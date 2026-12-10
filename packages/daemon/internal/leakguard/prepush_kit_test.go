@@ -1,6 +1,7 @@
 package leakguard_test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,12 +81,49 @@ var prepushZero = strings.Repeat("0", 40)
 // pushes run: the trusted list it reads (prepushRepositoriesFile), the hooks directory whose
 // prepush-check it execs (prepushCheckPath), with prepush-work beside it, beside a copy of the
 // pod's pre-push hook pointed at that legion, and copies of the pod's git and jj wrappers in bin,
-// pointed at that legion, that hooks directory and the real git and jj.
+// pointed at that legion, that hooks directory and the real git and jj. bound is the bound its
+// copy of prepush-check holds.
 type prepushKit struct {
 	dir, legion, hooks, list, bin, git, jj string
+	bound                                  prepushBound
 
 	mu     sync.Mutex
 	listed map[string]int
+}
+
+// prepushBound is the push step's bound and its parts, as prepush-check names them on one line
+// (line): every process of the step has ended bound seconds after its start; the work gets SIGTERM
+// work seconds after it starts and timeout's SIGKILL grace seconds after that; and the cleanup gives
+// each command at most each seconds and timeout's SIGKILL kill seconds after its SIGTERM.
+type prepushBound struct{ bound, work, grace, each, kill int }
+
+// prepushProductionBound is the bound the head's prepush-check holds, which buildKit finds on its
+// line exactly once in every kit's copy, so a kit whose copy holds another bound (prepushScaledBound)
+// still holds the head's script to this one.
+var prepushProductionBound = prepushBound{bound: 240, work: 215, grace: 10, each: 3, kill: 1}
+
+// prepushScaledBound is the bound of the kits whose cases wait for the bound (boundKit, gitKit), so
+// that each such case takes seconds and not four minutes. Its parts keep the script's own order of
+// events: work 16 s, past the 10-second merge-base timeout of the stand-in bazel/prepush.sh
+// (testdata/prepush-standin/prepush.sh) with room for its start, so a git that hangs in its merge
+// base still leaves the commit incomplete inside the work (TestPushStepBoundsItsOwnGit); grace 3 s,
+// time enough to see the work alive between the bound's SIGTERM and timeout's SIGKILL
+// (workLivesAtBound); each 3 s and kill 1 s, the cleanup's own; and bound 34 s, which leaves the
+// cleanup the production bound's window: its deadline (deadline, 32 s) comes 13 s after timeout's
+// SIGKILL at work + grace (19 s), as 238 s comes after 225 s, room for the wait of up to each
+// seconds after the session's SIGTERM, a worktree command that runs to its kill and the removal of
+// the registrations and the directory after it (TestPushStepEndsEveryProcessOfTheSession).
+var prepushScaledBound = prepushBound{bound: 34, work: 16, grace: 3, each: 3, kill: 1}
+
+// line is the line of prepush-check that names b.
+func (b prepushBound) line() string {
+	return fmt.Sprintf("bound=%d work=%d grace=%d each=%d kill=%d", b.bound, b.work, b.grace, b.each, b.kill)
+}
+
+// deadline is the cleanup's deadline, in seconds after the start, as prepush-check derives it: the
+// second from which the cleanup starts no command.
+func (b prepushBound) deadline() int {
+	return b.bound - b.kill - 1
 }
 
 // kitOnce is a kit the whole test binary shares, built once, by the first test that asks for it,
@@ -97,9 +135,10 @@ type kitOnce struct {
 	kit  *prepushKit
 }
 
-// The three kits the harness shares: the step as the head builds it, the same with the step taken
-// out of the hook, and the step with gitKit's git first on its PATH.
-var sharedKits struct{ step, stepless, git kitOnce }
+// The four kits the harness shares: the step as the head builds it, the same on the scaled bound,
+// the same with the step taken out of the hook, and the step on the scaled bound with gitKit's git
+// first on its PATH.
+var sharedKits struct{ step, bound, stepless, git kitOnce }
 
 // get is the kit, built in sub of leakguard.PrepushHarnessDir as how says on the first call.
 func (k *kitOnce) get(t *testing.T, sub string, how func(t *testing.T, dir string) kitBuild) *prepushKit {
@@ -124,10 +163,21 @@ const prepushTrustPrefix = "if [ -n \"${" + prepushTrustPath + ":-}\" ]; then\n"
 	"  PATH=\"$" + prepushTrustPath + ":$PATH\"\n" +
 	"fi\n"
 
-// harnessKit is the kit of the step as the head builds it, in leakguard.PrepushHarnessDir itself.
+// harnessKit is the kit of the step as the head builds it, prepush-check copied byte for byte, in
+// leakguard.PrepushHarnessDir itself: every push through it starts with the line of the production
+// bound (push), and no case of it waits for that bound.
 func harnessKit(t *testing.T) *prepushKit {
 	t.Helper()
 	return sharedKits.step.get(t, "", func(*testing.T, string) kitBuild { return kitBuild{prefix: prepushTrustPrefix} })
+}
+
+// boundKit is harnessKit on the scaled bound (prepushScaledBound), the kit of every case that waits
+// for the bound, for the work's SIGTERM or timeout's SIGKILL after it, or for the cleanup's budget.
+func boundKit(t *testing.T) *prepushKit {
+	t.Helper()
+	return sharedKits.bound.get(t, "scaled", func(*testing.T, string) kitBuild {
+		return kitBuild{prefix: prepushTrustPrefix, bound: prepushScaledBound}
+	})
 }
 
 // prepushNoList is the trusted list steplessKit's legion links (prepushRepositoriesFile): a path
@@ -147,18 +197,18 @@ func steplessKit(t *testing.T) *prepushKit {
 	})
 }
 
-// gitKit is the kit whose hook's copy puts gitKit's git first on the PATH of the leak check and
-// the step (gitStandIn), and, for a push that names a file in PREPUSH_HARNESS_HOOK_STATUS, runs
-// legion as its child under a trap of SIGINT, SIGTERM and SIGHUP and writes its exit status to
-// that file: git dies of a signal it shares with its hook and reads no status of the hook's, and
-// a trapped signal comes back to its default in legion and the script after it, so the hook is
-// as the pod's in all but that it outlives git to say how it ended.
+// gitKit is the kit on the scaled bound (prepushScaledBound) whose hook's copy puts gitKit's git
+// first on the PATH of the leak check and the step (gitStandIn), and, for a push that names a file
+// in PREPUSH_HARNESS_HOOK_STATUS, runs legion as its child under a trap of SIGINT, SIGTERM and
+// SIGHUP and writes its exit status to that file: git dies of a signal it shares with its hook and
+// reads no status of the hook's, and a trapped signal comes back to its default in legion and the
+// script after it, so the hook is as the pod's in all but that it outlives git to say how it ended.
 func gitKit(t *testing.T) *prepushKit {
 	t.Helper()
 	return sharedKits.git.get(t, "git-stand-in", func(t *testing.T, dir string) kitBuild {
 		bin := standInBin(t, filepath.Join(dir, "stand-in"), map[string]func(string) string{"git": gitStandIn})
 		legion := shellprefix.Literal(filepath.Join(dir, "legion"))
-		return kitBuild{prefix: "PATH=" + shellprefix.Literal(bin) + ":$PATH\n" +
+		return kitBuild{bound: prepushScaledBound, prefix: "PATH=" + shellprefix.Literal(bin) + ":$PATH\n" +
 			"if [ -n \"${" + prepushHarnessHookStatus + ":-}\" ]; then\n" +
 			"  trap : INT TERM HUP\n" +
 			"  " + legion + " leak-check pre-push \"$@\"\n" +
@@ -208,16 +258,22 @@ func gitStandIn(real string) string {
 
 // kitBuild is what a kit's legion and hook are built with beyond what every kit has: the deadline
 // its legion links (programbound's linkedDeadline, none where empty), lines the hook's copy runs
-// before it execs legion (prefix), and the trusted list its legion links (list), the kit's own
-// list file where empty.
-type kitBuild struct{ deadline, prefix, list string }
+// before it execs legion (prefix), the trusted list its legion links (list), the kit's own list
+// file where empty, and the bound its copy of prepush-check holds (bound), the production bound
+// where zero.
+type kitBuild struct {
+	deadline, prefix, list string
+	bound                  prepushBound
+}
 
 // buildKit builds a kit in dir: legion, in the checkout (testcheckout), with the link flags
 // cmd/legion's tests link into the `legion` they build (leakguardtest.LegionLinkFlags): a role
 // state and a TLS stamps directory of dir's, and the list's and the script's paths files of dir,
 // so the built legion runs no curl of the machine's and reaches no state of the pod's; and the
-// rest as b says. Its hooks directory holds the head's prepush-check and prepush-work, copied byte
-// for byte, since prepush-check runs the prepush-work beside it.
+// rest as b says. Its hooks directory holds the head's prepush-check and prepush-work, since
+// prepush-check runs the prepush-work beside it, each copied byte for byte but for the line of
+// prepush-check that names its bound, which must be the production bound's line exactly once
+// (prepushProductionBound) and which a kit on another bound rewrites to that bound's.
 func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	t.Helper()
 	k := &prepushKit{
@@ -243,9 +299,18 @@ func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build legion: %v\n%s", err, out)
 	}
-	for _, script := range []string{"prepush-check", "prepush-work"} {
-		writeExecutable(t, filepath.Join(k.hooks, script), []byte(prepushFile(t, filepath.Join("../../docker/githooks", script))))
+	bound := b.bound
+	if bound == (prepushBound{}) {
+		bound = prepushProductionBound
 	}
+	k.bound = bound
+	check := prepushFile(t, "../../docker/githooks/prepush-check")
+	if n := strings.Count(check, "\n"+prepushProductionBound.line()+"\n"); n != 1 {
+		t.Fatalf("prepush-check holds the line %q %d times, want once: the harness reads the step's bound from it", prepushProductionBound.line(), n)
+	}
+	check = strings.Replace(check, "\n"+prepushProductionBound.line()+"\n", "\n"+bound.line()+"\n", 1)
+	writeExecutable(t, filepath.Join(k.hooks, "prepush-check"), []byte(check))
+	writeExecutable(t, filepath.Join(k.hooks, "prepush-work"), []byte(prepushFile(t, "../../docker/githooks/prepush-work")))
 	execs := "exec " + shellprefix.Literal(k.legion)
 	if b.prefix != "" {
 		execs = b.prefix + "\n" + execs

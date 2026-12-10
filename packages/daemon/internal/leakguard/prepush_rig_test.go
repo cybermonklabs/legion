@@ -284,7 +284,7 @@ type prepushPush struct {
 // TMPDIR (tmp), the environment it ran with, each stand-in run and whether any stand-in wrote its
 // sentinel, the update lines the leak check read, and, recorded, every program its process tree
 // started; how long it took, the clock the step's first line printed (started, zero where the
-// step printed none) and when it ended.
+// step printed none) and when it ended; and the bound of the kit it ran through.
 type prepushResult struct {
 	// out is all the push printed, in the order it printed it, and stdout what of it went to its
 	// standard output.
@@ -298,6 +298,7 @@ type prepushResult struct {
 	programs       []prepushExec
 	took           time.Duration
 	started, ended time.Time
+	bound          prepushBound
 }
 
 // prepushOutput is a push's output in the order it came, and its standard output apart. Each
@@ -359,9 +360,10 @@ func (p *prepushRunning) waitFor(cond func() bool) bool {
 
 // push runs p from repo and reads back what it did. Its environment is the rig's (environment).
 // Once it ends, no process that carries its mark may be left (leftOf), by ten seconds after its
-// end or by 240 s after the step's first line, whichever comes first, and git worktree list in
-// repo must name no worktree but repo's own and those p allows. A process of it that is still
-// there when the test ends is killed then (killMarked).
+// end or by the kit's bound after the step's first line, whichever comes first, and git worktree
+// list in repo must name no worktree but repo's own and those p allows. The step's first line, where
+// it prints one, must name the kit's bound. A process of it that is still there when the test ends
+// is killed then (killMarked).
 func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResult {
 	t.Helper()
 	kit := p.kit
@@ -369,7 +371,7 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 		kit = r.kit
 	}
 	r.pushes++
-	res := prepushResult{dir: filepath.Join(r.root, "pushes", strconv.Itoa(r.pushes))}
+	res := prepushResult{dir: filepath.Join(r.root, "pushes", strconv.Itoa(r.pushes)), bound: kit.bound}
 	res.tmp = filepath.Join(res.dir, "tmp")
 	// However the case ends, each process that still carries the push's mark when the test ends is
 	// killed then, by the pid the census read, so a case that failed leaves no process of its push
@@ -444,8 +446,11 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 			t.Fatal(err)
 		}
 		res.started = time.Unix(seconds, 0)
+		if clock[2] != strconv.Itoa(kit.bound.bound) {
+			t.Errorf("the step's first line names the bound %s s, want the kit's %d s", clock[2], kit.bound.bound)
+		}
 		// The step counts its bound from the whole second its first line prints.
-		if bound := res.started.Add(240 * time.Second); bound.Before(deadline) {
+		if bound := res.started.Add(time.Duration(kit.bound.bound) * time.Second); bound.Before(deadline) {
 			deadline = bound
 		}
 	}
@@ -476,8 +481,8 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 	return res
 }
 
-// prepushStarted is the step's first line, which holds the clock it started at.
-var prepushStarted = regexp.MustCompile(`prepush: started at ([0-9]+), bound 240 s`)
+// prepushStarted is the step's first line, which holds the clock it started at and its bound.
+var prepushStarted = regexp.MustCompile(`prepush: started at ([0-9]+), bound ([0-9]+) s`)
 
 // environment is the environment of a push of p through kit whose own directory is dir, which it
 // makes: the rig's home, a TMPDIR (dir/tmp) of the push's own, git's identity and no configuration
@@ -855,42 +860,46 @@ func prepushLookup(env []string, name string) (string, bool) {
 	return "", false
 }
 
-// prepushBoundLine is the step's line for a commit the bound stopped, and prepushUnrunLine the
-// one for a commit the bound left unrun.
-func prepushBoundLine(commit string) string {
-	return "prepush " + commit + ": incomplete, stopped by the 240-second bound"
+// stoppedLine is the step's line for commit, which the bound b stopped, unrunLine the one for a
+// commit b left unrun, and stoppedFirstLine the one for a work b stopped before any commit started.
+func (b prepushBound) stoppedLine(commit string) string {
+	return fmt.Sprintf("prepush %s: incomplete, stopped by the %d-second bound", commit, b.bound)
 }
 
-func prepushUnrunLine(commit string) string {
-	return "prepush " + commit + ": not run, the 240-second bound was reached"
+func (b prepushBound) unrunLine(commit string) string {
+	return fmt.Sprintf("prepush %s: not run, the %d-second bound was reached", commit, b.bound)
 }
 
-// endedWithin fails the test unless res ended within limit after the step's first line, which
-// the step prints when the leak check has ended.
-func endedWithin(t *testing.T, res prepushResult, limit time.Duration) {
+func (b prepushBound) stoppedFirstLine() string {
+	return fmt.Sprintf("prepush: stopped by the %d-second bound before any commit started", b.bound)
+}
+
+// endedWithin fails the test unless res ended within its kit's bound and 10 s more, for git's
+// transfer, after the step's first line, which the step prints when the leak check has ended.
+func endedWithin(t *testing.T, res prepushResult) {
 	t.Helper()
 	if res.started.IsZero() {
-		t.Fatalf("the push's output holds no first line of the step, `prepush: started at <epoch seconds>, bound 240 s`")
+		t.Fatalf("the push's output holds no first line of the step, `prepush: started at <epoch seconds>, bound <seconds> s`")
 	}
-	if took := res.ended.Sub(res.started); took > limit {
-		t.Errorf("the push ended %s after the step's first line, want within %s", took.Round(time.Second), limit)
+	if limit := time.Duration(res.bound.bound+10) * time.Second; res.ended.Sub(res.started) > limit {
+		t.Errorf("the push ended %s after the step's first line, want within %s", res.ended.Sub(res.started).Round(time.Second), limit)
 	}
 }
 
 // endedByBound fails the test unless the hook that wrote its exit status to the file status, as
-// gitKit's hook does just before it exits and before git's transfer, wrote it within the step's
-// bound of 240 s after the step's first line, whose whole second the step counts its bound from.
+// gitKit's hook does just before it exits and before git's transfer, wrote it within its kit's
+// bound after the step's first line, whose whole second the step counts its bound from.
 func endedByBound(t *testing.T, res prepushResult, status string) {
 	t.Helper()
 	if res.started.IsZero() {
-		t.Fatal("the push's output holds no first line of the step, `prepush: started at <epoch seconds>, bound 240 s`")
+		t.Fatal("the push's output holds no first line of the step, `prepush: started at <epoch seconds>, bound <seconds> s`")
 	}
 	hook, err := os.Stat(status)
 	if err != nil {
 		t.Fatalf("the hook wrote no exit status: %v", err)
 	}
-	if took := hook.ModTime().Sub(res.started); took > 240*time.Second {
-		t.Errorf("the step ended %s after its first line, want within 240 s:\n%s", took, res.out)
+	if took, limit := hook.ModTime().Sub(res.started), time.Duration(res.bound.bound)*time.Second; took > limit {
+		t.Errorf("the step ended %s after its first line, want within %s:\n%s", took, limit, res.out)
 	}
 }
 

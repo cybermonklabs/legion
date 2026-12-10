@@ -772,18 +772,18 @@ func TestPushStepChecksNothingForAURLWithNoRemote(t *testing.T) {
 	})
 }
 
-// A clean commit reaches its destination within 250 s after the leak check ends, the bound and
-// 10 s for the transfer, when the step cannot finish, and the step says why. In one case the
-// commit's stand-in bazel/prepush.sh cannot finish its preparation (PREPFAIL): it prints its
-// reason on a line that begins `error:`, then its own INCOMPLETE line, and exits 3, so the commit
-// is incomplete; the case holds that the `error:` line and the step's line after it are both
-// shown: `jj git push` shows the lines of git's standard error from its first error-looking line
-// on, which the jj that .github/ci-tools.yaml pins does. In the other two the stand-in check
-// sleeps 300 s under STALL, ending at once on SIGTERM or ignoring it, so the bound stops the
-// commit. Each case pushes to G, on a rig of its own, beside the others.
+// A clean commit reaches its destination within the bound and 10 s for the transfer after the leak
+// check ends (endedWithin), on the scaled bound (boundKit), when the step cannot finish, and the
+// step says why. In one case the commit's stand-in bazel/prepush.sh cannot finish its preparation
+// (PREPFAIL): it prints its reason on a line that begins `error:`, then its own INCOMPLETE line,
+// and exits 3, so the commit is incomplete; the case holds that the `error:` line and the step's
+// line after it are both shown: `jj git push` shows the lines of git's standard error from its
+// first error-looking line on, which the jj that .github/ci-tools.yaml pins does. In the other two
+// the stand-in check sleeps 300 s under STALL, ending at once on SIGTERM or ignoring it, so the
+// bound stops the commit. Each case pushes to G, on a rig of its own, beside the others.
 func TestPushStepLetsAPushGoOnWhenItCannotFinish(t *testing.T) {
 	t.Parallel()
-	kit := harnessKit(t)
+	kit := boundKit(t)
 	cases := []struct {
 		name  string
 		files map[string]string
@@ -813,7 +813,7 @@ func TestPushStepLetsAPushGoOnWhenItCannotFinish(t *testing.T) {
 				r.landed(t, res, g.path, "recovery", commit)
 				line := "prepush " + commit + ": incomplete"
 				if tc.bound {
-					line = prepushBoundLine(commit)
+					line = res.bound.stoppedLine(commit)
 				}
 				saysLine(t, res, line)
 				for _, reason := range tc.reasons {
@@ -831,18 +831,19 @@ func TestPushStepLetsAPushGoOnWhenItCannotFinish(t *testing.T) {
 				if regexp.MustCompile(`(?m)^(?:git: )?prepush(?: [^:\n]+: FAIL\b|: the push is refused\b)`).MatchString(res.out) {
 					t.Errorf("a push the step could not finish read as a FAIL")
 				}
-				endedWithin(t, res, 250*time.Second)
+				endedWithin(t, res)
 			})
 		}
 	})
 }
 
-// Two refs at two commits, the first holding FAIL and the second STALL, are
-// refused within 250 s after the leak check ends: the FAIL the step recorded before the bound
-// came still refuses the push, which names it, and the step says the bound stopped the second.
+// Two refs at two commits, the first holding FAIL and the second STALL, are refused within the
+// bound and 10 s more after the leak check ends (endedWithin), on the scaled bound (boundKit): the
+// FAIL the step recorded before the bound came still refuses the push, which names it, and the
+// step says the bound stopped the second.
 func TestPushStepKeepsAFailItHoldsAtTheBound(t *testing.T) {
 	t.Parallel()
-	kit := harnessKit(t)
+	kit := boundKit(t)
 	eachClient(t, func(t *testing.T, client prepushClient) {
 		r, g, repo := newGitHubRig(t, kit)
 		fail := r.commit(t, repo, r.tree(map[string]string{"FAIL": "x\n"}), "a commit that holds FAIL", r.main[2])
@@ -852,8 +853,8 @@ func TestPushStepKeepsAFailItHoldsAtTheBound(t *testing.T) {
 		before := r.refs(t, g.path)
 		res := r.push(t, repo, g.pushing(client.push("kept-1", "kept-2")))
 		r.refusedAt(t, res, g.path, before, fail)
-		saysLine(t, res, prepushBoundLine(stall))
-		endedWithin(t, res, 250*time.Second)
+		saysLine(t, res, res.bound.stoppedLine(stall))
+		endedWithin(t, res)
 	})
 }
 
@@ -946,7 +947,7 @@ func TestPushStepReadsAnEndedCheckAsAFail(t *testing.T) {
 				res := r.push(t, repo, p)
 				r.refusedAt(t, res, g.path, before, commit)
 				failedChecks(t, res, tc.failed...)
-				if strings.Contains(res.out, "240-second bound") {
+				if strings.Contains(res.out, "-second bound") {
 					t.Errorf("a check that ended read as stopped by the bound")
 				}
 			})
@@ -955,16 +956,16 @@ func TestPushStepReadsAnEndedCheckAsAFail(t *testing.T) {
 }
 
 // A clean commit pushed while the git that the step and its bazel/prepush.sh find first on their
-// path (gitKit's) hangs in bazel/prepush.sh's git merge-base, and once while it hangs in the step's
-// git rev-parse of the pushed object, reaches G with the line of what stopped it, and every process
-// of the step is gone within 240 s after its first line (push). The merge base is
-// bazel/prepush.sh's to compute: the stand-in computes it under a timeout of its own, so that hang
-// leaves the commit incomplete with the stand-in's reason; the peeling is the step's, under the
-// work's bound. And once with two worktrees left at the bound, a clean commit's and a stalled
-// one's, while that git ignores SIGTERM in git worktree remove and an rm first on the path ignores
-// it in the removal of a worktree's registration, so each cleanup command runs to its timeout's
-// kill: the push reaches G, the step ends within 240 s after its first line, as the first line's
-// whole seconds read it, and no process of the step is left.
+// path (gitKit's, on the scaled bound) hangs in bazel/prepush.sh's git merge-base, and once while it
+// hangs in the step's git rev-parse of the pushed object, reaches G with the line of what stopped
+// it, and every process of the step is gone within the bound after its first line (push). The
+// merge base is bazel/prepush.sh's to compute: the stand-in computes it under a timeout of its own,
+// so that hang leaves the commit incomplete with the stand-in's reason; the peeling is the step's,
+// under the work's bound. And once with two worktrees left at the bound, a clean commit's and a
+// stalled one's, while that git ignores SIGTERM in git worktree remove and an rm first on the path
+// ignores it in the removal of a worktree's registration, so each cleanup command runs to its
+// timeout's kill: the push reaches G, the step ends within the bound after its first line, as the
+// first line's whole seconds read it, and no process of the step is left.
 func TestPushStepBoundsItsOwnGit(t *testing.T) {
 	t.Parallel()
 	kit := gitKit(t)
@@ -984,9 +985,9 @@ func TestPushStepBoundsItsOwnGit(t *testing.T) {
 					saysLine(t, res, "prepush "+clean+": incomplete")
 					saysLine(t, res, "prepush: INCOMPLETE: merge-base preparation exited 124")
 				} else {
-					saysLine(t, res, "prepush: stopped by the 240-second bound before any commit started")
+					saysLine(t, res, res.bound.stoppedFirstLine())
 				}
-				endedWithin(t, res, 250*time.Second)
+				endedWithin(t, res)
 			})
 		})
 	}
@@ -1019,7 +1020,7 @@ func TestPushStepBoundsItsOwnGit(t *testing.T) {
 			p.others = filepath.Join(r.root, "pushes", strconv.Itoa(r.pushes+1))
 			res := r.push(t, repo, p)
 			r.landed(t, res, g.path, "left-1", clean, "left-2", stall)
-			saysLine(t, res, "prepush "+clean+": pass", prepushBoundLine(stall))
+			saysLine(t, res, "prepush "+clean+": pass", res.bound.stoppedLine(stall))
 			if left := leftOf(t, res.dir, res.ended); len(left) > 0 {
 				t.Errorf("processes the push started are still there after its cleanup:\n%s", strings.Join(left, "\n"))
 			}
@@ -1030,25 +1031,26 @@ func TestPushStepBoundsItsOwnGit(t *testing.T) {
 
 // A commit whose stand-in check starts a child that ignores SIGTERM and then ends at once on
 // SIGTERM itself, under STALL, so bazel/prepush.sh and the work's own child end before that child
-// does. The child, in the process group bazel/prepush.sh gave the check, which no kill of the
-// work's process group reaches, is gone within 240 s after the step's first line (push), and git
-// worktree list names no worktree bazel/prepush.sh made for the push, while a second run of the
-// same command, started by hand in the same repository before the push and still running, keeps
-// its worktree and completes. Once more with a git first on the cleanup's path
-// (gitKit's) that ignores SIGTERM in git worktree remove: every process is still gone within 240
-// s, each git worktree remove of bazel/prepush.sh's cleanup and of the step's has a timeout as its
-// parent, and git worktree list still names no worktree of the push's, since the cleanup also
-// removes the registration of each worktree git did not remove. And once with a check that deletes
-// its worktree's .git file and then stalls (NOGITFILE and STALL), as a removal the bound's kill
-// stopped part way leaves the worktree, which git worktree remove refuses, beside two worktrees the
-// test added to the same repository for other runs of bazel/prepush.sh: one intact and one also
-// missing its .git file. The push's TMPDIR is reached through a symbolic link, so git records a
-// different, physical path. Within 240 s the push's directory and registration are gone and no
-// process of the push is left, while the intact worktree's files and both other runs'
-// registrations are unchanged. Two reruns keep those registrations unchanged too: an rm first on
-// the cleanup's path sleeps 60 s when removing the push's directory, yet the step ends within 240 s
-// and names the directory it left; a date first on the path answers the cleanup and the exit trap
-// with the cleanup's deadline, 238 s after the start, the first second it has none of, and an rm
+// does. Every case is on the scaled bound (boundKit, gitKit). The child, in the process group
+// bazel/prepush.sh gave the check, which no kill of the work's process group reaches, is gone
+// within the bound after the step's first line (push), and git worktree list names no worktree
+// bazel/prepush.sh made for the push, while a second run of the same command, started by hand in
+// the same repository before the push and still running, keeps its worktree and completes. Once
+// more with a git first on the cleanup's path (gitKit's) that ignores SIGTERM in git worktree
+// remove: every process is still gone within the bound, each git worktree remove of
+// bazel/prepush.sh's cleanup and of the step's has a timeout as its parent, and git worktree list
+// still names no worktree of the push's, since the cleanup also removes the registration of each
+// worktree git did not remove. And once with a check that deletes its worktree's .git file and
+// then stalls (NOGITFILE and STALL), as a removal the bound's kill stopped part way leaves the
+// worktree, which git worktree remove refuses, beside two worktrees the test added to the same
+// repository for other runs of bazel/prepush.sh: one intact and one also missing its .git file.
+// The push's TMPDIR is reached through a symbolic link, so git records a different, physical path.
+// Within the bound the push's directory and registration are gone and no process of the push is
+// left, while the intact worktree's files and both other runs' registrations are unchanged. Two
+// reruns keep those registrations unchanged too: an rm first on the cleanup's path sleeps 60 s
+// when removing the push's directory, yet the step ends within the bound and names the directory
+// it left; a date first on the path answers the cleanup and the exit trap with the cleanup's
+// deadline after the start (prepushBound.deadline), the first second it has none of, and an rm
 // records each start, so the cleanup must start no command, leaving the push's own worktree and
 // its registration with the line that says so, and the trap must start no rm and print the same
 // left-directory line.
@@ -1063,7 +1065,7 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 	stubborn := map[string]string{"STUBBORN": "x\n", "STALL": "x\n"}
 	t.Run("beside a hand run of the consumer", func(t *testing.T) {
 		t.Parallel()
-		kit := harnessKit(t)
+		kit := boundKit(t)
 		eachClient(t, func(t *testing.T, client prepushClient) {
 			r, g, repo := newGitHubRig(t, kit)
 			commit := r.commit(t, repo, r.tree(stubborn), "a commit whose check leaves a child that ignores SIGTERM", r.main[2])
@@ -1082,7 +1084,7 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 					"import os\n" +
 					"import subprocess\n" +
 					"import sys\n" +
-					"if sys.argv[1:6] != ['-w', 'timeout', '-k', '10', '215']:\n" +
+					"if sys.argv[1:6] != ['-w', 'timeout', '-k', '" + strconv.Itoa(kit.bound.grace) + "', '" + strconv.Itoa(kit.bound.work) + "']:\n" +
 					"    os.execv(" + strconv.Quote(real) + ", [" + strconv.Quote(real) + ", *sys.argv[1:]])\n" +
 					"run = subprocess.run([" + strconv.Quote(real) + ", *sys.argv[1:]])\n" +
 					"Path(" + strconv.Quote(boundStatus) + ").write_text(str(run.returncode) + '\\n')\n" +
@@ -1095,7 +1097,7 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 				t.Errorf("the work's real timeout ended with native return code %q (%v), want -9, killed by its SIGKILL after the first SIGTERM, not 124 from an early-exiting work", strings.TrimSpace(string(read)), err)
 			}
 			r.landed(t, res, g.path, "session", commit)
-			saysLine(t, res, prepushBoundLine(commit))
+			saysLine(t, res, res.bound.stoppedLine(commit))
 			if len(res.runs) != 1 {
 				t.Fatalf("the stand-in ran %d times, want once", len(res.runs))
 			}
@@ -1140,7 +1142,7 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			p := g.pushing(client.push("session"), prepushHarnessGit+"=worktree-remove", prepushHarnessGitLog+"="+calls)
 			res := r.push(t, repo, p)
 			r.landed(t, res, g.path, "session", commit)
-			saysLine(t, res, prepushBoundLine(commit))
+			saysLine(t, res, res.bound.stoppedLine(commit))
 			read, err := os.ReadFile(calls)
 			if err != nil {
 				t.Fatalf("the cleanup ran no git worktree remove: %v", err)
@@ -1191,7 +1193,7 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 						"    if [ \"$*\" = +%s ]; then\n" +
 						"      if [ -n \"${PREPUSH_DIR:-}\" ]; then\n" +
 						"        IFS= read -r start <" + clock + " || exit 1\n" +
-						"        echo \"$((start + 238))\"\n" +
+						"        echo \"$((start + " + strconv.Itoa(r.kit.bound.deadline()) + "))\"\n" +
 						"      else\n" +
 						"        " + shellprefix.Literal(real) + " \"$@\" | tee " + clock + "\n" +
 						"      fi\n" +
@@ -1285,7 +1287,7 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 				}
 				res := r.push(t, repo, p)
 				r.landed(t, res, g.path, "session", commit)
-				saysLine(t, res, prepushBoundLine(commit))
+				saysLine(t, res, res.bound.stoppedLine(commit))
 				if len(res.runs) != 1 {
 					t.Fatalf("the stand-in ran %d times, want once", len(res.runs))
 				}
@@ -1438,10 +1440,11 @@ func TestPushStepEndsADescendantInASessionOfItsOwn(t *testing.T) {
 // stop reaches it running, where a lone commit's work exits moments after that line; that commit
 // gets no verdict. The stopped work may wait for timeout's kill, or timeout may end by a SIGHUP
 // within seconds of the stop (status 129, which the step reports as a work that ended before its
-// verdicts), so the case holds the refusal and not which end came.
+// verdicts), so the case holds the refusal and not which end came. It is on the scaled bound
+// (boundKit), since the stopped work may wait for the bound.
 func TestPushStepKeepsAFailItPrinted(t *testing.T) {
 	t.Parallel()
-	kit := harnessKit(t)
+	kit := boundKit(t)
 	eachClient(t, func(t *testing.T, client prepushClient) {
 		r, g, repo := newGitHubRig(t, kit)
 		fail := r.commit(t, repo, r.tree(map[string]string{"FAIL": "x\n"}), "a commit that holds FAIL", r.main[2])
@@ -1484,12 +1487,12 @@ func TestPushStepKeepsAFailItPrinted(t *testing.T) {
 	})
 }
 
-// The bound with two refs at two commits, the first holding STALL: the bound stops the first, the
-// second is not run, each with its line, and the push goes on, both refs reaching G within 250 s
-// after the leak check ends.
+// The bound with two refs at two commits, the first holding STALL, on the scaled bound (boundKit):
+// the bound stops the first, the second is not run, each with its line, and the push goes on, both
+// refs reaching G within the bound and 10 s more after the leak check ends (endedWithin).
 func TestPushStepPrintsEachCommitTheBoundLeftUnrun(t *testing.T) {
 	t.Parallel()
-	kit := harnessKit(t)
+	kit := boundKit(t)
 	eachClient(t, func(t *testing.T, client prepushClient) {
 		r, g, repo := newGitHubRig(t, kit)
 		stall := r.commit(t, repo, r.tree(map[string]string{"STALL": "x\n"}), "a commit that stalls", r.main[2])
@@ -1498,9 +1501,9 @@ func TestPushStepPrintsEachCommitTheBoundLeftUnrun(t *testing.T) {
 		r.branch(t, repo, "unrun-2", next)
 		res := r.push(t, repo, g.pushing(client.push("unrun-1", "unrun-2")))
 		r.landed(t, res, g.path, "unrun-1", stall, "unrun-2", next)
-		saysLine(t, res, prepushBoundLine(stall))
-		saysLine(t, res, prepushUnrunLine(next))
-		endedWithin(t, res, 250*time.Second)
+		saysLine(t, res, res.bound.stoppedLine(stall))
+		saysLine(t, res, res.bound.unrunLine(next))
+		endedWithin(t, res)
 	})
 }
 
@@ -1726,22 +1729,27 @@ func TestPushStepGoesOnWithNoSetsid(t *testing.T) {
 	})
 }
 
-// prepushTimeoutStandIn is the timeout of TestPushStepGoesOnWhenTheWorkEndsBeforeItsVerdicts, first
-// on the push's PATH: for the work's command line (`-k 10 215 <script> …`) it runs the work, on
-// the standard input it was given, and exits 3 once the work has written the file of PREPUSH_DIR
-// that PREPUSH_HARNESS_TIMEOUT_AFTER names, or once the work has ended; every other command line,
-// the cleanup's among them, goes to real, the real timeout.
-func prepushTimeoutStandIn(real string) string {
-	return "#!/bin/sh\n" +
-		"[ \"$1 $2 $3\" = '-k 10 215' ] || exec " + shellprefix.Literal(real) + " \"$@\"\n" +
-		"shift 3\n" +
-		"exec 3<&0\n" +
-		"\"$@\" <&3 3<&- &\n" +
-		"work=$!\n" +
-		"while kill -0 \"$work\" 2>/dev/null && [ ! -s \"$PREPUSH_DIR/$" + prepushHarnessTimeoutAfter + "\" ]; do\n" +
-		"  sleep 0.1\n" +
-		"done\n" +
-		"exit 3\n"
+// prepushTimeoutStandIn is the timeout, first on the push's PATH, of
+// TestPushStepGoesOnWhenTheWorkEndsBeforeItsVerdicts and
+// TestPushStepRefusesForANativeFailureRecordAKillLeft, for a kit on the bound b: for the work's
+// command line (`-k <grace> <work> <script> …`, b's grace and work) it runs the work, on the
+// standard input it was given, and exits 3 once the work has written the file of PREPUSH_DIR that
+// PREPUSH_HARNESS_TIMEOUT_AFTER names, or once the work has ended; every other command line, the
+// cleanup's among them, goes to real, the real timeout. On harnessKit it holds the head's script to
+// the production bound's `-k 10 215`, without waiting for the bound.
+func prepushTimeoutStandIn(b prepushBound) func(real string) string {
+	return func(real string) string {
+		return "#!/bin/sh\n" +
+			"[ \"$1 $2 $3\" = '-k " + strconv.Itoa(b.grace) + " " + strconv.Itoa(b.work) + "' ] || exec " + shellprefix.Literal(real) + " \"$@\"\n" +
+			"shift 3\n" +
+			"exec 3<&0\n" +
+			"\"$@\" <&3 3<&- &\n" +
+			"work=$!\n" +
+			"while kill -0 \"$work\" 2>/dev/null && [ ! -s \"$PREPUSH_DIR/$" + prepushHarnessTimeoutAfter + "\" ]; do\n" +
+			"  sleep 0.1\n" +
+			"done\n" +
+			"exit 3\n"
+	}
 }
 
 // A work that ends before its verdicts with another status than 0, 124 or 137: a stand-in timeout
@@ -1756,7 +1764,7 @@ func TestPushStepGoesOnWhenTheWorkEndsBeforeItsVerdicts(t *testing.T) {
 	kit := harnessKit(t)
 	eachClient(t, func(t *testing.T, client prepushClient) {
 		r := newPrepushRig(t, kit)
-		standIn := standInBin(t, filepath.Join(r.root, "stand-in"), map[string]func(string) string{"timeout": prepushTimeoutStandIn})
+		standIn := standInBin(t, filepath.Join(r.root, "stand-in"), map[string]func(string) string{"timeout": prepushTimeoutStandIn(kit.bound)})
 		repo := r.repo(t, "repo", r.qURL, true)
 		line := "prepush: the check ended with status 3 before its verdicts, not checked"
 		t.Run("once the work started", func(t *testing.T) {
@@ -1794,7 +1802,7 @@ func TestPushStepRefusesForANativeFailureRecordAKillLeft(t *testing.T) {
 	kit := harnessKit(t)
 	eachClient(t, func(t *testing.T, client prepushClient) {
 		r := newPrepushRig(t, kit)
-		standIn := standInBin(t, filepath.Join(r.root, "stand-in"), map[string]func(string) string{"timeout": prepushTimeoutStandIn})
+		standIn := standInBin(t, filepath.Join(r.root, "stand-in"), map[string]func(string) string{"timeout": prepushTimeoutStandIn(kit.bound)})
 		repo := r.repo(t, "repo", r.qURL, true)
 		for _, tc := range []struct{ name, hold, record string }{
 			{"a group's record", "HOLDGROUP", `/prepush\.[^/]+/groups/1/native-failures`},
