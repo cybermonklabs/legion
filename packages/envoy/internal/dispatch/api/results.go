@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -118,10 +119,10 @@ type checkResultInput struct {
 // and why a session's result was stored with no role; RoleNotTaken is the named role where it is
 // not the role stored (answerRole).
 type checkResultRecorded struct {
-	Line         string            `json:"line"`
-	Result       model.CheckResult `json:"result"`
-	RoleNotice   string            `json:"role_notice,omitempty"`
-	RoleNotTaken string            `json:"role_not_taken,omitempty"`
+	Line         string                   `json:"line"`
+	Result       displaymodel.CheckResult `json:"result"`
+	RoleNotice   string                   `json:"role_notice,omitempty"`
+	RoleNotTaken string                   `json:"role_not_taken,omitempty"`
 }
 
 // checkResultDryRun is the body a result's dry run answers, POST
@@ -346,7 +347,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, model.CheckResult{
+	WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
 		Role: role.role, Observed: request.input.Observed, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
 	}, request.words)})
 }
@@ -519,7 +520,7 @@ const checkContendedRetryAfter = 1
 // row with the reason it took none. That check is not the one the route resolved when a redo
 // made the resolution again, so the pull-request body line is written from this one.
 type recordedCheckResult struct {
-	result model.CheckResult
+	result displaymodel.CheckResult
 	event  model.Event
 	check  resolvedCheck
 	role   resultRole
@@ -665,7 +666,7 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
-	result := model.CheckResult{
+	result := displaymodel.CheckResult{
 		ID: uuid.NewString(), IssueKey: issueKey, CheckIssueKey: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
 		CheckVersion: resolved.Version, CheckSHA256: resolved.SHA256,
@@ -703,9 +704,9 @@ func (s *server) recordResultUnderOwnerLocks(
 // issueCheckResults is the body GET /api/v1/issues/{key}/results answers, and the read GET
 // /api/v2/issues/{key}/checks copies into its page (readIssueChecks, listIssueChecksV2).
 type issueCheckResults struct {
-	Checks                 []model.CheckBlock `json:"checks"`
-	Issue                  string             `json:"issue"`
-	VerificationArtifactID string             `json:"verification_artifact_id"`
+	Checks                 []displaymodel.CheckBlock `json:"checks"`
+	Issue                  string                    `json:"issue"`
+	VerificationArtifactID string                    `json:"verification_artifact_id"`
 }
 
 // GET /api/v1/issues/{key}/results  (any authenticated caller)
@@ -792,12 +793,12 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	if err != nil {
 		return issueCheckResults{}, nil, err
 	}
-	body := issueCheckResults{Checks: []model.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
+	body := issueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
 	if !held {
 		return body, nil, nil
 	}
 	_, atCut := asof.CutFrom(ctx)
-	var checks []model.CheckBlock
+	var checks []displaymodel.CheckBlock
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
 	} else {
@@ -817,7 +818,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	for index := range checks {
 		results := recorded[checks[index].BlockID]
 		if results == nil {
-			results = []model.CheckResult{}
+			results = []displaymodel.CheckResult{}
 		}
 		for result := range results {
 			if retraction, held := retracted[results[result].ID]; held {
@@ -1031,7 +1032,7 @@ func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID s
 // docs.CICheckRule and that no result is recorded against it, which holdsRecordedResult answers
 // from the rows the read loaded. Only such a check is CI's to the results routes; any other is
 // an ordinary check, whatever its ci_check says.
-func validCICheck(check model.CheckBlock, holdsRecordedResult bool) bool {
+func validCICheck(check displaymodel.CheckBlock, holdsRecordedResult bool) bool {
 	attributes := docs.CheckAttributesOfBlock(check)
 	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !holdsRecordedResult
 }
@@ -1061,7 +1062,7 @@ func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) 
 // (registerBlockTree, the rule GET /api/v1/reference-targets and GET /api/v2/reference-targets
 // read the same block by), once the slice has stopped growing, since what is registered is a
 // pointer into the row.
-func (s *server) checkBlocksIn(ctx context.Context, artifactID string, trees *displayTreeReader) ([]model.CheckBlock, error) {
+func (s *server) checkBlocksIn(ctx context.Context, artifactID string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
 	markdown, texts, math, err := s.typedBlockMarkdown(ctx, artifactID, "check", trees != nil)
 	if err != nil {
 		return nil, err
@@ -1075,7 +1076,7 @@ func (s *server) checkBlocksIn(ctx context.Context, artifactID string, trees *di
 
 // addressChecks fills in each of checks, the check blocks of artifact, its issue and its
 // reference.
-func addressChecks(checks []model.CheckBlock, artifact model.Artifact) {
+func addressChecks(checks []displaymodel.CheckBlock, artifact model.Artifact) {
 	issueKey := ""
 	if artifact.IssueKey != nil {
 		issueKey = *artifact.IssueKey
@@ -1376,7 +1377,7 @@ func blockContent(node *pmdoc.Node) (string, bool) {
 // credential does not prove it on a proven-sessions project, and for a person. The line names
 // neither the session nor the issue: the issue's key is a word the reading leaves out, for the
 // reason the reading does.
-func checkResultLine(check resolvedCheck, result model.CheckResult, words lineWords) string {
+func checkResultLine(check resolvedCheck, result displaymodel.CheckResult, words lineWords) string {
 	recorder := "by " + result.Role
 	if result.Role == "" {
 		recorder = "with no role of the issue"

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -62,17 +63,17 @@ var prefixLimit = strconv.Itoa(prefixCandidateLimit)
 // and on a candidate of any other kind; a block candidate is a block of a document
 // (blockPrefixCandidates), which no correction marks.
 type Candidate struct {
-	Kind          string            `json:"kind"`
-	ID            string            `json:"id"`
-	Ref           string            `json:"ref"`
-	IssueKey      string            `json:"issue_key,omitempty"`
-	Document      string            `json:"document,omitempty"`
-	FirstLine     string            `json:"first_line,omitempty"`
-	FirstLineTree model.DisplayTree `json:"first_line_tree,omitempty"`
-	FirstLineMath bool              `json:"-"`
-	EditedAt      *time.Time        `json:"edited_at,omitempty"`
-	DeletedAt     *time.Time        `json:"deleted_at,omitempty"`
-	DeletedBy     *model.Actor      `json:"deleted_by,omitempty"`
+	Kind          string                   `json:"kind"`
+	ID            string                   `json:"id"`
+	Ref           string                   `json:"ref"`
+	IssueKey      string                   `json:"issue_key,omitempty"`
+	Document      string                   `json:"document,omitempty"`
+	FirstLine     string                   `json:"first_line,omitempty"`
+	FirstLineTree displaymodel.DisplayTree `json:"first_line_tree,omitempty"`
+	FirstLineMath bool                     `json:"-"`
+	EditedAt      *time.Time               `json:"edited_at,omitempty"`
+	DeletedAt     *time.Time               `json:"deleted_at,omitempty"`
+	DeletedBy     *model.Actor             `json:"deleted_by,omitempty"`
 }
 
 type ErrPrefixAmbiguous struct {

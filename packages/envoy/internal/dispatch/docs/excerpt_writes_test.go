@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -287,9 +289,17 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 		}
 		return b.String()
 	}
+	seq := latestRefsUpdateSeq(t, database)
 	fiftyDoc := writeIndexedDocument(t, database, service, "fifty", buildFifty("Uncited paragraph one.", 0, ""))
 	settle(t, database, fiftyDoc)
-	seq := latestRefsUpdateSeq(t, database)
+	creationUpdates, seq := refsUpdatesSince(t, database, seq)
+	if len(creationUpdates) != 0 {
+		t.Fatalf("ready creation updated %d refs rows, want 0: computed excerpts belong in the insert: %+v", len(creationUpdates), creationUpdates)
+	}
+	assertStoredExcerptsEqualCut(t, database, service, fiftyDoc, 1, 1)
+	if freshness := excerptFreshnessOf(t, database, fiftyDoc); freshness == nil || *freshness != 1 {
+		t.Fatalf("ready creation freshness = %v, want 1", freshness)
+	}
 
 	// Version 2: edits only the uncited block (rendered, keys unchanged, no edge moves).
 	uploadDocumentVersion(t, database, service, fiftyDoc, buildFifty("Uncited paragraph two.", 0, ""))
@@ -1118,5 +1128,517 @@ func TestAVersionWriteStampsAMentionAtItsVersionWhereTheTwoGrammarsReadTheCutApa
 				t.Errorf("after version %d CORE-2 is served %q in the math grammar, which version %d, in the base grammar, reads otherwise", second, excerpt.Text, second)
 			}
 		})
+	}
+}
+
+// The generic twin deliberately uses the existing owed insert and the recorder separately.
+// Only the candidate goes through replaceVersionRefs, so comparing their committed rows does
+// not use the initialized insert as its own oracle.
+func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first := refs.Target{Kind: "issue", ID: "CORE-1"}
+	second := refs.Target{Kind: "issue", ID: "CORE-2"}
+	extra := refs.Target{Kind: "issue", ID: "CORE-999"}
+	unknown := refs.Target{Kind: "future-node", ID: "held-by-newer-build"}
+	cut := model.GraphExcerpt{BlockID: "first-block", Text: "First cut."}
+	changed := model.GraphExcerpt{BlockID: "changed-block", Text: "Changed cut."}
+	known := map[refs.Target]model.GraphExcerpt{first: cut}
+	number := func(v int) *int { return &v }
+	type seedRow struct {
+		target refs.Target
+		stamp  *int
+		cut    *model.GraphExcerpt
+	}
+	type insertionCase struct {
+		name          string
+		found         []text.Ref
+		excerpts      map[refs.Target]model.GraphExcerpt
+		seed          []seedRow
+		freshness     int
+		debt          int
+		byRow         bool
+		updates       int
+		cutChanges    bool // each update also changes excerpt_block_id or excerpt_text
+		preserved     bool
+		wantFresh     int
+		wantDebt      int
+		wantOwed      bool
+		nextUnchanged bool
+	}
+	citation := text.Ref{Kind: "issue", ID: first.ID}
+	cases := []insertionCase{
+		{name: "M1 ready cut", found: []text.Ref{citation}, excerpts: known, wantFresh: 2},
+		{name: "M2 known empty map", found: []text.Ref{citation}, excerpts: map[refs.Target]model.GraphExcerpt{}, wantFresh: 2},
+		{name: "M3 missing and extra keys", found: []text.Ref{citation, {Kind: "issue", ID: second.ID}},
+			excerpts: map[refs.Target]model.GraphExcerpt{first: cut, extra: changed}, wantFresh: 2},
+		{name: "M4 duplicates parties URLs and unknown survivor",
+			found:    []text.Ref{citation, citation, {Kind: "url", ID: "https://example.com"}, {Kind: "person", ID: "alice"}, {Kind: "session", ID: "session"}, {Kind: "role", ID: "reviewer"}},
+			excerpts: known, seed: []seedRow{{target: unknown, stamp: number(2)}}, wantFresh: 2},
+		{name: "M5 deferred whole document", found: []text.Ref{citation}, wantDebt: 2, wantOwed: true},
+		{name: "M5 deferred beside by-row build", found: []text.Ref{citation}, byRow: true, wantDebt: 2, wantOwed: true},
+		{name: "M5 by-row build still clears an existing survivor", found: []text.Ref{citation, {Kind: "issue", ID: second.ID}},
+			seed: []seedRow{{target: first, stamp: number(1), cut: &cut}}, byRow: true, updates: 1, wantDebt: 2, wantOwed: true},
+		{name: "M6 older unchanged survivor", found: []text.Ref{citation}, excerpts: known,
+			seed: []seedRow{{target: first, stamp: number(1), cut: &cut}}, preserved: true, wantFresh: 2},
+		{name: "M6 current unchanged survivor", found: []text.Ref{citation}, excerpts: known,
+			seed: []seedRow{{target: first, stamp: number(2), cut: &cut}}, preserved: true, wantFresh: 2},
+		{name: "M7 changed block and text", found: []text.Ref{citation}, excerpts: known,
+			seed: []seedRow{{target: first, stamp: number(1), cut: &changed}}, updates: 1, cutChanges: true, wantFresh: 2},
+		{name: "M7 changed block alone", found: []text.Ref{citation}, excerpts: known,
+			seed: []seedRow{{target: first, stamp: number(1), cut: &model.GraphExcerpt{BlockID: "old-block", Text: cut.Text}}}, updates: 1, cutChanges: true, wantFresh: 2},
+		{name: "M7 changed text alone", found: []text.Ref{citation}, excerpts: known,
+			seed: []seedRow{{target: first, stamp: number(1), cut: &model.GraphExcerpt{BlockID: cut.BlockID, Text: "Old text."}}}, updates: 1, cutChanges: true, wantFresh: 2},
+		{name: "M8 owed survivor", found: []text.Ref{citation}, excerpts: known,
+			seed: []seedRow{{target: first}}, updates: 1, cutChanges: true, wantFresh: 2},
+		{name: "M8 owed known absence", found: []text.Ref{citation}, excerpts: map[refs.Target]model.GraphExcerpt{},
+			seed: []seedRow{{target: first}}, updates: 1, wantFresh: 2},
+		{name: "M9 current replay keeps stored cut", found: []text.Ref{citation}, excerpts: known,
+			seed: []seedRow{{target: first, stamp: number(2), cut: &changed}}, freshness: 2, preserved: true, wantFresh: 2},
+		{name: "M9 future row keeps stored cut", found: []text.Ref{citation}, excerpts: known,
+			seed: []seedRow{{target: first, stamp: number(3), cut: &changed}}, preserved: true, wantFresh: 2},
+		{name: "M9 checked replay keeps older row", found: []text.Ref{citation}, excerpts: known,
+			seed: []seedRow{{target: first, stamp: number(1), cut: &changed}}, freshness: 2, preserved: true, wantFresh: 2},
+		{name: "M10 zero-update recorder settles debt", found: []text.Ref{citation}, excerpts: known, debt: 2, wantFresh: 2, nextUnchanged: true},
+		{name: "M11 newer debt survives", found: []text.Ref{citation}, excerpts: known, freshness: 3, debt: 4, wantFresh: 3, wantDebt: 4, wantOwed: true},
+		{name: "M14 present empty strings", found: []text.Ref{citation}, excerpts: map[refs.Target]model.GraphExcerpt{first: {}}, wantFresh: 2},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			database, service := blockIndexService(t)
+			if test.byRow {
+				registerProcessOwingExcerptsByRow(t, database)
+			}
+			candidate := writeIndexedDocument(t, database, service, "candidate", "No citations.\n")
+			twin := writeIndexedDocument(t, database, service, "twin", "No citations.\n")
+			at := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+			for _, document := range []string{candidate, twin} {
+				if _, err := database.Pool.Exec(ctx, `delete from reference_excerpt_freshness where artifact_id = $1`, document); err != nil {
+					t.Fatal(err)
+				}
+				if test.freshness > 0 {
+					if _, err := database.Pool.Exec(ctx, `insert into reference_excerpt_freshness (artifact_id, version) values ($1, $2)`, document, test.freshness); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if test.debt > 0 {
+					if _, err := database.Pool.Exec(ctx, `insert into reference_excerpt_owed (artifact_id, version) values ($1, $2)`, document, test.debt); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, seed := range test.seed {
+					var block, body *string
+					if seed.cut != nil {
+						block, body = &seed.cut.BlockID, &seed.cut.Text
+					}
+					if _, err := database.Pool.Exec(ctx, `
+						insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at, source_seq, excerpt_version, excerpt_block_id, excerpt_text)
+						values ('artifact', $1, $2, $3, 'mentions', $4, 41, $5, $6, $7)
+					`, document, seed.target.Kind, seed.target.ID, at.Add(-time.Hour), seed.stamp, block, body); err != nil {
+						t.Fatalf("seed survivor: %v", err)
+					}
+				}
+			}
+			installRefsUpdateTrigger(t, database)
+			// A statement trigger sees the conflict survivors after the INSERT and before the
+			// following recorder. This distinguishes DO NOTHING from a survivor upsert that
+			// would happen to reach the same final cut with the same total update count.
+			if _, err := database.Pool.Exec(ctx, `
+				create table test_mentions_after_insert (
+					from_id text, to_kind text, to_id text, columns text, row_xmin text
+				);
+				create function test_snapshot_mentions_after_insert() returns trigger language plpgsql as $$
+				begin
+					insert into test_mentions_after_insert
+					select r.from_id, r.to_kind, r.to_id, (to_jsonb(r) - 'from_id')::text, r.xmin::text
+					from refs r where r.from_kind = 'artifact';
+					return null;
+				end $$;
+				create trigger test_snapshot_mentions_after_insert after insert on refs
+					for each statement execute function test_snapshot_mentions_after_insert();
+			`); err != nil {
+				t.Fatalf("install conflict survivor snapshot: %v", err)
+			}
+			before := readComputedMentionState(t, database, candidate)
+			located := make([]text.Located, len(test.found))
+			for i, ref := range test.found {
+				located[i] = text.Located{Ref: ref}
+			}
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				tx, _ := txFromContext(ctx)
+				if err := write(ctx, tx, execStep("queue fixture version", `
+					insert into artifact_versions (artifact_id, number, markdown, authors)
+					values ($1, 2, 'Fixture.', '[{"kind":"user","id":"alice"}]')
+				`, candidate)); err != nil {
+					return err
+				}
+				_, err := replaceVersionRefs(ctx, tx, candidate, 2, false, at, located, nil, test.excerpts, true)
+				return err
+			}); err != nil {
+				t.Fatalf("joined computed replacement: %v", err)
+			}
+			updates, _ := refsUpdatesSince(t, database, 0)
+			if len(updates) != test.updates {
+				t.Errorf("computed replacement updated %d refs rows, want %d (including no-value UPDATEs): %+v", len(updates), test.updates, updates)
+			}
+			if test.updates > 0 {
+				for _, update := range updates {
+					if update.FromKind != "artifact" || update.FromID != candidate || update.ToKind != first.Kind || update.ToID != first.ID {
+						t.Fatalf("unexpected survivor update: %+v", update)
+					}
+					assertOnlyExcerptColumnsChanged(t, test.name, update.ChangedColumns, test.cutChanges)
+				}
+			}
+			after := readComputedMentionState(t, database, candidate)
+			if test.preserved && !reflect.DeepEqual(before, after) {
+				t.Fatalf("conflict survivor changed a column or xmin:\nbefore=%+v\nafter=%+v", before, after)
+			}
+			if row, existed := before[unknown]; existed && row != after[unknown] {
+				t.Fatalf("replacement changed an unknown-kind survivor: before=%+v after=%+v", row, after[unknown])
+			}
+			for target, original := range before {
+				var inserted computedMentionState
+				if err := database.Pool.QueryRow(ctx, `
+					select columns, row_xmin from test_mentions_after_insert
+					where from_id = $1 and to_kind = $2 and to_id = $3
+				`, candidate, target.Kind, target.ID).Scan(&inserted.Columns, &inserted.Xmin); err != nil {
+					t.Fatalf("read survivor after INSERT: %v", err)
+				}
+				if inserted != original {
+					t.Fatalf("INSERT changed conflict survivor %v before recording: before=%+v after=%+v", target, original, inserted)
+				}
+			}
+			// Build the expected state with the old generic insert followed by the recorder,
+			// independently of replaceVersionRefs and any new insertion API.
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				tx, _ := txFromContext(ctx)
+				if err := write(ctx, tx, execStep("queue twin version", `
+					insert into artifact_versions (artifact_id, number, markdown, authors)
+					values ($1, 2, 'Fixture.', '[{"kind":"user","id":"alice"}]')
+				`, twin)); err != nil {
+					return err
+				}
+				replacement, err := refs.PlanReplace(ctx, tx, "artifact", twin, test.found, &at)
+				if err != nil {
+					return err
+				}
+				return write(ctx, tx, func(b *store.WriteBatch) error {
+					replacement.SettlingForms().Queue(b)
+					if test.excerpts != nil {
+						refs.QueueRecordExcerpts(b, twin, 2, false, test.excerpts)
+					} else {
+						refs.OweExcerpts(b, twin, 2)
+						if test.byRow {
+							refs.ClearExcerpts(b, twin)
+						}
+					}
+					return nil
+				})
+			}); err != nil {
+				t.Fatalf("generic insert and record twin: %v", err)
+			}
+			want := readComputedMentionState(t, database, twin)
+			if len(after) != len(want) {
+				t.Fatalf("computed rows=%+v, generic twin=%+v", after, want)
+			}
+			for target, row := range after {
+				expected, ok := want[target]
+				if !ok || row.Columns != expected.Columns {
+					t.Fatalf("target %v committed columns=%s, generic twin=%s (present=%t)", target, row.Columns, expected.Columns, ok)
+				}
+			}
+			for _, document := range []string{candidate, twin} {
+				fresh := excerptFreshnessOf(t, database, document)
+				if (fresh == nil) != (test.wantFresh == 0) || (fresh != nil && *fresh != test.wantFresh) {
+					t.Fatalf("freshness=%v, want %d", fresh, test.wantFresh)
+				}
+				if debt := owedVersionOfDocument(t, database, document); debt != test.wantDebt {
+					t.Fatalf("debt=%d, want %d", debt, test.wantDebt)
+				}
+			}
+			stored := readStoredRefs(t, database, candidate)
+			for _, target := range []refs.Target{first, second} {
+				row, exists := stored[target]
+				if !exists {
+					continue
+				}
+				isSeed := slices.ContainsFunc(test.seed, func(seed seedRow) bool { return seed.target == target })
+				if !isSeed {
+					if row.SourceSeq != nil {
+						t.Fatalf("new no-event mention %v has provenance %v", target, row.SourceSeq)
+					}
+					if test.excerpts == nil {
+						if row.ExcerptVersion != nil {
+							t.Fatalf("deferred insertion stamped %v", row.ExcerptVersion)
+						}
+					} else if row.ExcerptVersion == nil || *row.ExcerptVersion != 2 {
+						t.Fatalf("known insertion stamp=%v, want 2", row.ExcerptVersion)
+					} else if value, present := test.excerpts[target]; present {
+						if row.ExcerptBlockID == nil || *row.ExcerptBlockID != value.BlockID || row.ExcerptText == nil || *row.ExcerptText != value.Text {
+							t.Fatalf("known insertion %v=%+v, want exact cut %+v", target, row, value)
+						}
+					} else if row.ExcerptBlockID != nil || row.ExcerptText != nil {
+						t.Fatalf("missing cut %v=%+v, want SQL NULL block and text", target, row)
+					}
+				}
+				gotRead, err := refs.StoredExcerpts(ctx, database.Pool, model.Actor{}, target.Kind, target.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				gotCut, gotPresent := gotRead[candidate]
+				wantCut, wantPresent := gotRead[twin]
+				if gotPresent != wantPresent || gotCut != wantCut {
+					t.Fatalf("stored reader differs from generic twin: candidate=%+v/%t twin=%+v/%t", gotCut, gotPresent, wantCut, wantPresent)
+				}
+				if test.wantOwed {
+					drift, err := refs.DriftedExcerptsAt(ctx, database.Pool, 100, nil)
+					if err != nil || !slices.ContainsFunc(drift, func(row refs.ExcerptDrift) bool { return row.FromID == candidate }) {
+						t.Fatalf("owed insertion absent from drift: %+v (%v)", drift, err)
+					}
+				}
+			}
+			if _, ok := stored[extra]; ok {
+				t.Fatal("an extra excerpt-map key created a reference")
+			}
+			if test.nextUnchanged {
+				seq := latestRefsUpdateSeq(t, database)
+				if err := joinedWrite(service, func(ctx context.Context) error {
+					tx, _ := txFromContext(ctx)
+					if err := write(ctx, tx, execStep("queue next unchanged version", `
+						insert into artifact_versions (artifact_id, number, markdown, authors)
+						values ($1, 3, 'Unchanged fixture.', '[{"kind":"user","id":"alice"}]')
+					`, candidate)); err != nil {
+						return err
+					}
+					_, err := replaceVersionRefs(ctx, tx, candidate, 3, false, at, located, nil, test.excerpts, true)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if updates, _ := refsUpdatesSince(t, database, seq); len(updates) != 0 {
+					t.Fatalf("unchanged version after zero-row settlement updated refs: %+v", updates)
+				}
+				if fresh := excerptFreshnessOf(t, database, candidate); fresh == nil || *fresh != 3 {
+					t.Fatalf("later unchanged version freshness=%v, want 3", fresh)
+				}
+			}
+		})
+	}
+	t.Run("M12 ready-ready queued versions", func(t *testing.T) { testQueuedComputedMentions(t, false) })
+	t.Run("M12 deferred-ready queued versions", func(t *testing.T) { testQueuedComputedMentions(t, true) })
+	t.Run("M13 generic rebuild remains owed and wakes", func(t *testing.T) {
+		database, service := blockIndexService(t)
+		document := writeIndexedDocument(t, database, service, "rebuilt", "Cites dispatch://CORE-2.\n")
+		settle(t, database, document)
+		if _, err := database.Pool.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, document); err != nil {
+			t.Fatal(err)
+		}
+		listener, err := database.Pool.Listener(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close(context.Background())
+		for _, channel := range []string{"dispatch_excerpts_owed", "test_computed_excerpt_probe"} {
+			if _, err := listener.Exec(ctx, "listen "+channel); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := refs.RebuildAll(ctx, database.Pool, service.origins); err != nil {
+			t.Fatal(err)
+		}
+		rebuilt, ok := readStoredRefs(t, database, document)[second]
+		if !ok || rebuilt.ExcerptVersion != nil || rebuilt.SourceSeq != nil {
+			t.Fatalf("generic rebuild row=%+v (present=%t), want owed and no provenance", rebuilt, ok)
+		}
+		if _, err := database.Pool.Exec(ctx, `select pg_notify('test_computed_excerpt_probe', '')`); err != nil {
+			t.Fatal(err)
+		}
+		awoke := false
+		for {
+			notification, err := listener.WaitForNotification(testwait.Context(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if notification.Channel == "test_computed_excerpt_probe" {
+				break
+			}
+			if notification.Channel != "dispatch_excerpts_owed" {
+				t.Fatalf("unexpected notification: %+v", notification)
+			}
+			awoke = true
+		}
+		if !awoke {
+			t.Fatal("generic rebuild sent no owed wake before the ordered probe")
+		}
+		if count, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || count != 1 {
+			t.Fatalf("record rebuilt mention=%d, %v; want one document", count, err)
+		}
+		assertStoredExcerptsEqualCut(t, database, service, document, 1, 1)
+	})
+}
+
+type computedMentionState struct {
+	Columns string
+	Xmin    string
+}
+
+// JSON includes every persisted column, including nulls, kind, created_at and provenance.
+// Only the source UUID differs between independent twin documents; xmin is compared only
+// before/after the same survivor, never across transactions on the twins.
+func readComputedMentionState(t *testing.T, database *store.Store, document string) map[refs.Target]computedMentionState {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select to_kind, to_id, (to_jsonb(r) - 'from_id')::text, xmin::text
+		from refs r where from_kind = 'artifact' and from_id = $1
+	`, document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	result := map[refs.Target]computedMentionState{}
+	for rows.Next() {
+		var target refs.Target
+		var row computedMentionState
+		if err := rows.Scan(&target.Kind, &target.ID, &row.Columns, &row.Xmin); err != nil {
+			t.Fatal(err)
+		}
+		result[target] = row
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func testQueuedComputedMentions(t *testing.T, deferred bool) {
+	t.Helper()
+	ctx := context.Background()
+	database, service := blockIndexService(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('CORE-3', 'CORE', 3, 'Three', '{"kind":"user","id":"alice"}', 'W')
+	`); err != nil {
+		t.Fatal(err)
+	}
+	candidate := writeIndexedDocument(t, database, service, "queued-candidate", "No citations.\n")
+	twin := writeIndexedDocument(t, database, service, "queued-twin", "No citations.\n")
+	installRefsUpdateTrigger(t, database)
+	at := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+	target := func(key string) refs.Target { return refs.Target{Kind: "issue", ID: key} }
+	found := [][]text.Ref{
+		{{Kind: "issue", ID: "CORE-1"}, {Kind: "issue", ID: "CORE-2"}},
+		{{Kind: "issue", ID: "CORE-2"}, {Kind: "issue", ID: "CORE-3"}},
+	}
+	cuts := []map[refs.Target]model.GraphExcerpt{
+		{target("CORE-1"): {BlockID: "one", Text: "One."}, target("CORE-2"): {BlockID: "two", Text: "Two before."}},
+		{target("CORE-2"): {BlockID: "two", Text: "Two after."}, target("CORE-3"): {BlockID: "three", Text: "Three."}},
+	}
+	if deferred {
+		cuts[0] = nil
+	}
+	var candidateChanges, twinChanges []model.ReferenceChanges
+	for _, document := range []string{candidate, twin} {
+		if err := joinedWrite(service, func(ctx context.Context) error {
+			tx, _ := txFromContext(ctx)
+			var held []refs.Target
+			for i, citations := range found {
+				version := i + 2
+				if err := write(ctx, tx, execStep("queue fixture version", `
+					insert into artifact_versions (artifact_id, number, markdown, authors)
+					values ($1, $2, 'Queued fixture.', '[{"kind":"user","id":"alice"}]')
+				`, document, version)); err != nil {
+					return err
+				}
+				if document == candidate {
+					located := make([]text.Located, len(citations))
+					for j, ref := range citations {
+						located[j] = text.Located{Ref: ref}
+					}
+					change, err := replaceVersionRefs(ctx, tx, document, version, false, at, located, nil, cuts[i], true)
+					if err != nil {
+						return err
+					}
+					candidateChanges = append(candidateChanges, change)
+				} else {
+					replacement := refs.PlanReplaceFrom(held, "artifact", document, citations, &at)
+					counted := slices.Clone(replacement.Changed())
+					if cuts[i] != nil {
+						moved, err := refs.ExcerptsMoved(ctx, tx, document, version, false, replacement.Held(), cuts[i])
+						if err != nil {
+							return err
+						}
+						counted = append(counted, moved...)
+					}
+					change, err := refs.CountedChanges(ctx, tx, counted)
+					if err != nil {
+						return err
+					}
+					twinChanges = append(twinChanges, change)
+					held = replacement.Held()
+					excerpts := cuts[i]
+					if err := write(ctx, tx, func(b *store.WriteBatch) error {
+						replacement.SettlingForms().Queue(b)
+						if excerpts == nil {
+							refs.OweExcerpts(b, document, version)
+						} else {
+							refs.QueueRecordExcerpts(b, document, version, false, excerpts)
+						}
+						return nil
+					}); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("queue two versions: %v", err)
+		}
+	}
+	if !reflect.DeepEqual(candidateChanges, twinChanges) {
+		t.Fatalf("queued event targets differ: computed=%+v generic=%+v", candidateChanges, twinChanges)
+	}
+	for i, changes := range candidateChanges {
+		keys := make([]string, 0, len(changes.Targets))
+		for _, changed := range changes.Targets {
+			if changed.Kind == "issue" {
+				keys = append(keys, changed.ID)
+			}
+		}
+		slices.Sort(keys)
+		expected := []string{"CORE-1", "CORE-2"}
+		if i == 1 {
+			expected = append(expected, "CORE-3")
+		}
+		if !slices.Equal(keys, expected) {
+			t.Fatalf("queued v%d counted targets=%v, want %v", i+2, keys, expected)
+		}
+	}
+	got, want := readComputedMentionState(t, database, candidate), readComputedMentionState(t, database, twin)
+	if len(got) != 2 || len(want) != 2 {
+		t.Fatalf("queued membership: computed=%+v generic=%+v, want CORE-2 and CORE-3", got, want)
+	}
+	for _, key := range []string{"CORE-2", "CORE-3"} {
+		row, exists := got[target(key)]
+		if !exists || row.Columns != want[target(key)].Columns {
+			t.Fatalf("queued %s committed state differs: computed=%+v generic=%+v", key, row, want[target(key)])
+		}
+	}
+	updates, _ := refsUpdatesSince(t, database, 0)
+	var candidateUpdates []refsUpdate
+	for _, update := range updates {
+		if update.FromID == candidate {
+			candidateUpdates = append(candidateUpdates, update)
+		}
+	}
+	if len(candidateUpdates) != 1 || candidateUpdates[0].ToID != "CORE-2" {
+		t.Fatalf("two queued versions updated %+v, want the changed/owed survivor CORE-2 once", candidateUpdates)
+	}
+	for _, document := range []string{candidate, twin} {
+		if fresh := excerptFreshnessOf(t, database, document); fresh == nil || *fresh != 3 {
+			t.Fatalf("queued freshness=%v, want 3", fresh)
+		}
+		if owed := owedVersionOfDocument(t, database, document); owed != 0 {
+			t.Fatalf("queued debt=%d, want settled", owed)
+		}
 	}
 }

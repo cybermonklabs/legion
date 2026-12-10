@@ -281,6 +281,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     The live entry point wraps `serializerCtx` after editor construction, covering clipboard copies as well as `getMarkdown`; the headless entry point wraps `serializeMarkdown`.
     The live math view removes that node when the caret leaves a source whose canonical form is empty, makes each edge of an inline formula one caret stop for the arrow keys, Backspace and Delete, and moves an end of a selection that lies in a formula's source, while the selection reaches past the formula, to one of the formula's edges.
 
+79. `src/lib.ts` installs `cellLineWidthsPlugin` from `./cell-line-widths-plugin`, with a comment naming `./cell-line-widths.ts`: a hidden box at the end of each table cell holds the cell's one-line width for the host's table rules, written into the box's own DOM, so no transaction redraws the view.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

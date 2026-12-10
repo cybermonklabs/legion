@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -60,17 +61,17 @@ func (s *server) storeDisplayTreesIn(ctx context.Context, mode pmdoc.DisplayMode
 // (displayTreeReader.text), and the write stores the tree of every text it visits (walkedTexts),
 // so a text whose tree the answer carries is a text whose tree the write stores. A walk never
 // visits an empty text, which has no tree and no row (pmdoc.DisplayJSON).
-type textVisit func(tree *model.DisplayTree, text string)
+type textVisit func(tree *displaymodel.DisplayTree, text string)
 
 // visitTreeText visits text beside tree, where it holds something.
-func visitTreeText(visit textVisit, tree *model.DisplayTree, text string) {
+func visitTreeText(visit textVisit, tree *displaymodel.DisplayTree, text string) {
 	if text != "" {
 		visit(tree, text)
 	}
 }
 
 // visitTreeTextOf is visitTreeText for a text a row may not hold at all.
-func visitTreeTextOf(visit textVisit, tree *model.DisplayTree, text *string) {
+func visitTreeTextOf(visit textVisit, tree *displaymodel.DisplayTree, text *string) {
 	if text != nil {
 		visitTreeText(visit, tree, *text)
 	}
@@ -80,7 +81,7 @@ func visitTreeTextOf(visit textVisit, tree *model.DisplayTree, text *string) {
 // the trees of, taken from the walk its answer's shape registers them by (textVisit).
 func walkedTexts(walk func(textVisit)) []string {
 	var texts []string
-	walk(func(_ *model.DisplayTree, text string) { texts = append(texts, text) })
+	walk(func(_ *displaymodel.DisplayTree, text string) { texts = append(texts, text) })
 	return texts
 }
 
@@ -154,7 +155,7 @@ type readDisplayText struct {
 	// neither repeat the scan for dollars nor change grammar partway through a read.
 	persistent bool
 	tree       json.RawMessage
-	fields     []*model.DisplayTree
+	fields     []*displaymodel.DisplayTree
 	into       []func(json.RawMessage)
 	// exact are the fields told whether Parse takes text whole (textExact), and verdict is that
 	// answer once resolve has it.
@@ -210,7 +211,7 @@ func builtDisplayTrees(trees bool) *displayTreeReader {
 // field must stand where it will still stand when resolve runs - a row of a slice the shaping no
 // longer appends to, or a value on the heap - because what is filled is the field this points
 // at and not a copy of it.
-func (r *displayTreeReader) text(field *model.DisplayTree, markdown string) {
+func (r *displayTreeReader) text(field *displaymodel.DisplayTree, markdown string) {
 	if r == nil {
 		return
 	}
@@ -219,7 +220,7 @@ func (r *displayTreeReader) text(field *model.DisplayTree, markdown string) {
 
 // rendering registers renderer-written text by its own grammar, not this build's
 // input grammar. Stored bytes use the version's stamp; a re-render uses its writer's.
-func (r *displayTreeReader) rendering(field *model.DisplayTree, markdown string, math bool) {
+func (r *displayTreeReader) rendering(field *displaymodel.DisplayTree, markdown string, math bool) {
 	if r != nil {
 		r.textInGrammar(r.mode, field, markdown, pmdoc.DisplayRenderingGrammar(math))
 	}
@@ -230,18 +231,18 @@ func (r *displayTreeReader) rendering(field *model.DisplayTree, markdown string,
 // footer an agent appends among them - draw as nothing in a body, as the browser draws them when
 // it parses one itself. Every writer of a body stores that mode's tree (storeBodyDisplayTrees),
 // so this is the row a read of it finds.
-func (r *displayTreeReader) body(field *model.DisplayTree, markdown string) {
+func (r *displayTreeReader) body(field *displaymodel.DisplayTree, markdown string) {
 	r.textIn(pmdoc.DisplayBody, field, markdown)
 }
 
 // textIn is text in mode rather than the reader's own, for a text read in the mode of the row it
 // was cut from (texttrees.ModeOfKind): one list can hold the head of a comment's body beside the
 // head of an ask's question.
-func (r *displayTreeReader) textIn(mode pmdoc.DisplayMode, field *model.DisplayTree, markdown string) {
+func (r *displayTreeReader) textIn(mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, markdown string) {
 	r.textInGrammar(mode, field, markdown, pmdoc.DisplayGrammarNow())
 }
 
-func (r *displayTreeReader) textInGrammar(mode pmdoc.DisplayMode, field *model.DisplayTree, markdown string, grammar pmdoc.DisplayGrammar) {
+func (r *displayTreeReader) textInGrammar(mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, markdown string, grammar pmdoc.DisplayGrammar) {
 	if r == nil || markdown == "" {
 		return
 	}
@@ -250,7 +251,7 @@ func (r *displayTreeReader) textInGrammar(mode pmdoc.DisplayMode, field *model.D
 }
 
 // textOf is text for a text a row may not hold at all.
-func (r *displayTreeReader) textOf(field *model.DisplayTree, markdown *string) {
+func (r *displayTreeReader) textOf(field *displaymodel.DisplayTree, markdown *string) {
 	if markdown == nil {
 		return
 	}
@@ -264,7 +265,7 @@ func (r *displayTreeReader) textOf(field *model.DisplayTree, markdown *string) {
 // read-only: a tree Parse did not take whole, written back, writes its reading over the text.
 // It says nothing more of the tree, which resets the attributes the server owns either way.
 // exact must stand where field does, for the reason text gives.
-func (r *displayTreeReader) textExact(field *model.DisplayTree, exact **bool, markdown string) {
+func (r *displayTreeReader) textExact(field *displaymodel.DisplayTree, exact **bool, markdown string) {
 	if r == nil || markdown == "" {
 		return
 	}
@@ -413,7 +414,7 @@ func (r *displayTreeReader) resolve() {
 			continue
 		}
 		for _, field := range slot.fields {
-			*field = model.DisplayTree(slot.tree)
+			*field = displaymodel.DisplayTree(slot.tree)
 		}
 		for _, assign := range slot.into {
 			assign(slot.tree)

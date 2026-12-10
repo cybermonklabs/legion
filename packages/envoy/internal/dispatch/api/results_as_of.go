@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -38,7 +39,7 @@ func refuseResultsCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
 // record gives what the index held at the cut, and the answer leaves both out (checksAtTheCut).
 // One batch reads the version and what the index recorded of its blocks, and nothing is read
 // from the live document.
-func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *displayTreeReader) ([]model.CheckBlock, error) {
+func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
 	markdown, _, stamp, recorded, err := s.versionAtTheCut(ctx, artifact.ID, true)
 	if err != nil {
 		return nil, fmt.Errorf("read the checks of %s at the cut: %w", artifact.ID, err)
@@ -49,7 +50,7 @@ func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	}
 	checks := checkBlocksOfRendering(artifact.ID, tree, recorded, trees)
 	if len(checks) == 0 {
-		return []model.CheckBlock{}, nil
+		return []displaymodel.CheckBlock{}, nil
 	}
 	addressChecks(checks, artifact)
 	return checks, nil
@@ -57,12 +58,12 @@ func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 
 // checkBlocksOfRendering is checkBlocksIn of a tree already read in its own grammar, with
 // texts the text the block index stores for each block, by id (visitTypedBlocks).
-func checkBlocksOfRendering(artifactID string, tree *pmdoc.Node, texts map[string]renderingText, trees *displayTreeReader) []model.CheckBlock {
-	var checks []model.CheckBlock
+func checkBlocksOfRendering(artifactID string, tree *pmdoc.Node, texts map[string]renderingText, trees *displayTreeReader) []displaymodel.CheckBlock {
+	var checks []displaymodel.CheckBlock
 	var typedTrees []typedBlockTree
 	visitTypedBlocks("check", tree, texts, trees != nil, func(node *pmdoc.Node, _ string, tree typedBlockTree) {
 		check := docs.CheckBlockOf(node)
-		check.ArtifactID, check.Text, check.Results = artifactID, blockWords(node), []model.CheckResult{}
+		check.ArtifactID, check.Text, check.Results = artifactID, blockWords(node), []displaymodel.CheckResult{}
 		checks = append(checks, check)
 		if trees != nil {
 			typedTrees = append(typedTrees, tree)
@@ -86,7 +87,7 @@ func checkBlocksOfRendering(artifactID string, tree *pmdoc.Node, texts map[strin
 // It also leaves out, for reason E, each check's version and digest, which no record gives at
 // the cut (checkBlocksAtTheCut), and whether the words of the check moved after each result,
 // which compares them.
-func checksAtTheCut(ctx context.Context, checks []model.CheckBlock) {
+func checksAtTheCut(ctx context.Context, checks []displaymodel.CheckBlock) {
 	at := elementsOf("/checks")
 	for index := range checks {
 		check := &checks[index]

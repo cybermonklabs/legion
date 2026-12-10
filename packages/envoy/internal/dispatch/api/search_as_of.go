@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -1398,7 +1398,7 @@ const searchAskBlocksMovedStatement = `select k.id::text from asks k
 //     back. The snippet is left out whichever arm found the hit.
 //
 // A request at no cut leaves out nothing and sends no statement.
-func (s *server) searchAsksAtTheCut(ctx context.Context, results []model.SearchResult, trees bool) error {
+func (s *server) searchAsksAtTheCut(ctx context.Context, results []displaymodel.SearchResult, trees bool) error {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
 		return nil

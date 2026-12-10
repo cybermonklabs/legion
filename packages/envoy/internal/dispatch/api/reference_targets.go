@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -113,7 +114,7 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	if answerNotModified(w, r, etag) {
 		return
 	}
-	WriteJSON(w, http.StatusOK, model.ReferenceTargets{Targets: targets})
+	WriteJSON(w, http.StatusOK, displaymodel.ReferenceTargets{Targets: targets})
 }
 
 // referenceTargets reads every reference raw holds - the ?ref= values of the request, in its
@@ -136,7 +137,7 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 // who is the reader the read answers for, whose visibility predicates both the short ids and the
 // names are read under. trees is the request's own reader, nil for a caller that asked for no
 // tree, which then reads no block's text at all.
-func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) ([]model.ReferenceTarget, error) {
+func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) ([]displaymodel.ReferenceTarget, error) {
 	if len(raw) == 0 {
 		return nil, errorf(apicode.InvalidReference, "ref is required, once per reference to resolve")
 	}
@@ -155,10 +156,10 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 	if err != nil {
 		return nil, err
 	}
-	answers := make([]model.ReferenceTarget, len(raw))
+	answers := make([]displaymodel.ReferenceTarget, len(raw))
 	named := make([]refs.Target, len(raw))
 	for index, ref := range parsed {
-		answers[index] = model.ReferenceTarget{Ref: raw[index], Kind: ref.Kind, Gone: true}
+		answers[index] = displaymodel.ReferenceTarget{Ref: raw[index], Kind: ref.Kind, Gone: true}
 		if ambiguous != nil && ambiguous[index] {
 			answers[index].Ambiguous = true
 			continue
@@ -201,7 +202,7 @@ var nameTreeKinds = []string{
 // text, cut as an edge's excerpt is, which no writer stores a tree of, so it is read where it
 // stands (shapeBuilt), in the mode of the member's kind (texttrees.ModeOfKind). A finding of a
 // lens is a member of kind block, whose text_tree is its whole text (blockTrees).
-func referenceTargetNameTrees(answers []model.ReferenceTarget, trees bool) {
+func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool) {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range answers {
 			if answer := &answers[index]; !answer.Gone && slices.Contains(nameTreeKinds, answer.Kind) {
@@ -342,7 +343,7 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // not see out of the answer: such a block is gone, and no text of it is read.
 //
 // answers must have stopped growing: what is registered is a pointer into each member.
-func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []model.ReferenceTarget, named []refs.Target, trees *displayTreeReader) error {
+func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []displaymodel.ReferenceTarget, named []refs.Target, trees *displayTreeReader) error {
 	if trees == nil {
 		return nil
 	}
@@ -691,7 +692,7 @@ func withoutBlankEnds(lines string) string {
 // short id that stops being ambiguous, or starts to be, changes the tag too. A caller given trees
 // and one given none are answered different bodies wherever a block or a node of nameTreeKinds is
 // named, and different tags with them.
-func referenceTargetsETag(targets []model.ReferenceTarget) string {
+func referenceTargetsETag(targets []displaymodel.ReferenceTarget) string {
 	hash := sha256.New()
 	hashReferenceTargets(hash, targets)
 	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
@@ -699,7 +700,7 @@ func referenceTargetsETag(targets []model.ReferenceTarget) string {
 
 // hashReferenceTargets writes every member of targets into hash, in order, as
 // referenceTargetsETag describes: the tag of each version of the read hashes its members so.
-func hashReferenceTargets(hash io.Writer, targets []model.ReferenceTarget) {
+func hashReferenceTargets(hash io.Writer, targets []displaymodel.ReferenceTarget) {
 	for _, target := range targets {
 		_, _ = fmt.Fprintf(hash, "%s %s %t %t %s %s %s %s %d %s %d %s %d %s %d %s %d %s %d %s\n", target.Ref, target.Kind, target.Gone,
 			target.Ambiguous, etagTime(target.EditedAt), etagTime(target.DeletedAt), etagActor(target.DeletedBy),

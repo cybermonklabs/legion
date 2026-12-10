@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -105,9 +106,9 @@ func storedBlockText(t *testing.T, database *store.Store, artifactID, id string)
 
 // referenceTargetOf is the one member of a batched reference read of reference made with
 // `Dispatch-Trees: 1`.
-func referenceTargetOf(t *testing.T, handler http.Handler, reference string) model.ReferenceTarget {
+func referenceTargetOf(t *testing.T, handler http.Handler, reference string) displaymodel.ReferenceTarget {
 	t.Helper()
-	members := decodeBody[model.ReferenceTargets](t, treesRequest(t, handler, referenceTargetsOf(reference), true)).Targets
+	members := decodeBody[displaymodel.ReferenceTargets](t, treesRequest(t, handler, referenceTargetsOf(reference), true)).Targets
 	if len(members) != 1 {
 		t.Fatalf("the read of %s answered %d members, want 1", reference, len(members))
 	}
@@ -159,7 +160,7 @@ func TestTheCoverageReadCarriesARequirementsContentWhole(t *testing.T) {
 		}
 	}
 
-	coverage := decodeBody[model.IssueCoverage](t, treesRequest(t, handler, target, true))
+	coverage := decodeBody[displaymodel.IssueCoverage](t, treesRequest(t, handler, target, true))
 	if got := requirementOf(t, coverage, "r1").Text; got != wordsOfWholeBlock(issue.Key, wholeBlockTail) {
 		t.Errorf("r1's text = %q, want its words, the link's text kept and its target dropped, %q", got, wordsOfWholeBlock(issue.Key, wholeBlockTail))
 	}
@@ -326,7 +327,7 @@ func TestTheCoverageReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.
 	issue := createInteractionIssue(t, handler, "TBF", "Footnoted requirements", spec.String())
 	target := "/api/v1/issues/" + issue.Key + "/coverage"
 
-	coverage := decodeBody[model.IssueCoverage](t, treesRequest(t, handler, target, true))
+	coverage := decodeBody[displaymodel.IssueCoverage](t, treesRequest(t, handler, target, true))
 	for index, row := range rows {
 		requireFootnotedTree(t, row.id+" "+strconv.Quote(row.content),
 			treeAt(t, handler, target, "requirements."+strconv.Itoa(index)+".text_tree"), row.reference, row.around...)
@@ -397,7 +398,7 @@ func TestTheReferenceTargetsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *
 			t.Fatalf("%s's stored text %q holds a footnote definition, want the call alone", id, stored)
 		}
 	}
-	read := decodeBody[model.ReferenceTargets](t, treesRequest(t, handler, referenceTargetsOf(
+	read := decodeBody[displaymodel.ReferenceTargets](t, treesRequest(t, handler, referenceTargetsOf(
 		"dispatch://"+issue.Key+"/spec#b-r1", "dispatch://"+issue.Key+"/spec#b-r2",
 		"dispatch://"+issue.Key+"/spec#b-"+text.EncodeBlockID(paragraphID)), true)).Targets
 	if len(read) != 3 || read[0].TextTree == nil || read[1].TextTree == nil || read[2].TextTree == nil {
@@ -721,7 +722,7 @@ func TestTheReferenceTargetsReadDrawsABlockInAListItemOrAQuoteAsItsDocumentDoes(
 	placed := uploadBlocksInContainers(t, handler, database, issue.Key, "kittiwake", blocksInContainers("kittiwake"))
 	requireAmbiguousBlocks(t, handler, database, placed)
 
-	read := decodeBody[model.ReferenceTargets](t, treesRequest(t, handler,
+	read := decodeBody[displaymodel.ReferenceTargets](t, treesRequest(t, handler,
 		referenceTargetsOf(slices.Concat(placed.blocks, placed.twins)...), true)).Targets
 	if len(read) != 2*len(placed.rows) {
 		t.Fatalf("the read answered %d members, want one for each of the %d blocks and one for each twin", len(read), len(placed.rows))
@@ -786,7 +787,7 @@ func TestATypedBlockInAListItemWhoseRowRecordsNoContainerReadsAsTheCoverageReadD
 			after, afterKind, afterAddress, kind, address)
 	}
 
-	coverage := decodeBody[model.IssueCoverage](t, treesRequest(t, handler, "/api/v1/issues/"+issue.Key+"/coverage", true))
+	coverage := decodeBody[displaymodel.IssueCoverage](t, treesRequest(t, handler, "/api/v1/issues/"+issue.Key+"/coverage", true))
 	covered := json.RawMessage(requirementOf(t, coverage, "r1").TextTree)
 	if want := sameShape(t, pmdoc.DisplayJSON(content, pmdoc.DisplayLatest)); covered == nil || !bytes.Equal(sameShape(t, covered), want) {
 		t.Errorf("the coverage read's text_tree of r1 is\n\t%s\nwant the tree of its content %q\n\t%s", covered, content, want)
@@ -841,7 +842,7 @@ func TestTheReferenceTargetsReadReadsTheNotesOfAtMostSixteenDocuments(t *testing
 	target := referenceTargetsOf(references...)
 
 	first := treesRequest(t, handler, target, true)
-	read := decodeBody[model.ReferenceTargets](t, first).Targets
+	read := decodeBody[displaymodel.ReferenceTargets](t, first).Targets
 	if len(read) != len(paragraphs) {
 		t.Fatalf("the read answered %d members, want one for each of the %d documents' paragraphs", len(read), len(paragraphs))
 	}
@@ -865,7 +866,7 @@ func TestTheReferenceTargetsReadReadsTheNotesOfAtMostSixteenDocuments(t *testing
 	if etag, repeated := first.Header().Get("ETag"), again.Header().Get("ETag"); etag == "" || repeated != etag {
 		t.Errorf("the request sent again carries the ETag %q, and the first %q, want the first's tag again", repeated, etag)
 	}
-	repeated := decodeBody[model.ReferenceTargets](t, again).Targets
+	repeated := decodeBody[displaymodel.ReferenceTargets](t, again).Targets
 	if len(repeated) != len(read) {
 		t.Fatalf("the request sent again answered %d members, want the %d of the first", len(repeated), len(read))
 	}
@@ -1059,8 +1060,8 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	}
 	target := referenceTargetsOf(references...)
 	plain := treesRequest(t, handler, target, false)
-	bare := decodeBody[model.ReferenceTargets](t, plain).Targets
-	read := decodeBody[model.ReferenceTargets](t, treesRequest(t, handler, target, true)).Targets
+	bare := decodeBody[displaymodel.ReferenceTargets](t, plain).Targets
+	read := decodeBody[displaymodel.ReferenceTargets](t, treesRequest(t, handler, target, true)).Targets
 	if len(bare) != len(references) || len(read) != len(references) {
 		t.Fatalf("the reads answered %d and %d members, want %d each", len(bare), len(read), len(references))
 	}
@@ -1130,8 +1131,8 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 
 	nestedTarget := referenceTargetsOf(references[9])
 	firstRead, secondRead := treesRequest(t, handler, nestedTarget, true), treesRequest(t, handler, nestedTarget, true)
-	first := decodeBody[model.ReferenceTargets](t, firstRead).Targets
-	second := decodeBody[model.ReferenceTargets](t, secondRead).Targets
+	first := decodeBody[displaymodel.ReferenceTargets](t, firstRead).Targets
+	second := decodeBody[displaymodel.ReferenceTargets](t, secondRead).Targets
 	if len(first) != 1 || len(second) != 1 || first[0].TextTree == nil {
 		t.Fatalf("the reads of the nested callout answered %#v and %#v, want one member with a text_tree each", first, second)
 	}
@@ -1240,7 +1241,7 @@ func TestTheReferenceTargetsETagCoversABlocksWholeText(t *testing.T) {
 
 	first := treesRequest(t, handler, target, true)
 	etag := first.Header().Get("ETag")
-	before := decodeBody[model.ReferenceTargets](t, first).Targets
+	before := decodeBody[displaymodel.ReferenceTargets](t, first).Targets
 	if len(before) != 1 || before[0].Gone {
 		t.Fatalf("the read answered %#v, want the plan task", before)
 	}
@@ -1268,7 +1269,7 @@ func TestTheReferenceTargetsETagCoversABlocksWholeText(t *testing.T) {
 		t.Fatalf("the set whose block changed past its excerpt answered status=%d etag=%q (was %q), want the new answer under a new tag",
 			changed.Code, changed.Header().Get("ETag"), etag)
 	}
-	after := decodeBody[model.ReferenceTargets](t, changed).Targets
+	after := decodeBody[displaymodel.ReferenceTargets](t, changed).Targets
 	if len(after) != 1 || after[0].Name != before[0].Name {
 		t.Fatalf("the changed set answered %#v, want the name %q unchanged", after, before[0].Name)
 	}
@@ -1293,7 +1294,7 @@ func TestLiveCoverageReadsTheRenderGrammarOnANonCreatingBuild(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("coverage with trees %t: status=%d body=%s", trees, response.Code, response.Body.String())
 		}
-		answer := decodeBody[model.IssueCoverage](t, response)
+		answer := decodeBody[displaymodel.IssueCoverage](t, response)
 		if len(answer.Requirements) != 1 || answer.Requirements[0].BlockID != "r1" || answer.Requirements[0].Text != "x" {
 			t.Fatalf("coverage with trees %t lists %+v, want only r1 holding formula x", trees, answer.Requirements)
 		}
@@ -1343,7 +1344,7 @@ func TestLiveFootnotesReadTheRenderGrammarOnANonCreatingBuild(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("reference targets: status=%d body=%s", response.Code, response.Body.String())
 	}
-	answer := decodeBody[model.ReferenceTargets](t, response).Targets
+	answer := decodeBody[displaymodel.ReferenceTargets](t, response).Targets
 	if len(answer) != 1 || answer[0].Gone {
 		t.Fatalf("reference targets gives %+v, want r1", answer)
 	}

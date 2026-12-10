@@ -306,20 +306,26 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 }
 
 // replaceVersionRefs reconciles the document's references, dated versionAt, to the mentions
-// located in its version, records excerpts on them by the record rule (refs.RecordExcerpts,
-// queued with refs.QueueRecordExcerpts), and counts the targets moved, which its blocks and their
-// mentions moved, as well. A document mention shows the block holding it as its excerpt, so a
-// target whose served answer the record moves is counted beside the ones whose edges the version
-// inserted or deleted (refs.ExcerptsMoved, worked out here by the record rule before the
-// reconciliation and the excerpts are written, in that order, by one write). blocksIndexed says
-// the caller queued the version's block index in tx first and that index won the revision fence,
-// which is what lets the reconciliation, queued after it, settle the document's row of the forms
-// queue in the statement that settles the whole grammar's (refs.Replacement.SettlingForms);
-// whether excerpts is nil decides only whether the excerpts are recorded or owed. math is the
-// grammar version's row is stamped in (pmdoc.StampReadsMath of its renderer_version, which each
-// caller reads with the version's writer: versionWriterOf), which the record compares the grammar
-// of each mention row's stamp with, in its read phase (refs.ExcerptsMoved) and its write
-// (refs.QueueRecordExcerpts) alike.
+// located in its version. With non-nil excerpts it inserts new mentions holding the version's cut
+// or known absence (refs.Replacement.QueueWithExcerpts). It still queues refs.QueueRecordExcerpts
+// afterward in the same batch to record owed or changed survivors, advance freshness and settle
+// eligible excerpt debt, even when no mention needs an UPDATE. With nil excerpts new mentions
+// start owed (refs.Replacement.Queue).
+//
+// It counts the targets moved, which its blocks and their mentions moved, as well. A document
+// mention shows the block holding it as its excerpt, so a target whose served answer the record
+// moves is counted beside the ones whose edges the version inserted or deleted
+// (refs.ExcerptsMoved, worked out here by the record rule before the reconciliation and the
+// excerpts are written, in that order, by one write). blocksIndexed says the caller queued the
+// version's block index in tx first and that index won the revision fence, which is what lets the
+// reconciliation, queued after it, settle the document's row of the forms queue in the statement
+// that settles the whole grammar's (refs.Replacement.SettlingForms).
+//
+// math is the grammar version's row is stamped in (pmdoc.StampReadsMath of its renderer_version,
+// which each caller reads with the version's writer: versionWriterOf), which the record compares
+// the grammar of each mention row's stamp with, in its read phase (refs.ExcerptsMoved) and its
+// write (refs.QueueRecordExcerpts) alike. A mention QueueWithExcerpts inserts is stamped version,
+// so it reads in that grammar from its insert on.
 //
 // A nil excerpts is a version whose excerpts the write cannot cut: it owes the document's excerpts
 // whole, in one row (refs.OweExcerpts), writes none of its mention rows, and moves no freshness,
@@ -362,7 +368,11 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		return model.ReferenceChanges{}, err
 	}
 	return changes, write(ctx, tx, func(b *store.WriteBatch) error {
-		replacement.Queue(b)
+		if excerpts != nil {
+			replacement.QueueWithExcerpts(b, version, excerpts)
+		} else {
+			replacement.Queue(b)
+		}
 		writeExcerpts(b)
 		return nil
 	})

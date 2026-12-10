@@ -254,9 +254,9 @@ func asksQuestion(current askBlock, edit AskBlockEdit) bool {
 	if err != nil || question != markdown {
 		return false
 	}
-	readMath := pmdoc.WritesMath(nil)
-	if edit.QuestionRendered {
-		readMath = edit.QuestionMath
+	readMath := edit.QuestionMath
+	if !edit.QuestionRendered {
+		readMath = pmdoc.WritesMath(nil)
 	}
 	return math == readMath
 }

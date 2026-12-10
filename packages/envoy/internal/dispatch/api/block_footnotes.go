@@ -11,8 +11,8 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -101,7 +101,7 @@ func (read renderingRead) grammar() pmdoc.DisplayGrammar {
 // process's display cache or built where the cache holds none (builtDisplayTree), once resolve has
 // the tree with the stand-ins and so knows the block needs it. The shape is the block's own and no
 // fault of the read, so nothing is logged for it.
-func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *model.DisplayTree, markdown string, source blockTreeSource) {
+func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, markdown string, source blockTreeSource) {
 	if trees == nil || markdown == "" {
 		return
 	}
@@ -111,10 +111,10 @@ func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *
 	}
 	trees.intoGrammar(mode, func(tree json.RawMessage) {
 		if shown, ok := withoutStandInDefinitions(tree, len(source.labels)); ok {
-			*field = model.DisplayTree(shown)
+			*field = displaymodel.DisplayTree(shown)
 			return
 		}
-		*field = model.DisplayTree(builtDisplayTree(pmdoc.TextSum(markdown), markdown, mode, source.read.grammar()))
+		*field = displaymodel.DisplayTree(builtDisplayTree(pmdoc.TextSum(markdown), markdown, mode, source.read.grammar()))
 	}, pmdoc.WithStandInDefinitions(markdown, source.labels), source.read.grammar())
 }
 
