@@ -126,8 +126,6 @@ func refusedBoot(t *testing.T, b *twoBuilds, url, binary, which, want string) {
 // written had it moved the row to the file's own identity, the earlier design: N then refuses the
 // row and exits 1, naming it, which is the boot this row exists to keep.
 func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 1)
 	b := newTwoBuilds(t)
 	ctx := context.Background()
 	next, files := nextRelease(t, editedMigration)
@@ -192,8 +190,6 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 // old setup, a database N+1 migrated from empty, which records N+1's texts as applied: N refuses it
 // and exits 1, naming each, which is the red lane production's order keeps away.
 func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 1)
 	b := newTwoBuilds(t)
 	next, files := nextRelease(t, editedMigration, attributionRule)
 

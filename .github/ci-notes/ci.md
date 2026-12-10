@@ -740,12 +740,8 @@ ci.yaml hands the input to ci-job-dispatch-two-builds.yaml as `previous`, empty 
 run. Its step "Resolve the previous build's commit" resolves it with `build-dispatch-build.sh
 --commit <it> --resolve`, which refuses a commit outside the history of HEAD or older than
 legion-envoy-v30.11.0, and prints the release tags at it. The previous build's cache entry is the
-one ci-caches.yaml saved in main's scope when that release was tagged.
-legion-envoy-v30.11.0 is the harness's boot-compatibility floor, not a promise that every newer feature exists in that release.
-A row that asserts a newer feature can fail on a version gap when a dispatch names an older build.
-`dispatch-two-builds-same` admits `workflow_dispatch` only when `inputs.ref_is_main == 'true'`, passed from `.github/workflows/ci.yaml#needs.changes.outputs.ref_is_main`.
-Every admitted event also requires `bazel_units['dispatch-two-builds']['same'] != null`.
-A dispatch that names a previous build runs off main, so it skips the same-build job.
+one ci-caches.yaml saved in main's scope when that release was tagged. The `if:` of
+dispatch-two-builds-same admits no dispatch, so the run skips it.
 
 ## A dispatch can run the formal models at deep depth
 
@@ -3388,16 +3384,10 @@ which is what a rolling release runs, and drives each build's CLI, stored docume
 socket and bus traffic against the other (cmd/dispatch/README.md, "Two builds at once"). They
 build only under the `twobuild` tag and are a job of their own for the reason
 dispatch-multiprocess is: a row waits out durable hand-overs and settings polls, tens of seconds
-each, and the earlier builds are built here first.
-The parallel rows that start Dispatch processes call `t.Parallel()` first and reserve `dispatchSlots` as their second statement, before any helper that can start a process.
-Each reserves the most Dispatch processes it can run at once; a row that starts none reserves none.
-The reservation comes before `laneDatabase`'s `sync.Once` and `previousBuildOwnerLockProtocol`'s mutex, so a row that holds either cannot wait for slots held by rows waiting on it.
-Two rows stay serial with `// Not parallel:` reasons because load from other rows could break their time bounds.
-
-Most rows run the previous build, the newest
+each, and the earlier builds are built here first. Most rows run the previous build, the newest
 legion-envoy-v* release in the history of origin/main, or the commit a dispatch names
 (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone); build-dispatch-build.sh resolves it,
-which needs main's history and the release tags, and builds it in archive mode. The job checks
+which needs main's history and the release tags, and builds it from `git archive`. The job checks
 out its own commit alone and then fetches main and the release tags with their history but none
 of their files (`--filter=blob:none`), which `git archive` fetches for a commit when it builds it:
 the whole repository, 3,242 branches and 3,710 tags on 2026-11-23, took the checkout to its
@@ -3406,10 +3396,6 @@ The first-rollout row runs the first-rollout build instead, the newest release b
 that registers its schema numbers: the job pins it by its commit (FIRST_ROLLOUT_COMMIT), the
 resolve step fails when its tag, legion-envoy-v30.20.2, names another commit, and the job builds
 it the same way.
-`//packages/envoy/scripts:dispatch_previous_build` and `//packages/envoy/scripts:dispatch_first_rollout_build` run concurrently in archive mode, even when their commit is `HEAD`.
-On a cache miss, the script first tries the release image's server and web app through optional Docker, using `.github/scripts/repo-paths.sh` for the image path.
-If the image cannot supply them, it builds both from archive source and prints the reason.
-The archive supplies the other parts either way, and `ORIGIN` records the source of the server and web app (packages/envoy/scripts/README.md, "build-dispatch-build.sh").
 Each build is cached by its commit and the hash of the script that built it. The script removes
 the archive it built in (src/) once it has copied the parts out, since the test reads only those
 parts, so the entry holds the build alone. The `!<dir>/src` line the cache steps' path lists
@@ -3440,7 +3426,6 @@ and the rows get a database of their own, since they truncate it. The called fil
 dispatch-two-builds-same job also runs the Go suite with this tree's own build as the previous
 build, beside this job and not after it, on the runs its own `if:` admits (that job's comment
 says why).
-`dispatch-two-builds-same` builds in its checkout with `--checkout --commit HEAD` through `//packages/envoy/scripts:dispatch_same_build`.
 
 ## Why the two-builds jobs restore go-envoy-test
 
@@ -3458,9 +3443,10 @@ go-envoy-test with `go test -count=1 -run '^$' ./...` over the envoy module, whi
 test binary of every package and runs no test, so it holds what both steps' host go builds (the
 twobuild test step is a Bazel run, whose test binary Bazel's caches hold). The
 restore is a read of an entry that already exists: it adds no bytes to the repository's cache.
-dispatch-two-builds-same's "Build this tree as the previous build" runs `//packages/envoy/scripts:dispatch_same_build` in the job's checkout after `bun install`.
-It warms the native Go build cache reused by `cmdtest.Build` inside the Bazel-run twobuild suite, whose `testcheckout.Find()` resolves that same checkout.
-This cache reuse is separate from Bazel's compilation of the test binary (packages/envoy/scripts/README.md, "build-dispatch-build.sh").
+dispatch-two-builds-same's "Build this tree as the previous build" reads the same caches: the
+modules and the compiled dependencies match, while the tree's own packages, built from the
+script's `git archive` directory, compile again, since without -trimpath Go keys a package
+outside the module cache on its directory.
 
 ## Why the envoy lanes with a database restore go-envoy-test
 

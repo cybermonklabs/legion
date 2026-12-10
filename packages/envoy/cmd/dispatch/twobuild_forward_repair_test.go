@@ -323,9 +323,6 @@ func uploadForwardRepairDocument(t *testing.T, process *dispatchProcess, key, na
 }
 
 func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
-	t.Parallel()
-	// Three processes on one Postgres at once: the broker, R, and F or, after F's crash, N.
-	dispatchSlots.reserve(t, 3)
 	evidencePath, emitEvidence := os.LookupEnv("DISPATCH_FORWARD_REPAIR_EVIDENCE")
 	if emitEvidence {
 		if err := prepareForwardRepairEvidence(evidencePath); err != nil {
@@ -532,7 +529,6 @@ func prepareForwardRepairEvidence(path string) error {
 }
 
 func TestForwardRepairEvidencePreparation(t *testing.T) {
-	t.Parallel()
 	t.Run("stale success", func(t *testing.T) {
 		path := writeFile(t, "evidence.json", `{"success":true}`)
 		other := filepath.Join(filepath.Dir(path), "unrelated.json")
@@ -616,9 +612,6 @@ func writeForwardRepairEvidence(t *testing.T, path string, verdict forwardRepair
 }
 
 func TestForwardRepairDeniesDispatchPublishWithListenerGrant(t *testing.T) {
-	t.Parallel()
-	// One process on the lane's Postgres: the broker, counted as the transition row counts its own.
-	dispatchSlots.reserve(t, 1)
 	broker, set := openForwardRepairBuild(t, "DISPATCH_BROKER_BUILD", "envoy-broker")
 	binary := broker.binary
 	if !set {

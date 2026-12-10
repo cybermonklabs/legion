@@ -1830,70 +1830,12 @@ Builds one Dispatch build from a commit of this repository into a directory, for
 test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild`), which runs it beside this tree
 on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
-the other build's server. It makes no worktree or branch. In archive mode, when Docker can pull
-the image the release published of the commit, the server and web app are that image's published
-bytes instead of new builds. Otherwise, and always in checkout mode, the script builds them from
-source as that commit's image build does: the contracts' `gen:go` and `build`, `bun run build:web`,
-and `go build ./cmd/dispatch` with `GOTOOLCHAIN=auto` and
-`-ldflags "-X main.buildCommit=<sha>"`. A source web build is stamped with `DISPATCH_BUILD=<sha>`,
-so the stamp stays the same across source builds of that commit. Published web bytes keep the
-image build's stamp instead. The script adds `-buildvcs=false` to its server build, so a build in
-the checkout carries no VCS stamp either, as the archive copy's and the image's carry none.
-From either source it builds the contracts bundle and runs the commit's own
-`packages/envoy-client/scripts/build-dispatch-cli.sh`.
-
-The script chooses between two modes after its refusals and prints one note on stderr naming the
-mode taken (and, in archive mode at `HEAD`, that `--checkout` was not given, or each condition that
-failed):
-
-- **Checkout mode** builds in the repository checkout itself. The script takes it only with
-  `--checkout` and when all three hold: the resolved commit equals `HEAD`,
-  `git status --porcelain` prints nothing (no staged, unstaged, or untracked non-ignored file),
-  and `node_modules` is a directory at the repository root. It makes no copy and no second
-  `bun install`, and a later `go test -tags twobuild ./cmd/dispatch` in the checkout reuses the
-  server's compile from Go's build cache. The build must leave the checkout as `HEAD` has it:
-  after the build, `git status --porcelain` must still print nothing, or the script fails, names
-  each path with its status code, restores nothing itself, and writes no `COMMIT`. Restore a
-  tracked path with `git checkout HEAD -- <path>`, and remove an untracked one (`??`). The
-  script's header gives the reasons.
-- **Archive mode** runs in every other case (no `--checkout`, a commit other than `HEAD`, a dirty
-  working tree, or absent `node_modules`). It first takes the server and the web app from the
-  image the release published of the commit, `ghcr.io/cybermonklabs/legion/envoy:<full sha>` (the
-  name `.github/scripts/repo-paths.sh envoy_image` prints), where
-  `packages/envoy/docker/Dockerfile` put them at `/usr/local/bin/envoy-dispatch` and
-  `/srv/dispatch-web`. On Linux with `docker` and `timeout` on PATH, it pulls the image for
-  `linux` and `go env GOARCH`, reads the digest its
-  registry gave it (the image's RepoDigest in `ghcr.io/cybermonklabs/legion/envoy`, which
-  `docker image inspect` lists), creates a container that it never starts, copies the two paths
-  into `<dir>/image` with `docker cp`, and removes that container by its ID even when a copy
-  fails. Docker verifies the layer digests and applies layer deletions; the script does not
-  interpret OCI layers itself. The pull is bounded to 120 s and each other Docker operation to
-  60 s, with a 10 s kill grace. The pulled image stays in Docker's store. Both parts are staged
-  before either is published. An image whose server's `-X main.buildCommit` names another commit
-  is refused: the script removes both staged parts, its note names the refusal, and it builds both
-  parts from the archive. CI keys its cache of each earlier build on this script's
-  hash, so every pull request that edits the script builds both earlier builds of the
-  `dispatch-two-builds` job, and the release already ran the two slowest steps of each,
-  `bun run build:web` and `go build`. The image's web app is the one the release served, stamped by
-  the image build's clock rather than `DISPATCH_BUILD=<sha>`, and the same bytes in every run
-  that reads it. Docker and `timeout` are optional: without either, on a system other than Linux,
-  or when the image is unavailable or a Docker operation fails or times out, the script builds
-  both parts from the archive. One note on stderr names the source: the image reference with its
-  digest and platform, or the archive and why. Then the script extracts `git archive <commit>`
-  into `<dir>/src`, runs `bun install --frozen-lockfile` there, runs the build steps for the parts
-  the image did not give, copies the parts out, and removes `<dir>/src` and `<dir>/image` before
-  writing `ORIGIN` and `COMMIT`. A source build needs only `git`, `tar`, `go` and `bun`.
-
-`--checkout` asks for checkout mode, which the script then takes only when all three conditions hold; without it, every build runs in a directory of its own, a build of `HEAD` too.
-Only CI's `dispatch-two-builds-same` job opts into `--checkout` through `//packages/envoy/scripts:dispatch_same_build`, and nothing else runs in that checkout while it builds.
-That target takes its `--out` directory from `DISPATCH_PREVIOUS_BUILD`.
-The build warms the native Go build cache reused by `cmdtest.Build` inside the Bazel-run twobuild suite; Bazel's `rules_go` compiles the suite's test binary separately.
-That job's unit `same` holds the target too, so its later `bazel-test` step runs the target again, and the script finds the matching `COMMIT` in `DISPATCH_PREVIOUS_BUILD` and returns without rebuilding.
-`dispatch-two-builds` runs `dispatch_previous_build` and `dispatch_first_rollout_build` concurrently in archive mode, so neither build writes the checkout's dashboard or generated Go files.
-Both targets declare `build-dispatch-build.sh` and `.github/scripts/repo-paths.sh` as inputs.
-CI runs each of the three targets with `--test_env=GITHUB_REPOSITORY`, so `repo-paths.sh envoy_image` derives the release image path from the calling repository.
-`dispatch-browser.yaml`'s multiprocess job places its own dashboard in `web/dist` after its previous build and refuses one it finds there.
-With `--resolve`, `--checkout` changes only the mode note.
+the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
+worktree or branch, and builds each part as that commit's own image build does:
+`bun install --frozen-lockfile`, the contracts' `gen:go` and `build`, `bun run build:web`, the
+commit's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build ./cmd/dispatch`
+with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. `bun run build:web` is stamped
+with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
@@ -1903,30 +1845,21 @@ packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir>
 `--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of
 `git merge-base HEAD origin/main`, so it needs `origin/main` and the tags fetched. `--commit HEAD`
 builds the current branch the same way. The script refuses a commit that is not an ancestor of
-`HEAD`, and a commit older than the release `legion-envoy-v30.11.0`, the oldest build the
-two-build harness can boot beside this tree: that release carries migration 0117, from which two
-builds share one database, and migration 20261111210103, after which every project it creates must
-name a default assignee (`cmd/dispatch/README.md`, "Database migrations"), serves on a socket
-handed to it, which the browser harness holds for it, and knows the one dev sign-in cookie key
-that run gives both of its servers. A row that asserts a newer feature holds only beside a
-previous build that has it: the default previous build (`--previous-release`) and
-`release_publish`'s dispatch (the release before each tag) do, and an older build named by hand
-can fail such rows on a version gap. `<dir>` must be absent or empty, or already hold a complete
-build of the same commit, which the script leaves as it is. It then holds
+`HEAD`, and a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
+can run as the earlier side: that release carries migration 0117, from which two builds share one
+database, and migration 20261111210103, after which every project it creates must name a default
+assignee (`cmd/dispatch/README.md`, "Database migrations"), serves on a socket handed to it, which
+the browser harness holds for it, and knows the one dev sign-in cookie key that run gives both of
+its servers. `<dir>` must be absent or empty, or already
+hold a complete build of the same commit, which the script leaves as it is. It then holds
 `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from
-the commit, then `ORIGIN`, and `COMMIT`, the full sha, written last. `ORIGIN` says where the
-server and the web app came from, `source <sha>` or `image <image>@sha256:<digest> linux/<arch>`;
-`dispatch.js` and the test data come from the commit's tree either way. The script prints it as
-`ORIGIN <dir>: <origin>` on stderr when it builds `<dir>` and when it leaves a complete one as it
-is. It leaves a `<dir>` whose `COMMIT` names the commit but that holds no `ORIGIN` (an earlier
-version of the script built it) as it is too, with a note that nothing records where its server
-and web app came from; remove it, or give an empty directory, for a build that records `ORIGIN`.
-Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
+the commit, and `COMMIT`, the full sha, written last. Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to
+run the two-build test.
 
-`--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals, prints the same
-mode note to stderr, and prints only the full sha on stdout, which CI's `dispatch-two-builds` job
-(`.github/workflows/ci.yaml`) keys its cache of the build by before it builds.
+`--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals and prints the full
+sha the script would build, which CI's `dispatch-two-builds` job (`.github/workflows/ci.yaml`) keys
+its cache of the build by before it builds.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve

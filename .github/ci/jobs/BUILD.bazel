@@ -580,7 +580,6 @@ job_steps_test(
         "//.github/scripts:fetch-main-history.sh",
         # The dashboard job's step "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
-        "//.github/scripts:repo-paths.sh",
         # The multiprocess job's step "Find the retention pair the roll rows need".
         "//packages/dispatch:e2e/tools/retention-pair.ts",
         "//packages/envoy:go.mod",
@@ -661,7 +660,6 @@ job_steps_test(
         "//:.github/workflows/ci-job-dispatch-two-builds.yaml",
         "//.github/scripts:fetch-main-history.sh",
         "//.github/scripts:go-tagged-tests.sh",
-        "//.github/scripts:repo-paths.sh",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:build-dispatch-build.sh",
     ],
@@ -1464,7 +1462,6 @@ job_steps_test(
         ":pg_connection_ceiling",
         "//:bun_install_inputs",
         "//.github/scripts:go-tagged-tests.sh",
-        "//.github/scripts:repo-paths.sh",
         "//packages/contracts:head_build_inputs",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:build-dispatch-build.sh",
@@ -1472,14 +1469,13 @@ job_steps_test(
 )
 
 # dispatch-two-builds-same (ci-job-dispatch-two-builds.yaml), its unit same: the step "Build this
-# tree as the previous build" runs //packages/envoy/scripts:dispatch_same_build, which invokes
-# build-dispatch-build.sh --checkout --commit HEAD in the job's checkout after
+# tree as the previous build" runs //packages/envoy/scripts:dispatch_previous_build with
+# PREVIOUS_COMMIT=HEAD, and build-dispatch-build.sh builds this tree from its `git archive`:
 # `bun install --frozen-lockfile` (the install's inputs, and the postinstall's
-# packages/contracts/scripts/gen-api.ts). There is no git archive or second install. The build
-# runs the contracts' `bun run gen:go` and `bun run build`, `bun run build:web` in packages/dispatch,
-# `go build ./cmd/dispatch` in packages/envoy under the root Go workspace, the dispatch command's
-# bundle by packages/envoy-client's build-dispatch-cli.sh, and copies of pmdoc's corpus and block
-# manifest and of text's testdata. The unit's Go suite reads
+# packages/contracts/scripts/gen-api.ts), the contracts' `bun run gen:go` and `bun run build`,
+# `bun run build:web` in packages/dispatch, `go build ./cmd/dispatch` in packages/envoy under the
+# root Go workspace, the dispatch command's bundle by packages/envoy-client's build-dispatch-cli.sh,
+# and copies of pmdoc's corpus and block manifest and of text's testdata. The unit's Go suite reads
 # that build, and its test target holds the Go sources, envoy-client and pmdoc but not the install,
 # the contracts, the web app or go.work, so this target holds what the build reads, and a change to
 # one runs the unit whole. The previous release's and the first rollout's builds read their own
@@ -1494,7 +1490,6 @@ job_steps_test(
     data = [
         ":dispatch_two_builds_same_go_srcs",
         "//:bun_install_inputs",
-        "//.github/scripts:repo-paths.sh",
         "//:go_work",
         "//packages/contracts:head_build_inputs",
         "//packages/dispatch:build_inputs",

@@ -1330,7 +1330,6 @@ exports_files(
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
-        "//packages/envoy/scripts:__pkg__",
     ],
 )
 
