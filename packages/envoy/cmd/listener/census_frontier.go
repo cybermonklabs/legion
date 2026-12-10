@@ -814,8 +814,11 @@ func (e *censusFrontier) forgetRecorded() {
 // not committed, so it is unacknowledged and comes again. Its one commit holds the awaited
 // sequences the stream still holds joined with those messages, the frontier at d where d is above
 // it, and the uncounted total grown by the awaited sequences the stream removed and by the holes
-// in (F, d]. The joined list is checked against the record's bound before the commit and never
-// cut. The commit is made even where it changes nothing, since it is what refuses a former
+// in (F, d]. A removed sequence or a hole that this engine observed in a batch it could not
+// record is in its histograms already, so the commit records it as counted and adds it to no
+// uncounted total (uncountedOf, holesIn); it stays in observed until the commit lands
+// (forgetRecorded). The joined list is checked against the record's bound before the commit and
+// never cut. The commit is made even where it changes nothing, since it is what refuses a former
 // holder's commit.
 func (e *censusFrontier) startOnRecord(ctx context.Context, read censusstate.FrontierRead, pin string, through uint64) (bool, error) {
 	record := *read.Record
@@ -830,7 +833,7 @@ func (e *censusFrontier) startOnRecord(ctx context.Context, read censusstate.Fro
 	case info.PinnedClientID != pin:
 		return false, errCensusNotPinned
 	}
-	update := censusstate.FrontierUpdate{Frontier: record.Frontier, Awaited: retained, Uncounted: record.Uncounted + uint64(removed)}
+	update := censusstate.FrontierUpdate{Frontier: record.Frontier, Awaited: retained, Uncounted: record.Uncounted + e.uncountedOf(removed)}
 	if delivered := max(info.Delivered, through); delivered > record.Frontier {
 		stored, err := e.storedIn(ctx, record.Frontier, delivered, censusstate.MaxAwaited-len(retained))
 		if err != nil {
@@ -838,7 +841,7 @@ func (e *censusFrontier) startOnRecord(ctx context.Context, read censusstate.Fro
 		}
 		update.Frontier = delivered
 		update.Awaited = append(update.Awaited, stored...)
-		update.Uncounted += delivered - record.Frontier - uint64(len(stored))
+		update.Uncounted += e.holesIn(record.Frontier, delivered, stored)
 	}
 	landed, _, err := e.write(ctx, read, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {
 		return e.cfg.store.CommitFrontier(ctx, read, update)
@@ -856,9 +859,9 @@ func (e *censusFrontier) startOnRecord(ctx context.Context, read censusstate.Fro
 // holds between that floor and d, the durable's delivered sequence or through where that is
 // higher (startOnRecord), are awaited, except those of counted, a batch this engine counted and
 // holds, which the same write records as counted; the sequences of that range the stream no
-// longer holds add to the uncounted total; and the frontier is d. The write is fenced where read
-// found the key, revision 0 in a new bucket or the revision of the other stream's record, so of
-// two listeners one write lands.
+// longer holds add to the uncounted total, but those this engine observed (holesIn); and the
+// frontier is d. The write is fenced where read found the key, revision 0 in a new bucket or the
+// revision of the other stream's record, so of two listeners one write lands.
 func (e *censusFrontier) startNewCount(ctx context.Context, read censusstate.FrontierRead, stream, pin string, through uint64, counted []uint64) (bool, error) {
 	info, err := e.info(ctx)
 	switch {
@@ -872,7 +875,7 @@ func (e *censusFrontier) startNewCount(ctx context.Context, read censusstate.Fro
 	if err != nil {
 		return false, err
 	}
-	baseline := censusstate.Baseline{Stream: stream, Sequence: floor, Frontier: delivered, Uncounted: delivered - floor - uint64(len(stored))}
+	baseline := censusstate.Baseline{Stream: stream, Sequence: floor, Frontier: delivered, Uncounted: e.holesIn(floor, delivered, stored)}
 	for _, sequence := range stored {
 		if _, held := slices.BinarySearch(counted, sequence); !held {
 			baseline.Awaited = append(baseline.Awaited, sequence)
@@ -907,9 +910,10 @@ func (e *censusFrontier) countReset(record censusstate.Frontier) {
 // whether the stream still holds it, with gets of the next stored message at or after a sequence
 // (nextStored): a get that answers the sequence itself proves it stored, and one that answers a
 // later sequence, or that the stream holds none at or after it, proves it removed, and every
-// awaited sequence the get passed with it. It answers the sequences still stored and how many
-// were removed. Any other answer of a get proves nothing, and fails the whole reconciliation.
-func (e *censusFrontier) reconcile(ctx context.Context, awaited []uint64) (retained []uint64, removed int, err error) {
+// awaited sequence the get passed with it. It answers the sequences still stored and those
+// removed, each ascending. Any other answer of a get proves nothing, and fails the whole
+// reconciliation.
+func (e *censusFrontier) reconcile(ctx context.Context, awaited []uint64) (retained, removed []uint64, err error) {
 	// next is the stored sequence the last get answered, and none says a get answered that the
 	// stream holds no message at or after its sequence.
 	var next uint64
@@ -921,16 +925,42 @@ func (e *censusFrontier) reconcile(ctx context.Context, awaited []uint64) (retai
 			case errors.Is(err, nats.ErrMsgNotFound):
 				none = true
 			case err != nil:
-				return nil, 0, fmt.Errorf("prove whether the stream still holds the awaited sequence %d: %w", sequence, err)
+				return nil, nil, fmt.Errorf("prove whether the stream still holds the awaited sequence %d: %w", sequence, err)
 			}
 		}
 		if !none && next == sequence {
 			retained = append(retained, sequence)
 		} else {
-			removed++
+			removed = append(removed, sequence)
 		}
 	}
 	return retained, removed, nil
+}
+
+// uncountedOf is how many of removed, sequences the stream proved removed, are uncounted: each
+// but those this engine observed in a batch it has not seen recorded (observed), which are in its
+// histograms already, so the commit that classifies them records them as counted.
+func (e *censusFrontier) uncountedOf(removed []uint64) uint64 {
+	var uncounted uint64
+	for _, sequence := range removed {
+		if _, seen := e.observed[sequence]; !seen {
+			uncounted++
+		}
+	}
+	return uncounted
+}
+
+// holesIn is how many sequences of (after, through] that stored, the ascending sequences the
+// stream holds there, leaves out are uncounted: each but those this engine observed in a batch it
+// has not seen recorded, as uncountedOf says.
+func (e *censusFrontier) holesIn(after, through uint64, stored []uint64) uint64 {
+	holes := through - after - uint64(len(stored))
+	for sequence := range e.observed {
+		if _, held := slices.BinarySearch(stored, sequence); sequence > after && sequence <= through && !held {
+			holes--
+		}
+	}
+	return holes
 }
 
 // storedIn lists the sequences of the messages the stream holds in (after, through], ascending,

@@ -912,6 +912,8 @@ The holder takes each batch in this order:
    A message this listener observed in a batch it could not record, its commit refused, unanswered or not made, is not observed again by this listener when the server delivers it again.
    The listener keeps such a message in mind until the record shows it classified, at or below F and not on the awaited list.
    A message the record holds as awaited stays in mind, so this listener commits it without observing it again.
+   Where this listener's start rule proves the removal of a message it keeps in mind, as an awaited sequence or as a hole in (F, d], its start commit records that message as counted, never as `uncounted`, since it is in this listener's histograms already.
+   The message stays in mind until that commit lands.
    A change of the stream's identity empties that memory, since a new stream's sequences start again at 1.
    A successor that takes the count meanwhile still counts such a message again, within the bound below.
 
@@ -1019,9 +1021,12 @@ That neither exists does not prove a first deployment.
   A record whose stream is not the stream's current identity is no record of this one: its frontier and awaited sequences are places in a stream that is gone, as after the stream was deleted and created again.
   The listener logs both identities and never a recovered history.
   With no census durable, it writes a new baseline as above, over that record and at its revision, and counts no reset.
+  A reading sees that change as a new baseline identity in `envoy_stream_census_baseline_sequence` and `envoy_stream_census_baseline_timestamp_seconds`.
   With a census durable, the listener that holds the pin starts a new count from the durable's acknowledgement floor as for a lost record, over that record and at its revision, and adds one to `envoy_stream_census_resets_total`.
-  The old stream's messages above its last committed F are in neither count, as when both objects are deleted.
-  A reading sees the change of stream as a new baseline identity, in `envoy_stream_census_baseline_sequence` and `envoy_stream_census_baseline_timestamp_seconds`, not as a reset.
+  That new count has a baseline identity of its own, at that floor and its own write time.
+  In both cases `uncounted` starts again from 0 under the new baseline identity.
+  A reading joins no counts across the new baseline identity, and does not read that drop of `uncounted` as a counter reset.
+  The old stream's messages that the old count had not classified, which are in no listener's histograms and not yet in U, are in neither count, whether they lie above the last committed F or are awaited at or below it.
   A stream that carries no identity proves nothing: at such a read the census writes no new baseline, commits nothing, and counts and acknowledges nothing, and it logs this once.
   The stream's keeper puts a missing identity back, and a later read decides.
   An empty identity never matches another.

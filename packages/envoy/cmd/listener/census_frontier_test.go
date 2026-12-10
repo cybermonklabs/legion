@@ -794,40 +794,100 @@ func TestALostCommitAnswerIsReadBackByItsNonce(t *testing.T) {
 // server delivers it again, the same listener records and acknowledges it, and observes none of
 // its messages a second time: the batch counts once in its series though it was handed over
 // twice.
+//
+// Where the stream removes one of the batch's messages before the server delivers the batch
+// again, the same holder's start rule proves that removal, as a hole in (F, d] or as an awaited
+// sequence the record holds, and commits it as counted: the message is in its histograms already,
+// so it never grows U.
 func TestABatchWhoseCommitCouldNotBeMadeIsObservedOnce(t *testing.T) {
 	t.Parallel()
-	rig := newFrontierRig(t)
-	relay := testnats.StartUnansweredRelayOn(t, rig.url, kvFrontierSubject)
-	a, first := rig.holding(t, "a", storeThrough(relay.URL()), requestsWithin(time.Second))
-	fetch := a.pausedBeforeFetch(t)
-	batch := rig.storedN(t, 3)
-	rig.deleted(t, batch[1])
-	counted := a.hold(barrierCensusBeforeCommit)
-	fetch.open()
-	counted.await(t)
-	before := rig.frontierRecord(t)
-	relay.Arm(censusCommitRounds)
-	counted.open()
+	// leftUncommitted has a, held before a fetch, take a batch of the stored sequences batch, count
+	// it, and leave it unacknowledged once none of the sends of its commit landed: it holds a
+	// before its next fetch then, and answers that gate.
+	leftUncommitted := func(t *testing.T, rig *frontierRig, a *censusHolder, relay *testnats.UnansweredRelay, fetch *censusGate, batch []uint64) *censusGate {
+		t.Helper()
+		counted := a.hold(barrierCensusBeforeCommit)
+		fetch.open()
+		counted.await(t)
+		before := rig.frontierRecord(t)
+		relay.Arm(censusCommitRounds)
+		parked := a.hold(barrierCensusBeforeFetch)
+		counted.open()
+		if end := a.settled(t); end.End != censusEndLeft || end.LastSeq != batch[len(batch)-1] {
+			t.Fatalf("the batch whose commit could not be made settled as %+v, want %s through %d", end, censusEndLeft, batch[len(batch)-1])
+		}
+		if sent := relay.Sent(); sent != censusCommitRounds {
+			t.Fatalf("the holder sent the batch's commit %d times, want %d, each lost", sent, censusCommitRounds)
+		}
+		if read := rig.frontierRecord(t); read.Revision != before.Revision {
+			t.Fatalf("the record moved to revision %d though no send of the commit landed, want it at %d", read.Revision, before.Revision)
+		}
+		parked.await(t)
+		return parked
+	}
 
-	if end := a.settled(t); end.End != censusEndLeft || end.LastSeq != batch[2] {
-		t.Fatalf("the batch whose commit could not be made settled as %+v, want %s through %d", end, censusEndLeft, batch[2])
-	}
-	if sent := relay.Sent(); sent != censusCommitRounds {
-		t.Fatalf("the holder sent the batch's commit %d times, want %d, each lost", sent, censusCommitRounds)
-	}
-	if read := rig.frontierRecord(t); read.Revision != before.Revision {
-		t.Fatalf("the record moved to revision %d though no send of the commit landed, want it at %d", read.Revision, before.Revision)
-	}
-	if got := a.observed(t); got != 3 {
-		t.Fatalf("the holder counted %d messages, want 3: its first and the batch's two", got)
-	}
+	t.Run("delivered again", func(t *testing.T) {
+		t.Parallel()
+		rig := newFrontierRig(t)
+		relay := testnats.StartUnansweredRelayOn(t, rig.url, kvFrontierSubject)
+		a, first := rig.holding(t, "a", storeThrough(relay.URL()), requestsWithin(time.Second))
+		fetch := a.pausedBeforeFetch(t)
+		batch := rig.storedN(t, 3)
+		rig.deleted(t, batch[1])
+		leftUncommitted(t, rig, a, relay, fetch, []uint64{batch[0], batch[2]}).open()
+		if got := a.observed(t); got != 3 {
+			t.Fatalf("the holder counted %d messages, want 3: its first and the batch's two", got)
+		}
 
-	a.acknowledged(t, batch[2])
-	if got := a.observed(t); got != 3 {
-		t.Fatalf("the holder counted %d messages once the batch came again, want the same 3: sequences %d, %d and %d once each", got, first, batch[0], batch[2])
-	}
-	requireRecord(t, "after the batch came again", rig.frontierRecord(t), batch[2], nil, 1)
-	rig.awaitAcknowledged(t, batch[2])
+		a.acknowledged(t, batch[2])
+		if got := a.observed(t); got != 3 {
+			t.Fatalf("the holder counted %d messages once the batch came again, want the same 3: sequences %d, %d and %d once each", got, first, batch[0], batch[2])
+		}
+		requireRecord(t, "after the batch came again", rig.frontierRecord(t), batch[2], nil, 1)
+		rig.awaitAcknowledged(t, batch[2])
+	})
+
+	t.Run("a message of it removed: a hole at the start rule", func(t *testing.T) {
+		t.Parallel()
+		rig := newFrontierRig(t)
+		relay := testnats.StartUnansweredRelayOn(t, rig.url, kvFrontierSubject)
+		a, first := rig.holding(t, "a", storeThrough(relay.URL()), requestsWithin(time.Second))
+		fetch := a.pausedBeforeFetch(t)
+		batch := rig.storedN(t, 3)
+		parked := leftUncommitted(t, rig, a, relay, fetch, batch)
+		requireRecord(t, "with the batch left uncommitted", rig.frontierRecord(t), first, nil, 0)
+		rig.deleted(t, batch[1])
+		parked.open()
+
+		a.acknowledged(t, batch[2])
+		if got := a.observed(t); got != 4 {
+			t.Fatalf("the holder counted %d messages, want 4: its first and the batch's three, each once", got)
+		}
+		requireRecord(t, "after the start rule found the counted message removed", rig.frontierRecord(t), batch[2], nil, 0)
+		rig.awaitAcknowledged(t, batch[2])
+	})
+
+	t.Run("a message of it removed: an awaited sequence at the start rule", func(t *testing.T) {
+		t.Parallel()
+		rig := newFrontierRig(t)
+		relay := testnats.StartUnansweredRelayOn(t, rig.url, kvFrontierSubject)
+		a := rig.newHolder(t, "a", storeThrough(relay.URL()), requestsWithin(time.Second))
+		fetch := a.hold(barrierCensusBeforeFetch)
+		a.start(t)
+		fetch.await(t)
+		batch := rig.storedN(t, 3)
+		parked := leftUncommitted(t, rig, a, relay, fetch, batch)
+		requireRecord(t, "with the batch awaited by the pin gain's start and left uncommitted", rig.frontierRecord(t), batch[2], batch, 0)
+		rig.deleted(t, batch[1])
+		parked.open()
+
+		a.acknowledged(t, batch[2])
+		if got := a.observed(t); got != 3 {
+			t.Fatalf("the holder counted %d messages, want the batch's 3, each once", got)
+		}
+		requireRecord(t, "after the start rule found the counted message removed", rig.frontierRecord(t), batch[2], nil, 0)
+		rig.awaitAcknowledged(t, batch[2])
+	})
 }
 
 // S5. A holder whose fetch began more than its wait and a second ago reads the durable before it
