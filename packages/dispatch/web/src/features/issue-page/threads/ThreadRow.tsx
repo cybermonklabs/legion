@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { useKept, whileShown } from "../../../components/kept";
+import { type Kept, useKept, whileShown } from "../../../components/kept";
 import { pageHairBorder, pageRowHoverBg, pageWaitingChip } from "../../../theme/classes";
 import {
   focusVisibleRing,
@@ -54,6 +54,9 @@ function FirstLine({
   );
 }
 
+/** A row drawn on its own, which no list keeps: it shows. */
+const LISTED: Kept<unknown> = { hidden: false, value: true };
+
 /**
  * One row of Threads (dispatch://INFRA-5704/spec#b-r-row, R7): one link to its record's address
  * (R12), which draws the six things R7 names and no other mark. What it says comes from the rules
@@ -71,11 +74,14 @@ function FirstLine({
  *
  * The mark, once drawn, stays mounted with the last count it drew, hidden and with no
  * `data-thread-mark`, while the row counts no write (`components/kept.tsx`): the opened record's
- * read mark clears it while the reader may be typing in the record's box.
+ * read mark clears it while the reader may be typing in the record's box. The row itself is kept
+ * so by its list once its record leaves the list's rows (`listed`), hidden and with no
+ * `data-thread-row`.
  */
 export function ThreadRow({
   href,
   issueKey,
+  listed = LISTED,
   mark,
   record,
   text,
@@ -84,6 +90,8 @@ export function ThreadRow({
   readonly href: string;
   /** The issue the record is on, which its first line reads a reference by. */
   readonly issueKey: string;
+  /** The row as its list keeps it (`useKeptRows`); a row drawn on its own shows. */
+  readonly listed?: Kept<unknown>;
   /** The count of new writes (`recordMark`), or undefined for a row with no counted write. */
   readonly mark: string | undefined;
   readonly record: ThreadRecord;
@@ -92,7 +100,11 @@ export function ThreadRow({
 }): ReactNode {
   const kept = useKept(mark);
   return (
-    <li className={`border-b ${pageHairBorder}`} data-thread-row={record.id}>
+    <li
+      className={`border-b ${pageHairBorder}`}
+      hidden={listed.hidden}
+      {...whileShown(listed, { "data-thread-row": record.id })}
+    >
       {/* The link holds one flex item, so its lines stack whether the link is a block or, below
           1280 px, the flex box the floor makes every link (`styles.css`). */}
       <Link

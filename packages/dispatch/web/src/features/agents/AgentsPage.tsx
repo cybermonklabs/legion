@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
@@ -1276,6 +1277,9 @@ function useListWindow(keys: readonly string[], kept: ReadonlySet<string>): List
   return { containerRef, drawn: list.drawn, height: list.height, tops: list.tops };
 }
 
+/** No key: what a list holds while it holds no order (`WindowedList`). */
+const NO_KEYS: readonly string[] = [];
+
 /**
  * The list's own box: as tall as every item, drawn or not, so the scrollbar measures the list
  * rather than the part of it on screen, and each drawn item sits at the place the window
@@ -1284,35 +1288,80 @@ function useListWindow(keys: readonly string[], kept: ReadonlySet<string>): List
  * The box owns the window, which is why it is a component of its own rather than part of the
  * page. The window's state moves with every scroll event the page hears, and the page groups,
  * sorts and filters every listed session on each of its own renders; here a scroll re-renders
- * this box alone, and what the page worked out - `items`, `kept`, `keptAside` and `renderItem` -
- * is untouched by it.
+ * this box alone, and what the page worked out - `items`, `kept`, `asideKeys`, `aside` and
+ * `renderItem` - is untouched by it.
  *
  * The box is a list, and each drawn item - a group's heading or a session's card - is one of its
  * items that says how many the whole list holds (`aria-setsize`) and its own place among them
  * (`aria-posinset`), so a screen reader hears the whole list and where it is in it rather than
  * the drawn items alone. A kept row it no longer holds is a hidden item, which it does not count.
+ *
+ * While a writing box of the page holds the focus (`holdOrder`), the box keeps its children in
+ * the order it last drew them. A row that moves - a read takes it out of Needs you while the
+ * reader types in another row's composer - would otherwise be moved by React with
+ * `insertBefore`, which takes its node out of the page for a moment, and Chromium ends the run of
+ * typing that one undo takes back whenever a node leaves the page between two keys
+ * (`components/kept.tsx`). Each item still takes its new `top`, `aria-posinset` and
+ * `aria-setsize` at once, so the page shows and announces the list in its own order; only the
+ * order of the nodes waits. Every item drawn stays drawn while the hold lasts: a row the move
+ * takes out of the window is drawn at its new place all the same, and a row whose new group is
+ * closed stays mounted and hidden, as a kept row the list no longer holds does. A new item is
+ * appended, which ends no run. The page lets the hold go before the browser acts on a Tab or a
+ * Shift+Tab pressed in the box, and when the box loses the focus (`AgentsPage`): the nodes then
+ * take the list's order, so the focus moves in the order the page shows, and the rows the hold
+ * kept and the window no longer draws go.
+ *
+ * THE LIMIT: while the hold lasts, the nodes stand in the order the list last had, so a screen
+ * reader's browse order, which follows the nodes, reads a moved row where it stood until the box
+ * loses the focus. Its place in the list, `aria-posinset`, is its new one.
  */
 function WindowedList({
+  aside,
+  asideKeys,
+  holdOrder,
   items,
   kept,
-  keptAside,
   renderItem,
 }: {
+  /** A row the list no longer holds, drawn hidden under its key, as the page draws it; null for a
+   *  session the page no longer lists. */
+  aside: (key: string) => ReactNode;
+  /** The kept rows the list no longer holds, which the page draws hidden (`aside`). They ride
+   *  after the drawn items in the one array: two arrays would be two slots, and a row moving
+   *  between them would remount. */
+  asideKeys: readonly string[];
+  /** Whether a writing box of the page holds the focus: the list holds its nodes' order. */
+  holdOrder: boolean;
   /** The page's list in the order it draws it, each item under the key it is drawn with. */
   items: readonly ListItem[];
   /** The items drawn wherever they have scrolled to (D1). */
   kept: ReadonlySet<string>;
-  /** The kept rows the list no longer holds, which the page draws hidden. They ride after the
-   *  drawn items in the one array: two arrays would be two slots, and a row moving between
-   *  them would remount. */
-  keptAside: readonly ReactNode[];
   /** A heading or a row, as the page draws it. */
   renderItem: (item: ListItem) => ReactNode;
 }): ReactNode {
+  /** The keys of the list's children, in the order the last commit drew them. */
+  const drawnOrder = useRef<readonly string[]>(NO_KEYS);
+  const held = holdOrder ? drawnOrder.current : NO_KEYS;
   const list = useListWindow(
     items.map((item) => item.key),
-    kept
+    held.length === 0 ? kept : new Set([...kept, ...held])
   );
+  // Where each drawn item stands in the list, by its key.
+  const drawnAt = new Map(
+    list.drawn.flatMap((index) => {
+      const item = items[index];
+      return item === undefined ? [] : [[item.key, index] as const];
+    })
+  );
+  // The list's own order: the drawn items, then the kept rows it no longer holds. Held, the order
+  // the nodes stand in comes first - a row the hold keeps that the list no longer holds is drawn
+  // aside, hidden, and one whose session has gone draws nothing - then each new one.
+  const ordered = [...drawnAt.keys(), ...asideKeys];
+  const standing = new Set(held);
+  const order = [...held, ...ordered.filter((key) => !standing.has(key))];
+  useLayoutEffect(() => {
+    drawnOrder.current = order;
+  });
   return (
     <ul
       className="relative"
@@ -1320,25 +1369,24 @@ function WindowedList({
       ref={list.containerRef}
       style={{ height: `${list.height}px` }}
     >
-      {[
-        ...list.drawn.flatMap((index) => {
-          const item = items[index];
-          if (item === undefined) return [];
-          return [
-            <li
-              aria-posinset={index + 1}
-              aria-setsize={items.length}
-              className="absolute inset-x-0 pb-3"
-              data-row-key={item.key}
-              key={item.key}
-              style={{ top: `${list.tops[index] ?? 0}px` }}
-            >
-              {renderItem(item)}
-            </li>,
-          ];
-        }),
-        ...keptAside,
-      ]}
+      {order.map((key) => {
+        const index = drawnAt.get(key);
+        const item = index === undefined ? undefined : items[index];
+        return index === undefined || item === undefined ? (
+          aside(key)
+        ) : (
+          <li
+            aria-posinset={index + 1}
+            aria-setsize={items.length}
+            className="absolute inset-x-0 pb-3"
+            data-row-key={item.key}
+            key={item.key}
+            style={{ top: `${list.tops[index] ?? 0}px` }}
+          >
+            {renderItem(item)}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -1533,12 +1581,16 @@ export function AgentsPage(): ReactNode {
    *  one `focusedRow` already holds - a focus inside that row named it, and a focus outside the
    *  list since left the name standing. */
   const [focusAsked, setFocusAsked] = useState<{ readonly sessionID: string } | null>(null);
+  /** Whether a writing box of the page holds the focus, and no Tab has been pressed in it since:
+   *  the list then holds its nodes' order (`WindowedList`). */
+  const [boxHeld, setBoxHeld] = useState(false);
   // One list, keyed by session, with each group's heading as an item between the rows - the
   // Inbox's pattern (`Inbox.tsx`) - of which the window draws a part. A row that moves from one
   // group to another moves within the one parent, so React moves its node instead of remounting
-  // it: nothing a row holds is ever handed from one instance to another. One flat array, not one
-  // per group: each array in the children is a slot of its own, and a row changing slots would
-  // remount.
+  // it: nothing a row holds is ever handed from one instance to another. While a writing box
+  // holds the focus the node waits where it stands, and only its place moves (`WindowedList`).
+  // One flat array, not one per group: each array in the children is a slot of its own, and a
+  // row changing slots would remount.
   const items: ListItem[] = AGENT_GROUPS.flatMap((group) => [
     { group, key: `group:${group}`, kind: "group" as const },
     ...(shown[group] ? matchingIn[group] : []).map((agent) => ({
@@ -1632,16 +1684,26 @@ export function AgentsPage(): ReactNode {
   // filters exclude it - stays mounted and hidden among the drawn items, in the same parent and
   // under the same key, so a fold and a filter discard no draft, as a scroll discards none. Its
   // item is the same element a drawn one is, so a row moving between the two is moved rather
-  // than remounted, and hidden with its row, so it is no item a screen reader counts.
-  const keptAside = AGENT_GROUPS.flatMap((group) =>
+  // than remounted, and hidden with its row, so it is no item a screen reader counts. A row the
+  // list's hold keeps whose new group is closed is drawn so too (`WindowedList`).
+  const asideKeys = AGENT_GROUPS.flatMap((group) =>
     grouped[group]
       .filter((agent) => kept.has(agent.session_id) && !(shown[group] && matches(agent, group)))
-      .map((agent) => (
-        <li className="absolute inset-x-0" hidden key={agent.session_id}>
-          {agentRow(agent, group, true)}
-        </li>
-      ))
+      .map((agent) => agent.session_id)
   );
+  const listedRows = new Map(
+    AGENT_GROUPS.flatMap((group) =>
+      grouped[group].map((agent) => [agent.session_id, { agent, group }] as const)
+    )
+  );
+  const aside = (key: string) => {
+    const listed = listedRows.get(key);
+    return listed === undefined ? null : (
+      <li className="absolute inset-x-0" hidden key={key}>
+        {agentRow(listed.agent, listed.group, true)}
+      </li>
+    );
+  };
   // A heading or a row, which the windowed box draws at the place it measured for it.
   const renderItem = (item: ListItem) =>
     item.kind === "group" ? (
@@ -1670,11 +1732,28 @@ export function AgentsPage(): ReactNode {
   return (
     <section
       aria-label="Agents"
-      onFocus={(event) =>
+      // A writing box of the page holds the list's nodes in their order while it holds the focus
+      // (`WindowedList`), and lets them go when it loses it, or before the browser moves the
+      // focus on for a Tab or a Shift+Tab pressed in it, so the focus moves in the order the
+      // page shows. A key the box itself takes - Tab in an open list of its own - lets go of
+      // nothing, and any other key in it holds the order again.
+      onBlur={(event) => {
+        if (event.target instanceof HTMLTextAreaElement) setBoxHeld(false);
+      }}
+      onFocus={(event) => {
         setFocusedRow(
           closestMatching(event.target, AGENT_ROW_SELECTOR)?.dataset.agentRow ?? focusedRow
-        )
-      }
+        );
+        if (event.target instanceof HTMLTextAreaElement) setBoxHeld(true);
+      }}
+      onKeyDown={(event) => {
+        if (!(event.target instanceof HTMLTextAreaElement)) return;
+        if (event.key === "Tab" && !event.altKey && !event.ctrlKey && !event.metaKey) {
+          if (!event.defaultPrevented) flushSync(() => setBoxHeld(false));
+        } else if (!boxHeld) {
+          setBoxHeld(true);
+        }
+      }}
       ref={listRef}
     >
       <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
@@ -1734,7 +1813,14 @@ export function AgentsPage(): ReactNode {
               }
             />
           ) : null}
-          <WindowedList items={items} kept={kept} keptAside={keptAside} renderItem={renderItem} />
+          <WindowedList
+            aside={aside}
+            asideKeys={asideKeys}
+            holdOrder={boxHeld}
+            items={items}
+            kept={kept}
+            renderItem={renderItem}
+          />
         </>
       )}
       {/* The sends sit outside the composer and outside the list, so a send's row outlives both:

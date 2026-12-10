@@ -2,6 +2,7 @@ import { type FocusEvent, type ReactNode, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
+import { useKept, useKeptRows, whileShown } from "../../components/kept";
 import { pageHairBorder } from "../../theme/classes";
 import {
   pageInkText,
@@ -256,6 +257,12 @@ function ItemBody({
  * newest first, each whole and acted on in place, with a control that says how many are left and
  * draws the next five; where nothing waits, one line of the page's words says so. Until the reads
  * the items come from have answered, it draws neither a count nor a line.
+ *
+ * An item leaves the list when its thread is read elsewhere - another of the reader's sessions -
+ * while the reader may be typing in another item's box, so an item that leaves stays mounted,
+ * its box with it, and hidden where it stood (`useKeptRows`), and the list stays, hidden, once it
+ * shows no item (`components/kept.tsx`). The count, the line that nothing waits and what is
+ * left are read from the items, never from what the list holds.
  */
 export function WaitingList({
   drawn,
@@ -279,6 +286,8 @@ export function WaitingList({
 }): ReactNode {
   const shown = items?.slice(0, drawn) ?? [];
   const left = (items?.length ?? 0) - shown.length;
+  const rows = useKeptRows(shown, (item) => `${item.kind}-${item.id}`);
+  const list = useKept(shown.length === 0 ? undefined : true);
   return (
     <section aria-label={DASHBOARD_WORDS.parts.waiting} className="space-y-3">
       <div className="flex items-baseline gap-3">
@@ -296,22 +305,35 @@ export function WaitingList({
           {DASHBOARD_WORDS.parts.waiting}
         </h2>
       </div>
-      {items === undefined || issue === undefined ? null : items.length === 0 ? (
-        <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
-          {EMPTY_STATE_LINES.dashboard}
-        </p>
-      ) : (
-        <ol className="space-y-3">
-          {shown.map((item) => (
-            <li
-              className={`rounded-xl border p-3 ${pageHairBorder}`}
-              data-testid={`dashboard-item-${item.kind}-${item.id}`}
-              key={`${item.kind}-${item.id}`}
-            >
-              <ItemBody issue={issue} item={item} names={names} page={page} viewer={viewer} />
-            </li>
-          ))}
-        </ol>
+      {items === undefined || issue === undefined ? null : (
+        <>
+          {list === undefined ? null : (
+            // An item kept last, hidden, gives the item before it no gap under it.
+            <ol className="space-y-3 [&>:not(:has(~:not([hidden])))]:mb-0" hidden={list.hidden}>
+              {rows.map(({ key, kept }) => (
+                <li
+                  className={`rounded-xl border p-3 ${pageHairBorder}`}
+                  hidden={kept.hidden}
+                  key={key}
+                  {...whileShown(kept, { "data-testid": `dashboard-item-${key}` })}
+                >
+                  <ItemBody
+                    issue={issue}
+                    item={kept.value}
+                    names={names}
+                    page={page}
+                    viewer={viewer}
+                  />
+                </li>
+              ))}
+            </ol>
+          )}
+          {items.length === 0 ? (
+            <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
+              {EMPTY_STATE_LINES.dashboard}
+            </p>
+          ) : null}
+        </>
       )}
       {left > 0 ? (
         <button

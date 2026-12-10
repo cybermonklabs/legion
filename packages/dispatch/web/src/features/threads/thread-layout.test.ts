@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { earlierRepliesLabel, threadLayout } from "./thread-layout";
+import { earlierRepliesLabel, foldInPlace, threadLayout } from "./thread-layout";
 import type { ThreadOrder } from "./thread-order";
 
 /** Six replies, oldest first, named by their place in the thread. */
@@ -109,4 +109,37 @@ test("a thread that does not collapse shows every reply in the chosen order", ()
   const newest = threadLayout({ collapse: false, order: "newest", replies: REPLIES });
   expect(newest.folded).toEqual([]);
   expect(ids(newest.shown)).toEqual([...ids(REPLIES)].reverse());
+});
+
+// The thread's read mark lands while the reader may be typing in its box: replies 3 and 4 were
+// drawn unread among the shown ones, and once read they fold where they stand, so no reply's node
+// leaves the page, while the fold still counts all four.
+test("a reply that folds while the list draws it stays where it stands, folded", () => {
+  for (const order of ORDERS) {
+    const before = threadLayout({ collapse: true, order, replies: REPLIES, unread: unread(3, 4) });
+    const drawn = foldInPlace(REPLIES, before, undefined);
+    expect(drawn.from).toBe("reply-3");
+    expect(drawn.folded.size).toBe(0);
+
+    const read = threadLayout({ collapse: true, order, replies: REPLIES });
+    const after = foldInPlace(REPLIES, read, drawn.from);
+    expect(read.folded).toHaveLength(4);
+    expect(after.from).toBe("reply-3");
+    expect([...after.folded].sort()).toEqual(["reply-3", "reply-4"]);
+    expect(ids(after.listed)).toEqual(
+      order === "oldest"
+        ? ["reply-3", "reply-4", "reply-5", "reply-6"]
+        : ["reply-6", "reply-5", "reply-4", "reply-3"]
+    );
+  }
+});
+
+test("with nothing standing the thread's list holds the shown replies alone", () => {
+  const layout = threadLayout({ collapse: true, order: "oldest", replies: REPLIES });
+  for (const standsFrom of [undefined, "reply-5", "gone"]) {
+    const fold = foldInPlace(REPLIES, layout, standsFrom);
+    expect(fold.from).toBe("reply-5");
+    expect(fold.folded.size).toBe(0);
+    expect(ids(fold.listed)).toEqual(["reply-5", "reply-6"]);
+  }
 });

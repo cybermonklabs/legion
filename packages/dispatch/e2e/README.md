@@ -742,6 +742,7 @@ They exercise typing-group boundaries, the selection restored by a native replac
 The quote rows also check whether undo restores the destination box's draft after focus moves there.
 The reference rows also cover a target answer, a status change and a picture-load failure between keys.
 A comment row also covers the Conversation's read mark clearing its `New` marks between keys.
+The read rows also cover a read that folds, hides or moves a node between keys, and the Agents rows Tab out of the box after a row's move.
 Where a caret lands beside a collaborator's own caret: `collab-cursor`'s three rows.
 A closed select's `change` dispatched inside the key's own task, which the live header
 pickers' keyboard-step rule rests on: all five rows of `keyboard-session-pickers`.
@@ -935,6 +936,7 @@ They exercise typing-group boundaries, the selection restored by a native replac
 The quote rows also check whether undo restores the destination box's draft after focus moves there.
 The reference rows also cover a target answer, a status change and a picture-load failure between keys.
 A comment row also covers the Conversation's read mark clearing its `New` marks between keys.
+The read rows also cover a read that folds, hides or moves a node between keys, and the Agents rows Tab out of the box after a row's move.
 Firefox's layout reconstruction can discard textarea history when an ancestor's `::after` disappears.
 `textarea-undo`'s Firefox foot-clearance rows cover room creation, release and resize while the box has native history.
 Native editing over what follows a block's last line break, which this engine mishandles:

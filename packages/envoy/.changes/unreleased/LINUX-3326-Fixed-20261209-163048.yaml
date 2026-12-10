@@ -12,7 +12,10 @@ body: |-
   Reference and slash lists keep their row slots and text nodes as their results change.
   A written mention's target list does the same.
   Reference pills, status marks and pictures also keep their nodes while their contents change.
-  `New` marks and unread counts that a read mark clears stay on the page, hidden.
+  `New` marks and unread counts that a read mark clears stay on the page, hidden, and so do the
+  replies a read folds, the rows and Dashboard items a read takes out of a list, and the Inbox's
+  More once Mark all read leaves it; while a box on the Agents page holds the focus, a row that a
+  read moves out of Needs you keeps its node where it stood until the box lets go.
   Rich copies omit hidden retained parts.
   A pick is written as the browser's own edit.
   Where two boxes show one ask's unsent answer or reply, the box being typed in keeps its run

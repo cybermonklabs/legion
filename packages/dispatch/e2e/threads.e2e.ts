@@ -103,8 +103,10 @@ test("an ask is a thread: replies before and after answering, then a live agent 
   await threadAfterAnswer.getByRole("button", { name: "Reply" }).click();
   await expect(threadAfterAnswer.getByText("Shipping now.")).toBeVisible();
 
-  // The thread reads oldest first, the order every surface shares (INFRA-450).
-  const replies = threadAfterAnswer.locator("li");
+  // The thread reads oldest first, the order every surface shares (INFRA-450). A reply the fold
+  // takes while it is drawn stays where it stood, hidden and with no `data-reply`
+  // (`useFoldInPlace`), so the replies the thread shows are the ones that carry it.
+  const replies = threadAfterAnswer.locator("li[data-reply]");
   await expect(replies).toHaveCount(2);
   await expect(replies.nth(0)).toContainText("Any blockers first?");
   await expect(replies.nth(1)).toContainText("Shipping now.");

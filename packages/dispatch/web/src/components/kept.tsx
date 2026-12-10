@@ -54,6 +54,13 @@ import {
  *   element's `textContent` instead, which takes the Text node away when the words go empty, and
  *   swaps a text child for an element where a branch changes. A line drawn as a React text child
  *   holds a space while it says nothing, since React takes an empty text out of the page.
+ * - A list whose rows are whole items - a waiting item, a thread's row, an ended session - draws
+ *   each row under the data's own key (`useKeptRows`), the rows the data holds in the data's
+ *   order, as the list draws them with no keep, and keeps a row that leaves the data where it
+ *   was drawn, between the same neighbours, hidden with the last value it was drawn for, until
+ *   the list goes. A slot would draw another row's whole item in its place, which takes that
+ *   item's nodes away. The list's count, its empty text and its walks read the data, never its
+ *   rows, and a kept row says nothing through `whileShown`.
  */
 
 /** A node kept on the page (`useKept`): the last value it was drawn for, and whether it is hidden
@@ -143,4 +150,74 @@ type LeafSpanProps = Omit<ComponentPropsWithoutRef<"span">, "children" | "danger
 export function TextLeaf({ text, ...span }: { readonly text: string } & LeafSpanProps): ReactNode {
   const leaf = useTextLeaf<HTMLSpanElement>(text);
   return <span {...span} ref={leaf} />;
+}
+
+/** A row of a list drawn by `useKeptRows`: the data's own key for it, and the row as its node is
+ *  drawn - the row the data holds now, or the last one it held, hidden. */
+export interface KeptRow<T> {
+  readonly key: string;
+  readonly kept: Kept<T>;
+}
+
+/** `drawn`, the rows a list drew last, over `rows`, the data now (`useKeptRows`). */
+function keptRows<T>(
+  drawn: readonly KeptRow<T>[],
+  rows: readonly T[],
+  keyOf: (row: T) => string
+): KeptRow<T>[] {
+  const keyed = rows.map((row) => ({ key: keyOf(row), row }));
+  const held = new Set(keyed.map(({ key }) => key));
+  // Each drawn row that has left the data, under the key of the row drawn just before it, or
+  // null for one drawn first: it is drawn after that row again.
+  const after = new Map<string | null, KeptRow<T>[]>();
+  let before: string | null = null;
+  for (const row of drawn) {
+    if (!held.has(row.key)) {
+      const left = row.kept.hidden
+        ? row
+        : { key: row.key, kept: { hidden: true, value: row.kept.value } };
+      const following = after.get(before);
+      if (following === undefined) after.set(before, [left]);
+      else following.push(left);
+    }
+    before = row.key;
+  }
+  const next: KeptRow<T>[] = [];
+  const keepAfter = (key: string | null): void => {
+    for (const row of after.get(key) ?? []) {
+      next.push(row);
+      keepAfter(row.key);
+    }
+  };
+  keepAfter(null);
+  for (const { key, row } of keyed) {
+    next.push({ key, kept: { hidden: false, value: row } });
+    keepAfter(key);
+  }
+  return next;
+}
+
+/**
+ * The rows a list draws, each under its data key from `keyOf`: every row of `rows` in the data's
+ * order, as the list draws them with no keep - a reorder of the data moves their nodes as it
+ * would - and each row the list drew that has left the data since, hidden, where it was drawn,
+ * between the same neighbours, with the last row it was drawn for. A row new to the data is drawn
+ * at its data place, which ends no run. A row that comes back into the data is drawn at its data
+ * place too: where its kept node stands there, that node shows again; where it does not, React
+ * moves the kept node there, under the same key, as it moves a row the data reorders - neither is
+ * a read. A row that left stays until the list goes.
+ *
+ * What the list drew is read from its last commit, so a render that is thrown away keeps
+ * nothing.
+ */
+export function useKeptRows<T>(
+  rows: readonly T[],
+  keyOf: (row: T) => string
+): readonly KeptRow<T>[] {
+  const drawn = useRef<readonly KeptRow<T>[]>([]);
+  const next = keptRows(drawn.current, rows, keyOf);
+  useLayoutEffect(() => {
+    drawn.current = next;
+  });
+  return next;
 }

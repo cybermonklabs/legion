@@ -1,12 +1,23 @@
 /** @stack real a run of typing in a Dispatch box comes back in one step of the browser's own
  *  undo, as in a plain textarea in the same browser, also while a list beside the box changes,
  *  closes or opens again: the reference and slash lists it types through, and who its mentions
- *  name, and while another box showing the same ask draft follows it. A picked reference, slash
- *  command, focused attachment append or Quote reply is a step of its own, and undo updates the
- *  saved draft. An attachment that arrives without focus leaves focus and native history alone. */
+ *  name, while another box showing the same ask draft follows it, and while a read folds, hides
+ *  or moves a node of the page between two keys. A picked reference, slash command, focused
+ *  attachment append or Quote reply is a step of its own, and undo updates the saved draft. An
+ *  attachment that arrives without focus leaves focus and native history alone. */
+import { CONTROL } from "../web/src/components/control-names";
 import { SHARED_DRAFT_GUARD_ATTRIBUTE } from "../web/src/features/conversation/shared-draft-guard";
 import { CLEARANCE_PROPERTY, MARK_ATTRIBUTE } from "../web/src/hooks/useFootInset";
-import { setLiveSessions } from "./agents";
+import {
+  agentGroupToggle,
+  agentRow,
+  listedSession,
+  openAgents,
+  seedUnreadReply,
+  setLiveSessions,
+  setSessionLive,
+  toggleAgentGroup,
+} from "./agents";
 import {
   answerAsk,
   createAsk,
@@ -14,24 +25,39 @@ import {
   createIssue,
   createMessage,
   createProject,
+  listMyReplies,
+  markThreadRead,
   patchIssue,
   publishAgentStreamFrame,
+  putAgentState,
   requestApproval,
 } from "./api";
 import { selectWords, startAskBack } from "./ask-card";
+import { countOf, itemOf, waitingOf } from "./dashboard-support";
 import { holdFirstRequest } from "./editor";
+import { control, controlRow } from "./filters";
 import { routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
-import { askCard, inboxPane } from "./inbox-pane";
+import { askCard, inboxPane, selectRow } from "./inbox-pane";
 import {
   asSession,
   holdReadMarks,
   openThread,
+  replyRowId,
   seedAskThread,
+  seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
 import { viewportAt } from "./issue-page";
 import { composerField, composerForm } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
+import {
+  choiceButton,
+  loadThreads,
+  openRow,
+  pickChoice,
+  recordBox,
+  threadRow,
+} from "./issue-page-threads";
 import { pickerRows, refPicker } from "./ref-picker";
 import { holdPosts, pasteFile, pastePicture } from "./sends";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
@@ -174,11 +200,13 @@ async function listBox(page: Page, box: "comment" | "agent live composer"): Prom
   return field;
 }
 
-/** Types `steps` into `field`, each step's keys then its wait, and undoes once: the box read after
- *  the typing and after the undo, and how long each step's wait took. */
+/** Types `steps` into `field`, each step's keys then its wait, and undoes `undos` times, once
+ *  unless a row asks for more: the box read after the typing and after each undo, and how long
+ *  each step's wait took. */
 async function typeThroughList(
   field: Locator,
-  steps: readonly ListStep[]
+  steps: readonly ListStep[],
+  undos = 1
 ): Promise<{ readonly pauses: readonly number[]; readonly readings: readonly Reading[] }> {
   await field.focus();
   const pauses: number[] = [];
@@ -188,18 +216,22 @@ async function typeThroughList(
     await step.until?.();
     pauses.push(Date.now() - started);
   }
-  const typed = await reading(field);
-  await field.press("ControlOrMeta+z");
-  return { pauses, readings: [typed, await reading(field)] };
+  const readings = [await reading(field)];
+  for (let undo = 0; undo < undos; undo += 1) {
+    await field.press("ControlOrMeta+z");
+    readings.push(await reading(field));
+  }
+  return { pauses, readings };
 }
 
 /** The same steps in a plain textarea, on a page no script touches, in the same browser: each
- *  step's keys, then the pause its wait took in Dispatch, then one undo, the box read after the
- *  typing and after the undo. */
+ *  step's keys, then the pause its wait took in Dispatch, then `undos` undos, once unless a row
+ *  asks for more, the box read after the typing and after each undo. */
 async function plainThroughList(
   browser: Browser,
   steps: readonly ListStep[],
-  pauses: readonly number[]
+  pauses: readonly number[],
+  undos = 1
 ): Promise<Reading[]> {
   const context = await browser.newContext();
   try {
@@ -213,9 +245,12 @@ async function plainThroughList(
       // two boxes get the same keys and the same pauses, whatever an engine makes of a pause.
       await page.waitForTimeout(pauses[index] ?? 0);
     }
-    const typed = await reading(field);
-    await field.press("ControlOrMeta+z");
-    return [typed, await reading(field)];
+    const readings = [await reading(field)];
+    for (let undo = 0; undo < undos; undo += 1) {
+      await field.press("ControlOrMeta+z");
+      readings.push(await reading(field));
+    }
+    return readings;
   } finally {
     await context.close();
   }
@@ -1370,3 +1405,410 @@ test("comment: a quote after a reply's prefilled mention is one undo step @webki
   });
   expect([edited, undone]).toEqual(plain);
 });
+
+// ---------------------------------------------------------------------------------------------
+// A read between two keys. Chromium ends a box's run of typing whenever a node leaves the page
+// between two keys, and a read takes nodes away with no press of the reader's: a thread's own
+// read mark once it has dwelled, or another of the reader's sessions reading it. The page keeps
+// each such node mounted and hidden (`components/kept.tsx`), and the Agents page holds its rows'
+// node order while a box holds the focus (`AgentsPage.tsx`'s `WindowedList`). Each row types
+// `abc`, End and `Z`, lets the read go, waits until the node is out of view, types `e` and undoes
+// twice, against a plain textarea of the same browser given the same keys and pauses; each engine
+// ends a run by its own rules.
+// ---------------------------------------------------------------------------------------------
+
+/** The page's read mark of one thread (`useMarkThreadRead`). */
+const THREAD_READ = /\/api\/v1\/me\/threads\/[^/?]+\/read(?:\?|$)/;
+
+/** The width the Inbox draws its reading column and its wide bar at. */
+const WIDE = { height: 720, width: 1280 };
+
+/** Holds the page's first thread read mark, installed before the page loads. Answers a wait for
+ *  the mark's route once the page has sent it, which the row lets through between two keys: a
+ *  function, since an async function answering the promise itself would wait for it here. */
+async function holdThreadRead(page: Page) {
+  const { held } = await holdFirstRequest(page, THREAD_READ, { method: "PUT" });
+  return () => held;
+}
+
+/** One issue on a project of its own, with the session that answers every seeded thread live. */
+async function readIssue(title: string): Promise<string> {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  return (await createIssue({ project: "CORE", title })).key;
+}
+
+/** The unread rows `me/replies` lists for the reader, of `issue` where one is named. */
+async function unreadRows(issue?: string) {
+  const rows = await listMyReplies(
+    issue === undefined ? { state: "unread" } : { issue, state: "unread" }
+  );
+  return rows.rows ?? [];
+}
+
+/** Fails the row unless `me/replies` lists each of `threads` unread for the reader: what decides
+ *  the row's scope, a thread its read takes out of a list. */
+async function expectUnread(threads: readonly string[], issue?: string): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const rows = await unreadRows(issue);
+        return threads.every((thread) => rows.some((row) => row.thread_id === thread));
+      },
+      { message: `me/replies never listed ${threads.join(", ")} unread` }
+    )
+    .toBe(true);
+}
+
+/** What a read row's read takes out of view, and how. */
+interface ReadScene {
+  /** The box the keys go to. */
+  readonly field: Locator;
+  /** The node the read takes out of view, which is in view before the keys. */
+  readonly target: Locator;
+  /** Lets the read go: the page's held mark, or another session's read through the API. */
+  readonly read: () => Promise<unknown>;
+  /** Waits for what the page shows once the read has landed. */
+  readonly landed?: () => Promise<void>;
+  /** How the node stands once the read has landed: mounted and hidden, or moved by the list's
+   *  order to a place no longer in view, its node still where it stood. */
+  readonly kept: "hidden" | "moved";
+}
+
+/** The read row's run: `abc` a key at a time, End, `Z`, the read let go and waited out, `e`, two
+ *  undos, against a plain textarea given the same keys and pauses. Once the read has landed the
+ *  node is still in the page, as `kept` says. */
+async function typeAcrossRead(browser: Browser, scene: ReadScene): Promise<void> {
+  const { field, target } = scene;
+  await expect(field).toBeVisible();
+  await field.click();
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("");
+  await expect(target.first(), "the node is not in view before the keys").toBeVisible();
+  const node = await target.first().elementHandle();
+  if (node === null) throw new Error("the node is not in the page before the keys");
+  const steps: ListStep[] = [
+    { keys: "abc" },
+    { by: "press", keys: "End" },
+    {
+      keys: "Z",
+      until: async () => {
+        await scene.read();
+        await scene.landed?.();
+        if (scene.kept === "hidden") {
+          await expect(
+            target.filter({ visible: true }),
+            "the node is in view after the read"
+          ).toHaveCount(0);
+        }
+        const stands = await node.evaluate((element) => ({
+          connected: element.isConnected,
+          hidden: element.closest("[hidden]") !== null,
+        }));
+        expect(stands, "the node left the page").toEqual({
+          connected: true,
+          hidden: scene.kept === "hidden",
+        });
+      },
+    },
+    { keys: "e" },
+  ];
+  const run = await typeThroughList(field, steps, 2);
+  expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses, 2));
+}
+
+/** Three replies of one thread, oldest first: once the thread is read the oldest folds. */
+const THREAD_REPLIES = [
+  "Reply one: the replay goes back an hour.",
+  "Reply two: then it gives up.",
+  "Reply three: and says so in the log.",
+] as const;
+
+// A read reply left the shown list for the closed fold, which draws its replies only while it is
+// open: the thread's read mark took the oldest reply's node off the page between two keys.
+// Native textarea editing and undo: the read rows.
+// SLOW(>=2s): seeds a thread of three unread replies, opens it in the Inbox's pane, types across
+// its held read mark, undoes twice, then repeats the keys in a plain textarea.
+test("inbox thread: a typed run while its read folds an earlier reply is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  const issue = await readIssue("Replay window");
+  const [oldest, ...later] = THREAD_REPLIES;
+  const root = await seedCommentThread(issue, "How far back does a replay go?", oldest);
+  for (const body of later) await createComment(issue, { body, reply_to: root }, asSession());
+  await expectUnread([root]);
+  await page.setViewportSize(WIDE);
+  const held = await holdThreadRead(page);
+  await page.goto("/");
+  await selectRow(page, replyRowId(root));
+  const pane = inboxPane(page);
+  const target = pane.locator("[data-inbox-thread-turn]").filter({ hasText: oldest });
+  await expect(target).toBeVisible();
+  const route = await held();
+  await typeAcrossRead(browser, {
+    field: pane.getByRole("textbox", { name: "Reply" }),
+    kept: "hidden",
+    landed: () => expect(pane.getByRole("button", { name: "Show 1 earlier reply" })).toBeVisible(),
+    read: () => route.continue(),
+    target,
+  });
+});
+
+// The same fold in an answered ask's thread: the ask's read took its oldest reply's node off the
+// page between two keys. Native textarea editing and undo: the read rows.
+// SLOW(>=2s): seeds an answered ask with three unread replies, opens it in the Inbox's pane,
+// types across its held read mark, undoes twice, then repeats the keys in a plain textarea.
+test("ask reply: a typed run while the ask's read folds an earlier reply is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  const issue = await readIssue("Replay change");
+  const [oldest, ...later] = THREAD_REPLIES;
+  const ask = await seedAskThread(issue, "Ship the replay change?", oldest);
+  for (const body of later) await createComment(issue, { ask_id: ask, body }, asSession());
+  await expectUnread([ask]);
+  await page.setViewportSize(WIDE);
+  const held = await holdThreadRead(page);
+  await page.goto("/");
+  await selectRow(page, replyRowId(ask));
+  const thread = inboxPane(page).getByTestId(`thread-${ask}`);
+  const target = thread.locator("[data-reply]").filter({ hasText: oldest });
+  await expect(target).toBeVisible();
+  const route = await held();
+  await typeAcrossRead(browser, {
+    field: thread.getByRole("textbox", { exact: true, name: "Reply" }),
+    kept: "hidden",
+    landed: () =>
+      expect(thread.getByRole("button", { name: "Show 1 earlier reply" })).toBeVisible(),
+    read: () => route.continue(),
+    target,
+  });
+});
+
+/** The Agents page's sessions of the read rows, each a UUID, which Dispatch's agent routes
+ *  require. */
+const HOLDER = "01a03326-0c07-7000-8000-000000000003";
+const LEAVER = "01a03326-0c07-7000-8000-000000000004";
+const KEEPER = "01a03326-0c07-7000-8000-000000000011";
+const REPLIER = "01a03326-0c07-7000-8000-000000000012";
+
+// An ended session's row under Replied, no longer connected left the page once another of the
+// reader's sessions read its reply, and its section with it. Native textarea editing and undo:
+// the read rows.
+// SLOW(>=2s): seeds an ended session with an unread reply, opens a live session's composer on the
+// Agents page, types across another session's read, undoes twice, then repeats the keys in a
+// plain textarea.
+test("agent row composer: a typed run while another session reads an ended agent's reply is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  const holder = listedSession(HOLDER, "Holder");
+  await setLiveSessions([holder, listedSession(LEAVER, "Leaver")]);
+  const reply = await seedUnreadReply(LEAVER, "Done and gone.");
+  await setSessionLive(LEAVER, false);
+  await openAgents(page);
+  const target = page
+    .getByRole("region", { name: "Replied, no longer connected" })
+    .locator("article")
+    .filter({ has: page.locator(`[data-agent-name="${LEAVER}"]`) });
+  await expect(target).toBeVisible();
+  const holderRow = agentRow(page, HOLDER);
+  await holderRow.getByRole("button", { exact: true, name: holder.title }).click();
+  await typeAcrossRead(browser, {
+    field: holderRow.getByRole("textbox", { name: "Comment" }),
+    kept: "hidden",
+    read: () => putAgentState(LEAVER, { read_through: reply.created_at }),
+    target,
+  });
+});
+
+// A thread item of today's Dashboard left the list once another of the reader's sessions read its
+// thread, while another item's box held the focus. Native textarea editing and undo: the read
+// rows.
+// SLOW(>=2s): seeds two unread threads on one issue, opens today's Dashboard, types in one item's
+// box across another session's read of the other, undoes twice, then repeats the keys in a plain
+// textarea.
+test("dashboard thread item: a typed run while another session reads another item's thread is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  const issue = await readIssue("Ledger rollout");
+  const kept = await seedCommentThread(issue, "Which build ships first?", "The ledger ships first.");
+  const read = await seedCommentThread(issue, "And the mirror?", "The mirror ships after it.");
+  await expectUnread([kept, read], issue);
+  const readThrough = (await unreadRows(issue)).find((row) => row.thread_id === read)?.reply
+    .created_at;
+  if (readThrough === undefined) throw new Error("me/replies lists no unread row of the thread");
+  await page.goto(`/issues/${issue}/dashboard`);
+  const waiting = waitingOf(page.locator("#issue-dashboard-panel"));
+  await expect(countOf(waiting)).toHaveText("2");
+  await typeAcrossRead(browser, {
+    field: itemOf(waiting, { id: kept, kind: "thread" }).getByRole("textbox", { name: "Reply" }),
+    kept: "hidden",
+    landed: () => expect(countOf(waiting)).toHaveText("1"),
+    read: () => markThreadRead(read, readThrough),
+    target: itemOf(waiting, { id: read, kind: "thread" }),
+  });
+});
+
+// The opened record's row left Waiting on me once the record's own read mark landed, while the
+// record's foot Reply held the focus; the record stays open. Native textarea editing and undo:
+// the read rows.
+// SLOW(>=2s): seeds an unread thread, opens it from Waiting on me in the new page's Threads view,
+// types in the record's foot across its held read mark, undoes twice, then repeats the keys in a
+// plain textarea.
+test("threads record reply: a typed run while its read takes its row out of Waiting on me is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  const issue = await readIssue("Mirror replay");
+  const root = await seedCommentThread(
+    issue,
+    "Does the mirror replay on a cold start?",
+    "Yes, window by window."
+  );
+  await expectUnread([root], issue);
+  await withIssuePage(page.context(), "alice");
+  const held = await holdThreadRead(page);
+  await loadThreads(page, issue);
+  await pickChoice(page, "waiting");
+  const target = threadRow(page, root);
+  await expect(target).toBeVisible();
+  await openRow(page, issue, root);
+  await expect(choiceButton(page, "waiting")).toHaveAttribute("aria-pressed", "true");
+  const route = await held();
+  await typeAcrossRead(browser, {
+    field: recordBox(page, "foot").getByRole("textbox", { exact: true, name: "Reply" }),
+    kept: "hidden",
+    read: () => route.continue(),
+    target,
+  });
+});
+
+// The Inbox's wide bar draws More while it holds Mark all read, its one item there, and More
+// left the page with it once the last unread thread's pane read landed. Native textarea editing
+// and undo: the read rows.
+// SLOW(>=2s): seeds one unread thread, opens it in the Inbox's pane at 1280x720, types across its
+// held read mark, undoes twice, then repeats the keys in a plain textarea.
+test("inbox thread: a typed run while its read empties the wide bar's More is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  const issue = await readIssue("Replay budget");
+  const root = await seedCommentThread(
+    issue,
+    "How many attempts does a lease get?",
+    "Three attempts per lease."
+  );
+  await expectUnread([root]);
+  await page.setViewportSize(WIDE);
+  const held = await holdThreadRead(page);
+  await page.goto("/");
+  await selectRow(page, replyRowId(root));
+  const route = await held();
+  await typeAcrossRead(browser, {
+    field: inboxPane(page).getByRole("textbox", { name: "Reply" }),
+    kept: "hidden",
+    landed: () => expect(page.locator("[data-inbox-row] [aria-label='Unread']")).toHaveCount(0),
+    read: () => route.continue(),
+    target: control(controlRow(page), CONTROL.moreMenu),
+  });
+});
+
+/** How many sessions stand in Active before the Replier once it leaves Needs you: enough that its
+ *  new place is past the rows the window draws under a 720 px screen, the screen's rows and the
+ *  twelve past its edge (`features/delivery/lib/rowWindow.ts`'s `OVERSCAN_ROWS`). */
+const WORKERS = 32;
+
+/** The Keeper, first in Needs you for its question waiting on the reader; the Replier after it
+ *  for its unread reply; and `WORKERS` sessions in Active, each heard from after that reply, so
+ *  the Replier's place in Active once its reply is read is after all of them. Answers the reply's
+ *  time, which the read names. */
+async function seedNeedsYouMove(): Promise<string> {
+  const workers = Array.from({ length: WORKERS }, (_, index) =>
+    listedSession(
+      `01a03326-0c08-7000-8000-${String(index).padStart(12, "0")}`,
+      `Worker ${String(index).padStart(2, "0")}`
+    )
+  );
+  await setLiveSessions([
+    listedSession(KEEPER, "Keeper"),
+    listedSession(REPLIER, "Replier"),
+    ...workers,
+  ]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Ledger rollout" });
+  await createAsk(
+    issue.key,
+    { question: "Which build ships first?" },
+    { actor: { id: KEEPER, kind: "session" }, as: "agent" }
+  );
+  const reply = await seedUnreadReply(REPLIER, "Halfway through the ledger.");
+  await Promise.all(
+    workers.map((worker) =>
+      createComment(
+        issue.key,
+        { body: `${worker.title} checking in.` },
+        { actor: { id: worker.session_id, kind: "session" }, as: "agent" }
+      )
+    )
+  );
+  return reply.created_at;
+}
+
+/** Presses Tab in `field`, which lets the Agents list's hold go before the browser moves the focus
+ *  (`AgentsPage.tsx`), and checks the focus moved in the order the page shows: the list's nodes
+ *  stand in its own order again, and the control the focus lands on, in view, is the one
+ *  Shift+Tab leaves back into `field`, so the two are next to each other in that order - the
+ *  control `main` focuses. */
+async function tabInShownOrder(page: Page, field: Locator): Promise<void> {
+  await field.press("Tab");
+  await expect(field).not.toBeFocused();
+  await expect(page.locator(":focus")).toBeVisible();
+  const places = await page
+    .locator("[data-agents-list] > li[aria-posinset]")
+    .evaluateAll((items) => items.map((item) => Number(item.getAttribute("aria-posinset"))));
+  expect(places).toEqual([...places].sort((left, right) => left - right));
+  await page.keyboard.press("Shift+Tab");
+  await expect(field).toBeFocused();
+}
+
+for (const place of ["past the window", "into a closed group"] as const) {
+  // React moved a row that left Needs you with `insertBefore`, which takes its node out of the
+  // page for a moment, and the window or a closed group then took it away; both ended the run of
+  // typing in another row's composer. The list holds its nodes' order while the box holds the
+  // focus, and puts them in its own order before the browser acts on Tab. Native textarea editing
+  // and undo: the read rows.
+  // SLOW(>=2s): seeds thirty-four sessions with a question, a reply and thirty-two comments, opens
+  // a row's composer on the Agents page, types across another session's read, undoes twice,
+  // repeats the keys in a plain textarea, then Tabs out and back.
+  test(`agent row composer: a typed run while another row moves out of Needs you ${place} is one undo step, and Tab follows the shown order @webkit @firefox`, async ({
+    browser,
+    page,
+  }) => {
+    const readThrough = await seedNeedsYouMove();
+    await page.setViewportSize(WIDE);
+    await openAgents(page);
+    const needsYou = agentGroupToggle(page, "needs-you");
+    const keeperRow = agentRow(page, KEEPER);
+    const replierRow = agentRow(page, REPLIER);
+    await expect(needsYou).toHaveAccessibleName(/^Needs you \(2[,)]/);
+    await expect(keeperRow).toHaveAttribute("data-agent-section", "needs-you");
+    await expect(replierRow).toHaveAttribute("data-agent-section", "needs-you");
+    if (place === "into a closed group") await toggleAgentGroup(page, "active");
+    await keeperRow.getByRole("button", { exact: true, name: "Keeper" }).click();
+    const field = keeperRow.getByRole("textbox", { name: "Comment" });
+    await typeAcrossRead(browser, {
+      field,
+      kept: place === "into a closed group" ? "hidden" : "moved",
+      landed: () => expect(needsYou).toHaveAccessibleName(/^Needs you \(1[,)]/),
+      read: () => putAgentState(REPLIER, { read_through: readThrough }),
+      target: replierRow,
+    });
+    await tabInShownOrder(page, field);
+    // What decides the row's scope: once the box let the list go, the moved row is in no part of
+    // the page - past the rows the window draws, or in its closed group.
+    await expect(replierRow).toHaveCount(0);
+  });
+}
