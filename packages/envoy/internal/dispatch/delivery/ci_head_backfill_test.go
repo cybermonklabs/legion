@@ -48,9 +48,9 @@ type ciHeadRows struct {
 // commit statuses.
 var ciRowsOfARevision = ciHeadRows{heads: 1, checks: 2, statuses: 2}
 
-// newerCIObservation is the order the retention tests apply revisions by: each of their heads
+// newerCIObservation is the decision the retention tests apply revisions by: each of their heads
 // takes one revision whose observations name each key once, so no two observations are compared.
-func newerCIObservation[T any](_, _ T) bool { return true }
+func newerCIObservation[T any](_, incoming T) (T, bool) { return incoming, true }
 
 // writeCIHeadRevision applies revision 1 of head at revisionAt through ApplyCIHeadRevision, in a
 // transaction of its own, with two check runs and two commit statuses, so the head holds rows in

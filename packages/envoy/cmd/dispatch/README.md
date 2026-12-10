@@ -3503,6 +3503,20 @@ Each whole read the intake records logs `legion intake: whole read` at INFO, wit
 A read whose setting no longer names the daemon it read when it lands records nothing but its start, and logs `legion intake: the Legion setting changed during a whole read; it is not recorded` at INFO instead; a read that the intake's stop cuts short records only its start too, and logs neither line.
 It stops with the two delivery intakes, under the same 15 s from the signal, before the shutdown closes the database pool.
 
+### The CI revisions reader
+
+The CI revisions reader (`delivery.CIRevisions`, `internal/dispatch/delivery/ci_head_checks.go`) writes Dispatch's copy of the CI evidence revisions that Envoy's webhook intake publishes on `ENVOY_CI_REVISIONS` into `ci_heads`, `ci_head_checks` and `ci_head_statuses`.
+Every process with NATS runs it, with no lease: two revisions of one head apply one after the other under the lock of the head's row.
+It pulls from the durable `dispatch-ci-revisions` (`cievidence.DispatchDurable`), binding it with `natsgo.Bind`, and creates, changes and deletes no consumer and no stream.
+A durable it cannot bind, absent or refused by the grant, is logged at ERROR with its name and bound again a minute later, and the server serves on; a durable lost while bound is bound again at once under the name its name function then gives, with no restart.
+It pulls on a connection of its own as Dispatch's NATS user, whose inbox prefix is `_INBOX_envoy._dispatch_ci_revisions` (`delivery.CIRevisionsInbox`, under `natsgrant.ReplyRoot`), where the publisher's and the intakes' are nats.go's `_INBOX.`.
+Each message is decoded by the contract's revision type (`cievidence.DecodeRevision`), and each check run and status is ordered against the stored one by the contract's order (`cievidence.CompareRun`, `cievidence.CompareStatus`).
+A revision at or below the head's stored revision writes nothing; a revision is acknowledged only once its transaction commits.
+A write that waits on the database tells NATS each minute that the revision is still in hand, and a write that fails gives the revision back for a minute (`NakWithDelay`), logged with its head and age at WARN, and at ERROR once the revision is older than an hour.
+A message that is no revision is acknowledged, writes nothing, counts on `envoy_dispatch_ci_not_a_revision_total` and is logged at ERROR with its subject and stream sequence.
+Each process logs `ci_revisions_hour` at INFO at the end of each hour, with the counts of revisions applied, revisions not newer, messages that were no revision and failed writes; the first revision of a head the backfill asked intake for logs `ci_head_backfilled` with its repository, head, revision number, `complete` flag and the time since the ask.
+It stops with the intakes at the signal, and the shutdown waits for it before it closes the database pool.
+
 ## Database migrations
 
 Boot applies `internal/dispatch/store/migrations/*.up.sql` in version order and records each version in `schema_migrations`, which it creates under the runner's advisory lock, so processes booting together against an empty database migrate one after the other.
@@ -4986,7 +5000,7 @@ Migration `20261209213309_ci_head_checks` creates four tables for Dispatch's cop
 
 - `ci_heads`, keyed by lower-cased canonical repository and head SHA, records the newest revision, its settled and complete flags, its time, and the enrollment and last-ask times.
   A null revision distinguishes a head enrolled by a results read from a head whose evidence intake has supplied, including a head with no check runs.
-- `ci_head_checks`, keyed by repository, head SHA, App id and check-run id, stores each run's name, App slug, check-suite id, workflow event, status, conclusion, start and completion times, URL, output title and summary, unresolved flag and revision.
+- `ci_head_checks`, keyed by repository, head SHA, App id and check-run id, stores each run's name, App slug, check-suite id, workflow event, status, conclusion, start and completion times, URL, output title and summary, unresolved flag, the record sequence and read point the contract's order reads (`seq`, `read_boundary`, `read_at`), and revision.
   The index on `(repo, head_sha, name)` serves a results read's lookup of its named runs.
 - `ci_head_statuses`, keyed by repository, head SHA and context, stores the status's state, target URL, description, GitHub creation time and status id, creator login and id, and revision.
 - `ci_parity_mismatches`, keyed by issue, check block, repository, head SHA and field, stores both values, first and last seen times and a count.

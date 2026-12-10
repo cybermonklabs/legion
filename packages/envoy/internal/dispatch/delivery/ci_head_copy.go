@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -49,8 +50,11 @@ func CIHeadOf(repo, sha string) CIHead {
 
 // CopiedCheck is one check run of a head as the copy holds it, keyed in its head by AppID and
 // CheckRunID. CheckSuiteID is 0, and StartedAt and CompletedAt are zero, where GitHub has given
-// none, and each is stored null; a text field GitHub leaves empty is "". Revision is the number
-// of the revision that wrote the row.
+// none, and each is stored null; a text field GitHub leaves empty is "". Seq and Read are the facts
+// the contract's order reads of the observation (cievidence.CheckRun's Seq and Read): the sequence
+// of intake's record that took this state of the run, and the read point of the read answer it came
+// from, nil, stored null, for an observation no read answer gave. Revision is the number of the
+// revision that wrote the row.
 type CopiedCheck struct {
 	AppID, CheckRunID                       int64
 	AppSlug                                 string
@@ -59,6 +63,8 @@ type CopiedCheck struct {
 	StartedAt, CompletedAt                  time.Time
 	URL, OutputTitle, OutputSummary         string
 	Unresolved                              bool
+	Seq                                     uint64
+	Read                                    *cievidence.ReadPoint
 	Revision                                int64
 }
 
@@ -99,7 +105,7 @@ const readCIHeadCopiesStatement = `
 		coalesce(c.check_suite_id, 0), coalesce(c.workflow_event, ''), coalesce(c.name, ''),
 		coalesce(c.status, ''), coalesce(c.conclusion, ''), c.started_at, c.completed_at,
 		coalesce(c.url, ''), coalesce(c.output_title, ''), coalesce(c.output_summary, ''),
-		coalesce(c.unresolved, false), coalesce(c.revision, 0)
+		coalesce(c.unresolved, false), coalesce(c.seq, 0), c.read_boundary, c.read_at, coalesce(c.revision, 0)
 	from unnest($1::text[], $2::text[]) as want(repo, head_sha)
 	left join ci_heads h on h.repo = want.repo and h.head_sha = want.head_sha
 	left join ci_head_checks c on c.repo = want.repo and c.head_sha = want.head_sha and c.name = any($3::text[])
@@ -135,17 +141,22 @@ func ReadCIHeadCopies(ctx context.Context, q store.Queryer, heads []CIHead, name
 			hasCheck           bool
 			check              CopiedCheck
 			started, completed pgtype.Timestamptz
+			seq                int64
+			boundary           pgtype.Int8
+			readAt             pgtype.Timestamptz
 		)
 		if err := rows.Scan(&head.Repo, &head.HeadSHA, &copied.Known, &copied.Held, &copied.Revision,
 			&copied.Settled, &copied.Complete, &hasCheck,
 			&check.AppID, &check.CheckRunID, &check.AppSlug, &check.CheckSuiteID, &check.WorkflowEvent,
 			&check.Name, &check.Status, &check.Conclusion, &started, &completed,
-			&check.URL, &check.OutputTitle, &check.OutputSummary, &check.Unresolved, &check.Revision); err != nil {
+			&check.URL, &check.OutputTitle, &check.OutputSummary, &check.Unresolved, &seq, &boundary, &readAt,
+			&check.Revision); err != nil {
 			return nil, fmt.Errorf("read the copy of %d CI heads: %w", len(repos), err)
 		}
 		copied.Checks = copies[head].Checks
 		if hasCheck {
 			check.StartedAt, check.CompletedAt = started.Time, completed.Time
+			check.Seq, check.Read = uint64(seq), ciReadPointOf(boundary, readAt)
 			copied.Checks = append(copied.Checks, check)
 		}
 		copies[head] = copied
@@ -334,13 +345,14 @@ const insertCIHeadStatement = `insert into ci_heads (repo, head_sha) values ($1,
 // lockCIHeadStatement is ApplyCIHeadRevision's locked read of the head's stored revision: it
 // takes the head's row for update, so two processes apply two revisions of one head one after the
 // other, and every write of the head's checks and statuses waits for it. A test that holds a
-// consumer after this read matches its text with a tracer (window_link_test.go's pauseAfterQuery).
+// consumer after this read matches its text with a tracer (ci_head_checks_test.go's
+// holdAfterCIHeadLock).
 const lockCIHeadStatement = `select revision, asked_at from ci_heads where repo = $1 and head_sha = $2 for update`
 
 // storedCIChecksStatement reads each check the copy holds of a head, as CopiedCheck holds one.
 const storedCIChecksStatement = `
 	select app_id, check_run_id, app_slug, coalesce(check_suite_id, 0), workflow_event, name, status, conclusion,
-		started_at, completed_at, url, output_title, output_summary, unresolved, revision
+		started_at, completed_at, url, output_title, output_summary, unresolved, seq, read_boundary, read_at, revision
 	from ci_head_checks where repo = $1 and head_sha = $2`
 
 // storedCIStatusesStatement reads each status the copy holds of a head, as CopiedStatus holds one.
@@ -353,24 +365,27 @@ const writeCIHeadStatement = `
 	update ci_heads set revision = $3, settled = $4, complete = $5, revision_at = $6
 	where repo = $1 and head_sha = $2`
 
-// writeCIChecksStatement writes each check of $3..$16 of the head $1, $2 as revision $17's: a
-// check-suite id of 0 as null.
+// writeCIChecksStatement writes each check of $3..$19 of the head $1, $2 as revision $20's: a
+// check-suite id of 0 as null, and a read point whose boundary and time are null as none.
 const writeCIChecksStatement = `
 	insert into ci_head_checks (repo, head_sha, app_id, check_run_id, app_slug, check_suite_id, workflow_event,
-		name, status, conclusion, started_at, completed_at, url, output_title, output_summary, unresolved, revision)
+		name, status, conclusion, started_at, completed_at, url, output_title, output_summary, unresolved,
+		seq, read_boundary, read_at, revision)
 	select $1::text, $2::text, c.app_id, c.check_run_id, c.app_slug, nullif(c.check_suite_id, 0), c.workflow_event,
 		c.name, c.status, c.conclusion, c.started_at, c.completed_at, c.url, c.output_title, c.output_summary,
-		c.unresolved, $17::bigint
+		c.unresolved, c.seq, c.read_boundary, c.read_at, $20::bigint
 	from unnest($3::bigint[], $4::bigint[], $5::text[], $6::bigint[], $7::text[], $8::text[], $9::text[],
-		$10::text[], $11::timestamptz[], $12::timestamptz[], $13::text[], $14::text[], $15::text[], $16::boolean[])
+		$10::text[], $11::timestamptz[], $12::timestamptz[], $13::text[], $14::text[], $15::text[], $16::boolean[],
+		$17::bigint[], $18::bigint[], $19::timestamptz[])
 		as c(app_id, check_run_id, app_slug, check_suite_id, workflow_event, name, status, conclusion,
-			started_at, completed_at, url, output_title, output_summary, unresolved)
+			started_at, completed_at, url, output_title, output_summary, unresolved, seq, read_boundary, read_at)
 	on conflict (repo, head_sha, app_id, check_run_id) do update set
 		app_slug = excluded.app_slug, check_suite_id = excluded.check_suite_id,
 		workflow_event = excluded.workflow_event, name = excluded.name, status = excluded.status,
 		conclusion = excluded.conclusion, started_at = excluded.started_at, completed_at = excluded.completed_at,
 		url = excluded.url, output_title = excluded.output_title, output_summary = excluded.output_summary,
-		unresolved = excluded.unresolved, revision = excluded.revision`
+		unresolved = excluded.unresolved, seq = excluded.seq, read_boundary = excluded.read_boundary,
+		read_at = excluded.read_at, revision = excluded.revision`
 
 // writeCIStatusesStatement writes each status of $3..$10 of the head $1, $2 as revision $11's: a
 // creator id of 0 as null.
@@ -389,21 +404,27 @@ const writeCIStatusesStatement = `
 // ciCheckKey is a check's key in its head: its App and its check-run id.
 type ciCheckKey struct{ appID, checkRunID int64 }
 
+// CIToWrite decides what the copy writes of incoming, an observation of one key of a head (a check
+// run, or a status context), against stored, the one the copy holds of that key: the row to write,
+// and whether to write it. The revisions' consumer passes intake's contract's order as one
+// (ciCheckByContract, ciStatusByContract), so the copy holds no order rule of its own.
+type CIToWrite[T any] func(stored, incoming T) (T, bool)
+
 // ApplyCIHeadRevision writes rev in tx, the caller's transaction, which it leaves open. It takes
 // the lock of the head's row first (insertCIHeadStatement, then lockCIHeadStatement), and writes
 // nothing where the head's stored revision is at or above rev.Revision. Else it sets the head row
-// to rev, and writes each check of rev, keyed by its App id and check-run id, where the copy holds
-// none of its key or newerCheck(stored, incoming) holds, and each status, keyed by its context,
-// where the copy holds none of its context or newerStatus(stored, incoming) holds. The two order
-// functions are the caller's, intake's contract's, so the copy keeps no order rule of its own; a
-// key rev holds twice is folded by the same function before the stored row is compared. Each row
-// written records rev.Revision, the Revision that incoming carries when it is compared, whatever
+// to rev, and writes each check of rev, keyed by its App id and check-run id, and each status,
+// keyed by its context: one the copy holds none of its key of as rev holds it, and one it holds a
+// row of as checkToWrite(stored, incoming) or statusToWrite(stored, incoming) decides. The caller
+// passes the contract's order as the two decisions, so the copy keeps no order rule of its own; a
+// key rev holds twice is folded by the same decision before the stored row is compared. Each row
+// written records rev.Revision, the Revision that incoming carries when it is decided on, whatever
 // the caller set. A check or a status the copy holds that rev leaves out stays.
 //
 // The locked read, the reads of the stored checks and statuses, and the writes are two round
 // trips: the reads run after the lock in one batch, so they read what the previous holder of the
 // lock committed.
-func ApplyCIHeadRevision(ctx context.Context, tx pgx.Tx, rev CIHeadRevision, newerCheck func(stored, incoming CopiedCheck) bool, newerStatus func(stored, incoming CopiedStatus) bool) (CIHeadApplied, error) {
+func ApplyCIHeadRevision(ctx context.Context, tx pgx.Tx, rev CIHeadRevision, checkToWrite CIToWrite[CopiedCheck], statusToWrite CIToWrite[CopiedStatus]) (CIHeadApplied, error) {
 	head := rev.Head
 	var (
 		storedRevision *int64
@@ -424,13 +445,17 @@ func ApplyCIHeadRevision(ctx context.Context, tx pgx.Tx, rev CIHeadRevision, new
 			var (
 				check              CopiedCheck
 				started, completed pgtype.Timestamptz
+				seq                int64
+				boundary           pgtype.Int8
+				readAt             pgtype.Timestamptz
 			)
 			if err := rows.Scan(&check.AppID, &check.CheckRunID, &check.AppSlug, &check.CheckSuiteID, &check.WorkflowEvent,
 				&check.Name, &check.Status, &check.Conclusion, &started, &completed, &check.URL, &check.OutputTitle,
-				&check.OutputSummary, &check.Unresolved, &check.Revision); err != nil {
+				&check.OutputSummary, &check.Unresolved, &seq, &boundary, &readAt, &check.Revision); err != nil {
 				return fmt.Errorf("read the head's stored checks: %w", err)
 			}
 			check.StartedAt, check.CompletedAt = started.Time, completed.Time
+			check.Seq, check.Read = uint64(seq), ciReadPointOf(boundary, readAt)
 			storedChecks[ciCheckKey{check.AppID, check.CheckRunID}] = check
 		}
 		if err := rows.Err(); err != nil {
@@ -459,10 +484,10 @@ func ApplyCIHeadRevision(ctx context.Context, tx pgx.Tx, rev CIHeadRevision, new
 		return CIHeadApplied{}, nil
 	}
 
-	checks := newerOfEachKey(rev.Checks, rev.Revision, func(c CopiedCheck) ciCheckKey { return ciCheckKey{c.AppID, c.CheckRunID} },
-		func(c *CopiedCheck, revision int64) { c.Revision = revision }, storedChecks, newerCheck)
-	statuses := newerOfEachKey(rev.Statuses, rev.Revision, func(s CopiedStatus) string { return s.Context },
-		func(s *CopiedStatus, revision int64) { s.Revision = revision }, storedStatuses, newerStatus)
+	checks := toWriteOfEachKey(rev.Checks, rev.Revision, func(c CopiedCheck) ciCheckKey { return ciCheckKey{c.AppID, c.CheckRunID} },
+		func(c *CopiedCheck, revision int64) { c.Revision = revision }, storedChecks, checkToWrite)
+	statuses := toWriteOfEachKey(rev.Statuses, rev.Revision, func(s CopiedStatus) string { return s.Context },
+		func(s *CopiedStatus, revision int64) { s.Revision = revision }, storedStatuses, statusToWrite)
 
 	writes := &pgx.Batch{}
 	store.QueueExec(writes, "write the head's row", writeCIHeadStatement,
@@ -479,19 +504,19 @@ func ApplyCIHeadRevision(ctx context.Context, tx pgx.Tx, rev CIHeadRevision, new
 	return CIHeadApplied{Applied: true, First: storedRevision == nil, AskedAt: askedAt}, nil
 }
 
-// newerOfEachKey is the observations of incoming that the copy writes, each with its revision set
-// to revision: of two observations of one key, the later replaces the earlier where
-// newer(earlier, later) holds, and the one kept is written where stored holds none of its key or
-// newer(stored, kept) holds.
-func newerOfEachKey[T any, K comparable](incoming []T, revision int64, key func(T) K, setRevision func(*T, int64), stored map[K]T, newer func(stored, incoming T) bool) []T {
+// toWriteOfEachKey is the observations of incoming that the copy writes, each with its revision
+// set to revision: of two observations of one key, toWrite(earlier, later) gives the one kept where
+// it decides to write, and the one kept is written as it is where stored holds none of its key, and
+// as toWrite(stored, kept) gives it where that decides to write.
+func toWriteOfEachKey[T any, K comparable](incoming []T, revision int64, key func(T) K, setRevision func(*T, int64), stored map[K]T, toWrite CIToWrite[T]) []T {
 	folded := make([]T, 0, len(incoming))
 	index := make(map[K]int, len(incoming))
 	for _, observation := range incoming {
 		setRevision(&observation, revision)
 		k := key(observation)
 		if i, seen := index[k]; seen {
-			if newer(folded[i], observation) {
-				folded[i] = observation
+			if kept, write := toWrite(folded[i], observation); write {
+				folded[i] = kept
 			}
 			continue
 		}
@@ -500,8 +525,12 @@ func newerOfEachKey[T any, K comparable](incoming []T, revision int64, key func(
 	}
 	written := folded[:0]
 	for _, observation := range folded {
-		if held, found := stored[key(observation)]; found && !newer(held, observation) {
-			continue
+		if held, found := stored[key(observation)]; found {
+			kept, write := toWrite(held, observation)
+			if !write {
+				continue
+			}
+			observation = kept
 		}
 		written = append(written, observation)
 	}
@@ -517,15 +546,21 @@ func queueCIChecksWrite(batch *pgx.Batch, rev CIHeadRevision, checks []CopiedChe
 	started, completed := make([]pgtype.Timestamptz, n), make([]pgtype.Timestamptz, n)
 	urls, titles, summaries := make([]string, n), make([]string, n), make([]string, n)
 	unresolved := make([]bool, n)
+	seqs, boundaries, readAts := make([]int64, n), make([]pgtype.Int8, n), make([]pgtype.Timestamptz, n)
 	for i, c := range checks {
 		appIDs[i], runIDs[i], slugs[i], suiteIDs[i], events[i] = c.AppID, c.CheckRunID, c.AppSlug, c.CheckSuiteID, c.WorkflowEvent
 		names[i], statuses[i], conclusions[i] = c.Name, c.Status, c.Conclusion
 		started[i], completed[i] = ciTime(c.StartedAt), ciTime(c.CompletedAt)
 		urls[i], titles[i], summaries[i], unresolved[i] = c.URL, c.OutputTitle, c.OutputSummary, c.Unresolved
+		seqs[i] = int64(c.Seq)
+		if c.Read != nil {
+			boundaries[i] = pgtype.Int8{Int64: int64(c.Read.Boundary), Valid: true}
+			readAts[i] = pgtype.Timestamptz{Time: c.Read.ReadAt, Valid: true}
+		}
 	}
 	store.QueueExec(batch, "write the head's checks",
 		writeCIChecksStatement, rev.Head.Repo, rev.Head.HeadSHA, appIDs, runIDs, slugs, suiteIDs, events, names, statuses,
-		conclusions, started, completed, urls, titles, summaries, unresolved, rev.Revision)
+		conclusions, started, completed, urls, titles, summaries, unresolved, seqs, boundaries, readAts, rev.Revision)
 }
 
 // queueCIStatusesWrite queues the write of statuses as rev's into batch (writeCIStatusesStatement).
@@ -546,6 +581,16 @@ func queueCIStatusesWrite(batch *pgx.Batch, rev CIHeadRevision, statuses []Copie
 // ciTime is t as the copy stores it: null where t is zero.
 func ciTime(t time.Time) pgtype.Timestamptz {
 	return pgtype.Timestamptz{Time: t, Valid: !t.IsZero()}
+}
+
+// ciReadPointOf is the read point a check of the copy stores as boundary and readAt, nil where
+// both are null: an observation no read answer gave (the table's check holds the two null
+// together).
+func ciReadPointOf(boundary pgtype.Int8, readAt pgtype.Timestamptz) *cievidence.ReadPoint {
+	if !boundary.Valid {
+		return nil
+	}
+	return &cievidence.ReadPoint{Boundary: uint64(boundary.Int64), ReadAt: readAt.Time}
 }
 
 // ciHeadsToAskStatement lists up to $2 enrolled heads that hold no revision and that the backfill

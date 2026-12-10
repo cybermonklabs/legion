@@ -205,8 +205,12 @@ func (r ciParityRig) revise(t *testing.T, rev delivery.CIHeadRevision) delivery.
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	applied, err := delivery.ApplyCIHeadRevision(ctx, tx, rev,
-		func(stored, incoming delivery.CopiedCheck) bool { return incoming.Revision > stored.Revision },
-		func(stored, incoming delivery.CopiedStatus) bool { return incoming.Revision > stored.Revision })
+		func(stored, incoming delivery.CopiedCheck) (delivery.CopiedCheck, bool) {
+			return incoming, incoming.Revision > stored.Revision
+		},
+		func(stored, incoming delivery.CopiedStatus) (delivery.CopiedStatus, bool) {
+			return incoming, incoming.Revision > stored.Revision
+		})
 	if err != nil {
 		t.Fatalf("apply revision %d of %s: %v", rev.Revision, rev.Head.HeadSHA, err)
 	}

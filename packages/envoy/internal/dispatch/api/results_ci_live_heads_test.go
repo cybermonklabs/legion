@@ -280,7 +280,8 @@ func writeLiveHeadRevision(t *testing.T, database *store.Store, head delivery.CI
 		Checks: []delivery.CopiedCheck{{AppID: 15368, CheckRunID: 1, AppSlug: "github-actions", Name: "go-checks",
 			Status: "completed", Conclusion: "success", CompletedAt: revisionAt, URL: ciRunURL(1)}},
 		Statuses: []delivery.CopiedStatus{{Context: "deploy/preview", State: "success", CreatedAt: revisionAt, StatusID: 1}},
-	}, func(_, _ delivery.CopiedCheck) bool { return true }, func(_, _ delivery.CopiedStatus) bool { return true })
+	}, func(_, incoming delivery.CopiedCheck) (delivery.CopiedCheck, bool) { return incoming, true },
+		func(_, incoming delivery.CopiedStatus) (delivery.CopiedStatus, bool) { return incoming, true })
 	if err != nil || !applied.Applied {
 		t.Fatalf("apply revision 1 of %s@%s = %+v, %v; want it applied", head.Repo, head.HeadSHA, applied, err)
 	}
