@@ -527,18 +527,16 @@ func TestTheFillReadsOnlyTheRowsBeforeItsTimeBound(t *testing.T) {
 	}
 }
 
-// Each kind's batch reads its rows in the order of its table's primary key, from that key's
-// index, past the key the cursor holds, so a batch costs about the pages of the rows it takes
-// wherever the pass stands, where a read in another order would sort every row of the table under
-// the bound on every batch. Each statement is planned with sorts and sequential and bitmap scans
-// priced out (enable_sort, enable_seqscan and enable_bitmapscan off), so the plan holds a Sort only
-// where no index gives the order, and its scan of the table names the index that does: a plan with
-// a Sort, or whose scan of the table is not its primary key's index, is one whose batches read the
-// whole table.
+// Each non-finding source can read its rows in primary-key order without a sort. This test prices
+// out sorts and sequential and bitmap scans; it proves an ordered path exists, not that the
+// planner chooses it. The finding source's default plan is checked separately below.
 func TestEachKindsBatchReadsItsPrimaryKeyInOrder(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	for _, source := range treeSources {
+		if source.kind == kindFinding {
+			continue
+		}
 		table := strings.Fields(source.from)[0]
 		for name, query := range map[string]string{"first": source.firstQuery, "after": source.afterQuery} {
 			args := []any{time.Now(), fillBatch}
@@ -575,6 +573,51 @@ func TestEachKindsBatchReadsItsPrimaryKeyInOrder(t *testing.T) {
 				t.Errorf("the %s read of %q has no scan of %s in its plan", name, source.kind, table)
 			}
 		}
+	}
+}
+
+// The finding source's default plan must find blocks through lens placements and probe the block
+// primary key by id rather than scan all block nodes. The fixture has one lens per finding.
+func TestFindingBatchDefaultPlanProbesBlocksById(t *testing.T) {
+	ctx := context.Background()
+	database, _ := openFill(t)
+	for _, query := range []string{
+		`insert into graph_nodes (kind,id,supertag,visibility,state,attributes,made_at,made_by,source_event)
+		 select 'lens', lpad(n::text,12,'0'), 'lens','project','live','{}', now()-interval '1 hour',
+		        '{"kind":"user","id":"alice"}',0 from generate_series(1,3000) n`,
+		`insert into graph_nodes (kind,id,supertag,visibility,state,attributes,made_at,made_by,source_event)
+		 select 'block', 'lens/'||lpad(n::text,12,'0')||'#f1', 'block','project','live','{}',
+		        now()-interval '1 hour','{"kind":"user","id":"alice"}',0 from generate_series(1,3000) n`,
+		`insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event,asserted)
+		 select 'block','lens/'||lpad(n::text,12,'0')||'#f1','part_of','lens',lpad(n::text,12,'0'),
+		        now()-interval '1 hour','{"kind":"user","id":"alice"}',0,true from generate_series(1,3000) n`,
+		`insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event,asserted)
+		 select 'block','lens/'||lpad(n::text,12,'0')||'#f1','text','value','finding '||n,
+		        now()-interval '1 hour','{"kind":"user","id":"alice"}',0,true from generate_series(1,3000) n`,
+	} {
+		seed(t, database, query)
+	}
+	seed(t, database, `analyze graph_nodes`, `analyze graph_tuples`)
+	index, err := treeSourceAt(kindFinding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw []byte
+	if err := database.Pool.QueryRow(ctx, `explain (format json) `+treeSources[index].firstQuery, time.Now(), fillBatch).Scan(&raw); err != nil {
+		t.Fatalf("explain the finding batch: %v", err)
+	}
+	var found bool
+	for _, node := range explaintest.Nodes(t, explaintest.OnePlan(t, raw)) {
+		if node.Relation != "graph_nodes" || node.Alias != "stored" {
+			continue
+		}
+		found = true
+		if node.Index != "graph_nodes_pkey" || !strings.Contains(node.IndexCond, "id =") {
+			t.Errorf("finding batch scans stored blocks without an id probe: %s, condition %q", node, node.IndexCond)
+		}
+	}
+	if !found {
+		t.Fatal("finding batch plan has no scan of stored graph_nodes")
 	}
 }
 

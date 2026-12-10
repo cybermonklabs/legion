@@ -83,9 +83,8 @@ const fillChunk = 50
 // fillBatch is how many rows that hold stored texts one batch takes. A batch holds its texts in
 // memory while they are read, and the corpus averages 41 KB a text, so a large one holds hundreds
 // of megabytes; a small one pays a statement per kind it reads and a cursor write for every few
-// texts. A thousand is about 41 MB of markdown. What a batch reads to find its rows is its rows'
-// own index and heap pages, however far the pass has gone (treeSource), so the size bounds the
-// batch's whole cost.
+// texts. A thousand is about 41 MB of markdown. The limit bounds the rows returned, but not the
+// work of findingSource, whose lookup may examine every finding for each batch.
 //
 // It is a variable only so a test can make a pass take several batches over a handful of texts.
 var fillBatch = 1000
@@ -144,7 +143,7 @@ func newPacer(c clock.Clock, logger *slog.Logger) pacer {
 // (nodeTextAttributes; api/reasoning_routes.go, api/constraint_routes.go, api/going.go, and the
 // lens catalogue's migrations and graphstore.AddLensKind), and a finding of a lens, found from its
 // lens through its part_of tuple, whose text is the newest value of its `text` tuple
-// (findingTextHeld, refs.FindingTextSQL; api/reasoning_routes.go).
+// (findingSource, refs.FindingTextSQL; api/reasoning_routes.go).
 const (
 	kindComment     = "comment"
 	kindMessage     = "message"
@@ -164,10 +163,11 @@ const (
 
 // treeSource is one kind of row that holds stored texts, as the pass walks it: by keyset over the
 // table's primary key, the one index every such table has. No time index covers all rows the pass
-// reads. A batch reads the index and heap pages of its rows wherever the pass stands. The pass
-// walks the kinds in treeSources' order, each from its first key to its last, and
-// keeps the kind and the last key it stored in its cursor row (text_tree_rebuild.kind,
-// after_owner and after_id, migration 20261210035042).
+// reads. The cursor narrows the primary-key range for ordinary sources. For findingSource the
+// planner may instead build the full set of findings from lenses and probe once per finding on
+// every batch; the cursor then filters those probes rather than pruning the set.
+// The pass walks the kinds in treeSources' order and records its kind and last key in
+// text_tree_rebuild (after_owner and after_id, migration 20261210035042).
 //
 // A row is left out where its text is empty, which has no tree and no row to fill
 // (pmdoc.DisplayJSON), and where it was written at or after the pass's time bound $1
@@ -219,7 +219,11 @@ func nodeSource(kind string) treeSource {
 		key:    `stored.id`, after: `stored.id > $2::text`, scan: scanNodeTexts}
 }
 
-// findingSource follows the same part_of and finding-text predicates as the node-model reader.
+// findingSource finds findings through lenses and their part_of tuples. Under the database's
+// collation no graph_nodes index serves FindingIDSQL's id-prefix test alone, so that test would
+// walk every block node, including document blocks. The prefix test remains as a guard over the
+// nodes found through the tuples. The planner can build that entire set and probe each finding on
+// every batch, even past the last cursor; the batch limit does not bound that work.
 func findingSource() treeSource {
 	text := refs.FindingTextSQL("stored")
 	filter := `stored.kind = '` + refs.BlockNodeKind + `' and stored.id in (
@@ -263,7 +267,7 @@ var treeSources = withTreeStatements([]treeSource{
 })
 
 // textSource is the source of a kind whose rows each hold one text, in column, keyed by a uuid id,
-// and timed by created_at. A null text is left out with an empty one: null <> ” is no true.
+// and timed by created_at. A null text is left out with an empty one: null <> ” is not true.
 func textSource(kind, table, column string) treeSource {
 	return treeSource{kind: kind, columns: `'', stored.id::text, stored.` + column, from: table + ` stored`,
 		filter: `stored.` + column + ` <> '' and stored.created_at < $1`,
@@ -315,7 +319,7 @@ func treeSourceAt(kind string) (int, error) {
 //
 // A process that must not fill - DISPATCH_TEXT_TREE_FILL=off, which cmd/dispatch reads at boot -
 // does not call Run. A pass it would have run is left where its cursor stands, and the next
-// process that runs Run takes the batch below that cursor.
+// process that runs Run takes the batch past that cursor.
 func Run(ctx context.Context, pool *store.Pool, leases duty.Leases) {
 	ctx = store.WithTransactionTracking(ctx)
 	pace := newPacer(clock.Real(), slog.Default())
