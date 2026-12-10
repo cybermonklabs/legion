@@ -241,15 +241,19 @@ func ParseProcIO(data []byte) (ProcIO, error) {
 		if !ok {
 			continue
 		}
-		dst := fields[key]
-		if dst == nil {
+		dst, required := fields[key]
+		if !required {
 			continue
+		}
+		if dst == nil {
+			return ProcIO{}, fmt.Errorf("proc io: %s twice", key)
 		}
 		n, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
 		if err != nil {
 			return ProcIO{}, fmt.Errorf("proc io %s: %w", key, err)
 		}
 		*dst = n
+		fields[key] = nil // Keep the key to distinguish repeats from unknown fields.
 		seen++
 	}
 	if seen != len(fields) {

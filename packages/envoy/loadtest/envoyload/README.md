@@ -871,6 +871,7 @@ A value not read is `null`, never 0.
 An absent load section `replay`, `evaluator` or `audit` is written as explicit `null`, never omitted.
 Each child generation keeps its last successful resource sample if it ends during a `/proc` read; a process that later reuses its PID is not charged to that generation.
 A read or parse error from a live child still fails the step.
+`/proc/<pid>/io` requires each of its seven counters exactly once, in any order; zero values and unknown fields are allowed.
 During a harness-planted NATS outage, the node keeps reading container memory without inventing a live process or CPU sample.
 The resource summary keeps its last real CPU measurement until restart.
 After restart, it adds each retired generation's last observed CPU ticks to the current generation's ticks.

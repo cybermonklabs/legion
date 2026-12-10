@@ -241,3 +241,109 @@ func TestTheProcessReadsParseTheCapturedProcFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestTheProcIOReadRequiresEachCounterExactlyOnce(t *testing.T) {
+	t.Parallel()
+	procIO := string(capturedBytes(t, "node/proc-io"))
+	lines := strings.Split(strings.TrimSpace(procIO), "\n")
+	if len(lines) != 7 {
+		t.Fatalf("proc io capture: got %d lines, want 7", len(lines))
+	}
+	want := ProcIO{
+		RChar:               12291381,
+		WChar:               20414275,
+		SyscR:               38704,
+		SyscW:               21547,
+		ReadBytes:           12288,
+		WriteBytes:          1515520,
+		CancelledWriteBytes: 278528,
+	}
+	reordered := slices.Clone(lines)
+	slices.Reverse(reordered)
+	zeroLines := make([]string, len(lines))
+	wantMax := want
+	wantMax.RChar = ^uint64(0)
+	type testCase struct {
+		name, input string
+		want        ProcIO
+		wantError   string
+	}
+	tests := []testCase{
+		{"reordered", strings.Join(reordered, "\n"), want, ""},
+		{"unknown fields", "future_counter: not-a-number\n\nignored line\n" + procIO + "future_counter: still-not-a-number\n", want, ""},
+		{"maximum unsigned value", replaceOnce(t, procIO, lines[0], "rchar: 18446744073709551615"), wantMax, ""},
+		{"empty", "", ProcIO{}, "proc io: 0 of its 7 values"},
+		{"unknown fields only", "future_counter: 0\n", ProcIO{}, "proc io: 0 of its 7 values"},
+		{"seven rchar lines", strings.Repeat(lines[0]+"\n", 7), ProcIO{}, "proc io: rchar twice"},
+		{"negative value", replaceOnce(t, procIO, lines[0], "rchar: -1"), ProcIO{}, "proc io rchar:"},
+		{"unsigned overflow", replaceOnce(t, procIO, lines[0], "rchar: 18446744073709551616"), ProcIO{}, "proc io rchar:"},
+		{"nonnumeric value", replaceOnce(t, procIO, lines[0], "rchar: invalid"), ProcIO{}, "proc io rchar:"},
+		{"repeated zero value", replaceOnce(t, procIO, lines[0], "rchar: 0") + "rchar: 0\n", ProcIO{}, "proc io: rchar twice"},
+	}
+	for i, line := range lines {
+		key, _, _ := strings.Cut(line, ":")
+		zeroLines[i] = key + ": 0"
+		missing := slices.Delete(slices.Clone(lines), i, i+1)
+		replaced := slices.Clone(lines)
+		repeated := lines[(i+1)%len(lines)]
+		repeatedKey, _, _ := strings.Cut(repeated, ":")
+		replaced[i] = repeated
+		tests = append(tests,
+			testCase{"missing " + key, strings.Join(missing, "\n"), ProcIO{}, "proc io: 6 of its 7 values"},
+			testCase{"repeated " + key, procIO + line + "\n", ProcIO{}, "proc io: " + key + " twice"},
+			testCase{"missing " + key + " replaced by " + repeatedKey, strings.Join(replaced, "\n"), ProcIO{}, "proc io: " + repeatedKey + " twice"},
+		)
+	}
+	tests = append(tests, testCase{"zero counters", strings.Join(zeroLines, "\n"), ProcIO{}, ""})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := ParseProcIO([]byte(tt.input))
+			if tt.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantError) {
+					t.Errorf("got %+v, %v, want error %q", got, err, tt.wantError)
+				}
+				if got != (ProcIO{}) {
+					t.Errorf("a refused read returned %+v, want no counters", got)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Errorf("got %+v, %v, want %+v", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestTheProcessReadRejectsInvalidIOCounters(t *testing.T) {
+	t.Parallel()
+	procIO := string(capturedBytes(t, "node/proc-io"))
+	procStatus := capturedBytes(t, "node/proc-status")
+	procStat := capturedBytes(t, "node/proc-stat")
+	procNetTCP := capturedBytes(t, "node/proc-net-tcp")
+	first, _, _ := strings.Cut(procIO, "\n")
+	for _, tt := range []struct {
+		name, input, wantError string
+	}{
+		{"missing counter", replaceOnce(t, procIO, "cancelled_write_bytes:", "unknown_counter:"), "proc io: 6 of its 7 values"},
+		{"seven repeated counters", strings.Repeat(first+"\n", 7), "proc io: rchar twice"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			writeTestFiles(t, root, map[string][]byte{
+				"29/io":      []byte(tt.input),
+				"29/status":  procStatus,
+				"29/stat":    procStat,
+				"29/net/tcp": procNetTCP,
+			})
+			snap, err := ReadProcPID(root, 29)
+			if err == nil || err.Error() != tt.wantError {
+				t.Errorf("got %+v, %v, want error %q", snap, err, tt.wantError)
+			}
+			if !reflect.DeepEqual(snap, ProcSnapshot{}) {
+				t.Errorf("a refused read returned %+v, want no snapshot", snap)
+			}
+		})
+	}
+}
