@@ -59,3 +59,11 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
+
+# Slack webhook fixture bodies shared with loadtest/envoyload's fixture corpus builder.
+# keep
+filegroup(
+    name = "slack_fixtures",
+    srcs = glob(["testdata/slack-*.json"]),
+    visibility = ["//packages/envoy/loadtest/envoyload:__pkg__"],
+)
