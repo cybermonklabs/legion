@@ -31,7 +31,8 @@ import (
 
 // awaitingDispatch is the Dispatch a boot catch-up reads: the issue, the design document's
 // approval, and the root's event log, which it serves past the sequence asked for, as Dispatch's
-// events route does, recording each sequence it was asked to read after.
+// events route does, recording each sequence it was asked to read after, and by an event's id
+// (IssueEvent), as the read-back reads it.
 type awaitingDispatch struct {
 	outboxDispatch
 	issue    dispatch.Issue
@@ -61,6 +62,30 @@ func (d *awaitingDispatch) EventsAfter(_ context.Context, _ string, after int64)
 		}
 	}
 	return events, nil
+}
+
+// IssueEvent reads the event of id on key out of the root's event log (storedEvent).
+func (d *awaitingDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return storedEvent(d.events, key, id)
+}
+
+// storedEvent is the event of id on issue key among events, each as Dispatch's events route serves
+// it, as Dispatch reads one back (GET /api/v1/issues/{key}/events?ids={id}): the event and true,
+// and false where events hold no event of that id on that issue.
+func storedEvent(events []json.RawMessage, key string, id int64) (json.RawMessage, bool, error) {
+	for _, raw := range events {
+		var event struct {
+			ID       int64  `json:"id"`
+			IssueKey string `json:"issue_key"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return nil, false, err
+		}
+		if event.ID == id && event.IssueKey == key {
+			return raw, true, nil
+		}
+	}
+	return nil, false, nil
 }
 
 // askEvent is one event of CAPTURE-100's Dispatch event log, as Dispatch's events route serves
@@ -166,7 +191,11 @@ func bootCatchUp(t *testing.T, w *workflowRuntime) error {
 	if err := store.Transact(context.Background(), w.pool, func(ctx context.Context, tx pgx.Tx) error { return w.holdForCatchUp(context.Background(), tx) }); err != nil {
 		t.Fatalf("hold the roots to catch up: %v", err)
 	}
-	return w.catchUpAwaiting(context.Background())
+	if err := w.catchUpAwaiting(context.Background()); err != nil {
+		return err
+	}
+	drainFixtureRank(t, w.pool, w.admission, w.dispatch, w.engine, w.admission)
+	return nil
 }
 
 // seedRecord runs put in a transaction of its own.
@@ -508,6 +537,10 @@ func (*unreachableEvents) EventsAfter(context.Context, string, int64) ([]json.Ra
 	return nil, &dispatch.TransientError{Err: context.DeadlineExceeded}
 }
 
+func (*unreachableEvents) IssueEvent(context.Context, string, int64) (json.RawMessage, bool, error) {
+	return nil, false, &dispatch.TransientError{Err: context.DeadlineExceeded}
+}
+
 // Dispatch being unreachable is an error the boot's catch-up returns for its readiness retry to
 // wait out, and the root it could not read stays held meanwhile.
 func TestCatchUpAwaitingFailsWhileDispatchIsDown(t *testing.T) {
@@ -534,6 +567,10 @@ type refusingEvents struct {
 
 func (d *refusingEvents) EventsAfter(_ context.Context, key string, _ int64) ([]json.RawMessage, error) {
 	return nil, fmt.Errorf("call Dispatch GET /api/v1/issues/%s/events: %w", key, d.refusal)
+}
+
+func (d *refusingEvents) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return nil, false, fmt.Errorf("call Dispatch GET /api/v1/issues/%s/events?ids=%d: %w", key, id, d.refusal)
 }
 
 func (d *refusingEvents) Approval(ctx context.Context, artifactID string) (dispatch.Approval, error) {
@@ -625,6 +662,14 @@ func (d *slowFirstRoot) EventsAfter(ctx context.Context, key string, after int64
 		return nil, nil
 	}
 	return d.awaitingDispatch.EventsAfter(ctx, key, after)
+}
+
+// IssueEvent reads back an event of CAPTURE-2's own log alone, the only log the fake serves.
+func (d *slowFirstRoot) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	if key != "CAPTURE-2" {
+		return nil, false, nil
+	}
+	return d.awaitingDispatch.IssueEvent(ctx, key, id)
 }
 
 // The boot's catch-up gives each root a deadline of its own. A root whose deadline passes makes the
@@ -1309,10 +1354,8 @@ func TestAReadmittedRootsCatchUpReadsFromItsReadmission(t *testing.T) {
 		// Generation 1 was caught up through 10 at some boot.
 		return records.SetCaughtUp(ctx, tx, root.Key, 10)
 	})
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "reopen", intake.DispatchIssue{Key: "CAPTURE-100", ResolvedRepo: "acme/widgets",
-		Seq: readmittedAt, Type: "issue.updated", Status: "todo", Title: "root", Rank: "A", HandedOver: true}, w.handlers...); err != nil {
-		t.Fatalf("reopen the root: %v", err)
-	}
+	applyFact(t, pool, "dispatch", "reopen", intake.DispatchIssue{Key: "CAPTURE-100", ResolvedRepo: "acme/widgets",
+		Seq: readmittedAt, Type: "issue.updated", Status: "todo", Title: "root", Rank: "A", HandedOver: true}, w.handlers...)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		got, err := records.Issue(ctx, tx, "CAPTURE-100")
 		if err != nil {

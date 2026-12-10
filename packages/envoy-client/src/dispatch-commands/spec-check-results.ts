@@ -3,12 +3,13 @@
 // The project form of `dispatch result` and `dispatch results` (`--project`): a CI job's record of
 // its result of a check of the project's spec files (`specCheckResultCommand`), and the read of
 // the results CI jobs and Dispatch's own reads of CI-results runs stored for those checks
-// (`specCheckResultsCommand`). issues.ts runs both (`resultCommand`, `resultsCommand`), and
-// job-result.ts runs a job's record.
+// (`specCheckResultsCommand`). result-commands.ts runs both (`resultCommand`,
+// `resultsCommand`), and job-result.ts runs a job's record.
 
 import type { SpecCheckResult, SpecCheckRunRead } from "@legion/contracts";
 import type { DispatchClient } from "../dispatch-http";
 import { printable, printableJson } from "../runner-log";
+import { printsJson } from "./as-of";
 import { type DispatchToolResult, optionalBoolean, optionalString, stringArg } from "./context";
 import { observedAsKept } from "./observed-text";
 
@@ -116,7 +117,7 @@ export async function specCheckResultsCommand(
   const project = stringArg(args, "project");
   const commit = stringArg(args, "commit");
   const check = optionalString(args, "check");
-  const json = optionalBoolean(args, "json") === true;
+  const json = printsJson(args);
   const answer = await client.specCheckResults(project, commit, check);
   if (optionalBoolean(args, "reads") === true) {
     const reads: SpecCheckRunRead[] | undefined = answer.run_reads;

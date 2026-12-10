@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -22,10 +23,19 @@ type inlineContext struct {
 	// heading reports whether the run is a heading's text, whose trailing run of `#` would read
 	// as the heading's closing sequence.
 	heading bool
+	// paragraph reports whether the run is a paragraph's text, each line of which the browser
+	// editor's reading refuses where it reads as a directive (paragraphDirectiveReason).
+	paragraph bool
 }
 
-func (r *renderer) inline(nodes []*Node, prefix string) {
+// setextInline writes a setext heading's children, each line of which may open a block.
+func (r *renderer) setextInline(nodes []*Node, prefix string) {
 	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true})
+}
+
+// paragraphInline writes a paragraph's children.
+func (r *renderer) paragraphInline(nodes []*Node, prefix string) {
+	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true, paragraph: true})
 }
 
 // headingInline writes a heading's children. The `## ` is already on the line, so nothing in the
@@ -78,6 +88,9 @@ type lineCandidate struct {
 	closesTyped bool
 	// prefix is the prefix the textblock's lines are written at.
 	prefix string
+	// paragraph reports whether the line is a paragraph's, which the browser editor's reading
+	// refuses where it reads as a directive (refusedByTheBrowserReading).
+	paragraph bool
 }
 
 // closesAfterPunctuation reports whether the markdown written so far ends in a delimiter run with
@@ -156,6 +169,7 @@ func (r *renderer) wwwMayFollow() bool {
 // run, so its writing is thrown away here and in the search (inlineWithEscapes).
 func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	from := r.b.Len()
+	r.textFrom = from
 	r.openers = r.openers[:0]
 	fused = r.writeInlineNodes(nodes, prefix, context, spelling)
 	if r.err != nil || fused && spelling.order != marksAsWritten {
@@ -243,10 +257,9 @@ const (
 // first of its closer (`-->`, `?>`, `>`, `]]>`) after its `<`, which is searched for out to the
 // run's end, so one is asked only where the last of its kind asked does not answer for it: a
 // later `<` of that kind before the end of the construct that one found ends at the same closer,
-// and none after one that found no closer finds one. That record of its own asks (ends) is the
-// one that answers for a run, so the parser is given no context and keeps none for the scan
-// (unclosedRawHTMLOf). Each byte is so read for at most one of each kind, and the run's scan is
-// linear.
+// and none after one that found no closer finds one. The scan passes its own counted reader to
+// parseWalk so the parser does not have to allocate one for each ask. Each byte is read for at
+// most one of each kind, and the run's scan is linear.
 type rawHTMLScan struct {
 	written []byte
 	from    int
@@ -254,7 +267,7 @@ type rawHTMLScan struct {
 	// lines are the run's lines the reader reads, made at the first ask, the run's lines being
 	// one block to the parser; line is the one the last `<` asked about is on.
 	lines  text.Segments
-	reader text.BlockReader
+	reader walkedLines
 	line   int
 	// ends is, for each kind rawHTMLCloser tells apart, where the construct its last ask found
 	// ends, htmlEndNone where that ask found none, and htmlEndUnasked before any ask.
@@ -267,14 +280,14 @@ func (s *rawHTMLScan) opensAt(at int) bool {
 	if at+1 >= len(s.written) || !opensAngleConstruct(s.written[at+1]) {
 		return false
 	}
-	if s.reader == nil {
+	if s.reader.Reader == nil {
 		s.readLines()
 	}
 	for s.lines.At(s.line).Stop <= at {
 		s.line++
 	}
 	s.reader.SetPosition(s.line, text.NewSegment(at, s.lines.At(s.line).Stop))
-	line, _ := s.reader.PeekLine()
+	line, _ := s.reader.Reader.PeekLine()
 	kind := rawHTMLCloser(line)
 	if kind != htmlNoCloser {
 		switch end := s.ends[kind]; {
@@ -288,9 +301,7 @@ func (s *rawHTMLScan) opensAt(at int) bool {
 	if isASCIILetter(s.written[at+1]) {
 		return s.reader.Match(openTagPattern)
 	}
-	// The parser is asked for the lines of this one run, whose asks the scan records itself, so
-	// it is given neither a parent nor a context to record them in.
-	html := rawHTMLParser.Parse(nil, s.reader, nil)
+	html := rawHTMLParser.parseWalk(nil, &s.reader, nil, kind)
 	if kind != htmlNoCloser {
 		s.ends[kind] = htmlEndNone
 		if html != nil {
@@ -308,7 +319,7 @@ func (s *rawHTMLScan) readLines() {
 		s.lines.Append(text.NewSegment(start, stop))
 		start = next
 	}
-	s.reader = text.NewBlockReader(s.written, &s.lines)
+	s.reader.Reader = text.NewBlockReader(s.written, &s.lines)
 }
 
 // blockLine is the line of written that starts at start: where it stops, after its line feed or
@@ -342,6 +353,7 @@ func (r *renderer) escapesOpener(node *Node, offset int) bool {
 // as it is (angleOpener).
 func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	escapePipes := context.tableCell
+	r.htmlLine = 0
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	for index, n := range nodes {
@@ -426,6 +438,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				beforeLabel:    index+1 < len(nodes) && opensLabel(next, following, nodes[index+1]),
 				delimiters:     spelling.escapes,
 				heading:        context.heading,
+				paragraph:      context.paragraph,
 				marked:         len(next) > 0,
 				opener:         adjacentDelimiter(next[common:]),
 				closer:         adjacentDelimiter(next[sharedMarks(next, following):]),
@@ -447,25 +460,43 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			}
 			r.endLine(true)
 			r.writeSyntax("\n" + prefix)
+			// Inline HTML right after the break stands at the start of the next line, where HTML
+			// on which a reader opens a block of HTML ends the paragraph: the browser editor's
+			// parser where micromark opens one, and Go's reader, which keeps goldmark's block
+			// parser, where goldmark does as well, and Go's reader refuses either block
+			// (ErrBlockHTML). Whether one opens can turn on the whole line, the text after the HTML
+			// included: goldmark opens one on `<meta\ta="b">` alone on its line and none on it
+			// before more text. So the line is written as it is and judged once it ends
+			// (indentHTMLLine): where Go's reader refuses it, it is written four columns past the
+			// paragraph's content, where no block opens and the indented code the line would be
+			// cannot interrupt a paragraph, so the line stays the paragraph's and both readers take
+			// the spaces off it. HTML on which neither reader opens a block, such as `<i>`, stands
+			// at the line's start. The browser editor's writer spells the break so too
+			// (packages/proof-editor/src/hard-break-before-html.ts). The line is judged only where
+			// breakLineHTML holds the HTML: in a paragraph outside a table cell or in a heading of
+			// level 1 or 2, which is written setext, its lines as a paragraph's, after a hard break
+			// node, which a line feed in text the tree holds is not (writtenLineBreaks).
+			if index+1 < len(nodes) && nodes[index+1].Type == "html" && r.breakLineHTML[nodes[index+1]] {
+				r.htmlLineAt = r.b.Len()
+			}
 			position = inlinePosition{atLineStart: true, atTextStart: true, afterLine: true}
 		case "image":
 			r.closeMarks(active, escapePipes)
 			active = nil
-			src, _ := n.Attrs["src"].(string)
-			alt, _ := n.Attrs["alt"].(string)
-			title, _ := n.Attrs["title"].(string)
+			image := attrsOf[ImageAttrs](n.Attrs.Core)
+			src, alt, title := image.Src.Value(), image.Alt.Value(), image.Title.Value()
 			r.writeSyntax("![" + imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes) + titleSuffix(title, escapePipes) + ")")
 			position.atLineStart, position.atTextStart = false, false
 		case "html":
 			r.closeMarks(active, escapePipes)
 			active = nil
-			value, _ := n.Attrs["value"].(string)
-			r.writeSyntax(escapeTableHTMLPipes(value, escapePipes))
+			value := attrsOf[HTMLAttrs](n.Attrs.Core).Value.Value()
+			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n])
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
 			r.closeMarks(active, escapePipes)
 			active = nil
-			label, _ := n.Attrs["label"].(string)
+			label := attrsOf[FootnoteAttrs](n.Attrs.Core).Label.Value()
 			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]")
 			position.atLineStart, position.atTextStart = false, false
 		default:
@@ -484,8 +515,15 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 // which goldmark can read as a paragraph. A lone `:::` at the prefix of the typed block around it
 // closes that block, which the line read on its own cannot show. A line the textblock goes on past,
 // at a line ending in its text or a hard break (continues), is judged with a line of text after
-// it: a task marker opens a list item only where the paragraph goes on.
+// it: a task marker opens a list item only where the paragraph goes on. A paragraph's colon is
+// escaped, too, where the browser editor's reading refuses its line (refusedByTheBrowserReading).
+// A line inline HTML opens after a hard break is judged first, as a whole (indentHTMLLine). A line
+// right after a line of inline HTML that needs the paragraph above it (htmlLine) is read after that
+// line as written, in its containers, behind a paragraph line no table heads (htmlProbeHead): that
+// line may stand four columns in or continue its containers lazily, which no reading of the lines
+// without their containers' prefix keeps.
 func (r *renderer) endLine(continues bool) {
+	r.indentHTMLLine()
 	candidate := r.heldLineStart
 	if candidate == nil {
 		return
@@ -496,7 +534,8 @@ func (r *renderer) endLine(continues bool) {
 	line := string(written[lineFrom:])
 	width := utf8.RuneLen(candidate.char)
 	escape := escaped(candidate.char)
-	if !candidate.closesTyped || !closesTypedBlock(line, candidate.prefix) {
+	refused := candidate.paragraph && candidate.char == ':' && r.refusedByTheBrowserReading(written, lineFrom, candidate)
+	if !refused && (!candidate.closesTyped || !closesTypedBlock(line, candidate.prefix)) {
 		readFrom, before := lineFrom, ""
 		if candidate.afterLine && lineFrom > 0 {
 			readFrom = markdownLineStart(written, lineFrom-1)
@@ -507,12 +546,21 @@ func (r *renderer) endLine(continues bool) {
 		if continues {
 			judged, rewritten = judged+"\nx", rewritten+"\nx"
 		}
-		var footnote string
-		if readFrom == r.footnoteLineAt && r.footnoteLabel != "" {
-			footnote = r.footnoteLabel
-		}
 		htmlBlock := candidate.char == '<' && candidate.firstOnLine && htmlBlockStart(line[offset:], candidate.afterLine)
-		if !htmlBlock && lineReadsAsText(before, judged, rewritten, candidate.prefix, footnote) {
+		var reads bool
+		switch {
+		case htmlBlock:
+		case readFrom != lineFrom && readFrom == r.htmlLine && r.htmlLine > 0:
+			head := r.htmlProbeHead() + "\n" + before
+			reads = slices.Equal(blockKinds(head+judged), blockKinds(head+rewritten))
+		default:
+			var footnote string
+			if readFrom == r.footnoteLineAt && r.footnoteLabel != "" {
+				footnote = r.footnoteLabel
+			}
+			reads = lineReadsAsText(before, judged, rewritten, candidate.prefix, footnote)
+		}
+		if reads {
 			return
 		}
 	}
@@ -524,6 +572,29 @@ func (r *renderer) endLine(continues bool) {
 	for index := len(r.openers) - 1; index >= 0 && r.openers[index].at > candidate.at; index-- {
 		r.openers[index].at += len(escape) - width
 	}
+}
+
+// refusedByTheBrowserReading reports whether Go's reading of a paragraph line as the browser
+// editor's parser reads it refuses the line just written, whose text the held colon at
+// candidate.at opens past the whitespace before it (paragraphDirectiveReason, browserLineReason).
+// That reading reads a paragraph's first line from where the paragraph's text starts, and a later
+// line from its start, a quote's marker included. To that reading a task item's paragraph's text
+// starts with the item's checkbox, which opens no directive, so a candidate on the first line, the
+// one the checkbox stands on, is never refused.
+func (r *renderer) refusedByTheBrowserReading(written []byte, lineFrom int, candidate *lineCandidate) bool {
+	readFrom := lineFrom
+	if !candidate.afterLine {
+		if r.checkboxEnd > lineFrom {
+			return false
+		}
+		readFrom = r.textFrom
+	}
+	opening := bytes.TrimLeftFunc(written[readFrom:], jsWhitespace)
+	if len(written)-len(opening) != candidate.at {
+		return false
+	}
+	_, refused := browserLineReason(string(opening))
+	return refused
 }
 
 func (r *renderer) closeMarks(marks []Mark, escapePipes bool) {
@@ -683,12 +754,12 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		context.afterMarker = position.afterMarker
 		escape := needsInlineEscape(value, byteOffset, char, context) || char == '<' && r.escapesOpener(node, byteOffset)
 		if lineStart >= 0 && r.heldLineStart == nil {
-			switch lineStartOf(value, lineStart, byteOffset, char, escape) {
+			switch lineStartOf(value, lineStart, byteOffset, char, escape, context.paragraph) {
 			case lineStartEscaped:
 				escape = true
 				lineStart = -1
 			case lineStartHeld:
-				r.holdLineStart(value[segmentStart:byteOffset], char, position, prefix, byteOffset == lineStart)
+				r.holdLineStart(value[segmentStart:byteOffset], char, position, prefix, byteOffset == lineStart, context.paragraph)
 				segmentStart = byteOffset
 				lineStart = -1
 			case lineStartAsIs:
@@ -738,7 +809,7 @@ func markdownLineStart(written []byte, offset int) int {
 	return 0
 }
 
-func (r *renderer) holdLineStart(before string, char rune, position *inlinePosition, prefix string, first bool) {
+func (r *renderer) holdLineStart(before string, char rune, position *inlinePosition, prefix string, first, paragraph bool) {
 	r.writeText(before)
 	typed := r.scope().typed
 	r.heldLineStart = &lineCandidate{
@@ -748,5 +819,6 @@ func (r *renderer) holdLineStart(before string, char rune, position *inlinePosit
 		firstOnLine: first && !position.afterMarker && r.checkboxEnd <= markdownLineStart(r.b.Bytes(), r.b.Len()),
 		closesTyped: typed != nil && (typed.prefix == prefix || typed.colons == 3 && typedFenceReach(typed.prefix, prefix)),
 		prefix:      prefix,
+		paragraph:   paragraph,
 	}
 }

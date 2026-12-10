@@ -1,0 +1,42 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "cipher-devrelay_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/cipher-devrelay",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/redirects",
+    ],
+)
+
+go_binary(
+    name = "cipher-devrelay",
+    embed = [":cipher-devrelay_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "cipher-devrelay_test",
+    srcs = ["main_test.go"],
+    embed = [":cipher-devrelay_lib"],
+    deps = [
+        "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/enroll",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/machine",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/requests",
+        "//packages/envoy/internal/cipher/secretstore/aws",
+        "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/redact",
+    ],
+)

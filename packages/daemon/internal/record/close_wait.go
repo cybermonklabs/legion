@@ -12,10 +12,10 @@ import (
 
 // CloseFacts is what an issue's close is judged on, read in one transaction (workflow's
 // closeWait). It holds the issue's own repository and its newest merge, the moment of its newest
-// entry into verifying, what still runs beneath and under it, the newest read of Dispatch's
-// states of its checks, its production check, its open defects and whether a next change of it
-// is open. CloseWaitOf judges them, and nothing else is read: a role's statement, a sign-off or
-// a handoff summary is none of them.
+// entry into verifying, what still runs beneath and under it, the pull requests of its set that
+// hold its close, the newest read of Dispatch's states of its checks, its production check, its
+// open defects and whether a next change of it is open. CloseWaitOf judges them, and nothing else
+// is read: a role's statement, a sign-off or a handoff summary is none of them.
 type CloseFacts struct {
 	// Repo is the issue's own repository as Dispatch resolves it (Issue.Repo): the repository of
 	// every basis of a read that names no repository of its own.
@@ -31,12 +31,16 @@ type CloseFacts struct {
 	// OpenChildren is each child the read lists (CheckReadAnswer.Children) that ChildOpen reads
 	// as open and the record does not hold in the workflow.
 	OpenChildren []string
+	// PullRequests is each pull request of the issue's set that holds its close (workflow's
+	// setHolds, dispatch://INFRA-5910 D4): one the issue links that is open, one whose read is
+	// still owed, and one whose link is refused as unserved or unreadable.
+	PullRequests []HeldPullRequest
 	// Read is the issue's newest read of Dispatch's states, nil before its first read.
 	Read *CheckRead
-	// Generation is the issue's generation, which the production term's check must carry.
+	// Generation is the issue's generation, which each production check must carry.
 	Generation uint64
-	// Production is the issue's production check of any generation, nil where none opened.
-	Production *ProductionCheck
+	// Production holds every production check of the generation.
+	Production []ProductionCheck
 	// ProductionOn says that the issue's project runs a production check
 	// (Config.ProductionCheckRole != "").
 	ProductionOn bool
@@ -54,18 +58,20 @@ type CloseWait struct {
 	// Beneath and OpenChildren are CloseFacts' own: each issue beneath, and each open child, that
 	// holds the close.
 	Beneath, OpenChildren []string
-	// Checks is each check whose state at the newest merge is not a pass, with its state and
-	// Dispatch's reason, in the order of the Verification document.
+	// PullRequests is CloseFacts' own: each pull request of the issue's set that holds the close.
+	PullRequests []HeldPullRequest
+	// Checks is each check whose counted state for the recorded merge is not a pass, with its
+	// state and Dispatch's reason, in the order of the Verification document.
 	Checks []CheckWait
 	// Unapproved says that a check was removed or reworded since the Verification document's
 	// approved version. A block that only gains subject, program or both, where the approved
 	// block held neither, is not reworded. Any other change of them is.
 	Unapproved bool
-	// Unread says that the close has no read it can decide on: no read, a failed read, a read
-	// before the newest entry into verifying, or a read that names another merge for a check.
+	// Unread says that the close has no usable answer: no read, a failed or undecodable answer,
+	// a read before the newest entry into verifying, or a check whose basis does not count for
+	// the recorded merge (checkAtNewestMerge).
 	Unread bool
-	// Production is what the production term waits for, read only from a check of the issue's
-	// generation at its newest merge: "" for nothing, or one of the Production values.
+	// Production is the first reason the production term holds, or "" when it does not hold.
 	Production string
 	// Defects is the id of each reported defect that holds the close.
 	Defects []string
@@ -77,20 +83,40 @@ type CloseWait struct {
 	OpenChange bool
 }
 
+// HeldPullRequest is a pull request of an issue's set that holds its close (workflow's setHolds,
+// dispatch://INFRA-5910 D4): its repository and number, as the issue's link names it, and Hold, why
+// it holds the close.
+type HeldPullRequest struct {
+	Repo   string
+	Number int
+	Hold   PullRequestHold
+}
+
+// PullRequestHold is why a pull request of an issue's set holds its close: it is open, Legion has
+// not read it from GitHub yet, or its link is refused as unserved or unreadable
+// (LinkRefusal.HoldsClose), whose words the last two are. The way out of each is the
+// `pr-holds-close` notice's: remove the link, have the pull request merged, or give Legion what it
+// lacks there.
+type PullRequestHold string
+
+// The holds of a pull request of an issue's set.
+const (
+	PullRequestHoldOpen       PullRequestHold = "open"
+	PullRequestHoldUnread     PullRequestHold = "unread"
+	PullRequestHoldUnserved   PullRequestHold = PullRequestHold(LinkRefusedUnserved)
+	PullRequestHoldUnreadable PullRequestHold = PullRequestHold(LinkRefusedUnreadable)
+)
+
 // The values of CloseWait.Production. ProductionAwaitingChange is an open next change with no
 // production check of its generation yet: no earlier generation's outcome shows as a current
-// failure. ProductionOpening is no check of the issue's generation: the next fresh read with
-// nothing beneath opens one. ProductionOpen, ProductionNotRun and ProductionDefect are the check of
-// the issue's generation at its newest merge, open, closed with no look that could see the change,
-// and closed with a fail. ProductionEarlierMerge is a check of the issue's generation opened for
-// an earlier merge than its newest.
+// failure. ProductionOpening is no check of the newest merge yet. ProductionOpen,
+// ProductionNotRun and ProductionDefect describe a check of this generation that still holds.
 const (
 	ProductionAwaitingChange = "awaiting_change"
 	ProductionOpening        = "opening"
 	ProductionOpen           = "open"
 	ProductionNotRun         = "not_run"
 	ProductionDefect         = "defect"
-	ProductionEarlierMerge   = "earlier_merge"
 )
 
 // CheckState is what the close makes of Dispatch's answer for one check (CloseCheckOf).
@@ -126,18 +152,28 @@ type CheckWait struct {
 
 // CheckReadAnswer is what one read of Dispatch's states for an issue's close answered, the layout
 // CheckRead.Answer keeps it in. Results is GET /api/v1/issues/{key}/results with no query.
-// AtMergeHead is the same route asked at the newest merge's final head (?at=<merge_head>), made
-// only where another pull request of the issue is open and no subject of Results names that
-// head: the close takes only its before_merge checks' answers. Children is each child of the
+// AtMergeHead is the same route asked at the recorded merge's final head (?at=<merge_head>), made
+// only where another attributed pull request supplies the before_merge subjects and none names
+// that head: the close takes only its before_merge checks' answers. Children is each child of the
 // issue as Dispatch's read of its children lists it (dispatch.Client.IssueChildren). Approval is
 // the Verification document's newest approval and what it approved, nil where the issue has no
-// Verification document. Every field is in Dispatch's own names (the dispatch package's types),
-// so a stored read decodes as the read did.
+// Verification document. MergeAncestry is positive directed evidence collected by the daemon,
+// bound to the recorded merge and the selected after_merge basis.
 type CheckReadAnswer struct {
-	Results     dispatch.IssueResults  `json:"results"`
-	AtMergeHead *dispatch.IssueResults `json:"at_merge_head,omitempty"`
-	Children    []dispatch.IssueChild  `json:"children,omitempty"`
-	Approval    *CheckApproval         `json:"approval,omitempty"`
+	Results       dispatch.IssueResults  `json:"results"`
+	AtMergeHead   *dispatch.IssueResults `json:"at_merge_head,omitempty"`
+	Children      []dispatch.IssueChild  `json:"children,omitempty"`
+	Approval      *CheckApproval         `json:"approval,omitempty"`
+	MergeAncestry []MergeAncestry        `json:"merge_ancestry,omitempty"`
+}
+
+// MergeAncestry proves that BasisMerge contains RecordedMerge in Repo on the recorded Base.
+// An incomplete or differently bound tuple grants no authority.
+type MergeAncestry struct {
+	Repo          string `json:"repo"`
+	Base          string `json:"base"`
+	RecordedMerge string `json:"recorded_merge"`
+	BasisMerge    string `json:"basis_merge"`
 }
 
 // CheckApproval is the Verification document's newest approval as the close read takes it: the
@@ -164,16 +200,15 @@ const (
 // CloseWaitOf is the one predicate of an issue's close: what the close waits for, from the facts
 // the workflow read. Each term is read as follows.
 //
-//   - Beneath and OpenChildren are taken as the facts give them.
+//   - Beneath, OpenChildren and PullRequests are taken as the facts give them.
 //   - The read counts only where it answered and began after the issue's newest entry into
-//     verifying. Each check counts only where the read holds the newest merge for its class
-//     (checkAtNewestMerge). A check that does not makes the read Unread and is not listed, since
-//     its state is of another merge. Each check that counts and does not pass is listed with its
-//     state (CloseCheckOf).
+//     verifying. Each check's basis must count for the recorded merge under its class's rule
+//     (checkAtNewestMerge). A check with no counted basis makes the read Unread and is not listed.
+//     Each check that counts and does not pass is listed with its state (CloseCheckOf).
 //   - Unapproved compares the approved version's check blocks with the current ones
 //     (unapprovedSince).
-//   - The production term reads only the check of the issue's generation at its newest merge
-//     (productionTerm).
+//   - The production term reads every check of the issue's generation (productionTerm).
+//     It waits for a check of the newest merge to open and for each check to close as recorded.
 //   - Defects is each open defect that is no check's reason, no production check's reason and no
 //     request: the read answers a check's reason, and the production term a production reason, so
 //     neither holds the close as a defect. Requests is each open request for new work, listed
@@ -186,6 +221,9 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 	}
 	if len(f.OpenChildren) > 0 {
 		wait.OpenChildren = f.OpenChildren
+	}
+	if len(f.PullRequests) > 0 {
+		wait.PullRequests = f.PullRequests
 	}
 	for _, defect := range f.Defects {
 		switch {
@@ -202,7 +240,7 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 		return wait
 	}
 	for _, check := range answer.Results.Checks {
-		state, fresh := f.checkAtNewestMerge(check, answer.AtMergeHead)
+		state, fresh := f.checkAtNewestMerge(check, answer)
 		switch {
 		case !fresh:
 			wait.Unread = true
@@ -216,7 +254,7 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 
 // Done says that the close waits for nothing: no term is listed and the read is not unread.
 func (w CloseWait) Done() bool {
-	return len(w.Beneath) == 0 && len(w.OpenChildren) == 0 && len(w.Checks) == 0 && !w.Unapproved && !w.Unread &&
+	return len(w.Beneath) == 0 && len(w.OpenChildren) == 0 && len(w.PullRequests) == 0 && len(w.Checks) == 0 && !w.Unapproved && !w.Unread &&
 		w.Production == "" && len(w.Defects) == 0 && len(w.Requests) == 0 && !w.OpenChange
 }
 
@@ -285,9 +323,9 @@ func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 // checkAtNewestMerge is check as the close reads it, and whether the read holds the issue's newest
 // merge for it, by the check's class:
 //
-//   - An after_merge check: its branch basis of the merge's repository on the merge's base branch
-//     names merge_commit equal to the merge commit. A basis that names no merge_commit, which
-//     Dispatch gives where it cannot learn or order that merge now, is not fresh yet.
+//   - An after_merge check: its first matching branch basis names the recorded merge, or
+//     daemon-collected ancestry binds that merge to the selected containing basis. A basis
+//     with no merge_commit is not fresh.
 //   - A default_branch check, which Dispatch compares with the default branch of each repository
 //     alone: where that entry of the merge's repository is the merge's base branch, the same test.
 //     Where it is another branch, the issue merged into an integration branch, and the entry names
@@ -298,11 +336,11 @@ func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 //     the check in the read at that head (atMergeHead), which names that head as its one basis.
 //
 // A check of another class is not fresh.
-func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, atMergeHead *dispatch.IssueResults) (CheckWait, bool) {
+func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, answer CheckReadAnswer) (CheckWait, bool) {
 	switch check.When {
 	case dispatch.CheckAfterMerge:
-		basis, named := f.mergeBranchBasis(check, true)
-		return CloseCheckOf(check), named && sameCommit(basis.MergeCommit, f.Merge.SHA)
+		_, counts := f.AfterMergeBasis(check, answer.MergeAncestry)
+		return CloseCheckOf(check), counts
 	case dispatch.CheckDefaultBranch:
 		basis, named := f.mergeBranchBasis(check, false)
 		if !named {
@@ -313,7 +351,7 @@ func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, atMergeHead *d
 		}
 		return CloseCheckOf(check), true
 	case dispatch.CheckBeforeMerge:
-		return f.checkAtMergeHead(check, atMergeHead)
+		return f.checkAtMergeHead(check, answer.AtMergeHead)
 	}
 	return CheckWait{}, false
 }
@@ -339,6 +377,52 @@ func (f CloseFacts) mergeBranchBasis(check dispatch.CheckBlock, onBase bool) (di
 		return basis, true
 	}
 	return dispatch.CheckBasis{}, false
+}
+
+// AfterMergeBasis selects an after_merge basis with the same policy as the close and checks
+// its equality or bound ancestry. No other check class can use this evidence.
+func (f CloseFacts) AfterMergeBasis(check dispatch.CheckBlock, ancestry []MergeAncestry) (dispatch.CheckBasis, bool) {
+	if check.When != dispatch.CheckAfterMerge {
+		return dispatch.CheckBasis{}, false
+	}
+	basis, named := f.mergeBranchBasis(check, true)
+	if !named || basis.MergeCommit == "" {
+		return basis, false
+	}
+	if sameCommit(basis.MergeCommit, f.Merge.SHA) {
+		return basis, true
+	}
+	for _, proof := range ancestry {
+		if strings.EqualFold(proof.Repo, f.Merge.Repo) && proof.Base == f.Merge.Base &&
+			sameCommit(proof.RecordedMerge, f.Merge.SHA) && sameCommit(proof.BasisMerge, basis.MergeCommit) {
+			return basis, true
+		}
+	}
+	return basis, false
+}
+
+// LookTarget is the first accepted after_merge basis of a counted answer, or the recorded merge.
+// It changes only the normal look's target, never the merge or production check's identity.
+// The caller checks the read's time before passing its already-decoded answer.
+func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
+	var target string
+	for _, check := range answer.Results.Checks {
+		if check.When == dispatch.CheckAfterMerge {
+			basis, counts := f.AfterMergeBasis(check, answer.MergeAncestry)
+			if !counts {
+				return f.Merge.SHA
+			}
+			if target == "" {
+				target = basis.MergeCommit
+			}
+		} else if _, fresh := f.checkAtNewestMerge(check, answer); !fresh {
+			return f.Merge.SHA
+		}
+	}
+	if target == "" {
+		return f.Merge.SHA
+	}
+	return target
 }
 
 // checkAtMergeHead is a before_merge check as the close reads it: its state at the final head of
@@ -372,28 +456,40 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 	return CheckWait{}, false
 }
 
-// productionTerm is what the close waits for of the production check: nothing where the project
-// runs none. Otherwise it reads only the check of the issue's generation at the newest merge, so a
-// check of generation 0, which a release before opened and which binds no generation, never meets
-// it, and neither does a check of an earlier generation, one closed recorded included. Where no
-// check of the issue's generation stands, the term is awaiting_change while a next change is open
-// and opening otherwise. A check of the generation opened for an earlier merge is earlier_merge.
-// The check of the newest merge is met once it closed recorded, and is open, not_run or defect
-// before that.
+// productionTerm requires a check of the newest merge and a recorded pass from every check of
+// the generation when production checking is on. Generation zero binds no generation, so
+// neither it nor a check of an earlier generation meets the term, even after a recorded pass.
+// Before the newest check opens the term is awaiting_change if a next change is open, opening
+// otherwise. Once it opens, an open check, a not_run and a defect each still hold the close.
+// The check of the newest merge is the one ProductionCheck.CountsFor reads, which the workflow's
+// opening of a check in verifying reads too, so the term never waits for an opening that passes
+// over it.
 func productionTerm(f CloseFacts) string {
 	if !f.ProductionOn {
 		return ""
 	}
-	check := f.Production
-	if check == nil || check.Generation == 0 || check.Generation != f.Generation {
+	var holds string
+	var newest bool
+	for _, check := range f.Production {
+		if check.Generation == 0 || check.Generation != f.Generation {
+			continue
+		}
+		newest = newest || check.CountsFor(f.Generation, f.Merge)
+		if holds == "" {
+			holds = ProductionCheckState(check)
+		}
+	}
+	if !newest {
 		if f.OpenChange {
 			return ProductionAwaitingChange
 		}
 		return ProductionOpening
 	}
-	if !sameCommit(check.MergeSHA, f.Merge.SHA) {
-		return ProductionEarlierMerge
-	}
+	return holds
+}
+
+// ProductionCheckState is how a check holds the close, or "" once it passes.
+func ProductionCheckState(check ProductionCheck) string {
 	switch {
 	case check.Open():
 		return ProductionOpen

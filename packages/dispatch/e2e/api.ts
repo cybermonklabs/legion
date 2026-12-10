@@ -1,5 +1,7 @@
 import {
   AGENT_STREAM_LIMITS,
+  AGENT_STREAM_PROTOCOL,
+  type AgentStreamFrame,
   DISPATCH_ASKS_HEADER,
   type DispatchEvent,
   type InboxThreadKind,
@@ -367,6 +369,11 @@ function del<P extends PathsOf<"delete">>(
   options: ApiOptions = {}
 ): Promise<Result<P, "delete">> {
   return send(pattern, "DELETE", args, options);
+}
+
+/** The entry chunks this process and all live processes currently serve. */
+export function getDashboardBuilds(options: ApiOptions = {}) {
+  return get("/api/v1/dashboard/builds", {}, options);
 }
 
 export function createProject(input: Body<"/api/v1/projects", "post">, options: ApiOptions = {}) {
@@ -822,11 +829,21 @@ export function answerAsk(
 }
 
 /** `PUT /api/v1/asks/{id}/asked-of`: hands the open ask `id` to `login`, as alice does from its
- *  card. */
-export async function handAskOn(id: string, login: string): Promise<void> {
+ *  card, or as the person `options` names. */
+export async function handAskOn(
+  id: string,
+  login: string,
+  options: ApiOptions = {}
+): Promise<void> {
   // The person it is handed to has signed in, which the route requires of them.
   await userHeaders(login);
-  await put("/api/v1/asks/{id}/asked-of", { body: { asked_of: login }, params: { id } });
+  await put("/api/v1/asks/{id}/asked-of", { body: { asked_of: login }, params: { id } }, options);
+}
+
+/** `POST /api/v1/asks/{id}/rewrites`: a person's Rewrite of an open question,
+ *  answered at once while the rewrite runs in the background. */
+export function rewriteAsk(id: string, options: ApiOptions = {}) {
+  return post("/api/v1/asks/{id}/rewrites", { params: { id } }, options);
 }
 
 export function resolveAsk(
@@ -943,6 +960,38 @@ export function replyToCommentBlock(
 
 export function getAsk(id: string, options: ApiOptions = {}) {
   return get("/api/v1/asks/{id}", { params: { id } }, options);
+}
+
+/** `GET /api/v1/me/definitions`: one page of the caller's own definitions, newest first
+ *  (`{items, total, limit, offset}`); no other person's. */
+export function listMyDefinitions(
+  query: Query<"/api/v1/me/definitions", "get"> = {},
+  options: ApiOptions = {}
+) {
+  return get("/api/v1/me/definitions", { query }, options);
+}
+
+/** `GET /api/v1/words?reader=<login>`: one page of the words `login` asked about, a Define use
+ *  among them, each once with how many records name it. A person reads their own alone, so the
+ *  call is `login`'s own unless `options` names another caller. */
+export function getReaderWords(
+  login: string,
+  query: Omit<Query<"/api/v1/words", "get">, "reader"> = {},
+  options: ApiOptions = {}
+) {
+  return get("/api/v1/words", { query: { ...query, reader: login } }, { login, ...options });
+}
+
+/** `GET /api/v1/events/log`: the whole event log by id, oldest first, the events after `after`. */
+export function getEventLog(
+  query: Query<"/api/v1/events/log", "get"> = {},
+  options: ApiOptions = {}
+): Promise<DispatchEvent[]> {
+  return getAnswering<DispatchEvent[], "/api/v1/events/log">(
+    "/api/v1/events/log",
+    { query },
+    options
+  );
 }
 
 export function listAskFollowers(id: string, options: ApiOptions = {}) {
@@ -1404,6 +1453,15 @@ export function quiesceDocuments(options: ApiOptions = {}) {
 }
 
 /**
+ * Appends to the document, with no editor, a task item whose first paragraph is empty and that
+ * holds a list, `B` under it, as a document already stored holds one. Test-only endpoint
+ * (mounted when DISPATCH_TEST_HOOKS=1, see run-server.sh).
+ */
+export function injectEmptiedTask(id: string, options: ApiOptions = {}) {
+  return post("/api/v1/artifacts/{id}/_test/emptied-task", { params: { id } }, options);
+}
+
+/**
  * Makes every keyed `method` request to `path` (the exact request path) take `delayMs` longer on
  * the server: once Dispatch has claimed its key, the run waits that long on the handler's own
  * context before the handler runs, so a write Dispatch is slow to finish is slow server-side
@@ -1519,11 +1577,7 @@ export function setAgentStreamResponder(
   responding: boolean,
   options: ApiOptions = {}
 ) {
-  return post(
-    "/api/v1/agents/{session_id}/stream/_test/publish",
-    { body: { responding }, params: { session_id: sessionID }, query: { as: "responder" } },
-    options
-  );
+  return publishAgentStream(sessionID, { responding }, { as: "responder" }, options);
 }
 
 export function publishAgentStreamFrame(
@@ -1532,9 +1586,33 @@ export function publishAgentStreamFrame(
   as: "frame" | "replay" | "drop" = "frame",
   options: ApiOptions = {}
 ) {
+  return publishAgentStream(sessionID, frame, as === "frame" ? {} : { as }, options);
+}
+
+export function publishAgentStreamHistory(
+  sessionID: string,
+  before: string,
+  frames: readonly AgentStreamFrame[],
+  earlier?: string,
+  options: ApiOptions = {}
+) {
+  return publishAgentStream(
+    sessionID,
+    { earlier, frames, kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL },
+    { as: "history", before },
+    options
+  );
+}
+
+function publishAgentStream(
+  sessionID: string,
+  body: Record<string, unknown>,
+  query: { as?: "drop" | "history" | "replay" | "responder"; before?: string },
+  options: ApiOptions
+) {
   return post(
     "/api/v1/agents/{session_id}/stream/_test/publish",
-    { body: frame, params: { session_id: sessionID }, query: as === "frame" ? {} : { as } },
+    { body, params: { session_id: sessionID }, query },
     options
   );
 }
@@ -1545,6 +1623,15 @@ export function publishAgentStreamFrame(
  * cannot do. */
 export function dropAgentStreamViewers(sessionID: string, options: ApiOptions = {}) {
   return publishAgentStreamFrame(sessionID, {}, "drop", options);
+}
+
+/** Change what the next subscription replays, then force the open viewers to resubscribe. */
+export async function rebuildThroughResubscribe(
+  sessionID: string,
+  next: Record<string, unknown>
+): Promise<void> {
+  await publishAgentStreamFrame(sessionID, next, "replay");
+  await dropAgentStreamViewers(sessionID);
 }
 
 /** A frame's own JSON beside its prose: the kind, the sequence, the version, and the message's

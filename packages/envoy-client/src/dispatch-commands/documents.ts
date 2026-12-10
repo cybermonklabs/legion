@@ -2,13 +2,14 @@ import { resolve as resolvePath } from "node:path";
 import type {
   Artifact,
   ArtifactBlock,
+  EditBlockPrecondition,
   EditOp,
   EditPrecondition,
   UploadPrecondition,
 } from "@legion/contracts";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { commandName } from "../dispatch-command";
-import type { AsOfRead, DispatchClient } from "../dispatch-http";
+import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { dispatchDocumentRef, documentLabel, issueTopic } from "../dispatch-owner";
 import { PICTURE_SNIFF_BYTES, readPictureHead } from "../dispatch-pictures";
 import { messageFor } from "../errors";
@@ -36,8 +37,8 @@ import {
   refuseOpenDecisionBlocks,
   refuseRemovingOpenDecisionBlocks,
 } from "./decision-blocks";
-import { approvalLine, documentPlaysPlan, liveBlocks } from "./document-targets";
-import { refusalWithCode } from "./failures";
+import { approvalLine, documentPlaysPlan, liveBlocks, retiredLine } from "./document-targets";
+import { dispatchAnswered, refusalWithCode } from "./failures";
 import { openAnchoredThreads, waitsOnPerson } from "./render-item";
 import {
   documentResultDetails,
@@ -57,7 +58,7 @@ import {
 } from "./stored-text";
 import { liveTextAsks, settledAskLines } from "./text-asks";
 import { artifactNameExistsProblem, artifactUnderName, uploadKindOf } from "./upload-checks";
-import { readUploadedFile } from "./uploaded-file";
+import { newestVersion, readUploadedFile } from "./uploaded-file";
 
 /** How many characters of a block's text `dispatch doc-read --blocks` shows: enough to tell blocks
  *  apart without printing the document twice. */
@@ -150,6 +151,36 @@ async function listDocumentBlocks(
   return { text: lines.join("\n"), token: live.token, version: live.version };
 }
 
+/**
+ * A `409 PRECONDITION_FAILED` naming the blocks an edit would remove that its block guard leaves
+ * out (`unguarded_blocks`), each at the token it carries now, with a line under Dispatch's own
+ * words that names each with that token and says how a guard names a block, and at which token.
+ * The token the refusal gives is one to compare with the token the caller's own read listed,
+ * never one to send, and Dispatch's refusal says how to answer it (`unguardedReason` in
+ * packages/envoy/internal/dispatch/docs/edits.go). Every other error is returned as it is, so a
+ * refusal naming no such block, an older server's among them, reads as Dispatch wrote it.
+ */
+function withUnguardedBlocks(error: unknown): unknown {
+  if (!dispatchAnswered(error, 409) || error.code !== "PRECONDITION_FAILED") return error;
+  const unguarded = error.unguardedBlocks ?? [];
+  if (unguarded.length === 0) return error;
+  return new DispatchServiceError(
+    error.code,
+    error.status,
+    `${error.message}\nBlock guard: this edit would remove ${guardedBlockList(unguarded, "block")}. A guard names a block as {id, token} in precondition.blocks (--precondition-json), at the token your own read listed.`,
+    error
+  );
+}
+
+/**
+ * `blocks`, one or more, as a `Block guard:` line names them: how many, as "a <kind>" or
+ * "<n> <kind>s", that the guard did not name them, and each block's id with its token.
+ */
+function guardedBlockList(blocks: readonly EditBlockPrecondition[], kind: string): string {
+  const count = blocks.length === 1 ? `a ${kind}` : `${blocks.length} ${kind}s`;
+  return `${count} the guard did not name: ${blocks.map((block) => `${block.id} (token ${block.token})`).join(", ")}`;
+}
+
 /** `dispatch doc-edit`: apply one batch of block operations to a live document. */
 export async function docEditCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, linkBase, documentOwner, resolveDocument } = context;
@@ -158,12 +189,16 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
   const summary = optionalString(args, "summary");
   const precondition = optionalPrecondition<EditPrecondition>(args);
   await refuseRemovingOpenDecisionBlocks(client, input.tool, resolved, ops);
-  const edited = await client.docEdit(resolved.artifact.id, {
-    ops,
-    ...(summary === undefined ? {} : { summary }),
-    ...(precondition === undefined ? {} : { precondition }),
-    actor,
-  });
+  const edited = await client
+    .docEdit(resolved.artifact.id, {
+      ops,
+      ...(summary === undefined ? {} : { summary }),
+      ...(precondition === undefined ? {} : { precondition }),
+      actor,
+    })
+    .catch((error: unknown) => {
+      throw withUnguardedBlocks(error);
+    });
   const retyped = ops.filter((operation) => operation.op === "retype").length;
   const versionText =
     edited.version === null ? "no new version" : `version ${edited.version.number}`;
@@ -233,6 +268,20 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
   // (packages/contracts/src/dispatch-tools.ts).
   const written = edited.written;
   const writtenLines = written === undefined || written === "" ? [] : [written];
+  // The typed blocks a replace's with of blocks rewrote in place under their own ids that the
+  // edit's block guard did not name, each at the token it carried before the edit rewrote it; a
+  // block the edit would remove that the guard leaves out refuses it instead, named at the token
+  // it carries now (withUnguardedBlocks). The guard may still have covered one, through a block it
+  // names that holds it, so the line says only that the guard did not name it, and gives its
+  // token to compare with the one the caller's own read listed. An edit under no block guard, or
+  // an older server, carries none, and the result then prints no Block guard line.
+  const unguarded = edited.unguarded_blocks ?? [];
+  const unguardedLines =
+    unguarded.length === 0
+      ? []
+      : [
+          `Block guard: this edit rewrote in place ${guardedBlockList(unguarded, "typed block")}; compare ${unguarded.length === 1 ? "its token with the one" : "their tokens with the ones"} you read.`,
+        ];
   // The token of the document this edit produced, rendered as dispatch_doc_read renders it:
   // the next guarded edit passes it as `precondition.document` with no read in between. A
   // Dispatch server predating it returns none, and the result reads as it always did.
@@ -242,6 +291,7 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
       `${applied}${await notSubscribed(resolvedTopic(resolved), input.subscriptions)}`,
       ...checkLines,
       ...declinedLines,
+      ...unguardedLines,
       ...writtenLines,
       ...tokenTrailer,
       ...adviceLines,
@@ -251,6 +301,7 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
       ...(edited.version === null ? {} : { version: edited.version.number }),
       ...(nothingChanged ? { changed: false } : {}),
       ...(lostOps === undefined ? {} : { lost_ops: lostOps }),
+      ...(unguarded.length === 0 ? {} : { unguarded_blocks: unguarded }),
       ...(edited.token === undefined ? {} : { token: edited.token }),
       ...(edited.advice === undefined ? {} : { advice: edited.advice }),
     }),
@@ -289,6 +340,7 @@ export async function docReadCommand(
       ? ownerArguments.ref.id
       : undefined);
   const resolved = await resolveDocument(documentOwner(), artifactReference);
+  const retired = resolved.retired === true ? [retiredLine(resolved)] : [];
   const version = optionalNumber(args, "version") ?? ownerArguments.ref?.version;
   if (optionalBoolean(args, "blocks") === true) {
     if (resolved.artifact.kind === "file" || resolved.artifact.kind === "image") {
@@ -302,6 +354,7 @@ export async function docReadCommand(
     const trailer = [
       ...(listed.token === undefined ? [] : [`Document token: ${listed.token}`]),
       `Document version: ${listed.version === null ? "none yet" : listed.version}`,
+      ...retired,
     ];
     return {
       text: `${listed.text}\n\n${trailer.join("\n")}`,
@@ -314,15 +367,24 @@ export async function docReadCommand(
           : { issue: resolved.issue?.key },
     };
   }
-  // A document made from a file (a plan first sent as a .txt, then as Markdown under its name,
-  // INFRA-4071 R15) keeps the file's versions, and Dispatch serves each of them as its bytes, as
-  // it serves a file's. Only a version stored as bytes carries sha256 in the artifact's list of
-  // versions (the contract model.Version.SHA256 states in packages/envoy), so such a version is
-  // read as a file is; every other version of a document is read as its text.
-  const storedAsBytes =
-    version !== undefined &&
-    resolved.artifact.versions?.find((entry) => entry.number === version)?.sha256 !== undefined;
-  if (resolved.artifact.kind === "file" || resolved.artifact.kind === "image" || storedAsBytes) {
+  // A document made from a file (a plan first sent as a .txt, then as Markdown under its name)
+  // keeps the file's versions, and Dispatch serves each of them as its bytes, as it serves a
+  // file's. Only a version stored as bytes carries sha256 in the artifact's list of versions (the
+  // contract model.Version.SHA256 states in packages/envoy), so such a version is read as a file
+  // is; every other version of a document is read as its text. At a cut Dispatch leaves out the
+  // kind of a document whose kind no record then gives (`Dispatch-As-Of-Absent`); where its newest
+  // version at the cut, the one of the highest number, stores bytes, it held them then, and its
+  // text route refuses it, so a read that names no version reads that newest version as a file too.
+  const kind: Artifact["kind"] | undefined = resolved.artifact.kind;
+  const versions = resolved.artifact.versions ?? [];
+  const probed =
+    version !== undefined
+      ? versions.find((entry) => entry.number === version)
+      : kind === undefined
+        ? newestVersion(versions)
+        : undefined;
+  const storedAsBytes = probed?.sha256 !== undefined;
+  if (kind === "file" || kind === "image" || storedAsBytes) {
     const { artifact } = resolved;
     return readUploadedFile(
       client,
@@ -336,7 +398,8 @@ export async function docReadCommand(
       version,
       resolved.owner.kind === "project" ? resolved.owner.project : resolved.owner.issue,
       shown,
-      cut
+      cut,
+      retired
     );
   }
   const documentPromise = client.docRead(resolved.artifact.id, version, cut);
@@ -351,7 +414,11 @@ export async function docReadCommand(
   const threadsResult = await threadsResultPromise;
   if (threadsResult.status === "rejected") throw threadsResult.reason;
   const threads = threadsResult.value;
-  const approval = approvalLine(resolved.artifact, typeof resolved.issue?.closed_at === "string");
+  const approval = approvalLine(
+    resolved.artifact,
+    typeof resolved.issue?.closed_at === "string",
+    resolved.retired === true
+  );
   // A live read's markdown holds no ask's state or answer: each answered ask is named beside the
   // token, and each resolved one, from the text's asks (liveTextAsks). A version read prints the
   // stored bytes, which are the record a person approved, and names none.
@@ -364,6 +431,7 @@ export async function docReadCommand(
     ...("sha256" in document && document.sha256 !== undefined
       ? [`Content: sha256:${document.sha256}`]
       : []),
+    ...retired,
     ...(approval === undefined ? [] : [approval]),
   ];
   return {

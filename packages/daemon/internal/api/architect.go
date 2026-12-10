@@ -74,11 +74,14 @@ type WaveReleaseRequest struct {
 // the mirror (blockers.UnfinishedOf) — the same list the child's own todo event carries — not from
 // the child's record.
 //
-// started names the children whose first phase this request started, and held each child the
-// request did not start because it waits on an unfinished issue, with the issues it waits on. A
-// child the tree's closed design gate withholds is in released alone: the gate, not a blocker,
-// holds it, its phase starts when the gate opens, and calling it started would be a lie. Both
-// lists follow the request's own order.
+// started names children whose first phase began since the request's first read. held names
+// children that did not start because they wait on unfinished issues, and names those issues.
+// A child withheld by a closed design gate is in released alone until the gate opens.
+// If a child joins a line the last rank decision does not cover, the daemon reads the next
+// decision outside the request's transaction. The pass that applies it can start the child
+// when a slot is free. The response lists the child in started only if that start commits
+// before the request reads the child again. Otherwise the child is in released alone.
+// The lists follow the request's order.
 type WaveReleaseResponse struct {
 	Released []string    `json:"released"`
 	Started  []string    `json:"started"`
@@ -175,12 +178,18 @@ type ChildRequest struct {
 	Issue   string `json:"issue"`
 }
 
+// architectGrant is the grant of an owner, the role claim.OwnsPlan names, which the plan routes
+// take (planOwner) and which every operation of a tree's architect takes too (architectForIssue):
+// today those are one set of grants, since each owner is an architect and each architect owns the
+// plans of its tree's issues. A release that makes an owner of another role splits them here: the
+// plan routes keep this check, and a tree architect's operations take a check of the architect
+// role, which claim.OwnsPlan then no longer names.
 func (s *server) architectGrant(w http.ResponseWriter, r *http.Request, id string) (credential.Grant, bool) {
 	grant, ok := s.redeem(w, r, id)
 	if !ok {
 		return credential.Grant{}, false
 	}
-	if grant.Controller || grant.Role != claim.RoleArchitect {
+	if grant.Controller || !claim.OwnsPlan(grant.Role) {
 		s.writeFailure(w, r, http.StatusForbidden, "ARCHITECT_REQUIRED", "architect grant required")
 		return credential.Grant{}, false
 	}
@@ -631,12 +640,22 @@ func (s *server) gateIssue(w http.ResponseWriter, r *http.Request, issue string)
 // already-approved document of any other issue would otherwise open this gate, or give this issue
 // another issue's plan. A failed read records nothing, so the architect's operation, which the
 // refusal names, retries. It returns the approval it read.
+//
+// For register_gate this is the one read of the root's document's approval, which
+// intake.ReadApproval and registrationBasis both take, so it logs here, once, right after the read
+// and before any check refuses the call, an approval it shows that Dispatch does not record as a
+// person's (intake.RefusedApproval), with read `approval`. A document Dispatch does not have shows
+// no review and logs nothing. register_plan decides nothing on who approved, so its read logs
+// nothing.
 func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifactID, issue, operation string) (dispatch.Approval, bool) {
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
 		return dispatch.Approval{}, false
 	}
 	approval, err := s.dispatch.Approval(r.Context(), artifactID)
+	if err == nil && operation == "register_gate" {
+		intake.LogRefusedApproval(s.log, artifactID, approval, "read", "approval")
+	}
 	switch {
 	case dispatch.Missing(err), err == nil && approval.IssueKey != issue:
 		s.writeFailure(w, r, http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE", fmt.Sprintf("%s is not a document of %s", artifactID, issue))
@@ -1437,10 +1456,9 @@ func underTodoChild(children []releasedChild) map[string]bool {
 // (a parent outside the wave that the daemon does not record), whose write's event, when the
 // consumer delivers it, enters it on that same wait.
 //
-// A child in neither list is one this request started nothing for and that waits on nothing — its
-// tree's closed design gate holds it until the gate's opening starts it, or the workflow could not
-// record it yet and its write's event is still to start it — or one already running a phase before
-// the request, which holds nothing back.
+// A child in neither started nor held can be waiting for its design gate, its written event,
+// a decision that covers its line, or a free slot. A child already running before this request
+// is also in neither list.
 func (s *server) releaseOutcome(ctx context.Context, children []releasedChild) ([]string, []HeldChild, error) {
 	if s.pool == nil {
 		return nil, nil, errors.New("record dependencies are unavailable")
@@ -1622,14 +1640,14 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		entry = machine.Claim().ServingEntry()
 	}
 	s.applyFact(w, r, requestFactID("phase/backward"),
-		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
+		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, By: grant.Claim, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
 }
 
-// taskOfAgent is the task of the plan of issue key whose step the agent of token runs
-// (record.Issue.StepOfAgent), read in a snapshot of its own, for a plan of any count of tasks, and
-// whether the issue's run has plan rows: "" and false for an issue with no plan rows and an issue
-// the record does not hold, whose move is the issue's as before, and "" and true for an agent that
-// runs no step, whose move the workflow refuses.
+// taskOfAgent is the task of the plan of issue key whose step the claim token runs (by the name of
+// each step's claim, record.Issue.StepOfClaimAgent), read in a snapshot of its own, for a plan of
+// any count of tasks, and whether the issue's run has plan rows: "" and false for an issue with no
+// plan rows and an issue the record does not hold, whose move is the issue's as before, and "" and
+// true for a claim that runs no step, whose move the workflow refuses.
 func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token) (string, bool, error) {
 	var task string
 	var planned bool
@@ -1644,7 +1662,7 @@ func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token)
 		}
 		planned = true
 		_, agent, _ := token.Cut()
-		if step, ok := issue.StepOfAgent(agent); ok {
+		if step, ok := issue.StepOfClaimAgent(agent); ok {
 			task = step.Task
 		}
 		return nil

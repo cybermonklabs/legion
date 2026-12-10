@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -289,7 +290,7 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 		Person:             record.StateCount{Count: 1, Oldest: &since},
 		WaitOnlyForSlot:    record.StateCount{Count: 1, Oldest: &declinedAt},
 		StartedWithoutSlot: record.StateCount{Count: 1, Oldest: &declinedAt},
-		BelowFirstWaiting:  record.BelowFirstWaiting{Count: 1, First: "SHAPES-2"},
+		BelowFirstWaiting:  &record.BelowFirstWaiting{Count: 1, First: "SHAPES-2"},
 	}
 	slotsReading.Line = record.SlotsLine(slotsReading)
 	return State{
@@ -373,11 +374,10 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 			}}},
 		},
 		LastPause: &last,
-		// The file defines one role of the deployment and one type of its own, so the body carries
-		// every field of `settings.roles` and `settings.role_types`. The loader reads no role's
-		// prompt file (boot does, config.ReadRolePrompt), so none is written.
-		Settings: SettingsOf(apifixture.LoadSettings(t, shapeSettingsFile+
-			"roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model, github_app: review}}\nrole_types: [security]\n")),
+		// This fixture carries both kinds of configured role prompts. Only the built-in step
+		// roles' prompt files need to exist at load.
+		Settings: rolePromptFileSettings(t, t.TempDir(), shapeSettingsFile+
+			"roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model, github_app: review}}\nrole_types: [security]\n"),
 	}
 }
 
@@ -1140,12 +1140,13 @@ func (k callerKind) contracts(t *testing.T, contract int, claims []supervise.Cla
 	return at.restore, at.strip
 }
 
-// fixturePodOf places the fixture's pod at statePodAddr, as stateServer's own CallerPod does.
-func fixturePodOf(addr netip.Addr) (string, bool) {
+// fixturePodOf places the fixture's pod at statePodAddr, the issue pod of statePodIssue, as
+// stateServer's own CallerPod does.
+func fixturePodOf(addr netip.Addr) (runtime.CallerPod, bool) {
 	if addr == netip.MustParseAddr(statePodAddr) {
-		return statePodUID, true
+		return runtime.CallerPod{UID: statePodUID, Issue: statePodIssue}, true
 	}
-	return "", false
+	return runtime.CallerPod{}, false
 }
 
 // askedBody is the body handler answers a GET of target from this caller, which must be a 200

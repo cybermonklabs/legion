@@ -3,31 +3,32 @@
 // The basebuild tag holds per-change tools, not standing tests. Each is run at a child's head
 // against a base its Verification document names, never on its own as a check of main: this
 // file's TestTheStoreCensusReadsZeroDifferences, and the predicate-and-lens read cost of the
-// INFRA-1098 tree's branches (predicate_lens_read_cost_test.go, which only those branches carry).
+// branches that carry predicate_lens_read_cost_test.go.
+// That read cost runs only where LEGION_SCALE_TEST=1 is set.
 // Each builds the server at the commit BASELINE_SHA names (baseBuild, testbaseline.Commit) and
 // compares it with this build, so it needs a checkout that holds that commit, and takes from 2 to
 // 45 minutes on an issue pod. graph_cost_test.go holds the two arms, the clock and the order
 // statistic a cost tool builds on, and read_cost_test.go and write_cost_test.go the corpora and
-// readers; the cost tests of #3178 that drove them are gone from main (no Verification of an open
-// child names them), and the helpers stay for the INFRA-1098 tree's branches.
+// readers, which stay for the branches that carry predicate_lens_read_cost_test.go.
 //
-// The census tool refuses by name at its first step (requireTheSizingRunsBeforeTheMigration)
-// against any base that already holds the store, whatever the head: on such a base the census
-// reads graph_nodes as a store, and finds no row of the kinds the older build cannot write
-// (graphcensus's verdict). That is every fork point with main after #3178 until
-// cybermonklabs/legion#4173 lands, which lets the census read the store only over a database
-// migrated to the build under test (graphcensus.storeAbsence). Until then, give the census tool a
-// base from before the store: 62110c253b58ea2c852b60b85a7cd371f4951eac, the parent of #3178. A
-// branch that carries #4173 can use its own fork point with main, as the INFRA-1098 tree's do.
+// The census needs a base that lacks at least one migration of the build under test:
+// requireTheSizingRunsBeforeTheMigration requires the census to say the store is absent over the
+// database the base leaves, and graphcensus.storeAbsence says so only where a migration this
+// build embeds is not applied. A branch that adds a migration uses the base baseBuild names for
+// it: its fork point with main, or its parent's head where it is stacked. A branch that adds none
+// uses the first parent of the newest commit that adds a migration on its fork point's
+// first-parent history; this command prints that base, from any directory:
+//
+//	git rev-parse "$(git log --first-parent --diff-filter=A -1 --format=%H <fork point> -- ':/packages/envoy/internal/dispatch/store/migrations/*.up.sql')^"
 //
 // They carry a build tag of their own and no CI job runs it: each is run on the pod, one at a
 // time and by name, as
 //
-//	BASELINE_SHA=62110c253b58ea2c852b60b85a7cd371f4951eac go test -tags basebuild ./cmd/dispatch/ -run '^TestTheStoreCensusReadsZeroDifferences$' -count=1 -v
+//	BASELINE_SHA=<that base> go test -tags basebuild ./cmd/dispatch/ -run '^TestTheStoreCensusReadsZeroDifferences$' -count=1 -v
 
 package main
 
-// The store census end to end, from before the migration that made the store
+// The store census end to end, from before this build's migrations
 // (the check c-census). The test is TestTheStoreCensusReadsZeroDifferences below,
 // and everything else in this file is what it drives.
 
@@ -73,6 +74,18 @@ const censusSigningKey = "store-census-signing-key"
 // kind that checks zero rows fails this test with that kind reported. The list is the test's
 // own, so a kind the census stops checking is read by a person before this test agrees with it.
 var censusKinds = []string{"comment", "block", "block_ref", "person", "session", "role", "page"}
+
+// addedCensusKinds are the kinds `census --store` prints a line for that this change adds: the
+// interaction and frame projections of the command bar's runs (going_requests, going_events), and
+// the visibility and state of each kind whose nodes may be kept for their author or proposed. The
+// older build writes no run and no node of those kinds, and this build's migrations seed only the
+// lens kind nodes, so a store this run seeds may hold none of one: no row and no node is no
+// refusal, and a difference is.
+var addedCensusKinds = []string{
+	"interaction", "frame", "interaction_visibility_state", "lens_visibility_state",
+	"finding_visibility_state", "risk_visibility_state", "constraint_visibility_state",
+	"lens_kind_visibility_state",
+}
 
 // censusRole is the role this run addresses, and censusSession the session that writes one of
 // its comments. The role is addressed through this build alone: the older build records the
@@ -234,14 +247,26 @@ func censusConnect(t *testing.T, ctx context.Context, databaseURL string) *pgx.C
 
 // baseBuild builds `./cmd/dispatch` at the commit this build is compared with and answers the
 // binary. The commit is the one BASELINE_SHA names (testbaseline.Commit): the fork point with
-// main for a branch that lands on main, the parent's head for a child stacked on it. The source is
-// that commit's own tree, taken out of the repository with `git archive` into a directory of this
-// test's own, so the build is that commit's and not this working copy's. The directory and the
-// binary go when the test ends, so every run extracts and builds again, which is about a minute.
+// main for a branch that lands on main, the parent's head for a child stacked on it, and for a
+// check whose branch builds on branches that have not merged yet, a commit holding every such
+// branch (TestThePredicateAndTheLensReadsGetNoSlower's base). It is baseBuildOf of that commit.
 func baseBuild(t *testing.T) string {
 	t.Helper()
+	return baseBuildOf(t, testbaseline.Commit(t), testbaseline.Variable)
+}
+
+// baseBuildOf builds `./cmd/dispatch` at commit, the commit the environment variable variable
+// names, and answers the binary: baseBuild's commit, or another earlier build a test serves beside
+// it, as TestALensIsStaleOnceAnotherRowStandsAtItsDocumentsAddress serves main's
+// (testbaseline.MainVariable). The source is that commit's own tree, taken out of the repository
+// with `git archive` into a directory of this test's own, so the build is that commit's and not
+// this working copy's. The binary is stamped with that commit as the image build stamps one,
+// `-ldflags "-X main.buildCommit=<commit>"`, so the process registers and reports the build it is
+// (processes.Live reads two unstamped builds as one fleet). The directory and the binary go when
+// the test ends, so every run extracts and builds again, which is about a minute.
+func baseBuildOf(t *testing.T, commit, variable string) string {
+	t.Helper()
 	root := gitOutput(t, ".", "rev-parse", "--show-toplevel")
-	commit := testbaseline.Commit(t)
 	// No socket is bound anywhere under the tree, so the room asked for is the directory the
 	// build runs in rather than the longest path of the archive.
 	source := testtmp.Dir(t, filepath.Join("packages", "envoy"))
@@ -273,9 +298,10 @@ func baseBuild(t *testing.T) string {
 		Name:   "envoy-dispatch-base",
 		Dir:    filepath.Join(source, "packages", "envoy"),
 		Target: "./cmd/dispatch",
+		Flags:  []string{"-ldflags", "-X main.buildCommit=" + commit},
 		Env:    os.Environ(),
 	})
-	t.Logf("the older build is %s, from %s", binary, commit)
+	t.Logf("the older build is %s, from %s, the commit %s names, stamped with that commit", binary, commit, variable)
 	return binary
 }
 
@@ -1326,10 +1352,11 @@ func requireEveryKindCarriesAPopulation(t *testing.T, report []kindCensus) {
 	for _, kind := range report {
 		switch {
 		case slices.Contains(censusKinds, kind.kind):
-		case slices.Contains(decisionCensusKinds, kind.kind), slices.Contains(decisionEdgeCensusKinds, kind.kind):
+		case slices.Contains(decisionCensusKinds, kind.kind), slices.Contains(decisionEdgeCensusKinds, kind.kind),
+			slices.Contains(addedCensusKinds, kind.kind):
 			// The decision tie kinds and graph_edges' answers of them, which this run writes no
-			// decision for and which a store may hold none of: no row and no node of one is no
-			// refusal, and a difference is.
+			// decision for, and the kinds this change adds (addedCensusKinds): a store may hold
+			// none of one, so no row and no node of one is no refusal, and a difference is.
 			if kind.rowsWithoutANode != 0 || kind.nodesWithoutARow != 0 {
 				t.Errorf("kind %s reads %d row(s) without a node and %d node(s) without a row",
 					kind.kind, kind.rowsWithoutANode, kind.nodesWithoutARow)
@@ -1469,6 +1496,15 @@ func readOnlySession(t *testing.T, ctx context.Context, databaseURL string) stri
 // projection equality says nothing about this: both sides can agree and the answer a reader gets
 // still change.
 //
+// decodeRead drops `as_of` from both answers (withoutTheMomentOfTheRead). GET
+// /api/v1/issues/{key}/references, the one read here that answers graph nodes and closure members,
+// answers four fields that a build of the release before them answers without: each node's state
+// and visibility, and each member's address and kind, which the model marks optional (`omitempty`)
+// for that release. withoutTheAddedFields removes each of the four from this build's answer only
+// where the older build's answer does not hold it, and one it removes that is missing or holds
+// another value than this build's rule gives fails the run; one the older build's answer holds
+// stays, and is compared. Every other difference fails, printing both answers.
+//
 // A read counts as compared only where the older build's answer holds something
 // (answerElements): two empty lists agree field for field and prove nothing, so each read that
 // answers nothing fails the run by name, and the denominator printed is the reads that compared
@@ -1489,13 +1525,16 @@ func compareTheOldReadWithTheNew(t *testing.T, older, databaseURL string, now *d
 	// that belongs to an issue is refused by its own route (ARTIFACT_LINKED), so the issue's
 	// own comment read is the one here. lists names the fields of an object answer that hold
 	// what the read lists; a read that names none lists its own items, or is one object.
+	// issueReferences marks the one read whose answer holds graph nodes and closure members, the
+	// answer withoutTheAddedFields reads.
 	reads := []struct {
-		path  string
-		lists []string
+		path            string
+		lists           []string
+		issueReferences bool
 	}{
 		{path: "/api/v1/issues/" + seeded.issue},
 		{path: "/api/v1/issues/" + seeded.issue + "/comments"},
-		{path: "/api/v1/issues/" + seeded.issue + "/references", lists: []string{"members"}},
+		{path: "/api/v1/issues/" + seeded.issue + "/references", lists: []string{"members"}, issueReferences: true},
 		{path: "/api/v1/issues/" + seeded.issue + "/asks"},
 		{path: "/api/v1/issues?project=" + seeded.project},
 		{path: "/api/v1/artifacts/" + seeded.artifact},
@@ -1516,6 +1555,9 @@ func compareTheOldReadWithTheNew(t *testing.T, older, databaseURL string, now *d
 				read.path)
 		} else {
 			compared++
+		}
+		if read.issueReferences {
+			withoutTheAddedFields(t, read.path, was, is)
 		}
 		if !reflect.DeepEqual(was, is) {
 			differing++
@@ -1572,7 +1614,8 @@ func decodeRead(t *testing.T, body []byte) any {
 
 // withoutTheMomentOfTheRead drops `as_of` wherever an answer carries it. It is the clock of the
 // read and no answer about the data: two reads of one database a millisecond apart carry
-// different ones, and nothing of this child moves it. Every other field is compared.
+// different ones, and nothing of this child moves it. Every other field is compared, but those
+// withoutTheAddedFields removes.
 func withoutTheMomentOfTheRead(answer any) any {
 	switch held := answer.(type) {
 	case map[string]any:
@@ -1598,6 +1641,162 @@ func mustEncode(t *testing.T, answer any) string {
 		t.Fatalf("encode a read's answer: %v", err)
 	}
 	return string(encoded)
+}
+
+// withoutTheAddedFields removes from answer, this build's decoded answer to path, GET
+// /api/v1/issues/{key}/references (model.IssueReferences), the four fields this build adds beside
+// a build of the release before them, and no field of those names elsewhere: the state and the
+// visibility of the node of each item of links and of linked_from (model.ReferenceLink,
+// model.GraphNode), and the address and the kind of each item of members (model.ReferenceMember).
+// It removes each only where was, the older build's decoded answer to the same read, does not
+// hold it on the same object: the node of the same kind and id in its links or linked_from, or
+// the member whose artifact has the same id. One that was holds there stays in answer, so the
+// comparison reads it field for field, and no field both builds serve is dropped. It logs how many
+// of each it removed and how many it left. Each it removes must be present and hold the value
+// this build's rule gives: one absent or holding another, a list or an item of another shape, and
+// a member whose document node the answer does not hold each fail the run, naming the place and
+// what was found there.
+//
+// The rule is the census rows': every node this read answers over them is live and reaches the
+// project (graphstore.StateLive, graphstore.VisibilityProject), since the census moves the state of
+// none of those nodes and reserves none for its author. A member is what refs.Closure makes of the
+// document node a link out reaches, which links lists too: its address is that node's ref and its
+// kind that node's kind, artifact (getIssueReferences). So a member is held to the artifact node
+// of the answer whose id is its artifact's id. The census moves no document's address to a lens,
+// so a member of kind lens, or of no such node, is another value.
+func withoutTheAddedFields(t *testing.T, path string, was, answer any) {
+	t.Helper()
+	read := "GET " + path + ": this build's answer"
+	references, isObject := answer.(map[string]any)
+	if !isObject {
+		t.Errorf("%s is %s, not an object", read, mustEncode(t, answer))
+		return
+	}
+	// object answers value, found at place, as an object, and fails the run where it is not one.
+	object := func(place string, value any) (map[string]any, bool) {
+		held, isObject := value.(map[string]any)
+		if !isObject {
+			t.Errorf("%s: %s holds %s, not an object", read, place, mustEncode(t, value))
+		}
+		return held, isObject
+	}
+	// list answers the items of the answer's list name, and fails the run where it holds none.
+	list := func(name string) []any {
+		value, found := references[name]
+		items, isList := value.([]any)
+		switch {
+		case !found:
+			t.Errorf("%s holds no %q", read, name)
+		case !isList:
+			t.Errorf("%s: %s holds %s, not a list", read, name, mustEncode(t, value))
+		}
+		return items
+	}
+	// identity is what a node is matched by across the two answers: its kind and its id.
+	identity := func(node map[string]any) [2]string {
+		kind, _ := node["kind"].(string)
+		id, _ := node["id"].(string)
+		return [2]string{kind, id}
+	}
+	// olderNodes is each node of the older build's links and linked_from, by its identity, and
+	// olderMembers each of its members, by its artifact's id: the object of the older build's
+	// answer that each node and each member of this build's is matched with.
+	olderNodes, olderMembers := map[[2]string]map[string]any{}, map[string]map[string]any{}
+	olderReferences, _ := was.(map[string]any)
+	for _, name := range []string{"links", "linked_from"} {
+		items, _ := olderReferences[name].([]any)
+		for _, item := range items {
+			link, _ := item.(map[string]any)
+			node, _ := link["node"].(map[string]any)
+			olderNodes[identity(node)] = node
+		}
+	}
+	olderMemberItems, _ := olderReferences["members"].([]any)
+	for _, item := range olderMemberItems {
+		member, _ := item.(map[string]any)
+		artifact, _ := member["artifact"].(map[string]any)
+		id, _ := artifact["id"].(string)
+		olderMembers[id] = member
+	}
+	removed, left := map[string]int{}, map[string]int{}
+	// take deletes field from the object at place, counted, and answers what it held, where older,
+	// the older build's object matched with it, does not hold it; one older holds stays, counted,
+	// for the comparison to read field for field. One that neither object holds fails the run.
+	take := func(place string, from, older map[string]any, field string) (any, bool) {
+		if _, served := older[field]; served {
+			left[field]++
+			return nil, false
+		}
+		value, held := from[field]
+		if !held {
+			t.Errorf("%s: %s holds no %q", read, place, field)
+			return nil, false
+		}
+		delete(from, field)
+		removed[field]++
+		return value, true
+	}
+	// hold takes field from the object at place where older does not hold it, and fails the run
+	// unless it held want.
+	hold := func(place string, from, older map[string]any, field, want string) {
+		if value, taken := take(place, from, older, field); taken && value != want {
+			t.Errorf("%s: %s.%s holds %s, where this build's rule gives %q", read, place, field, mustEncode(t, value), want)
+		}
+	}
+	// documents is each artifact node of links and linked_from, by its id: its place and its ref.
+	type artifactNode struct {
+		place string
+		ref   any
+	}
+	documents := map[string]artifactNode{}
+	for _, name := range []string{"links", "linked_from"} {
+		for i, item := range list(name) {
+			at := fmt.Sprintf("%s[%d]", name, i)
+			link, isObject := object(at, item)
+			if !isObject {
+				continue
+			}
+			place := at + ".node"
+			node, isObject := object(place, link["node"])
+			if !isObject {
+				continue
+			}
+			older := olderNodes[identity(node)]
+			hold(place, node, older, "state", graphstore.StateLive)
+			hold(place, node, older, "visibility", graphstore.VisibilityProject)
+			if id, named := node["id"].(string); named && node["kind"] == graphstore.KindArtifact {
+				documents[id] = artifactNode{place, node["ref"]}
+			}
+		}
+	}
+	for i, item := range list("members") {
+		place := fmt.Sprintf("members[%d]", i)
+		member, isObject := object(place, item)
+		if !isObject {
+			continue
+		}
+		artifact, _ := member["artifact"].(map[string]any)
+		id, _ := artifact["id"].(string)
+		older := olderMembers[id]
+		document, found := documents[id]
+		if !found {
+			t.Errorf("%s: %s stands for the document %s, and the answer holds no artifact node of that id, so its address and its kind have no node to be held to",
+				read, place, mustEncode(t, artifact["id"]))
+			take(place, member, older, "address")
+			take(place, member, older, "kind")
+			continue
+		}
+		address, _ := document.ref.(string)
+		if !strings.HasPrefix(address, "dispatch://") {
+			t.Errorf("%s: %s, the node %s stands for, holds the ref %s, which is no dispatch:// address",
+				read, document.place, place, mustEncode(t, document.ref))
+		}
+		hold(place, member, older, "address", address)
+		hold(place, member, older, "kind", graphstore.KindArtifact)
+	}
+	t.Logf("GET %s: removed from this build's answer %d \"state\" and %d \"visibility\" field(s) of the nodes of links and linked_from, and %d \"address\" and %d \"kind\" field(s) of members, each where the older build's answer does not hold it; and left %d \"state\", %d \"visibility\", %d \"address\" and %d \"kind\" field(s), each where it does, for the comparison field for field",
+		path, removed["state"], removed["visibility"], removed["address"], removed["kind"],
+		left["state"], left["visibility"], left["address"], left["kind"])
 }
 
 // ───── running a subcommand of a build ────────────────────────────────────

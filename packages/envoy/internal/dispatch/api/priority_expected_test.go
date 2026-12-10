@@ -1,6 +1,6 @@
 // priority_expected_test.go drives the precondition of PATCH /api/v1/priorities/{id}
 // (priorities.go, patchPriorityInput.Expected) against the database store/storetest's Open
-// clones from this package's migrated template, through the handler the neighbouring tests drive
+// clones from the server's migrated template, through the handler the neighbouring tests drive
 // (newTestHandlerWithStore, dispatchRequest).
 //
 // What it reads is the write a reader's edit makes as they type: its title or description,
@@ -22,9 +22,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -79,7 +80,7 @@ func TestPriorityPatchExpected(t *testing.T) {
 	}
 	// lands reads a write that is written: 200 with the priority as it now stands, one act in
 	// the history for each attribute it names, and one priority.updated.
-	lands := func(t *testing.T, what string, body map[string]any, attributes int, login string) model.Priority {
+	lands := func(t *testing.T, what string, body map[string]any, attributes int, login string) displaymodel.Priority {
 		t.Helper()
 		acts, events := len(readPriorityHistory(t, handler, id)), priorityUpdates(t)
 		written := patchTestPriority(t, handler, id, body, login)
@@ -350,7 +351,7 @@ func TestPriorityPatchExpected(t *testing.T) {
 		logins := []string{"alice", "bob"}
 		responses := make([]*httptest.ResponseRecorder, len(titles))
 		var writes sync.WaitGroup
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			release()
 			writes.Wait()
 		})

@@ -168,6 +168,18 @@ type Deps struct {
 	// Persistence the caller hands, which keeps its builder's), the ygo server's lines
 	// (Server.Logger) and the lease lines of the service's duty loops.
 	Logger *slog.Logger
+	// NoCompactionQueue builds the service with its compaction queue shut as New starts it, as
+	// Shutdown leaves it: no load or commit of the service notes a document there, so the service
+	// schedules no compaction of its own, on its clock or at its Shutdown (SchedulesCompaction). A
+	// compaction commits on a transaction of its own, on the compaction pool, which no caller's
+	// rollback reaches, so a caller that must write nothing sets it: cmd/dispatch's decisions step
+	// under --dry-run, whose own transactions roll back, and whose step refuses a dry run through a
+	// service that schedules compaction (ErrDryRunSchedulesCompaction). A room's close and a
+	// compaction sweep the caller runs still compact (servicePersistenceAdapter.Compact,
+	// RunCompactionSweep), so such a caller holds no room and runs no sweep: the dry run forks each
+	// document it writes from the store (coldFork).
+	// kept for one release: decisions-step
+	NoCompactionQueue bool
 }
 
 // VersionedStore is Dispatch's transactional extension of ygo's durable room
@@ -331,11 +343,6 @@ type Service struct {
 	// to write the mark only once the call has looked and missed, so the call can find it only
 	// through the update's wake.
 	afterMarkMiss func(room string)
-	// afterReadCopy runs once a read of a room has copied the room's document (holdLive) and
-	// before that copy is offered to the room's replica (startFromRead). Nil outside tests;
-	// tests use it to commit into the room, and to leave the room's replica recovered, in the
-	// one window where the copy no longer stands for the room.
-	afterReadCopy func(room string)
 	// afterCaptureAuthorsTake runs after a room-backed version capture has bounded the in-flight
 	// credits it lists and before it reads the room. Nil outside tests; tests use it to edit the
 	// room in that window.
@@ -422,16 +429,16 @@ type Service struct {
 	beforeSettleCommit func(room string)
 	// beforeObserveUpdate runs in a room's update observer, which ygo runs once the update's
 	// transaction has released the document, before the observer drains the room's update log -
-	// classifying and crediting its own update and every other committed before it that no
-	// observer has reached yet. A repair's observer does not run it. Nil outside tests; tests use
-	// it to hold an observer before it classifies anything: the held update stays unclassified
-	// unless another transaction's observer, or an exact read (readPoint), reaches the log first,
-	// which classifies it in commit order (renderedReplica).
+	// delivering its own update and every other committed before it that no drainer has reached
+	// yet. A repair's observer does not run it. Nil outside tests; tests use it to hold an
+	// observer before it delivers anything: the held update stays undelivered unless another
+	// transaction's observer, or an exact read (readPoint), reaches the log first, which delivers
+	// it in commit order (roomRendering).
 	beforeObserveUpdate func(room string)
 	// afterCreditUpdate runs in a room's update observer once its drain of the update log has
-	// classified a content change, credited its authors and recorded each update's class, outside
-	// the replica's lock, and before it arms the room's settlement. Nil outside tests; tests use it
-	// to hold that window, in which the observer's own update is credited and pending
+	// delivered a content change, credited its authors and recorded each update's class, outside
+	// the room's deliver, and before it arms the room's settlement. Nil outside tests; tests use
+	// it to hold that window, in which the observer's own update is credited and pending
 	// (queueUpdateClass) but not handed to persistence, whose observer runs after this one.
 	afterCreditUpdate func(room string)
 	// afterLiveCommit runs once a transaction's writes to a document have committed and the
@@ -595,13 +602,16 @@ type Service struct {
 	// socket ends: the token's answer reads it (authorizeSchemaVersion), and so does the re-check
 	// that closes a socket the live fleet no longer admits (RunSchemaAdmission).
 	schemaAdmissions schemaAdmissions
-	// replicas holds, for each resident room document, a weak pointer to the replica its update
-	// observer keeps (weak.Pointer[renderedReplica]), which the document's reads walk (readLive),
-	// keyed by a weak pointer to that document (keepReplica).
-	replicas sync.Map
-	// renderPaths counts how the renderings the rooms' update observers and the document writes
-	// need were had (renderPathCounts); every replica counts on it (keepReplica).
+	// renderings holds, for each resident room document, a weak pointer to the rendering state its
+	// room keeps (weak.Pointer[roomRendering]), which classifies its commits and feeds its
+	// resident reads, keyed by a weak pointer to that document (keepRendering).
+	renderings sync.Map
+	// renderPaths counts how the renderings the rooms' commit notes and the document writes need
+	// were had (renderPathCounts); every room counts on it (keepRendering).
 	renderPaths renderPathCounts
+	// commitHooks are the test hooks of the rooms' commit notes, deliveries and queued classes
+	// (commitHooks); every room reads them (keepRendering).
+	commitHooks commitHooks
 	// forkTrees counts the trees read off write transactions' forks and the reads that taking the
 	// write's rendering in their place avoided (forkTreeCounts).
 	forkTrees forkTreeCounts
@@ -666,8 +676,9 @@ type Service struct {
 	// hooks is the test hooks' state (testhooks_rooms.go), nil unless Deps.TestHooks is set.
 	hooks *testHooks
 	// compactions is the queue of the documents this service compacts, whose worker New starts,
-	// Shutdown stops and Quiesce pauses (compactionQueue). Every committed append and every load
-	// notes its room there; noteStoredUpdates names them.
+	// Shutdown stops and Quiesce pauses (compactionQueue), and which New shuts at once where
+	// Deps.NoCompactionQueue says so. Every committed append and every load notes its room there;
+	// noteStoredUpdates names them.
 	compactions *compactionQueue
 	// processID names this process to the other envoy-dispatch processes on its database: it is
 	// minted once, when the service is built at boot, and is what the room-sync listener's
@@ -920,12 +931,12 @@ func (s *Service) discardSuppressedSlot(room string, slot *suppressSlot) {
 }
 
 // consumeSuppressedPersistence takes the suppression slot of the writer whose update this is, and
-// reports whether the room's persistence leaves update to that writer. Slots are queued in the order
-// their writers prepare them, and updates reach the room's worker in the order ygo hands them on,
-// and the two need not agree: a published write and a settlement's repair each prepare a slot
-// before their transaction, and the document's lock can take the second one's first. So an update
-// takes its own slot wherever it stands in the queue: the one a repair's commit recorded it on
-// (recordSuppressedCommit), or the one a published write or a catch-up finished with it
+// reports whether the room's persistence leaves update to that writer (taken). Slots are queued in
+// the order their writers prepare them, and updates reach the room's worker in the order ygo hands
+// them on, and the two need not agree: a published write and a settlement's repair each prepare a
+// slot before their transaction, and the document's lock can take the second one's first. So an
+// update takes its own slot wherever it stands in the queue: the one a repair's commit recorded it
+// on (recordSuppressedCommit), or the one a published write or a catch-up finished with it
 // (finishSuppressedPersistence), both set before ygo hands the update on. It waits for that
 // slot's writer to finish, which holds off the worker's removal of the update's class
 // (finishUpdateClass) until then.
@@ -944,14 +955,21 @@ func (s *Service) discardSuppressedSlot(room string, slot *suppressSlot) {
 // update whose bytes match a repair's - a deletion leaves an update that carries no struct, only
 // its own deletes, so a browser's deletion of the items a repair deleted leaves the repair's bytes
 // - takes that repair's slot, and is stored all the same, its own class not being stored
-// (StoreUpdateContext).
-func (s *Service) consumeSuppressedPersistence(room string, update []byte) bool {
+// (StoreUpdateStored).
+//
+// A slot its writer discarded (discardSuppressedPersistence) is taken too, by that writer's own
+// committed update alone: the writer stored nothing of it - a block-id backfill whose store write
+// failed, a settlement that ends without storing its stamp - and the room's persistence does not
+// store it either. So taken answers for a discarded slot as for a finished one, and discarded is
+// true only for an update that took a discarded slot: an update no committed transaction holds
+// (StoreUpdateStored).
+func (s *Service) consumeSuppressedPersistence(room string, update []byte) (taken, discarded bool) {
 	for {
 		s.suppressMu.Lock()
 		slots := s.suppressed[room]
 		if len(slots) == 0 {
 			s.suppressMu.Unlock()
-			return false
+			return false, false
 		}
 		slot := slots[0]
 		for _, candidate := range slots {
@@ -981,20 +999,20 @@ func (s *Service) consumeSuppressedPersistence(room string, update []byte) bool 
 			// A discarded repair's slot is consumed by that repair's own update alone.
 			if !bytes.Equal(slot.committed, update) {
 				s.suppressMu.Unlock()
-				return false
+				return false, false
 			}
 			s.consumeSlotLocked(room, at)
-			discarded := slot.discarded
+			discarded = slot.discarded
 			s.suppressMu.Unlock()
-			return discarded
+			return discarded, discarded
 		}
 		if !bytes.Equal(slot.update, update) {
 			s.suppressMu.Unlock()
-			return false
+			return false, false
 		}
 		s.consumeSlotLocked(room, at)
 		s.suppressMu.Unlock()
-		return true
+		return true, false
 	}
 }
 
@@ -1168,6 +1186,12 @@ func New(deps Deps) *Service {
 		service.hooks = newTestHooks()
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
+	// A service that must schedule no compaction shuts its queue as Shutdown does: the worker
+	// returns at its next take, and every note after finds the queue shut.
+	// kept for one release: decisions-step
+	if deps.NoCompactionQueue {
+		service.compactions.shutDown()
+	}
 	// The store tells the queue of every append it commits and every load it reads; a store that
 	// wraps a PgVersioned - a test's, to fail or hold one of its calls - tells it through the one
 	// it wraps.
@@ -1185,6 +1209,16 @@ func New(deps Deps) *Service {
 	// update's call takes the room's queued updates with it into one transaction, a row each
 	// (room_appends.go), so the suppression slots still match one update apiece.
 	srv.PersistCoalesceWindow = -1
+	// A browser's edit is answered applied only once a committed transaction holds what the room
+	// integrated of it: ygo holds the SyncStatus of each frame a peer sends until the room's
+	// persistence has settled every commit the room made by then, and answers 1 only when the
+	// adapter reported each of them stored (StoreUpdateStored; room_appends.go, "The report").
+	// Once one commit of a room instance is reported not stored, each later answer of that
+	// instance is 0. The bytes a frame parks are outside the report (storeParked): their answer
+	// stays with ygo's AnswerParkedNotApplied, which is off, so ygo answers such a frame on the
+	// room's integrated commits alone. Only the answer waits: the room relays an update to its
+	// other peers as soon as it applies it.
+	srv.AnswerOnceStored = true
 	srv.CompactEvery = 200
 	// The rooms decode under the service's own cap (Service.maxPendingItems; see maxUpdateItems),
 	// which ygo reads as each room loads. It is also the most a room's peers can park in it, about
@@ -1953,7 +1987,7 @@ func (s *Service) retrySettleLocked(room string, state *roomState, generation ui
 		// below.
 		s.log().Info("dispatch: document settlement wrote nothing into a replaced room", "room", room, "error", err)
 	default:
-		s.log().Error("dispatch: settle document", "room", room, "error", err)
+		s.log().Error("dispatch: settle document", "room", room, "error", LoggedError(err))
 	}
 	if !counted {
 		return
@@ -2041,9 +2075,8 @@ type settlementRead struct {
 // readSettlementTree is a read of doc, the room instance a settlement holds, for that settlement:
 // the room's tree at an exact commit position (treePoint), every update of the instance through
 // which the settlement stores before it versions the read (Ledger.flushThrough), so the version
-// holds no update the store lacks at the head it records. The tree is the one the room's replica
-// holds, read under the replica's lock and owned by this read alone. It bounds first the
-// in-flight credits that version lists: an update observer credits a change only once the room
+// holds no update the store lacks at the head it records. The tree is read inside one live-document
+// read (crdt.Doc.View) and owned by this read alone. It bounds first the
 // holds it, so each credit observed before the read is for a change the read holds. afterTake
 // runs between that bound and the read. Holding state.mu across the read would block the update
 // observer that credits and broadcasts every peer's keystroke.
@@ -2532,7 +2565,7 @@ func (s *Service) closeRoomInstance(ctx context.Context, room string, live *crdt
 // head an append no room's cursor gates goes after (appendUpdateTxClass). Each reads it inside its
 // own transaction, under the document's advisory lock, so no append can land between it and what
 // they write.
-func currentUpdateCursor(ctx context.Context, q Queryer, artifactID string) (int64, error) {
+func currentUpdateCursor(ctx context.Context, q store.Queryer, artifactID string) (int64, error) {
 	var cursor int64
 	if err := q.QueryRow(ctx, `
 		select coalesce(max(version), 0) from doc_updates where artifact_id = $1
@@ -2701,7 +2734,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	var cursor *roomCursor
 	slot, update, err := s.applySuppressed(backfillCtx, artifactID, nil, func(doc *crdt.Doc, origin any) error {
 		cursor = s.cursorOf(doc)
-		read, err := s.liveTree(artifactID, doc)
+		read, err := s.liveTree(doc)
 		if err != nil {
 			return err
 		}
@@ -2751,6 +2784,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	// time. The ledger is settlement's shape, a transaction no caller joined, because this one is
 	// the backfill's own.
 	ledger := &Ledger{service: s, ownTx: true}
+	defer ledger.Discard()
 	storeCtx := withRoomCursor(withLedger(ctx, ledger), cursor)
 	tx, err := s.store.Pool.Begin(storeCtx)
 	if err != nil {
@@ -3635,7 +3669,7 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	if state.failed != nil {
 		return
 	}
-	s.log().Warn("dispatch: a document room failed", "room", room, "error", cause)
+	s.log().Warn("dispatch: a document room failed", "room", room, "error", LoggedError(cause))
 	state.failed = cause
 	s.hooks.countRoomFailure(room)
 	state.failedDone = make(chan struct{})
@@ -3699,7 +3733,7 @@ func (s *Service) awaitRoomRecovery(ctx context.Context, room string) error {
 		// reach no server log at all: the refusal is what the server knows about the
 		// failure, so it names the room and the cause it refused for.
 		s.log().Warn("dispatch: refuse a transaction's operation on a failed document room",
-			"room", room, "error", failure)
+			"room", room, "error", LoggedError(failure))
 		return fmt.Errorf("%w: %w", ErrServiceUnavailable, failure)
 	}
 	if ctx.Value(withoutRecoveryWait{}) != nil {
@@ -3729,18 +3763,11 @@ func WithoutRecoveryWait(ctx context.Context) context.Context {
 // queryFrom returns the caller's transaction when it is inside one. A document read made while
 // an API write transaction is open must go through that transaction: a second connection from
 // the shared pool is what deadlocks it (store.ErrNestedAcquire).
-func (s *Service) queryFrom(ctx context.Context) Queryer {
+func (s *Service) queryFrom(ctx context.Context) store.Queryer {
 	if tx, ok := txFromContext(ctx); ok {
 		return tx
 	}
 	return s.store.Pool
-}
-
-// Queryer is the read surface shared by the pool and a transaction, so a read can be pointed
-// at whichever the caller is inside.
-type Queryer interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 // issueOpen reads the document's issue state from q. Which q is the whole question: an API
@@ -3748,7 +3775,7 @@ type Queryer interface {
 // connection is the only one it may use, while a room load must read from the pool that owns
 // the load - a writer holding a connection waits for that load, so a load that waits for the
 // shared pool closes the same cycle the transaction rule closes.
-func (s *Service) issueOpen(ctx context.Context, q Queryer, artifactID string) (bool, error) {
+func (s *Service) issueOpen(ctx context.Context, q store.Queryer, artifactID string) (bool, error) {
 	var open bool
 	if err := q.QueryRow(ctx, `
 		select coalesce(i.closed_at is null, true)

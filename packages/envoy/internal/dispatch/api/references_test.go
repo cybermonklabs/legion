@@ -22,12 +22,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -411,7 +413,7 @@ func TestIssueReferencesRejectUnauthenticatedRequest(t *testing.T) {
 //
 // What ended the read is told by the server's own statements on the read's connection, not by how
 // long it took (requireReadEndedAtItsBudget). The server runs on a clock that stands still until
-// the test moves it (clocktest.New). boundedClosure reads the read's start, what is left of the
+// the test moves it (clocktest.New). inClosureRead reads the read's start, what is left of the
 // bound and its context's bound on that clock. The read's transaction is held on the read's own
 // goroutine before its begin reaches the database (closureReadTrace.holdBegin), after the read
 // has read its start; the test moves the clock to readBoundLeft short of the bound and lets the
@@ -499,7 +501,7 @@ func awaitReadHeld(t *testing.T, held <-chan struct{}, answered <-chan *httptest
 // bounded closure read on the server's own statements, from the hooks pgx calls as each starts and
 // ends: from the read's first budget statement after it is armed (setStatementBudget, which
 // closureBudget sends before each statement of the read, starting it with refs.ClosureTag) to the
-// rollback boundedClosure sends on that same connection once the read has ended. It keeps what each
+// rollback inJITOffRead sends on that same connection once the read has ended. It keeps what each
 // budget statement gave, as set_config takes it ("2000ms"), in the order the read sent them,
 // whether the rollback came, and the error of the first statement to fail on that connection, the
 // one the bound cut. Statements of other connections, the server's background work among them,
@@ -543,7 +545,7 @@ func (s *closureReadTrace) holdRead(t *testing.T) (held <-chan struct{}, release
 }
 
 // holdBegin arms the trace to hold the first begin of a transaction of a request
-// startRead sent (readOfTheTest) before pgx sends it: for a closure read, after boundedClosure has
+// startRead sent (readOfTheTest) before pgx sends it: for a closure read, after inClosureRead has
 // read the read's start on the server's clock and before closureBudget reads what is left of the
 // bound for its first statement. It answers as holdRead does.
 func (s *closureReadTrace) holdBegin(t *testing.T) (held <-chan struct{}, release func()) {
@@ -561,7 +563,7 @@ func newReadHold(t *testing.T) (*readHold, <-chan struct{}, func()) {
 	hold := &readHold{held: make(chan struct{}), release: make(chan struct{})}
 	var once sync.Once
 	release := func() { once.Do(func() { close(hold.release) }) }
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	return hold, hold.held, release
 }
 
@@ -683,8 +685,9 @@ func startRead(t *testing.T, handler http.Handler, target string) <-chan *httpte
 // the statement's start, so a statement a lock held in the database while the test moved the
 // clock would be cut at its 2 s budget by a test slow to let it go, and the read would end on the
 // out statement. The read gives its connection back: the pool then holds exactly the connections
-// it held with events locked, the lock's own among them. The control is the first read, before
-// the lock: the same request answers 200.
+// it held with events locked, the lock's own among them. That count is taken after CORE's
+// term-statistics refresh ends, so it cannot return a connection during the read. The control is
+// the first read, before the lock: the same request answers 200.
 //
 // The lock on events, not the bound's length, ends the loader's statement: it holds the statement
 // until the statement_timeout the read set, which Postgres keeps on its own clock in another
@@ -697,7 +700,7 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	// No document settles during the test (pastTheRun), so no write of the server's own waits on
 	// events with a connection of the pool.
-	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	linked := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -708,6 +711,9 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	if response := issueReferencesRequest(t, handler, issue.Key, ""); response.Code != http.StatusOK {
 		t.Fatalf("references before the lock: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
+	// The creates' related-item checks start CORE's refresh on this registered server. It holds
+	// a pool connection until its transaction ends; wait before recording the pool's count.
+	awaitTermStatsRefresh(t, served, "CORE")
 
 	// holdLock's cleanup releases events at the end, whatever the test found.
 	holdLock(t, database, "lock table events in access exclusive mode")
@@ -1402,6 +1408,7 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 		Kind: "ask", ID: ask.ID, IssueKey: &legionKey, Project: "LEGION", Ref: askRef,
 		MadeBy: []model.Actor{ask.Author}, MadeAt: &ask.CreatedAt, ChangedBy: []model.Actor{ask.Author}, ChangedAt: &ask.CreatedAt,
 		Parent: &model.NodeParent{Kind: "issue", ID: legion.Key, Ref: "dispatch://" + legion.Key},
+		State:  graphstore.StateLive, Visibility: graphstore.VisibilityProject,
 	}); !reflect.DeepEqual(incoming.Node, want) {
 		t.Fatalf("queried node = %#v; want %#v", incoming.Node, want)
 	}
@@ -1417,6 +1424,7 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 		Kind: "block", ID: "message/" + message.ID + "#b1", BlockID: "b1", IssueKey: &acmeKey, Project: "ACME", Ref: messageRef + "#b-b1",
 		MadeBy: []model.Actor{message.Author}, MadeAt: &message.CreatedAt, ChangedBy: []model.Actor{message.Author}, ChangedAt: &message.CreatedAt,
 		Parent: &model.NodeParent{Kind: "message", ID: message.ID, Ref: messageRef},
+		State:  graphstore.StateLive, Visibility: graphstore.VisibilityProject,
 	}
 	if edge.Kind != "mentions" || edge.Direction != "in" || !reflect.DeepEqual(edge.Node, wantNode) {
 		t.Fatalf("backlink edge = %#v; want mentions in from %#v", edge, wantNode)
@@ -1847,7 +1855,7 @@ func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T)
 	if err != nil {
 		t.Fatalf("begin the lower event's transaction: %v", err)
 	}
-	t.Cleanup(func() { _ = open.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = open.Rollback(context.Background()) })
 	low := mention(open, firstIssue.Key, first)
 	committed, err := database.Pool.Begin(ctx)
 	if err != nil {

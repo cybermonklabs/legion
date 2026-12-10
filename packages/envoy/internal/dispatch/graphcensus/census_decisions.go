@@ -8,7 +8,7 @@ import (
 )
 
 // heldTuples is the store side of a kind held triple by triple (projection.tuples): every
-// relation a live node of one of holders states now under the tuple kinds the predicate kinds
+// relation a present node of one of holders states now under the tuple kinds the predicate kinds
 // selects (written over t.kind), read as a statement reads a current relation, the newest tuple
 // per (kind, far end) kept while it asserts (graphstore.CurrentTupleRead), each as (from_kind,
 // from_id, kind, to_kind, to_id). Each node's relations are read through graph_tuples_current,
@@ -22,7 +22,7 @@ func heldTuples(kinds string, holders ...string) string {
 		`t.from_kind = n.kind and t.from_id = n.id
 		  and t.to_kind <> '`+graphstore.KindValue+`' and `+kinds) + `
 		) held
-		where n.kind in ('` + strings.Join(holders, `', '`) + `') and n.state = '` + graphstore.StateLive + `'
+		where ` + kindIn("n.kind", holders) + ` and n.state <> '` + graphstore.StateGone + `'
 		  and held.asserted`
 }
 
@@ -81,7 +81,7 @@ func placedLinks(kinds string) string {
 	 ) placed)`
 }
 
-// readingParents is reading_parent's store side (heldTuples' shape): the part_of every live
+// readingParents is reading_parent's store side (heldTuples' shape): the part_of every present
 // reading's node states now, a part_of to an ask's node read as placedLinks reads it, as the
 // block of the reading's own document that holds the ask or the copy of it the reading stands in.
 var readingParents = `
@@ -98,7 +98,7 @@ var readingParents = `
 			select case when held.to_kind = '` + graphstore.KindAsk + `' then ` + askBlockID(`n.id`, `held.to_id`) + ` end as block_id
 		) placed
 		where n.kind = '` + refs.BlockNodeKind + `' and n.supertag = '` + refs.ReadingSupertag + `'
-		  and n.state = '` + graphstore.StateLive + `' and held.asserted`
+		  and n.state <> '` + graphstore.StateGone + `' and held.asserted`
 
 // typedNodeOwed is the owed predicate (projection.owed) of a kind whose node may be a decision's
 // or a reading's. A document that still owes its block index (document_block_versions.version
@@ -109,30 +109,37 @@ var readingParents = `
 // until then; a node of any other supertag in such a document is a difference still, since no
 // writer leaves one without its row. A ref_key holds no '#', so a block node's document is the
 // part of its id before the first one.
+//
+// A retired document (refs.DocumentRetired) is owed no row by its marks: it takes no new version
+// (docs' retiredWriteRefusal), the graph backfill, rebuild-refs and its settlement write none of
+// its rows, and the block index's owed pass is to leave it too. Its node with no row
+// is a difference, and the census reports it as one.
 var typedNodeOwed = `exists (
 		select 1 from graph_nodes typed
 		join artifacts a on a.ref_key = split_part(typed.id, '#', 1)
 		join document_block_versions owed on owed.artifact_id = a.id
 		where typed.kind = '` + refs.BlockNodeKind + `' and typed.id = node.id
 		  and typed.supertag in ('` + refs.DecisionSupertag + `', '` + refs.ReadingSupertag + `')
-		  and owed.version is null)`
+		  and owed.version is null and not ` + refs.DocumentRetired(`owed.artifact_id`) + `)`
 
 // typedRowOwed is the row-side owed predicate (projection.rowOwed) of a kind whose row may name a
 // decision's or a reading's node: the node the row names is a decision or a reading the store
-// holds gone, in a document that still owes its block index (owesBlockIndex). Above the deferral
-// bound no block index runs in the write, and the typed-node pass states each decision and
-// reading the version no longer holds gone in that write's own transaction
-// (refs.PlanDecisionNodes), and deletes the block_refs rows of its ties - its shaped, from_ask and
-// decided_by - there too, since its reconcile reaches every block that held one (refs'
-// pairScope.holding); the document_blocks row of its block and the block_refs rows of its
-// mentions stay until the block-index reconciliation deletes them. Such a row is owed its deletion,
-// and no difference until then; once the document owes nothing, the same row names a gone node
-// and is one. A gone node of any other supertag under its row is a difference still, since no
-// writer leaves one so. A ref_key holds no '#', so a block node's document is the part of its id
-// before the first one.
+// holds gone, in a document that still owes its block index (owesBlockIndex) and is not retired
+// (refs.DocumentRetired). Above the deferral bound no block index runs in the write, and the
+// typed-node pass states each decision and reading the version no longer holds gone in that
+// write's own transaction (refs.PlanDecisionNodes), and deletes the block_refs rows of its ties -
+// its shaped, from_ask and decided_by - there too, since its reconcile reaches every block that
+// held one (refs' pairScope.holding); the document_blocks row of its block and the block_refs rows
+// of its mentions stay until the block-index reconciliation deletes them. Such a row is owed its
+// deletion, and no difference until then; once the document owes nothing, the same row names a
+// gone node and is one. A gone node of any other supertag under its row is a difference still,
+// since no writer leaves one so. A retired document is owed no index (typedNodeOwed), so its row
+// is owed no deletion, and is a difference whatever the document's marks say. A ref_key holds no
+// '#', so a block node's document is the part of its id before the first one.
 var typedRowOwed = `node.kind = '` + refs.BlockNodeKind + `' and node.state = '` + graphstore.StateGone + `'
 		  and node.supertag in ('` + refs.DecisionSupertag + `', '` + refs.ReadingSupertag + `')
-		  and exists (select 1 from artifacts a where a.ref_key = split_part(node.id, '#', 1) and ` + owesBlockIndex("a.id") + `)`
+		  and exists (select 1 from artifacts a where a.ref_key = split_part(node.id, '#', 1)
+		    and ` + owesBlockIndex("a.id") + ` and not ` + refs.DocumentRetired("a.id") + `)`
 
 // tieInBound is true of a block_refs row r both of whose ends are inside the store's bound, the one
 // row of a tie its writer marks and states a tuple of (refs' queueBlockRefs). Its near end is the
@@ -162,7 +169,7 @@ var tieEdgePastBound = `(octet_length(edge.to_id) > ` + addressBound + `)`
 // decision's shaped, from_ask or decided_by, and an ask's shaped - held triple by triple
 // (projection.tuples): each row is the triple of the node that states its tie (node_kind,
 // node_address: the decision's block node, or for an ask block's shaped the ask's node,
-// refs.TypedFacts.pairs), kind and its far end, against every tuple of kind a live node of one of
+// refs.TypedFacts.pairs), kind and its far end, against every tuple of kind a present node of one of
 // holders states now. So a tuple that reaches the wrong node is a row no tuple states and a tuple
 // no row projects, and not a count that still matches, and a row of the same node whose tuple
 // stands is no difference. A row that names no node is a difference, as a block_ref row's is:
@@ -188,13 +195,15 @@ const edgeSuffix = "_edge"
 // edgeProjection is one tie of decisions, readings and asks as graph_edges answers it, held
 // triple by triple (projection.tuples) as tieProjection holds block_refs: each row is an edge the
 // view answers out of a node of one of holders (graphEdgesOut), as the triple of that node, kind
-// and its far end, against every tuple of kind a live node of one of holders states now. So an
+// and its far end, against every tuple of kind a node of one of holders that is not gone states
+// now. So an
 // edge the view answers that no tuple states is a row no tuple states, a tuple the view answers no
 // edge for is a tuple no row projects, and an edge that reaches the wrong node reads as both.
 //
-// The view's newest definition (store/migrations/20261125163554_graph_edges_asks_and_tuple_arm_filter.up.sql,
-// 20261125163553's arms with 20261120122700's filter of the tuple arm) answers
-// each of these ties from one arm, which the projection row decides. For a row that names its
+// The view's last restatement (store/migrations/20261126050007_graph_edges_store_class_last.up.sql:
+// 20261125163553's arms with 20261120122700's filter of the tuple arm, and 20261126050002's class
+// `store` and lens_block arm, which answer none of these ties) answers each of these ties from one
+// arm, which the projection row decides. For a row that names its
 // node, the tuple arm answers the newest tuple of the triple while it asserts, out of a node not
 // gone: shaped, from_ask and decided_by out of a block node, and shaped out of an ask's node, while
 // a block_refs row of that node, kind and far end stands (a block's pointer only while its target
@@ -242,18 +251,23 @@ const (
 // probes take: without it the planner pulls the probe up into the join, and an arm that is a
 // subquery - the tuple arm's newest tuple of each triple - takes the node's kind and id as a
 // filter over every tuple of that kind rather than as the keys of its index, read again for each
-// node. Fenced, each arm keys its own index with the node's kind and id. An edge an old arm
-// answers out of a row whose ask the store holds no node of yet is no row of this read either.
+// node. Fenced, each arm keys its own index with the node's kind and id. The probe also names the
+// holders' kinds as constants, the kinds n.kind takes, so an arm whose from_kind is a constant of
+// another kind - the arm out of a finding of a lens, whose from_kind is lens_block - is cut from
+// the plan rather than kept in it, scan and all, behind a test of n.kind for each node. An edge an
+// old arm answers out of a row whose ask the store holds no node of yet is no row of this read
+// either.
 func graphEdgesOut(kind, unmarked string, holders ...string) string {
 	read := `
 		select 'graph_edges ' || n.kind || ':' || n.id, n.kind, n.id, edge.kind, edge.to_kind, edge.to_id
 		from graph_nodes n
 		cross join lateral (
 			select e.kind, e.to_kind, e.to_id from graph_edges e
-			where e.from_kind = n.kind and e.from_id = n.id and e.kind = '` + kind + `'
+			where e.from_kind = n.kind and ` + kindIn("e.from_kind", holders) + `
+			  and e.from_id = n.id and e.kind = '` + kind + `'
 			offset 0
 		) edge
-		where n.kind in ('` + strings.Join(holders, `', '`) + `') and n.state <> '` + graphstore.StateGone + `'`
+		where ` + kindIn("n.kind", holders) + ` and n.state <> '` + graphstore.StateGone + `'`
 	if unmarked != "" {
 		read += `
 		  and not ` + unmarked

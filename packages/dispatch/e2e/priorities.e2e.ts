@@ -20,6 +20,7 @@ import { readFileSync } from "node:fs";
 import { PRIORITY_ID_MAX } from "@legion/contracts";
 import { devices } from "@playwright/test";
 
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 
 import {
@@ -35,14 +36,15 @@ import {
   patchIssue,
   patchPriority,
 } from "./api";
-import { actionBar, placeCaretAtEnd } from "./editor";
+import { actionBar, expectParagraphReadings, placeCaretAtEnd, placeCaretIn } from "./editor";
 import { barAction, controlRow } from "./filters";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { pendingWrites } from "./keyed-writes";
 import { pauseClock } from "./page-clock";
+import { spendPageClock } from "./round-trips";
 import { settledValue } from "./settled";
 import { expectControlSizes, readBar } from "./table-controls";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
 const PRIORITIES_PATH = "/priorities";
@@ -140,6 +142,26 @@ const FIRST_DESCRIPTION =
 /** A description that nests emphasis 4,000 deep, 24,001 characters: the text #4835 measured at
  *  about 55 s of the browser's parser, which the server reads as its own characters. */
 const NESTED = `${"*a ".repeat(4_000)}b${" c*".repeat(4_000)}`;
+
+/** A description of the one markdown corpus (`pmdoc/testdata/corpus/`): the text `x`, a hard break
+ *  and the inline HTML `<i>a</i>` in its first paragraph, then a second paragraph of plain words. */
+const BREAK_BEFORE_HTML = fixture("hard-break-before-inline-html-then-a-paragraph");
+
+/** The text a paragraph of the editor draws on each side of its hard break's `<br>`, which the
+ *  commonmark preset's `hardbreakSchema` draws as `br[data-type="hardbreak"]`, or null where the
+ *  paragraph draws no hard break. ProseMirror's own nodes after an atom that ends a paragraph, an
+ *  `img` and a `br` of no type, hold no text. */
+function aroundBreak(paragraph: Locator): Promise<readonly string[] | null> {
+  return paragraph.evaluate((drawn) => {
+    const nodes = [...drawn.childNodes];
+    const at = nodes.findIndex(
+      (node) => node instanceof HTMLBRElement && node.dataset.type === "hardbreak"
+    );
+    if (at < 0) return null;
+    const text = (some: readonly ChildNode[]) => some.map((node) => node.textContent).join("");
+    return [text(nodes.slice(0, at)), text(nodes.slice(at + 1))];
+  });
+}
 
 async function seedPriorities(): Promise<Seeded> {
   await Promise.all([
@@ -3034,6 +3056,8 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
       await page.keyboard.press("Tab");
     };
 
+    await page.clock.install();
+
     // A description Parse takes: one word at its end, and the rest read back as it was written,
     // its blocks of the same kinds and no character of it escaped.
     await page.goto(`/priorities/${kept.id}`);
@@ -3056,6 +3080,17 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
       "Ship **every** host, *then* check. Done."
     );
 
+    // Every write of a priority the page sends from here on, from its request until it ends: the
+    // server is read for what a keystroke wrote (`stored`) only once no such write is still out.
+    const writesOut = new Set<Request>();
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (request.method() !== "GET" && pathname.startsWith("/api/v1/priorities/")) {
+        writesOut.add(request);
+      }
+    });
+    page.on("requestfinished", (request) => writesOut.delete(request));
+    page.on("requestfailed", (request) => writesOut.delete(request));
     for (const [priority, text, words, where] of [
       // Drawn as the server reads it, its own characters, stars and all.
       [deep, NESTED, "*a *a *a", "a description nested 4,000 deep"],
@@ -3064,11 +3099,83 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
       await page.goto(`/priorities/${priority.id}`);
       await readOnly(words, where);
       await typeInto(words);
-      // A save starts on the blur at once and lands within a second here; five seconds after
-      // it, a write that was coming has landed, so its absence is read once the wait is over.
-      await page.waitForTimeout(5_000);
+      // A save starts on the blur at once, and the editor's timed write leaves half a second
+      // after the last key (the rows below hold it with `pauseClock`), so five seconds of the
+      // page's clock cover both.
+      await spendPageClock(
+        page,
+        5_000,
+        () => writesOut.size,
+        0,
+        `a write after a keystroke in ${where} never ended`
+      );
       soft(await stored(priority.id), `a keystroke in ${where} writes nothing`).toBe(text);
     }
+  } finally {
+    await context.close();
+  }
+});
+
+// A person's save keeps a hard break that stands right before inline HTML: the editor writes it
+// as Go's writer writes it, a backslash, a line ending and the HTML
+// (`packages/proof-editor/src/hard-break-before-html.ts`). The store and the page are read with
+// soft assertions, so a run against a writer that drops the break shows what each holds.
+// SLOW(>=2s): a priority written, its page read twice, and a write awaited.
+test("a person's edit of a description keeps a hard break before inline HTML, stored and drawn as a line break", async ({
+  browser,
+}) => {
+  const { markdown, reading } = BREAK_BEFORE_HTML;
+  // The corpus file's first paragraph: `x` and the break's backslash, a line ending, the HTML.
+  // Its two lines without that backslash are what the page draws on each side of the break.
+  const breakParagraph = markdown.split("\n\n")[0];
+  const sides = breakParagraph.split("\\\n");
+  // The one word of the second paragraph the person rewrites, and what they type in its place.
+  const [word, typed] = ["here", "changed"];
+  const priority = await createPriority({
+    description: markdown,
+    owner: "alice",
+    title: "Hard break before HTML",
+  });
+  const stored = async () =>
+    (await listPriorities()).priorities?.find((one) => one.id === priority.id)?.description ?? "";
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const soft = expect.configure({ soft: true });
+    await priorityPage(page);
+    await page.goto(`/priorities/${priority.id}`);
+
+    // The editor draws the description as the engine reads it: two paragraphs, the first holding
+    // `x`, the break and the HTML as its own characters.
+    const editor = page.getByRole("textbox", { exact: true, name: "Description" });
+    const paragraphs = editor.locator("p");
+    await expectParagraphReadings(editor, reading.paragraphs);
+    expect(await aroundBreak(paragraphs.first()), "the break as the page opens").toEqual(sides);
+
+    // One word of the second paragraph rewritten with the editor's own keys, then left: leaving
+    // writes the description at once.
+    await placeCaretIn(editor, "after", word);
+    for (let at = 0; at < word.length; at += 1) await page.keyboard.press("Backspace");
+    await page.keyboard.type(typed);
+    const edited = reading.paragraphs[1].text.replace(word, typed);
+    await expect(paragraphs.last()).toHaveText(edited);
+    await editor.blur();
+
+    // The store holds the break before the HTML as the corpus file spells it, not a space where
+    // its line ending stood.
+    await expect.poll(stored).toContain(typed);
+    const written = await stored();
+    soft(written, "the break stored before the HTML").toContain(breakParagraph);
+    soft(written, "a space stored for the break's line ending").not.toContain(
+      breakParagraph.replace("\n", " ")
+    );
+
+    // Loaded again from the store, the page draws a line break between `x` and the HTML, and no
+    // backslash.
+    await page.reload();
+    await expect(paragraphs.last()).toHaveText(edited);
+    soft(await aroundBreak(paragraphs.first()), "the break drawn after a reload").toEqual(sides);
+    await soft(paragraphs.first(), "a backslash drawn after a reload").not.toContainText("\\");
   } finally {
     await context.close();
   }
@@ -4013,6 +4120,19 @@ async function lateThenStop(cell: TableCell, tried: () => number): Promise<void>
   await stop.first().click();
 }
 
+/** Five seconds of the cell's page's clock after she leaves the field, and then every write of
+ *  the field the page had sent by then answered (`spendPageClock`): a write starts on the leave
+ *  at once, and one a page timer made later would fall due within those five seconds. */
+async function spendFiveSecondsAfterLeave(cell: TableCell): Promise<void> {
+  await spendPageClock(
+    cell.page,
+    5_000,
+    () => cell.writes.every((write) => write.status !== undefined),
+    true,
+    "a write of the field the page sent was never answered"
+  );
+}
+
 /** Holds each read of the priorities the page sends, `GET /api/v1/priorities` with no query,
  *  from her first write of the field until her next one leaves after `stopped`: the first write
  *  of the field the page sends once the row has said her write stopped. It stands for a live feed
@@ -4117,9 +4237,7 @@ const tableCells: {
       await cell.page.getByText("first host").first().click();
       await cell.page.keyboard.type("x");
       await cell.page.keyboard.press("Tab");
-      // A write starts on the leave at once and lands within a second here; five seconds after
-      // it, a write that was coming has landed, so its absence is read once the wait is over.
-      await cell.page.waitForTimeout(5_000);
+      await spendFiveSecondsAfterLeave(cell);
       expect(await tableStored(cell)).toBe(BOB_HTML);
       expect(cell.writes).toEqual([]);
     },
@@ -4266,9 +4384,7 @@ const tableCells: {
       await cell.page.getByText("first host").first().click();
       await cell.page.keyboard.type("x");
       await cell.page.keyboard.press("Tab");
-      // A write starts on the leave at once and lands within a second here; five seconds after
-      // it, a write that was coming has landed, so its absence is read once the wait is over.
-      await cell.page.waitForTimeout(5_000);
+      await spendFiveSecondsAfterLeave(cell);
       expect(await tableStored(cell)).toBe(BOB_HTML);
       expect(cell.writes.length).toBe(before);
     },

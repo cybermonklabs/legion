@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_test(
+    name = "bep_test",
+    srcs = [
+        "artifact_test.go",
+        "bep_test.go",
+        "bundle_test.go",
+        "main_test.go",
+    ],
+    data = [
+        # The captured artifacts (testdata/artifacts) and Bazel's captured outputs
+        # (testdata/bazel) the tests read through artifactDir and shapeDir.
+        "//tools:bazelci_testdata",  # keep
+    ],
+    deps = [
+        ":bep",
+        "//tools/bazelci/execlog",
+        "//tools/internal/testcheckout",
+    ],
+)
+
+go_library(
+    name = "bep",
+    srcs = [
+        "artifact.go",
+        "bep.go",
+        "bundle.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/bep",
+    visibility = ["//visibility:public"],
+    deps = ["//tools/bazelci/execlog"],
+)

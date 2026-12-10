@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -45,7 +46,11 @@ type slotsStateSource struct {
 }
 
 func (s slotsStateSource) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
-	claims, err := s.store.ClaimsTx(ctx, tx)
+	project, err := legionclaim.ProjectToken(slotsProject)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	claims, err := s.store.EveryClaimOfProjectTx(ctx, tx, project)
 	if err != nil {
 		return api.State{}, nil, err
 	}
@@ -59,6 +64,11 @@ func (s slotsStateSource) State(ctx context.Context, tx pgx.Tx) (api.State, []su
 	return state, claims, nil
 }
 
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (s slotsStateSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	return s.State(ctx, tx)
+}
+
 // ObservedState answers the empty state for the observed view: `legion state` reads the whole
 // state.
 func (slotsStateSource) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
@@ -68,13 +78,14 @@ func (slotsStateSource) ObservedState(context.Context, pgx.Tx) (api.State, []sup
 // slotsLinePattern is the slots line as the spec writes it, with a group for every number
 // and every oldest time it prints, the number of P0 holders after the slots in use included. A
 // count with no known time prints no oldest, and the last sentence names the first issue that
-// waits for a slot or says that none waits.
+// waits for a slot, says that none waits, or says that the count waits for Dispatch's decision.
 var slotsLinePattern = regexp.MustCompile(`^slots: (\d+) of (\d+) in use \((\d+) P0\): ` +
 	`(\d+) working(?: \(oldest ([^)]+)\))?, (\d+) stopped(?: \(oldest ([^)]+)\))?, ` +
 	`(\d+) person(?: \(oldest ([^)]+)\))?, (\d+) issue(?: \(oldest ([^)]+)\))?, ` +
 	`(\d+) idle(?: \(oldest ([^)]+)\))?\. ` +
 	`Started work without a slot: (\d+) wait only for a slot(?: \(oldest ([^)]+)\))?, (\d+) in all(?: \(oldest ([^)]+)\))?\. ` +
-	`(?:(\d+) holders? ranks? below (\S+), which waits for a slot\.|No issue waits for a slot\.)$`)
+	`(?:(\d+) holders? ranks? below (\S+), which waits for a slot\.|No issue waits for a slot\.|` +
+	`The count of holders below the first waiting issue waits for Dispatch's delivery rank decision\.)$`)
 
 // slotsReadingJSON is a slots reading as JSON, its line left out where withLine is false: what
 // the comparisons below read, so a difference prints as the wire carries it.
@@ -243,6 +254,23 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		}
 		return records.PutIssue(ctx, tx, root("ACME-5", "todo", phase.Admitted, "g"))
 	})
+	seed("Dispatch's decision", func(tx pgx.Tx) error {
+		// ACME-7 waits on ACME-8, so ACME-6 and ACME-5 wait for a slot alone, ACME-6 first.
+		d := &record.RankDecision{
+			Project: slotsProject, Setting: record.PriorityFirst, ReadAt: now,
+			Bands: []record.RankBand{{Band: "none", Returned: []string{"ACME-7", "ACME-6"}, Starting: []string{"ACME-5"}}},
+			First: "ACME-6", Waiting: []string{"ACME-5", "ACME-6"}, Returned: []string{"ACME-7", "ACME-6"},
+			Holders: []record.RankHolder{
+				{Issue: "ACME-1"},
+				{Issue: "ACME-2", BelowFirst: true},
+				{Issue: "ACME-3", BelowFirst: true},
+				{Issue: "ACME-4", BelowFirst: true},
+				{Issue: "ACME-8"},
+				{Issue: "ACME-9"},
+			},
+		}
+		return records.PutRankState(ctx, tx, slotsProject, record.RankState{Decision: d})
+	})
 	generation, err := st.MintController(ctx, projectToken, []byte("capability"))
 	if err != nil {
 		t.Fatalf("mint the controller capability: %v", err)
@@ -327,7 +355,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		Idle:               record.StateCount{Count: 2, Oldest: new(before(20 * time.Minute))},
 		WaitOnlyForSlot:    record.StateCount{Count: 1, Oldest: new(before(100 * time.Minute))},
 		StartedWithoutSlot: record.StateCount{Count: 2, Oldest: new(before(150 * time.Minute))},
-		BelowFirstWaiting:  record.BelowFirstWaiting{Count: 3, First: "ACME-6"},
+		BelowFirstWaiting:  &record.BelowFirstWaiting{Count: 3, First: "ACME-6"},
 	}
 	if got, wanted := slotsReadingJSON(t, *jsonReading, false), slotsReadingJSON(t, want, false); got != wanted {
 		t.Errorf("legion state --json's admission.slots = %s, want %s", got, wanted)
@@ -368,6 +396,9 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		return n
 	}
 	r := jsonReading
+	if r.BelowFirstWaiting == nil {
+		t.Fatalf("legion state --json's admission.slots gives no belowFirstWaiting and the slots line %q counts the holders below the first waiting issue", line)
+	}
 	for _, check := range []struct {
 		what        string
 		count, n    int

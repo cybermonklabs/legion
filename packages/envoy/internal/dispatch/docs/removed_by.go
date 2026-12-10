@@ -67,7 +67,7 @@ type heldRemoval struct {
 // and so has no tree of its own to say what the document held before it: an ask whose block an
 // earlier write took out - a person's removal, or an agent's drop the restore still owes - is lost
 // to no write of this one.
-func answerDroppedAnsweredAsks(ctx context.Context, q Queryer, artifactID string, after *pmdoc.Node, lost func(blockID string) bool, by dropper, standing bool) error {
+func answerDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID string, after *pmdoc.Node, lost func(blockID string) bool, by dropper, standing bool) error {
 	if !by.person {
 		return refuseDroppedAnsweredAsks(ctx, q, artifactID, after, lost, standing)
 	}
@@ -80,9 +80,9 @@ func answerDroppedAnsweredAsks(ctx context.Context, q Queryer, artifactID string
 		where k.block_artifact_id = $1 and k.state = 'answered' and k.block_id is not null
 		  and (not $2 or exists (
 			select 1 from document_blocks d
-			where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id and d.type = 'ask'))
+			where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id and d.type = any($3::text[])))
 		order by k.block_id
-	`, artifactID, standing)
+	`, artifactID, standing, pmdoc.WaitingTypes())
 	if err != nil {
 		return fmt.Errorf("read the answered asks a person's write removes: %w", err)
 	}
@@ -135,7 +135,7 @@ func answerDroppedAnsweredAsks(ctx context.Context, q Queryer, artifactID string
 // (roomReadTree): what those took out is theirs to hold or refuse (answerDroppedAnsweredAsks), and
 // a nil live, a room no read of the transaction's records, holds nothing. Authors that name no
 // person hold none, and a removal the transaction holds already stays as its write held it.
-func holdRoomRemovals(ctx context.Context, q Queryer, artifactID string, live *pmdoc.Node, authors []model.Actor) error {
+func holdRoomRemovals(ctx context.Context, q store.Queryer, artifactID string, live *pmdoc.Node, authors []model.Actor) error {
 	if live == nil {
 		return nil
 	}

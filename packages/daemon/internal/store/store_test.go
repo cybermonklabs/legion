@@ -60,6 +60,18 @@ func testDSN(t *testing.T) string {
 // test means one, and tests never see each other's rows.
 func emptyStore(t *testing.T) *Store {
 	t.Helper()
+	dsn := emptyDatabase(t)
+	store, err := Open(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("open the empty database: %v", err)
+	}
+	t.Cleanup(store.Close)
+	return store
+}
+
+// emptyDatabase is the URL of a database of its own, with no schema, dropped when t ends.
+func emptyDatabase(t *testing.T) string {
+	t.Helper()
 	ctx := context.Background()
 
 	base, err := url.Parse(testDSN(t))
@@ -93,12 +105,7 @@ func emptyStore(t *testing.T) *Store {
 
 	testURL := *base
 	testURL.Path = "/" + name
-	store, err := Open(ctx, testURL.String())
-	if err != nil {
-		t.Fatalf("open %s: %v", name, err)
-	}
-	t.Cleanup(store.Close)
-	return store
+	return testURL.String()
 }
 
 // migratedStore is an empty database with the schema applied.
@@ -1101,22 +1108,23 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // upgrade fails on those rows at an earlier rewrite (20261105081500). So does one that reads a
 // column or a table a version of the list adds, as t-e-54's 20261116144907 reads
 // claims.abandoned_session (20261029121200), dispatch://INFRA-5463's 20261123212127 reads
-// claims.last_start_failure (20261029121000) and 20261126164240 fills run_retros from step_starts
-// (20261117004117) and phases.step_task (20261117034837): applied before that version, it fails on
-// the missing column or table. So does one that changes a table a version of the list creates, as
-// the givers of a plan version (20261124033010), the parent of a plan task (20261124022547) and the
-// task copies (20261202072600) add a column to 20261117034837's issue_plans and plan_tasks, and
-// the design news agents' 20261201070351 adds three to 20261119203047's design_news_told: applied
-// as ones outside the list, before that table exists, each fails on the missing table. So would
-// the held task's 20261204000100, which writes plan_tasks' state check again, adds
-// plan_tasks.hold_reason and the three columns of a task's held start, and holds the running task
-// of each held issue from issues, the step wait's 20261204000200, which adds plan_tasks.step_wait,
-// step_wait_since and start_reason, and the waited starts' 20261204000201, which add
-// plan_tasks.step_wait_from, start_report, start_task and start_moved_back; each stands above
-// 20261203030347, so each is this release's with no line of its own (inThisRelease, below). So do
-// the launch totals' 20261125171320 and the owner's told columns' 20261128211638, which alter
-// step_starts (20261117004117), and the mark of the line each run walks, 20261201090000, which
-// alters run_retros (20261126164240).
+// claims.last_start_failure (20261029121000), 20261126164240 fills run_retros from step_starts
+// (20261117004117) and phases.step_task (20261117034837), and the names keys held's
+// 20261201072042 fills plan_key_names from plan_steps.agent (20261128145833): applied before that
+// version, it fails on the missing column or table. So does one that changes a table a version of
+// the list creates, as the givers of a plan version (20261124033010), the parent of a plan task
+// (20261124022547) and the task copies (20261202072600) add a column to 20261117034837's
+// issue_plans and plan_tasks, and the design news agents' 20261201070351 adds three to
+// 20261119203047's design_news_told: applied as ones outside the list, before that table exists,
+// each fails on the missing table. So would the held task's 20261204000100, which writes
+// plan_tasks' state check again, adds plan_tasks.hold_reason and the three columns of a task's
+// held start, and holds the running task of each held issue from issues, the step wait's
+// 20261204000200, which adds plan_tasks.step_wait, step_wait_since and start_reason, and the
+// waited starts' 20261204000201, which add plan_tasks.step_wait_from, start_report, start_task and
+// start_moved_back; each stands above 20261203030347, so each is this release's with no line of
+// its own (inThisRelease, below). So do the launch totals' 20261125171320 and the owner's told
+// columns' 20261128211638, which alter step_starts (20261117004117).
+// The mark of the line each run walks, 20261201090000, likewise alters run_retros (20261126164240).
 // 20261202072600 is the last migration that writes outbox_kind_check: it stands above the
 // close wait's 20261201223438 and 20261201223437, which stand above 20261201022639, which
 // stands above 20261129041016, which stands above 20261126164240, which stands above
@@ -1163,6 +1171,7 @@ var thisRelease = map[int]bool{
 	20261201022639:        true,
 	20261201022640:        true,
 	20261201070351:        true,
+	20261201072042:        true,
 	20261201090000:        true,
 	20261201223437:        true,
 	20261201223438:        true,
@@ -1230,8 +1239,9 @@ var retiredOutboxKinds = []record.OutboxKind{"ready_merge", "auto_merge_disable"
 // (state_change, state_admission, state_boot), retro_bound of 20261126164240 and
 // project_controller_publish of 20261201022639 are refused too, unless the task copies' list
 // (20261202072600), which runs after each list that names them, preserves them beside its own
-// task_branch, as it preserves the three kinds of the close wait's two migrations, which no lane
-// runs (verifying_schema_test.go): 20261202072600 is the last migration that writes
+// task_branch, as it preserves the three kinds of the close wait's two migrations: close_read and
+// merge_read on record.LaneDocuments and close_wait_publish on record.LaneBoard, which this test
+// reads from the lanes with every other kind. 20261202072600 is the last migration that writes
 // outbox_kind_check, standing above the close wait's 20261201223438 and 20261201223437 and above
 // 20261201022639, 20261129041016, 20261126164240, 20261126163320 and 20261126110259.
 // The outbox kinds' 20261203030347, above it, puts its list in the table outbox_kinds and replaces

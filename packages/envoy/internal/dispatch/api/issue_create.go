@@ -68,6 +68,7 @@ type createIssueInput struct {
 	Labels     []string        `json:"labels"`
 	Priority   json.RawMessage `json:"priority"`
 	Assignee   json.RawMessage `json:"assignee"`
+	Unassigned bool            `json:"unassigned" description:"Create the issue without an assignee; cannot be combined with a non-null assignee."`
 	Components json.RawMessage `json:"components"`
 	Repo       json.RawMessage `json:"repo"`
 	DueDate    json.RawMessage `json:"due_date"`
@@ -106,6 +107,19 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	var assignee *string
+	if input.Unassigned {
+		// Validate before an existing external reference can return its issue.
+		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if assignee != nil {
+			writeError(w, r, apicode.InvalidIssue, "unassigned cannot be combined with a non-null assignee")
+			return
+		}
 	}
 	input.Project = strings.TrimSpace(input.Project)
 	input.Title = strings.TrimSpace(input.Title)
@@ -244,13 +258,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	// A create names a person or nobody: no assignee key and a JSON null both leave assignee nil,
-	// and defaultAssignee below fills it in, so a new issue always has somebody on it. Only the
-	// PATCH clears an issue's assignee.
-	assignee, _, err := s.parseIssueAssignee(r.Context(), input.Assignee)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	// A create that did not request unassignment retains the existing assignee parsing order,
+	// including an already-imported external issue's early return.
+	if !input.Unassigned {
+		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	components, componentsProvided, err := parseIssueComponents(input.Components)
 	if err != nil {
@@ -525,7 +540,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// The project's stored default is the chain's last step, and this update already holds the
 	// project row: the decision moves below it so the create takes no round trip and no lock of
 	// its own for it.
-	if assignee == nil {
+	if assignee == nil && !input.Unassigned {
 		assignee = defaultAssignee(actor, parentAssignee, projectDefaultAssignee)
 	}
 	if err := lockProjectRankAllocation(r.Context(), tx, input.Project); err != nil {
@@ -566,9 +581,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// server as one batch (store.WriteBatch), the node write first, as createStoredMessage writes
 	// a message's node and row: the node write adds no round trip while the create holds its
 	// transaction id, which the xid window tests count.
+	// Both nodes are ones this write creates (graphstore.Created).
 	issueNodes := graphstore.PlanUncaused([]graphstore.Node{
-		graphstore.IssueNode(key, input.Project, actor, createdAt),
-		graphstore.ArtifactNode(specRef, input.Project, "", actor, createdAt),
+		graphstore.Created(graphstore.IssueNode(key, input.Project, actor, createdAt)),
+		graphstore.Created(graphstore.ArtifactNode(specRef, input.Project, "", actor, createdAt)),
 	}, nil)
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, issueNodes)

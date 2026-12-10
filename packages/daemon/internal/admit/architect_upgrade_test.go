@@ -101,7 +101,7 @@ func sweepAt(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID str
 }
 
 // storedClaims is every claim the record holds, as the daemon reads them for the state and for
-// its report of stranded claims (store.Store.Claims, projection.Project's claims).
+// its report of stranded claims (store.Store.EveryClaimOfProject, projection.Project's claims).
 func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 	t.Helper()
 	ctx := context.Background()
@@ -110,7 +110,11 @@ func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 		t.Fatalf("open the record store: %v", err)
 	}
 	defer st.Close()
-	claims, err := st.Claims(ctx)
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := st.EveryClaimOfProject(ctx, project)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}
@@ -131,6 +135,7 @@ func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 // registered, which is what two of these three roots are, and the mark the fill wrote is what
 // keeps that reading from waking anybody.
 func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	registerController(t, pool)
 	admission := quiet(t, 3)
@@ -210,6 +215,7 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 // relaunch it: the record states that plainly, no send of the sweep cures it, and the reason the
 // fill stands on does not cover it.
 func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrIsRetired(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		state supervise.ClaimState
@@ -247,6 +253,7 @@ func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrIsRetired(t *testing.T
 // delivery, so the claim holds no task of its entry and the handshake has nothing to show
 // (api.Issue.EntryQueuedAt, EntryConfirmedAt).
 func TestTheArchitectUpgradeLeavesTheStateCarryingTwoEntriesAndNoTimes(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	const root = "LEGION-834"
 	seedArchitectWakeRoot(t, pool, upgradedRoot(root, supervise.StateIdle))
@@ -289,6 +296,7 @@ func TestTheArchitectUpgradeLeavesTheStateCarryingTwoEntriesAndNoTimes(t *testin
 // own task and sends it (workflow.Engine.StartArchitect), and a second pass raises no
 // second entry and writes no second row. No mark of the fill stands in the way of either root.
 func TestARootAdmittedAfterTheArchitectUpgradeIsOwedItsTask(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 3, nil)
 	const settled, fresh, window = "LEGION-835", "LEGION-836", "LEGION-838"
@@ -339,6 +347,7 @@ func TestARootAdmittedAfterTheArchitectUpgradeIsOwedItsTask(t *testing.T) {
 // the fill wrote are of the run before it, and the gate arm wakes the controller once the new run
 // has stood its own ninety minutes.
 func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	registerController(t, pool)
 	admission := newAdmission(t, 1, nil)
@@ -403,6 +412,7 @@ func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(
 // taken away, and TestTheArchitectTaskShapeRule and
 // TestTheArchitectTaskReadsTheRunItsArchitectServedAndNotItsLaunches pin the served entry alone.
 func TestTheArchitectUpgradeReadmissionOfATreeWhoseArchitectServedNoRunIsAnEarlierGenerations(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	const root, child = "LEGION-839", "LEGION-840"
@@ -602,6 +612,7 @@ func versionsNotIn(a, b []int) []int {
 // them a first task at once, which is the defect this migration's way back exists to prevent. The
 // unsent wake still stands there, since only this migration's block drops it.
 func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T) {
+	t.Parallel()
 	const settled, readmitted = "LEGION-850", "LEGION-851"
 	wayBack := headerWayBack(t, architectUpgradeVersion)
 	standing := leftStanding(t)
@@ -792,6 +803,7 @@ const phaseReviewedHeadVersion = 20261116234034
 // because headerWayBack, the reader of a header's way back, is a test helper here, which
 // internal/store's own tests cannot import.
 func TestTheReviewedCommitsWayBackDropsItAndTheRollForwardAddsItAgainEmpty(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	const key, reviewed = "LEGION-860", "2222222222222222222222222222222222222222"

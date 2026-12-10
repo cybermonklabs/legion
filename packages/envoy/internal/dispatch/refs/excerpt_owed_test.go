@@ -112,7 +112,7 @@ func oweVersion(t *testing.T, tx pgx.Tx, document string, number int, cut cutTex
 }
 
 // owedVersionOf is the version reference_excerpt_owed holds for document, 0 where it holds no row.
-func owedVersionOf(t *testing.T, q Queryer, document string) int {
+func owedVersionOf(t *testing.T, q store.Queryer, document string) int {
 	t.Helper()
 	var version int
 	if err := q.QueryRow(context.Background(), `
@@ -137,7 +137,7 @@ func writeOwedRow(t *testing.T, q Execer, document string, version int) {
 // servedBy is what this build's StoredExcerpts, or the release before's where mains is set
 // (storedExcerptsOf), serves document for each of targets for a reader who sees all: "block:
 // text", or "" where it serves none.
-func servedBy(t *testing.T, q Queryer, mains bool, document string, targets []string) map[string]string {
+func servedBy(t *testing.T, q store.Queryer, mains bool, document string, targets []string) map[string]string {
 	t.Helper()
 	served := make(map[string]string, len(targets))
 	for _, target := range targets {
@@ -163,7 +163,7 @@ func cutAnswers(cut cutText, targets []string) map[string]string {
 
 // driftOf is the drift (DriftedExcerptsAt) at the moment at, nil for the database's now(), with a
 // limit of limit documents.
-func driftOf(t *testing.T, q Queryer, limit int, at *time.Time) []ExcerptDrift {
+func driftOf(t *testing.T, q store.Queryer, limit int, at *time.Time) []ExcerptDrift {
 	t.Helper()
 	drifted, err := DriftedExcerptsAt(context.Background(), q, limit, at)
 	if err != nil {
@@ -516,12 +516,13 @@ func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T)
 // stays unserved and listed. Its walk leaves the document out, and so does its statement of one
 // document, run under the locks after the walk listed it (markStaleDocumentStatement). A document
 // whose owed row is below its latest version (a version written since with no record) and one
-// with no owed row are marked as before: their stale rows set null and their freshness moved to
-// the latest version. A second marking owes nothing.
+// with no owed row are marked as before: their stale rows set null. Each keeps its freshness at
+// 1, behind its latest version, since each then owes its mention rows, and the first is owed whole
+// as well, its owed row above its freshness (markStaleDocumentStatement). A second marking owes
+// nothing.
 //
 // Negative control: with staleExcerptDocumentsQuery and markStaleDocumentStatement reading no
-// owed row, as INFRA-7790's did, the document owed whole is marked: its rows set null and its
-// freshness moved to 2, and the count is 4.
+// owed row, the document owed whole is marked: its rows set null, and the count is 4.
 func TestMarkStaleExcerptsLeavesADocumentOwedWholeAsItIs(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -560,7 +561,7 @@ func TestMarkStaleExcerptsLeavesADocumentOwedWholeAsItIs(t *testing.T) {
 		t.Errorf("after the marking the owed row of the document owed whole holds %d, want 2", owed)
 	}
 	for _, document := range []markedDocument{owedBelow, behind} {
-		requireFreshness(t, database.Pool, "the marking", document.id, document.state.latest)
+		requireFreshness(t, database.Pool, "the marking", document.id, document.state.freshness)
 		for target, row := range documentRows(t, database.Pool, document.id) {
 			if row.excerpt.version != 0 {
 				t.Errorf("after the marking the mention of %s in %s holds %+v; want it owed", target, document.id, row.excerpt)

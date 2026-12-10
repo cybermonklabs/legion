@@ -335,6 +335,15 @@ func (s *supervision) endLaunchedRegistration(ctx context.Context, c supervise.C
 // so one log query on it counts either mode.
 const controllerNotRegistered = "controller not registered; run legion controller start"
 
+// controllerProber is the sweep's read of the controller role at the Envoy listener, presenting
+// the credential every call of the daemon's to the listener presents (plan.listener): the bearer,
+// or the daemon's own broker token through its transport.
+func controllerProber(cfg config.Config, p plan, log *slog.Logger) *controller.Prober {
+	return controller.NewProber(controller.ProberOptions{
+		EnvoyURL: cfg.EnvoyURL, EnvoyToken: p.listener.bearer, Transport: p.listener.transport, Project: p.project, Log: log,
+	})
+}
+
 // watchController is the daemon's liveness sweep over the project's controller, under either
 // runtime and either `controller` mode: every sweep interval it reads the project's controller
 // record, and when no session holds it, or the Envoy role registry says the session is gone, it says
@@ -350,9 +359,7 @@ const controllerNotRegistered = "controller not registered; run legion controlle
 func watchController(ctx context.Context, st *store.Store, cfg config.Config, p plan, log *slog.Logger) {
 	launched := cfg.ControllerLaunch == config.ControllerLaunchDaemon
 	log = log.With("mode", string(cfg.ControllerLaunch))
-	prober := controller.NewProber(controller.ProberOptions{
-		EnvoyURL: cfg.EnvoyURL, EnvoyToken: p.secrets["ENVOY_TOKEN"], Project: p.project, Log: log,
-	})
+	prober := controllerProber(cfg, p, log)
 	ticker := time.NewTicker(p.orphanSweep)
 	defer ticker.Stop()
 	var logged time.Time
@@ -399,20 +406,14 @@ func watchController(ctx context.Context, st *store.Store, cfg config.Config, p 
 // the controller, which the sweep's reader waits for.
 const launchedControllerLine = controllerNotRegistered + " only under controller: operator; this daemon launches its own controller and relaunches it"
 
-// launchedController is the daemon's own controller's claim as the store holds it, the zero claim
-// before the daemon has created one.
+// launchedController is the daemon's own controller's claim as the store holds it, read by its
+// token alone (store.ReadClaim), the zero claim before the daemon has created one.
 func launchedController(ctx context.Context, st *store.Store, project string) (supervise.Claim, error) {
-	claims, err := st.Claims(ctx)
+	c, _, err := st.ReadClaim(ctx, claim.ControllerToken(project))
 	if err != nil {
 		return supervise.Claim{}, err
 	}
-	token := claim.ControllerToken(project)
-	for _, c := range claims {
-		if c.Token == token {
-			return c, nil
-		}
-	}
-	return supervise.Claim{}, nil
+	return c, nil
 }
 
 // claimReadyHook is the ready route's hook: the daemon's controller's ready goes to its keeper, and

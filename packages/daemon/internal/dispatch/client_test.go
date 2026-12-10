@@ -24,6 +24,99 @@ import (
 
 const dispatchToken = "dispatch-test-token"
 
+func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
+	for _, tc := range []struct {
+		name                                 string
+		returned, starting, holding, waiting []string
+		body, reply                          string
+		want                                 DeliveryRankAnswer
+	}{
+		{
+			name:     "decision",
+			returned: []string{"LEGION-7", "LEGION-3"}, starting: []string{"LEGION-1", "LEGION-9"},
+			holding: []string{"LEGION-4"}, waiting: []string{"LEGION-3", "LEGION-9"},
+			body:  `{"returned":["LEGION-7","LEGION-3"],"starting":["LEGION-1","LEGION-9"],"holding":["LEGION-4"],"waiting":["LEGION-3","LEGION-9"]}`,
+			reply: `{"project":"LEGION","rank_order":"priority_first","bands":[{"band":"P1","returned":["LEGION-3"],"starting":["LEGION-9","LEGION-1"]},{"band":"none","returned":["LEGION-7"],"starting":[]}],"first":"LEGION-3","holders":[{"issue":"LEGION-4","below_first":true}],"read_set":{"issues":{"LEGION-1":12,"LEGION-3":4,"LEGION-4":10,"LEGION-7":9,"LEGION-9":2,"OTHER-5":31},"projects":{"LEGION":7,"OTHER":3}},"hidden_inputs":true,"read_at":"2026-12-01T14:00:00.123456Z"}`,
+			want: DeliveryRankAnswer{Decision: &RankDecision{
+				Project: "LEGION", Setting: "priority_first",
+				Bands: []RankBand{
+					{Band: "P1", Returned: []string{"LEGION-3"}, Starting: []string{"LEGION-9", "LEGION-1"}},
+					{Band: "none", Returned: []string{"LEGION-7"}, Starting: []string{}},
+				},
+				First:   "LEGION-3",
+				Holders: []RankHolder{{Issue: "LEGION-4", BelowFirst: true}},
+				ReadSet: RankReadSet{
+					Issues:   map[string]int64{"LEGION-1": 12, "LEGION-3": 4, "LEGION-4": 10, "LEGION-7": 9, "LEGION-9": 2, "OTHER-5": 31},
+					Projects: map[string]int64{"LEGION": 7, "OTHER": 3},
+				},
+				HiddenInputs: true, ReadAt: time.Date(2026, 12, 1, 14, 0, 0, 123456000, time.UTC),
+			}},
+		},
+		{
+			name:     "decision with no first",
+			starting: []string{"LEGION-1"}, holding: []string{"LEGION-4"},
+			body:  `{"returned":[],"starting":["LEGION-1"],"holding":["LEGION-4"],"waiting":[]}`,
+			reply: `{"project":"LEGION","rank_order":"board_rank_alone","bands":[{"band":"all","returned":[],"starting":["LEGION-1"]}],"first":null,"holders":[{"issue":"LEGION-4","below_first":false}],"read_set":{"issues":{"LEGION-1":12,"LEGION-4":10},"projects":{"LEGION":7}},"hidden_inputs":false,"read_at":"2026-12-01T14:00:00Z"}`,
+			want: DeliveryRankAnswer{Decision: &RankDecision{
+				Project: "LEGION", Setting: "board_rank_alone",
+				Bands:   []RankBand{{Band: "all", Returned: []string{}, Starting: []string{"LEGION-1"}}},
+				Holders: []RankHolder{{Issue: "LEGION-4"}},
+				ReadSet: RankReadSet{Issues: map[string]int64{"LEGION-1": 12, "LEGION-4": 10}, Projects: map[string]int64{"LEGION": 7}},
+				ReadAt:  time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC),
+			}},
+		},
+		{
+			name:  "unread",
+			body:  `{"returned":[],"starting":[],"holding":[],"waiting":[]}`,
+			reply: `{"project":"LEGION","unread":{"code":"RANK_BOUND","reason":"A bound stopped the read."},"read_at":"2026-12-01T14:00:00Z"}`,
+			want:  DeliveryRankAnswer{Unread: &RankUnread{Code: "RANK_BOUND", Reason: "A bound stopped the read."}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/LEGION/delivery-rank" {
+					t.Errorf("request = %s %s, want POST /api/v1/projects/LEGION/delivery-rank", r.Method, r.URL.Path)
+				}
+				assertBearer(t, r)
+				var body json.RawMessage
+				decodeJSON(t, r, &body)
+				if string(body) != tc.body {
+					t.Errorf("request body = %s, want %s", body, tc.body)
+				}
+				writeJSON(t, w, json.RawMessage(tc.reply))
+			}))
+			defer server.Close()
+			got, err := New(server.URL, BearerTransport(dispatchToken, nil)).DeliveryRank(context.Background(), "LEGION", tc.returned, tc.starting, tc.holding, tc.waiting)
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("DeliveryRank = %+v, %v, want %+v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestDeliveryRankDistinguishesRouter404(t *testing.T) {
+	for _, tc := range []struct {
+		code, message string
+		missingRoute  bool
+	}{
+		{"NOT_FOUND", "no route for POST /api/v1/projects/LEGION/delivery-rank", true},
+		{"PROJECT_NOT_FOUND", "project not found", false},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": tc.code, "error": tc.message})
+			}))
+			defer server.Close()
+			got, err := New(server.URL, nil).DeliveryRank(context.Background(), "LEGION", nil, nil, nil, nil)
+			var refusal *Error
+			if got != (DeliveryRankAnswer{}) || errors.Is(err, ErrNoDeliveryRankRoute) != tc.missingRoute ||
+				!errors.As(err, &refusal) || refusal.Code != tc.code || refusal.Message != tc.message {
+				t.Fatalf("DeliveryRank = %+v, %v, want a %s refusal, missing route %t", got, err, tc.code, tc.missingRoute)
+			}
+		})
+	}
+}
+
 func TestListIssuesFiltersStatusesWithoutChangingDispatchOrder(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
@@ -279,7 +372,7 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 		Labels: []string{"backend"}, PrimaryArtifactID: "f0160abb-0a50-477b-9061-c1854b55f653",
 		VerificationArtifactID: "b137fdfe-0d4b-49d8-aaf3-7a16bce8ae89", LastSeq: 7,
 		Resolved: &ResolvedPriority{Priority: &level, From: "ACME-2"}, ResolvedRepo: "acme/widgets",
-		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{},
+		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{}, LinksKnown: true,
 	}
 	rowBody := issueRowFixture(t, http.StatusOK, "row.json")
 	detailV2Body := issueRowFixture(t, http.StatusOK, "detail-v2.json")
@@ -894,10 +987,11 @@ func TestArtifactsReadsWhatEachArtifactIsOnTheIssueAndItsLatestVersion(t *testin
 }
 
 // A document's reviews are read as Dispatch lists them, newest first: each one's version, state,
-// actor, time and the reason it gave (none for an approval given with nothing beside it, whether
-// Dispatch sends a null or leaves the field out). The kind and the approval request Dispatch sends
-// beside them are read by nothing, so they are not decoded. A document Dispatch does not know is
-// its 404 (Missing).
+// actor, time, the reason it gave (none for an approval given with nothing beside it, whether
+// Dispatch sends a null or leaves the field out) and its kind, `person` on each. The answer holds
+// no `carries_version`, so CarryKnown is false on each, as on a review stored before Dispatch
+// recorded carries. The approval request Dispatch sends beside them is read by nothing, so it is
+// not decoded. A document Dispatch does not know is its 404 (Missing).
 func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
@@ -928,10 +1022,12 @@ func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 		t.Fatalf("reviews: %v", err)
 	}
 	want := []Review{
-		{Version: 4, State: "approved", Actor: Actor{Kind: "user", ID: "alice"}, At: time.Date(2026, 11, 13, 18, 0, 0, 123456000, time.UTC)},
+		{Version: 4, State: "approved", Actor: Actor{Kind: "user", ID: "alice"}, At: time.Date(2026, 11, 13, 18, 0, 0, 123456000, time.UTC),
+			Kind: new("person")},
 		{Version: 3, State: "changes_requested", Actor: Actor{Kind: "user", ID: "alice"}, At: time.Date(2026, 11, 12, 9, 30, 0, 0, time.UTC),
-			Reason: "name the rollback path"},
-		{Version: 2, State: "approved", Actor: Actor{Kind: "session", ID: "ses_architect"}, At: time.Date(2026, 11, 11, 6, 0, 0, 0, time.UTC)},
+			Reason: "name the rollback path", Kind: new("person")},
+		{Version: 2, State: "approved", Actor: Actor{Kind: "session", ID: "ses_architect"}, At: time.Date(2026, 11, 11, 6, 0, 0, 0, time.UTC),
+			Kind: new("person")},
 	}
 	if !reflect.DeepEqual(reviews, want) {
 		t.Fatalf("reviews = %#v, want %#v", reviews, want)
@@ -941,9 +1037,11 @@ func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 	}
 }
 
-// One version of a document is read for the markdown Dispatch stored for it. A version the
-// document does not have is Dispatch's 404 (Missing); a version of an image, which Dispatch
-// answers with its bytes, and an answer carrying no markdown are errors, never an empty document.
+// One version of a document is read for the markdown Dispatch stored for it, "" included. A version
+// the document does not have is Dispatch's 404 (Missing), and an answer carrying no markdown is an
+// error, never an empty document. Dispatch answers every stored file's version as an attachment:
+// an image's version, and a file saved as JSON whose bytes spell a document version holding "",
+// are each ErrStoredFile.
 func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 	const markdown = ":::requirement{#r1}\nThe requirement.\n:::\n"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -959,9 +1057,16 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 			})
 		case "/api/v1/artifacts/artifact-7/versions/1":
 			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Content-Disposition", `attachment; filename="diagram.png"; filename*=UTF-8''diagram.png`)
 			_, _ = w.Write([]byte("\x89PNG\r\n\x1a\n"))
 		case "/api/v1/artifacts/artifact-8/versions/1":
 			writeJSON(t, w, map[string]any{"number": 1})
+		case "/api/v1/artifacts/artifact-9/versions/1":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Disposition", `attachment; filename="plan-v1.md"; filename*=UTF-8''plan-v1.md`)
+			_, _ = w.Write([]byte(`{"markdown":"","number":1,"version":{"number":1},"blocks":[]}`))
+		case "/api/v1/artifacts/artifact-9/versions/2":
+			writeJSON(t, w, map[string]any{"markdown": "", "number": 2})
 		default:
 			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "not found"})
 		}
@@ -976,11 +1081,17 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 	if _, err := client.DocumentVersion(context.Background(), "artifact-6", 4); !Missing(err) {
 		t.Fatalf("a version the document does not have = %v, want Dispatch's 404", err)
 	}
-	if got, err := client.DocumentVersion(context.Background(), "artifact-7", 1); err == nil {
-		t.Fatalf("an image's version = %q, want an error", got)
+	if got, err := client.DocumentVersion(context.Background(), "artifact-7", 1); !errors.Is(err, ErrStoredFile) {
+		t.Fatalf("an image's version = %q, %v; want ErrStoredFile, never a document", got, err)
 	}
 	if got, err := client.DocumentVersion(context.Background(), "artifact-8", 1); err == nil {
 		t.Fatalf("an answer with no markdown = %q, want an error", got)
+	}
+	if got, err := client.DocumentVersion(context.Background(), "artifact-9", 1); !errors.Is(err, ErrStoredFile) {
+		t.Fatalf("a file saved as JSON = %q, %v; want ErrStoredFile, never a document", got, err)
+	}
+	if got, err := client.DocumentVersion(context.Background(), "artifact-9", 2); err != nil || got != "" {
+		t.Fatalf("a version that holds \"\" = %q, %v; want \"\"", got, err)
 	}
 }
 
@@ -1769,6 +1880,14 @@ func clientWrites() []clientWrite {
 			body: `{"status":"retro","expected_sequence":12,"refuse_open_foreign_children":true,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
+			method: "SetStatusMarked", route: "POST /api/v2/issues/OTHER-7/status-writes",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				_, err := client.SetStatusMarked(ctx, Issue{Key: "OTHER-7", Status: "testing", LastSeq: 12}, "todo", "0193a5c2-7d4e-7f10-9b2c-3d4e5f6a7b8c", 0)
+				return err
+			},
+			body: `{"status":"todo","expected_sequence":12,"write_id":"0193a5c2-7d4e-7f10-9b2c-3d4e5f6a7b8c","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+		},
+		{
 			method: "ReleaseClaim", route: "DELETE /api/v1/issues/OTHER-7/claim",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.ReleaseClaim(ctx, "OTHER-7")
@@ -1799,7 +1918,7 @@ func clientWrites() []clientWrite {
 			body: `{"gates":[{"step":"spec","artifact_id":"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b","holds":null}],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutRoleHolders", route: "PUT /api/v1/issues/OTHER-7/role-holders",
+			method: "PutRoleHolders", route: "PUT /api/v2/issues/OTHER-7/role-holder-session-set",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.PutRoleHolders(ctx, "OTHER-7", []RoleHolder{{Role: "implementer", Session: "ses-implementer"}})
 			},
@@ -1825,6 +1944,14 @@ func clientWrites() []clientWrite {
 				return client.PutStepExperiment(ctx, "OTHER-7", step, retro, StepExperiment{Experiment: "memory", Variant: "off"})
 			},
 			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"experiment":"memory","variant":"off","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+		},
+		{
+			method: "PutStepCommits", route: "PUT /api/v1/issues/OTHER-7/steps/" + step + "/commit-set",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				return client.PutStepCommits(ctx, "OTHER-7", step, retro, StepCommits{StartCommit: "1111111111111111111111111111111111111111",
+					EndCommit: "2222222222222222222222222222222222222222"})
+			},
+			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"start_commit":"1111111111111111111111111111111111111111","end_commit":"2222222222222222222222222222222222222222","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
 			method: "PutPlan", route: "PUT /api/v1/issues/OTHER-7/plans/" + plan,
@@ -1941,8 +2068,8 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 // the two lists hold is a method the client has.
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
-		"WebhookAppInstalled", "Artifacts", "ArtifactToken", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "MessageBodiesSince",
-		"Approval", "ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami"}
+		"WebhookAppInstalled", "Artifacts", "ArtifactToken", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "IssueEvent", "ProjectEvent",
+		"MessageBodiesSince", "Approval", "ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami", "DeliveryRank"}
 	listed := map[string]string{}
 	for _, read := range reads {
 		listed[read] = "the list of reads"

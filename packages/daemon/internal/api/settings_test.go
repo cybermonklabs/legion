@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -66,6 +68,7 @@ var settingsEmitted = map[string]string{
 	"Config.OmpLaunchPrefix":                         "omp_launch_prefix",
 	"Config.ProviderKeys":                            "provider_keys (the variable names alone)",
 	"Config.InstructionsPath":                        "instructions",
+	"Config.PlanGuidancePath":                        "plan_guidance",
 	"Config.PrivateNameRulesFile":                    "private_name_rules_file (the path alone, never the rules)",
 	"Config.WorkerBootTimeout":                       "worker_boot_timeout_seconds",
 	"Config.WorkerRPCTimeout":                        "worker_rpc_timeout_seconds",
@@ -102,6 +105,7 @@ var settingsEmitted = map[string]string{
 	"Config.Capabilities":                            "capabilities",
 	"Config.WorkerBackends":                          "worker_backends",
 	"Config.RoleConfigFiles":                         "role_config_files",
+	"Config.RolePromptFiles":                         "role_prompt_files (paths only, never the words the files hold)",
 	"Config.WorkerStallBackstops":                    "worker_stall_backstop_hours",
 	"Config.RepositoryRenames":                       "repository_renames",
 	"Runtime.Name":                                   "runtime.name",
@@ -266,6 +270,7 @@ var settingsExcluded = map[string]string{
 	"Config.GitHubGraphQLShare":          "not shown yet: the pace of the daemon's own GraphQL reads of GitHub, which no pod or plugin reads or acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 	"Config.GitHubSessionRESTBudget":     "not shown: github_session_rest_budget reaches each role through its runtime-owned LEGION_GH_SESSION_REST_BUDGET, not the state API; no plugin reads this setting from GET /legion/v1/state",
 	"GitHubApps.OneAppForBothRoles":      "not shown: github_apps.one_app_for_both_roles, a test deployment's setting that only the daemon's boot reads (its logins read) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
+	"Config.ControllerP0":                "not shown: controller_p0, which only the daemon's controller publication to Dispatch reads (publishProjectController) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 
 	// The cache's bucket and the account holding its grant, which no pod but a cache pod reads.
 	"RepositoryCacheConfig.Bucket":         "runtime.kubernetes.repository_cache.bucket: the deployment's own Cloud Storage bucket, named by a route that authenticates nobody (GET /legion/v1/state); the cache pods alone read it, from their own environment, and an issue pod reaches its packs through the addresses its cache signs",
@@ -399,7 +404,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	// under runtime kubernetes.
 	wantTop := []string{
 		"project", "port", "bind", "advertise_host", "state_dir", "runtime", "admission_cap", "admission_p0_bound", "daemon_url",
-		"worker_stream_port", "omp_launch_prefix", "provider_keys", "instructions", "private_name_rules_file",
+		"worker_stream_port", "omp_launch_prefix", "provider_keys", "instructions", "plan_guidance", "private_name_rules_file",
 		"worker_boot_timeout_seconds", "worker_rpc_timeout_seconds", "worker_stop_timeout_seconds",
 		"tree_stop_timeout_seconds", "slow_command_timeout_seconds", "probe_interval_seconds",
 		"controller_wake_interval_seconds", "worker_boot_registration_deadline_intervals",
@@ -723,7 +728,7 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 			t.Errorf("%s = %s, want %s", key, got, want)
 		}
 	}
-	for _, absent := range []string{"advertise_host", "omp_invocation", "instructions", "dispatch_url", "github_apps"} {
+	for _, absent := range []string{"advertise_host", "omp_invocation", "instructions", "dispatch_url", "github_apps", "role_prompt_files"} {
 		if raw, present := top[absent]; present {
 			t.Errorf("%s = %s, want absent", absent, raw)
 		}
@@ -743,6 +748,45 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 	set := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"review_round_cap: 5\n"))
 	if set.ReviewRoundCap != 5 {
 		t.Errorf("review_round_cap = %d, want the file's 5", set.ReviewRoundCap)
+	}
+}
+
+const rolePromptFileWords = "Write the job report from this file."
+
+func rolePromptFileSettings(t *testing.T, dir, body string) Settings {
+	t.Helper()
+	for _, name := range []string{"planner.md", "reviewer.md"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(rolePromptFileWords+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "legion.yaml")
+	if err := os.WriteFile(path, []byte(body+"role_prompt_files: {planner: planner.md, reviewer: reviewer.md}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	return SettingsOf(cfg)
+}
+
+func TestSettingsOfRolePromptFilesShowsPathsNotContents(t *testing.T) {
+	dir := t.TempDir()
+	encoded, err := json.Marshal(rolePromptFileSettings(t, dir, minimalSettingsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]string
+	if err := json.Unmarshal(keysOf(t, encoded)["role_prompt_files"], &got); err != nil {
+		t.Fatalf("decode role_prompt_files: %v", err)
+	}
+	want := map[string]string{"planner": filepath.Join(dir, "planner.md"), "reviewer": filepath.Join(dir, "reviewer.md")}
+	if !maps.Equal(got, want) {
+		t.Errorf("role_prompt_files = %v, want %v", got, want)
+	}
+	if bytes.Contains(encoded, []byte(rolePromptFileWords)) {
+		t.Error("settings expose the role prompt file's words")
 	}
 }
 

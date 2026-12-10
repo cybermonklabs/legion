@@ -9,10 +9,13 @@
 package config
 
 import (
+	"bytes"
+	"cmp"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -31,11 +34,13 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -148,15 +153,23 @@ type Config struct {
 	// reads one of the broker's access tokens back through, and the grant-log route a quarterly access
 	// review reads the broker's audit trail through — whitespace-separated <caller>=<account> entries.
 	// An account is a Kubernetes service account, written as the subject a projected token carries
-	// (dispatch=system:serviceaccount:example-ns:example-dispatch), or a Google service account,
-	// written as google: and the account's address
+	// and, where the entry names the issuers its token is taken from, =<issuer name>[,<issuer
+	// name>…] after it (dispatch=system:serviceaccount:example-ns:example-dispatch=first), or a
+	// Google service account, written as google: and the account's address
 	// (listener=google:example-listener@example-project.iam.gserviceaccount.com). The two kinds are
 	// told apart by the entry's own text and never by guessing at its shape: a Kubernetes subject
 	// names its kind already, and the google: tag names the other, so a mistyped address is refused as
 	// the kind it was written as rather than read as the other. A Kubernetes caller presents its own
-	// projected token, of an audience BROKER_K8S_OIDC_AUDIENCE lists, verified against
-	// BROKER_K8S_OIDC_ISSUER as every other ServiceAccount token the broker takes is, and is looked up
-	// by the token's sub; so a Kubernetes entry needs that pair. A Google caller presents its
+	// projected token, of an audience BROKER_K8S_OIDC_AUDIENCE lists, verified against the issuer of
+	// BROKER_K8S_OIDC_ISSUER that the token names, as every other ServiceAccount token the broker
+	// takes is, and is looked up by the token's sub; so a Kubernetes entry needs that pair. Its token
+	// is taken only from the issuers its entry names, by their names in BROKER_K8S_OIDC_ISSUER, and
+	// an entry that names none takes the first issuer of that list alone, so an entry written for one
+	// cluster keeps its meaning while that cluster stays first in the list; a listed account's token
+	// from another issuer is 403 ACCOUNT_NOT_LISTED, as an account no entry lists is. An entry naming
+	// an issuer the list does not hold or naming one twice, any issuer name while
+	// BROKER_K8S_OIDC_ISSUER is one bare URL or unset, and an issuer name on a google: entry refuse
+	// the boot. A Google caller presents its
 	// machine's own Google identity token, for BROKER_GOOGLE_OIDC_AUDIENCE — the audience every
 	// machine of the deployment already holds one for — verified against BROKER_GOOGLE_OIDC_ISSUER,
 	// and is looked up by the token's email; so a Google entry needs BROKER_GOOGLE_OIDC_AUDIENCE.
@@ -177,8 +190,8 @@ type Config struct {
 	// name does not carry is 403 ACCOUNT_LACKS_POWER, which is a different fact from an account that
 	// is not listed at all (403 ACCOUNT_NOT_LISTED). A namespace's default account is refused, as is
 	// an account given twice, since each account names one caller. APIAccounts is keyed by
-	// ServiceAccount subject and GoogleAPIAccounts by Google account address, each answering its
-	// caller and that caller's powers. Unset, no caller reaches those routes.
+	// account, each answering its caller, that caller's powers and, for a Kubernetes caller, the
+	// names of its issuers. Unset, no caller reaches those routes.
 	APIAccounts map[identity.Account]api.Account
 	// BROKER_SIGNIN_ISSUER, BROKER_SIGNIN_CLIENT_ID, BROKER_SIGNIN_CLIENT_SECRET_FILE,
 	// BROKER_SIGNIN_DOMAIN, BROKER_SIGNIN_SESSION_SECONDS: the broker's own OpenID Connect client,
@@ -576,6 +589,14 @@ type Config struct {
 	// through ciphertoken.AccountToken, which reads the file again once what it last read is 30
 	// seconds old. Set with BROKER_PROJECT_ACCESS_URL or not at all.
 	ProjectAccessTokenFile string
+	// BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL: a test's projectaccess.Client.FailureTTL, from 1ms to
+	// 2s: how long a person's read of Dispatch that failed is the answer to that person's next
+	// reads, how long an unknown member kind is kept, and how long a call may be in flight before
+	// a later read stops joining it. Unset, it is 0 and the client keeps its 2 s. It needs
+	// BROKER_PROJECT_ACCESS_URL, and a start that sets it without one is refused. For tests alone:
+	// every ordinary build of the broker refuses it (cmd/cipherd), and so does a broker in a
+	// cluster (KUBERNETES_SERVICE_HOST set) or on a store that is no development store.
+	ProjectAccessTestFailureTTL time.Duration
 	// BROKER_HOLD_REQUIRES_DEADLINE: true on the broker of a deployment whose Dispatch runs behind
 	// Identity-Aware Proxy (DISPATCH_IDENTITY=iap), and unset or false everywhere else. With it
 	// true, the hold of refused people (internal/cipher/hold) serves Dispatch's answer that a
@@ -685,10 +706,11 @@ type Config struct {
 	// would prove neither. A namespace's default account
 	// (system:serviceaccount:<namespace>:default) is refused: every pod in the namespace whose spec
 	// names no account runs as it and can mount a token of an audience BROKER_K8S_OIDC_AUDIENCE
-	// lists, so it proves nothing about which pods are the service's. Keyed by account, each
-	// answering its service. A secret owned by a listed service goes at once to those pods and is
-	// refused to every other session. Unset, no service is registered, and a secret whose owner tag
-	// names one is refused as owner-tag-malformed.
+	// lists, so it proves nothing about which pods are the service's. An entry names no issuer: a
+	// pod of a listed account enrolls with a token of any issuer BROKER_K8S_OIDC_ISSUER names. Keyed
+	// by account, each answering its service. A secret owned by a listed service goes at once to
+	// those pods and is refused to every other session. Unset, no service is registered, and a
+	// secret whose owner tag names one is refused as owner-tag-malformed.
 	ServicesByAccount map[string]string
 	// BROKER_SERVICE_LOGINS: the ServiceAccounts that log in as a service with their own projected
 	// token (POST /v1/launcher-credentials/token), and that authenticate the routes a service
@@ -697,18 +719,25 @@ type Config struct {
 	// /v1/oauth/exchange/pod-sessions/release, where it releases the names it registered). A
 	// login authenticates the caller of those routes and is not what lets it register a pod:
 	// BROKER_POD_REGISTRARS carries the registration's authority, since a session pod logs in
-	// here too. Whitespace-separated <service>=<service account> entries, such as
-	// legion-daemon=system:serviceaccount:legion-system:legion-daemon-legion. Each account
-	// (system:serviceaccount:<namespace>:<name>, named exactly: there is no wildcard) logs in
-	// as the one service its entry names and is given once; one service may have several accounts,
-	// one per machine. A namespace's default account is refused, since every pod there that names
+	// here too. Whitespace-separated <service>=<service account>[=<issuer name>[,<issuer name>…]]
+	// entries, such as legion-daemon=system:serviceaccount:legion-system:legion-daemon-legion=first.
+	// Each account (system:serviceaccount:<namespace>:<name>, named exactly: there is no wildcard)
+	// logs in as the one service its entry names and is given once; one service may have several
+	// accounts, one per machine. Its token is taken only from the issuers its entry names, by their
+	// names in BROKER_K8S_OIDC_ISSUER, and an entry that names none takes the first issuer of that
+	// list alone, so an entry written for one cluster keeps its meaning while that cluster stays
+	// first in the list. A namespace's default account is refused, since every pod there that names
 	// no account runs as it. An account BROKER_SERVICES binds for a service's pods may be listed
 	// here as well, which is a pod of that account enrolling itself: every such pod holds a token
 	// for the account, so each of them logs the service in, and what keeps one of them from
 	// enrolling another is enroll.Service.podUnderTokenLogin, which gives such a login the one pod
 	// whose token made it and answers ErrPodSelfEnrollOnly for any other pod UID. Keyed by account,
-	// each answering its service. A token whose subject is not listed is refused, and a credential
-	// an account's login issued stops authenticating once its entry is gone. Needs
+	// each answering its service and the names of its issuers. A token whose subject is not listed,
+	// or is listed and comes from an issuer its entry does not name, is refused (403
+	// ACCOUNT_NOT_LISTED), and a credential an account's login issued stops authenticating once its
+	// entry is gone or no longer names the issuer of the token that made it. An entry naming an
+	// issuer the list does not hold or naming one twice, and any issuer name while
+	// BROKER_K8S_OIDC_ISSUER is one bare URL or unset, refuse the boot. Needs
 	// BROKER_K8S_OIDC_ISSUER, whose tokens it trusts. Unset, no service logs in with a token.
 	//
 	// A login of an account that BROKER_POD_OPERATORS maps to a person acts for that person, when
@@ -718,8 +747,9 @@ type Config struct {
 	// them are these two. BROKER_SERVICES must not bind a mapped account, though the paragraph
 	// above lets BROKER_SERVICES bind any other account listed here. A mapped account
 	// authenticates none of the routes a service calls as itself: serviceAuth refuses it
-	// 403 PERSON_ACCOUNT.
-	ServiceLogins map[string]string
+	// 403 PERSON_ACCOUNT. A mapped account's token is held to the issuers its entry here names, as
+	// every other account's is.
+	ServiceLogins map[string]enroll.ServiceLogin
 	// BROKER_SERVICE_ENROLLERS: the services whose logins may enrol the pods of another service,
 	// whitespace-separated <enroller service>=<pod service> entries, such as
 	// legion-daemon=legion-worker. A token login of service E (BROKER_SERVICE_LOGINS) enrols a pod
@@ -755,7 +785,9 @@ type Config struct {
 	// one entry per pair. Each account is a ServiceAccount subject
 	// (system:serviceaccount:<namespace>:<name>, named exactly), the rule BROKER_SERVICE_LOGINS
 	// holds its accounts to: the registrar is the account the caller logs in as on that route,
-	// and the pod account the subject of the pod token the registration's body carries. The
+	// and the pod account the subject of the pod token the registration's body carries. An entry
+	// names no issuer: the registrar's own token is held to the issuers its BROKER_SERVICE_LOGINS
+	// entry names, and the pod token may come from any issuer BROKER_K8S_OIDC_ISSUER names. The
 	// route admits a registration only where an entry pairs the two, and refuses every other one
 	// 403 POD_REGISTRAR_NOT_LISTED, naming both accounts. This list, and not BROKER_SERVICE_LOGINS,
 	// is the registration's authority: a session pod logs in as a service too, and must not
@@ -781,7 +813,10 @@ type Config struct {
 	// ada@example.com=system:serviceaccount:example-ns:ada. The email is the person, in lower
 	// case, as the person signs in (record.CanonicalLogin). A mapped account is an account that
 	// this setting names. A person may have several mapped accounts. Keyed by account, each
-	// answering its person.
+	// answering its person. An entry names no issuer, as a BROKER_POD_REGISTRARS entry names
+	// none: a mapped account's token is taken only from the issuers its BROKER_SERVICE_LOGINS
+	// entry names, and a token of another issuer is refused 403 ACCOUNT_NOT_LISTED, as every
+	// other account's is. So an entry ending in an issuer name is not of the form.
 	//
 	// A pod of a mapped account logs in with its own projected token, bound to that pod, and
 	// enrols itself (agent-secrets enroll --pod --service <its login service>) under no session
@@ -824,8 +859,10 @@ type Config struct {
 	// BROKER_NATS_SERVICES entry names, because the NATS auth service would then answer a
 	// connection of the person's pod with a service's NATS grant. It refuses a mapped account that
 	// either side of a BROKER_SESSION_ACCOUNT_PAIRS pair names, because a pair lets the session
-	// names the token exchange binds for the account and for the other account cross. Unset, the
-	// setting maps no account.
+	// names the token exchange binds for the account and for the other account cross. It refuses
+	// a mapped account that a BROKER_SESSION_HANDOVERS entry names as its to or, when it is a pod
+	// principal, its from, because a handover lets the person's account's session names cross
+	// with another principal's. Unset, the setting maps no account.
 	PodOperators map[string]string
 	// BROKER_SESSION_ACCOUNT_PAIRS: pairs of Kubernetes service accounts that take each other's
 	// session names, whitespace-separated <account>=<account> entries, each account
@@ -849,6 +886,13 @@ type Config struct {
 	// maps to a person, on either side, since a person's account shares no session name with
 	// another account. Each pair is held as its two accounts, in the order the setting gives them.
 	//
+	// A pair names no issuer, as a session name's holder names none (Provider.Principal):
+	// a pod of either account reaches the pair only with a token the broker has already taken
+	// where it came in, at an enrollment from an issuer BROKER_K8S_OIDC_ISSUER names, under a
+	// login whose BROKER_SERVICE_LOGINS entry names the issuer of its own token, and at the token
+	// exchange from an issuer the account's own exchange entry names. A token of any other issuer
+	// is refused there, before any claim on a name, and so takes no name, paired or not.
+	//
 	// It is for an operator moving a deployment's pods from one account to another, and it must
 	// be live on the broker before the deployment moves its pods to the new account: until then
 	// each live role's new pod is refused its own session name (403 SESSION_HELD), and the role's
@@ -856,6 +900,31 @@ type Config struct {
 	// either account can claim any name the other holds, not only its own role's, so remove the
 	// pair once no live pod runs as the old account. Unset, no account is paired.
 	SessionAccountPairs [][2]string
+	// BROKER_SESSION_HANDOVERS: declared handovers of retained session names, a JSON list of
+	// objects with exactly the string fields session, from, to and registrar. For example:
+	// [{"session":"example-session","from":"person:ada@example.com","to":"account:system:serviceaccount:example-ns:example-worker","registrar":"system:serviceaccount:example-ns:example-daemon"}].
+	// The token exchange lets the pod of to take session from from only after its existing
+	// registration and key checks prove registrar's live registration of that pod under that
+	// name, and only when the holder read under the name's row lock is exactly from. A later
+	// pod of the same account claims the name as its own. This is the reviewed configuration's
+	// declaration, never the holder's consent: whoever may change and deploy it may declare a
+	// handover from another principal.
+	//
+	// A handover changes that session name's claim alone. It moves no grant, request, login or
+	// withheld secret, and an enrollment never takes a name by it. Removing an entry after a
+	// swap gives nothing back. It never takes a fixed or reserved name, including a name only a
+	// Legion daemon's own entry fixes. A refused claim keeps the same invalid_grant answer;
+	// when the locked holder is not from, the broker logs that holder at WARN for the operator
+	// alone. A committed handover logs the replaced holder, session and new principal at INFO.
+	//
+	// The broker refuses a value that is not a JSON list, an element that is not an object,
+	// an unknown or missing field, a non-string or blank value, a to that is not a dedicated
+	// pod account's principal, a registrar that is not a dedicated ServiceAccount subject, an
+	// invalid, fixed or reserved session name, and two entries naming one session. It also
+	// refuses an entry whose to, or whose from when it is a pod principal, BROKER_POD_OPERATORS
+	// maps to a person, since a person's account shares no session name with another principal.
+	// Unset, blank and [] declare no handover.
+	SessionHandovers []oauthstore.SessionHandover
 	// BROKER_RESULT_GRANT_TEST_SECONDS: how long a result grant lasts, 1 to 900 seconds, in place
 	// of the production lifetime (fifteen minutes, or BROKER_ACCESS_TOKEN_SECONDS when that is
 	// shorter), so a local stack can watch a grant end. Unset, it is 0 and the production lifetime
@@ -864,8 +933,9 @@ type Config struct {
 	ResultGrantTestSeconds int
 	// Identity is each identity provider's own settings, loaded by its package
 	// (internal/cipher/identity/boot's Load): BROKER_K8S_OIDC_ISSUER, BROKER_K8S_OIDC_AUDIENCE,
-	// BROKER_EXCHANGE_K8S_AUDIENCE, BROKER_EXCHANGE_ACCOUNTS, BROKER_EXCHANGE_READ_ACCOUNTS,
-	// BROKER_EXCHANGE_JOB_ACCOUNTS and BROKER_POD_REGISTRATION_AUDIENCE (the kubernetes provider);
+	// BROKER_EXCHANGE_K8S_AUDIENCE, BROKER_EXCHANGE_K8S_ISSUER, BROKER_EXCHANGE_ACCOUNTS,
+	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS and
+	// BROKER_POD_REGISTRATION_AUDIENCE (the kubernetes provider);
 	// BROKER_GOOGLE_OIDC_ISSUER, BROKER_GOOGLE_OIDC_AUDIENCE, BROKER_VM_SERVICES,
 	// BROKER_VM_PROJECTS, BROKER_VM_INSTANCES, BROKER_VM_EXCHANGE_ACCOUNTS,
 	// BROKER_VM_EXCHANGE_JOB_ACCOUNTS and BROKER_SIGNIN_DEVICE_AUDIENCE (the google provider);
@@ -933,22 +1003,28 @@ type Config struct {
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
 	// operator and probe refuse, as they refuse a machine id and a second entry of their kind),
-	// each account written as BROKER_API_ACCOUNTS writes one, every entry read once at load
-	// (ParseNATSServices). An edge listener's entry,
-	// edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>, lists in place of * or
-	// - the projects its grant is built for and GET /v1/project-repositories answers that account
-	// about, whether or not the broker runs the auth service: BROKER_NATS_SERVICES set alone, every
-	// entry an edge listener's, starts no auth service and needs no NATS audience, and any other
+	// each account written as BROKER_API_ACCOUNTS writes one and, for a Kubernetes account, the
+	// names of the issuers its token is taken from after it, =<issuer name>[,<issuer name>…], as a
+	// BROKER_API_ACCOUNTS entry names them: an entry that names none takes the first issuer of
+	// BROKER_K8S_OIDC_ISSUER alone, a token of another issuer is refused as a token of no listed
+	// service, and the boot refuses the names a BROKER_API_ACCOUNTS entry may not give; every
+	// entry is read once at load (ParseNATSServices). An edge listener's entry,
+	// edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>[=<issuer name>[,<issuer name>…]], lists
+	// in place of * or - the projects its grant is built for and GET /v1/project-repositories
+	// answers that account about, whether or not the broker runs the auth service:
+	// BROKER_NATS_SERVICES set alone, every entry an edge listener's, starts no auth service and
+	// needs no NATS audience, and any other
 	// kind of entry needs the URLs and seeds. An edge listener's account needs the issuer its
 	// identity token comes from, as a BROKER_API_ACCOUNTS entry of its kind does:
 	// BROKER_K8S_OIDC_ISSUER for a Kubernetes account, BROKER_GOOGLE_OIDC_AUDIENCE for a google:
 	// one, which counts as that audience's Google caller; an entry without its issuer refuses the
 	// start, naming the entry. The auth service answers an edge listener's connection with
 	// natsgrant.Edge for the projects its entry lists. BROKER_NATS_K8S_AUDIENCE is the audience a
-	// service's projected Kubernetes token must carry, verified against BROKER_K8S_OIDC_ISSUER,
-	// which it needs; it is refused at start, naming it and BROKER_K8S_OIDC_ISSUER, when it equals
-	// that issuer, a trailing / on either aside, since the Kubernetes API server takes a token
-	// whose audience is its issuer. BROKER_NATS_GOOGLE_AUDIENCE is the audience a service's
+	// service's projected Kubernetes token must carry, verified against the issuer of
+	// BROKER_K8S_OIDC_ISSUER that the token names, which it needs; it is refused at start, naming
+	// it and BROKER_K8S_OIDC_ISSUER, when it equals the URL of an issuer that setting names, a
+	// trailing / on either aside, since the Kubernetes API server takes a token whose audience is
+	// its issuer. BROKER_NATS_GOOGLE_AUDIENCE is the audience a service's
 	// Google identity token must carry, verified against BROKER_GOOGLE_OIDC_ISSUER; while the auth
 	// service runs, a service entry, an edge listener's included, whose kind of token has no
 	// audience is refused at start naming it. A session presents its broker access token and
@@ -995,12 +1071,16 @@ type Config struct {
 	// sweep of 1 or 5 seconds, 105 s at 10, 225 s at 30 and 360 s at 60. The broker refuses a
 	// shorter pair at boot and names the shortest lease that survives that sweep.
 	LeaseSeconds int
-	// BROKER_LEASE_TEST_SECONDS: an enrollment's lease, 1 to 3600 seconds, in place of
-	// BROKER_LEASE_SECONDS and not held to its floor, so a local stack can run a broker outage
-	// longer than a lease in seconds rather than minutes. Unset, it is 0 and BROKER_LEASE_SECONDS
-	// holds. For the broker's local stack alone: a production start, one whose store
-	// (BROKER_SECRETS_STORE) is no development store, is refused naming it.
-	LeaseTestSeconds int
+	// BROKER_TEST_SECOND: how long one second of the broker's lease and sweep lasts in a test, from
+	// 1ms to 1s (Config.TimeUnit). Unset, it is 0 and a second is a second. It scales
+	// BROKER_LEASE_SECONDS, BROKER_SWEEP_SECONDS (the sweeper's interval, and the serving clock's
+	// beat and its not-serving threshold) and the bound of the boot's read of the OAuth provider
+	// secret, ten units. A lease in the test unit is not held to the floor BROKER_LEASE_SECONDS is
+	// held to, which walks production's renewers and their 30-second client timeout, only to
+	// BROKER_LEASE_SECONDS > leasetime.NotServingSweeps * BROKER_SWEEP_SECONDS. For tests alone:
+	// every ordinary build of the broker refuses it (cmd/cipherd), and so does a broker in a
+	// cluster (KUBERNETES_SERVICE_HOST set) or on a store that is no development store.
+	TestSecond time.Duration
 	// BROKER_SESSION_CARRY_SECONDS: how long what a session holds — its grants and its pending
 	// requests — waits on the enrollment of a box the session has left, for the next enrollment of
 	// that session name under the same principal, or under an account BROKER_SESSION_ACCOUNT_PAIRS
@@ -1134,7 +1214,7 @@ var judgeModelProtocols = []string{"anthropic-messages", "openai-responses", "op
 
 // noUIToken is why BROKER_UI_TOKEN and its file are gone: the routes it authenticated take the
 // caller's own Kubernetes ServiceAccount token now.
-const noUIToken = "the broker's approval routes take the calling service's own Kubernetes ServiceAccount token, verified against BROKER_K8S_OIDC_ISSUER, so list that account in BROKER_API_ACCOUNTS instead of sharing a bearer with Dispatch's server"
+const noUIToken = "the broker's approval routes take the calling service's own Kubernetes ServiceAccount token, verified against the issuer of BROKER_K8S_OIDC_ISSUER that the token names, so list that account in BROKER_API_ACCOUNTS instead of sharing a bearer with Dispatch's server"
 
 // noDispatchCredential is why the broker's five Dispatch variables are gone: they named a
 // Dispatch the broker asked and issued in, which it still does not do. What it reads there now it
@@ -1186,6 +1266,7 @@ var removedVars = []struct{ name, reason string }{
 	{"BROKER_ENVOY_TOKEN_FILE", noSharedEnvoyBearer},
 	{"BROKER_AIRLOCK_RULES_FILE", "replaced by BROKER_PROFILES_FILE"},
 	{"BROKER_FAKE_SECRETS_FILE", "the memory store replaced the fake secrets file: set BROKER_SECRETS_STORE=memory and BROKER_MEMORY_SECRETS_FILE to the file, whose secrets drop kms_key_id"},
+	{"BROKER_LEASE_TEST_SECONDS", "its place is BROKER_TEST_SECOND, which only a broker built with -tags cipher_test_time_unit (the tests' build) takes; a local stack's broker is an ordinary build, so it runs on BROKER_LEASE_SECONDS and the floor that setting is held to"},
 }
 
 // NATSCallout is the NATS auth service's settings: Config.NATS documents each.
@@ -1216,18 +1297,24 @@ func (n NATSCallout) Enabled() bool { return len(n.URLs) > 0 }
 const noSharedEnvoyBearer = "set BROKER_ENVOY_ACCOUNT_TOKEN_FILE to the broker's own projected ServiceAccount token instead: the listener admits the account it names, and a bearer the broker shared with every other caller of the listener is no longer read"
 
 // serviceAccountEntry is one <service>=<ServiceAccount subject> entry of BROKER_SERVICES or
-// BROKER_SERVICE_LOGINS.
-type serviceAccountEntry struct{ service, subject string }
+// BROKER_SERVICE_LOGINS, with the issuer names a BROKER_SERVICE_LOGINS entry ends with ("" for
+// none, and for every BROKER_SERVICES entry) and its text as the setting gave it.
+type serviceAccountEntry struct{ service, subject, issuerNames, text string }
 
 // parseServiceAccounts reads setting's whitespace-separated <service>=<ServiceAccount subject>
-// entries, the form BROKER_SERVICES and BROKER_SERVICE_LOGINS share, in order. It refuses, naming
-// the entry: one not of that form or naming the service policy.OwnerShared; an account the pod
-// provider refuses (boot.ParsePodAccount: an address of another form, and a namespace's default
-// account, which every pod in that namespace whose spec names no account runs as); and an account
-// given twice, since each account proves one service: named for two services, the refusal names
-// both; named twice for the same service, it names the account and that service. A service named
-// for several accounts is allowed.
-func parseServiceAccounts(setting, value string) ([]serviceAccountEntry, error) {
+// entries, the form BROKER_SERVICES and BROKER_SERVICE_LOGINS share, in order, each ending, where
+// namesIssuers, as a BROKER_SERVICE_LOGINS entry may, with the names of the issuers its account's
+// token is taken from (cutIssuerNames), which Load reads once it holds the identity providers'
+// settings. A BROKER_SERVICES entry names none: a pod of a listed account enrolls with a token of
+// any issuer BROKER_K8S_OIDC_ISSUER names, so an entry ending in one is not of the form. It
+// refuses, naming the entry: one not of that form or naming the service policy.OwnerShared, an
+// entry ending in "=" with no issuer name after it among them; an account the pod provider refuses
+// (boot.ParsePodAccount: an address of another form, and a namespace's default account, which
+// every pod in that namespace whose spec names no account runs as); and an account given twice,
+// since each account proves one service: named for two services, the refusal names both; named
+// twice for the same service, it names the account and that service. A service named for several
+// accounts is allowed.
+func parseServiceAccounts(setting, value string, namesIssuers bool) ([]serviceAccountEntry, error) {
 	var entries []serviceAccountEntry
 	seen := map[string]string{}
 	// entryForm is the setting's own refusal of an entry of another shape, which an account of
@@ -1236,7 +1323,14 @@ func parseServiceAccounts(setting, value string) ([]serviceAccountEntry, error) 
 		return fmt.Errorf("%s must be <service>=%s entries, each service lowercase letters, digits and hyphens, at most 64, not %s, got %q", setting, boot.PodAccountForm(), policy.OwnerShared, text)
 	}
 	for _, text := range strings.Fields(value) {
-		service, subject, ok := strings.Cut(text, "=")
+		head, names := text, ""
+		if namesIssuers {
+			var named bool
+			if head, names, named = cutIssuerNames(text); !named {
+				return nil, entryForm(text)
+			}
+		}
+		service, subject, ok := strings.Cut(head, "=")
 		if !ok || !record.ValidService(service) || service == policy.OwnerShared {
 			return nil, entryForm(text)
 		}
@@ -1249,14 +1343,56 @@ func parseServiceAccounts(setting, value string) ([]serviceAccountEntry, error) 
 		if err := bindOnce(seen, setting, subject, service); err != nil {
 			return nil, err
 		}
-		entries = append(entries, serviceAccountEntry{service: service, subject: subject})
+		entries = append(entries, serviceAccountEntry{service: service, subject: subject, issuerNames: names, text: text})
 	}
 	return entries, nil
 }
 
-// servicesByAccount keys parseServiceAccounts' entries by account, each answering its service,
-// the shape Config.ServicesByAccount and Config.ServiceLogins both hold. No entry, no map: a
-// setting left unset reads nil rather than an empty map.
+// serviceLogins keys BROKER_SERVICE_LOGINS' entries by account, each answering its service and the
+// names of the issuers its token is taken from, read by the account's own provider
+// (boot.Settings.EntryIssuers) from the names the entry ends with. It refuses what that provider
+// refuses of them. No entry, no map: a setting left unset reads nil rather than an empty map.
+func serviceLogins(identities boot.Settings, entries []serviceAccountEntry) (map[string]enroll.ServiceLogin, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	const setting = "BROKER_SERVICE_LOGINS"
+	logins := make(map[string]enroll.ServiceLogin, len(entries))
+	for _, entry := range entries {
+		account, err := boot.ParseAccount(setting, entry.text, entry.subject)
+		if err != nil {
+			return nil, err
+		}
+		issuers, err := identities.EntryIssuers(account, setting, entry.text, entry.issuerNames)
+		if err != nil {
+			return nil, err
+		}
+		logins[entry.subject] = enroll.ServiceLogin{Service: entry.service, Issuers: issuers}
+	}
+	return logins, nil
+}
+
+// cutIssuerNames splits an account entry's text into its <name>=<account> head and the issuer
+// names it ends with, =<issuer name>[,<issuer name>…], as the entry writes them, "" where it ends
+// with none. A ServiceAccount subject and a Google address hold no "=", so an entry's second "="
+// is where its names begin. ok is false for an entry that ends in that "=" and names nothing
+// after it. BROKER_API_ACCOUNTS, BROKER_SERVICE_LOGINS and BROKER_NATS_SERVICES (parseNATSService)
+// cut their entries here, and the account's own provider reads the names
+// (boot.Settings.EntryIssuers).
+func cutIssuerNames(text string) (head, names string, ok bool) {
+	fields := strings.SplitN(text, "=", 3)
+	switch {
+	case len(fields) < 3:
+		return text, "", true
+	case fields[2] == "":
+		return text, "", false
+	}
+	return fields[0] + "=" + fields[1], fields[2], true
+}
+
+// servicesByAccount keys parseServiceAccounts' entries by account, each answering its service:
+// the shape Config.ServicesByAccount holds, and the logins' services parseServiceEnrollers reads.
+// No entry, no map: a setting left unset reads nil rather than an empty map.
 func servicesByAccount(entries []serviceAccountEntry) map[string]string {
 	if len(entries) == 0 {
 		return nil
@@ -1398,6 +1534,81 @@ func parseSessionAccountPairs(setting, value string) ([][2]string, error) {
 	return pairs, nil
 }
 
+// parseSessionHandovers reads setting's JSON list in its given order. Each field is read from
+// its exact key rather than a struct decoder, whose case-insensitive matching would admit a
+// misspelled key. Every entry refusal names its one-based position and compact JSON text, so an
+// operator can find the declaration without learning anything from a refused token exchange.
+func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, nil
+	}
+	var entries []json.RawMessage
+	if err := json.Unmarshal([]byte(value), &entries); err != nil || value[0] != '[' {
+		return nil, fmt.Errorf("%s must be a JSON list of objects with exactly the string fields session, from, to and registrar", setting)
+	}
+	handovers := make([]oauthstore.SessionHandover, 0, len(entries))
+	seen := make(map[string]int, len(entries))
+	for i, raw := range entries {
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, raw); err != nil {
+			return nil, fmt.Errorf("%s entry %d is not valid JSON: %w", setting, i+1, err)
+		}
+		text := compact.String()
+		where := fmt.Sprintf("%s entry %d (%s)", setting, i+1, text)
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+			return nil, fmt.Errorf("%s must be an object with exactly the string fields session, from, to and registrar", where)
+		}
+		for _, field := range slices.Sorted(maps.Keys(fields)) {
+			switch field {
+			case "session", "from", "to", "registrar":
+			default:
+				return nil, fmt.Errorf("%s has an unknown field %q", where, field)
+			}
+		}
+		var handover oauthstore.SessionHandover
+		for _, field := range []struct {
+			name string
+			dest *string
+		}{
+			{"session", &handover.Session}, {"from", &handover.From},
+			{"to", &handover.To}, {"registrar", &handover.Registrar},
+		} {
+			raw, present := fields[field.name]
+			if !present {
+				return nil, fmt.Errorf("%s is missing the field %q", where, field.name)
+			}
+			var value *string
+			if err := json.Unmarshal(raw, &value); err != nil || value == nil {
+				return nil, fmt.Errorf("%s field %q must be a JSON string", where, field.name)
+			}
+			if strings.TrimSpace(*value) == "" {
+				return nil, fmt.Errorf("%s field %q must not be empty or blank", where, field.name)
+			}
+			*field.dest = *value
+		}
+		if _, err := boot.ParsePodPrincipal(where, text, handover.To); err != nil {
+			return nil, err
+		}
+		if _, err := boot.ParseServiceAccount(where, text, handover.Registrar); err != nil {
+			return nil, err
+		}
+		if !exchange.ValidSession(handover.Session) {
+			return nil, fmt.Errorf("%s: %s", where, exchange.SessionRule)
+		}
+		if exchange.DaemonNamed(handover.Session) {
+			return nil, fmt.Errorf("%s names a session %s", where, exchange.DaemonSessionRule)
+		}
+		if first, twice := seen[handover.Session]; twice {
+			return nil, fmt.Errorf("%s names session %q twice, first in entry %d; declare each session once", where, handover.Session, first)
+		}
+		seen[handover.Session] = i + 1
+		handovers = append(handovers, handover)
+	}
+	return handovers, nil
+}
+
 // parseServiceAccountSecrets reads setting's whitespace-separated <SECRET NAME>=<account email>
 // entries, the deployment's binding of each google-service-account agent secret to the one Google
 // service account the broker may mint a token for it, and answers them keyed by secret name, the
@@ -1444,29 +1655,34 @@ func parseServiceAccountSecrets(setting, value string) (map[string]string, error
 	return bindings, nil
 }
 
-// apiAccountEntry is one <caller>=<account> entry of BROKER_API_ACCOUNTS: the caller's name, the
-// account as the broker looks it up (a ServiceAccount subject, or a Google account address with
-// its tag removed) with its kind, and the entry's text as the setting gave it.
+// apiAccountEntry is one entry of BROKER_API_ACCOUNTS: the caller's name, the account, the names
+// of the issuers its token is taken from (boot.Settings.EntryIssuers), and the entry's text as the
+// setting gave it.
 type apiAccountEntry struct {
 	caller  string
 	account identity.Account
+	issuers []string
 	text    string
 }
 
-// parseAPIAccounts reads setting's whitespace-separated <caller>=<account> entries, in order. An
-// account written google:<address> is a Google service account, looked up by the email its
-// identity token carries; any other is a Kubernetes service account, looked up by the subject
-// its projected token carries. It refuses, naming the entry: one of neither form; a namespace's
-// default account, as parseServiceAccounts does; a Google account the google provider refuses,
-// which is the rule BROKER_VM_SERVICES already holds every Google account to; and an account
-// given twice, since each account calls as one caller. Whether the caller's name is one this
-// broker knows is its own table's to answer (api.AccountFor).
-func parseAPIAccounts(setting, value string) ([]apiAccountEntry, error) {
+// parseAPIAccounts reads setting's whitespace-separated <caller>=<account>[=<issuer names>]
+// entries, in order. An account written google:<address> is a Google service account, looked up
+// by the email its identity token carries; any other is a Kubernetes service account, looked up by
+// the subject its projected token carries. Each entry's issuer names, the field after its account
+// (cutIssuerNames), are read by the identity provider of the account's kind
+// (boot.Settings.EntryIssuers). It refuses, naming the entry: one of neither form, an entry ending
+// in "=" with no issuer name after it among them; a namespace's default account, as
+// parseServiceAccounts does; a Google account the google provider refuses, which is the rule
+// BROKER_VM_SERVICES already holds every Google account to; what the account's provider refuses of
+// its issuer names; and an account given twice, since each account calls as one caller. Whether
+// the caller's name is one this broker knows is its own table's to answer (api.AccountFor).
+func parseAPIAccounts(setting, value string, identities boot.Settings) ([]apiAccountEntry, error) {
 	var entries []apiAccountEntry
 	seen := map[string]string{}
 	for _, text := range strings.Fields(value) {
-		caller, account, ok := strings.Cut(text, "=")
-		if !ok || !record.ValidService(caller) {
+		head, names, named := cutIssuerNames(text)
+		caller, account, ok := strings.Cut(head, "=")
+		if !ok || !named || !record.ValidService(caller) {
 			return nil, apiAccountForm(setting, text)
 		}
 		parsed, err := ParseAccount(setting, text, account)
@@ -1477,6 +1693,9 @@ func parseAPIAccounts(setting, value string) ([]apiAccountEntry, error) {
 			return nil, err
 		}
 		entry := apiAccountEntry{caller: caller, account: parsed, text: text}
+		if entry.issuers, err = identities.EntryIssuers(parsed, setting, text, names); err != nil {
+			return nil, err
+		}
 		if other, twice := seen[parsed.Address]; twice {
 			if other == caller {
 				return nil, fmt.Errorf("%s names the account %s twice for %q; each account calls as one caller, so name it once", setting, parsed.Address, caller)
@@ -1562,9 +1781,10 @@ func parsePodOperators(setting, value string) (map[string]string, error) {
 // names, since a mapped account acts for its person and for nothing else. The settings it checks
 // are BROKER_SERVICE_LOGINS, BROKER_SERVICES, BROKER_VM_SERVICES, BROKER_EXCHANGE_ACCOUNTS,
 // BROKER_POD_REGISTRARS, BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS,
-// BROKER_API_ACCOUNTS, BROKER_NATS_SERVICES and BROKER_SESSION_ACCOUNT_PAIRS, in the order it
-// checks them. A setting that Load reads through getenv on the two configurations of
-// TestEveryBrokerSettingLoadReadsIsMarked (the person sign-in on and off, each with every condition
+// BROKER_API_ACCOUNTS, BROKER_NATS_SERVICES, BROKER_SESSION_ACCOUNT_PAIRS and
+// BROKER_SESSION_HANDOVERS, in the order it checks them. A setting that Load reads through
+// getenv on the two configurations of TestEveryBrokerSettingLoadReadsIsMarked (the person
+// sign-in on and off, each with every condition
 // in front of a read set) fails that test until its author marks it, as giving a Kubernetes
 // account a role, beside its refusal here and its row in
 // TestPodOperatorsRefusesAMappedAccountAnotherSettingGivesARole, or as giving none. A setting read
@@ -1606,12 +1826,16 @@ func parsePodOperators(setting, value string) (map[string]string, error) {
 // (internal/cipher/natscallout) with that entry's service grant and, for an edge-listener entry, also by
 // GET /v1/project-repositories with the repositories of the projects the entry lists. It reads
 // each entry's account from cfg.NATS.Services, the one parse of that setting (ParseNATSServices),
-// which holds the account to ParseAccount's form. It refuses a mapped account that either side of
+// which cuts off the issuer names an entry ends in and holds the account to ParseAccount's form.
+// It refuses a mapped account that either side of
 // a BROKER_SESSION_ACCOUNT_PAIRS pair names (cfg.SessionAccountPairs), because a pair lets one
 // account take the session names the other holds. A person's pod login enrols under no session
 // name (enroll.Service.podUnderTokenLogin), so a pair moves no enrollment of it, but the session
 // names the token exchange binds for the account would cross: the other account could take the
 // person's, and the person's pod the other account's.
+// It also refuses a mapped account that a BROKER_SESSION_HANDOVERS entry names as its to or,
+// when it is a pod principal, its from: a declared handover would cross the person's account's
+// session names with another principal's, as a pair would.
 func mappedAccountRefusal(cfg *Config) error {
 	const setting = "BROKER_POD_OPERATORS"
 	if len(cfg.PodOperators) == 0 {
@@ -1652,6 +1876,22 @@ func mappedAccountRefusal(cfg *Config) error {
 			registrarPods[pair.Registrar] = pair.Pod
 		}
 	}
+	// The first declaration naming each account decides its refusal, with to before from when
+	// both name the same account.
+	type handoverRefusal struct {
+		session, direction string
+	}
+	handoverAccounts := make(map[string]handoverRefusal, len(cfg.SessionHandovers))
+	for _, handover := range cfg.SessionHandovers {
+		to, _ := boot.ParsePodPrincipal("BROKER_SESSION_HANDOVERS", handover.To, handover.To)
+		from, _ := boot.ParsePodPrincipal("BROKER_SESSION_HANDOVERS", handover.From, handover.From)
+		if _, named := handoverAccounts[to]; to != "" && !named {
+			handoverAccounts[to] = handoverRefusal{handover.Session, "hands its session name to it"}
+		}
+		if _, named := handoverAccounts[from]; from != "" && !named {
+			handoverAccounts[from] = handoverRefusal{handover.Session, "takes the session name from it"}
+		}
+	}
 	// Each mapped account as its own provider reads it (boot.ParsePodAccount), so the kind is the
 	// one that verifies its token and this function names none.
 	for _, account := range slices.Sorted(maps.Keys(cfg.PodOperators)) {
@@ -1666,14 +1906,14 @@ func mappedAccountRefusal(cfg *Config) error {
 		if !listed {
 			return fmt.Errorf("%s maps the service account %s to %s, and BROKER_SERVICE_LOGINS does not name it; a mapped account logs in with its own token under a login service of the person's own, so add <service>=%s to BROKER_SERVICE_LOGINS", setting, account, person, account)
 		}
-		if services[login] {
-			return fmt.Errorf("%s maps the service account %s to %s, and BROKER_SERVICES names its login service %q (BROKER_SERVICE_LOGINS); a secret could then name that service as its owner, and a person's login service must grant nothing by itself, so log the account in under a service BROKER_SERVICES does not name", setting, account, person, login)
+		if services[login.Service] {
+			return fmt.Errorf("%s maps the service account %s to %s, and BROKER_SERVICES names its login service %q (BROKER_SERVICE_LOGINS); a secret could then name that service as its owner, and a person's login service must grant nothing by itself, so log the account in under a service BROKER_SERVICES does not name", setting, account, person, login.Service)
 		}
 		if bound, binds := cfg.ServicesByAccount[account]; binds {
 			return fmt.Errorf("%s maps the service account %s to %s, and BROKER_SERVICES binds it to the service %q; a launcher logged in as that service would enrol the person's pods as its own workers, with that service's secrets, so take the account out of BROKER_SERVICES or out of %s", setting, account, person, bound, setting)
 		}
-		if providerServices[login] {
-			return fmt.Errorf("%s maps the service account %s to %s, and BROKER_VM_SERVICES names its login service %q (BROKER_SERVICE_LOGINS); the broker registers that setting's services as owners a secret may name, as it does BROKER_SERVICES', and a person's login service must grant nothing by itself, so log the account in under a service BROKER_VM_SERVICES does not name", setting, account, person, login)
+		if providerServices[login.Service] {
+			return fmt.Errorf("%s maps the service account %s to %s, and BROKER_VM_SERVICES names its login service %q (BROKER_SERVICE_LOGINS); the broker registers that setting's services as owners a secret may name, as it does BROKER_SERVICES', and a person's login service must grant nothing by itself, so log the account in under a service BROKER_VM_SERVICES does not name", setting, account, person, login.Service)
 		}
 		// Everywhere an identity provider's own settings name the account: the service a read
 		// entry lists it for, the job list a job entry gives it, and the person an exchange entry
@@ -1707,6 +1947,9 @@ func mappedAccountRefusal(cfg *Config) error {
 		}
 		if pair, paired := pairs[account]; paired {
 			return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_SESSION_ACCOUNT_PAIRS pair %q names it; a pair lets either account take the session names the other holds, so the session names the token exchange binds for the person's account and for the other account would cross, and a person's account shares no session name with another account, so take the account out of the pair or out of %s", setting, account, person, pair, setting)
+		}
+		if handover, named := handoverAccounts[account]; named {
+			return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_SESSION_HANDOVERS entry for the session %q %s; a person's account shares no session name with another principal, so take the account out of the handover or out of %s", setting, account, person, handover.session, handover.direction, setting)
 		}
 	}
 	return nil
@@ -1847,6 +2090,12 @@ func (c Config) RequireAirlock(proxied []string) error {
 			strings.Join(proxied, ", "), "BROKER_AIRLOCK_PROXY_URL", "BROKER_AIRLOCK_CA_CERT_FILE and BROKER_AIRLOCK_CA_KEY_FILE", strings.Join(missing, ", "))
 	}
 	return requireClusterRanges(c.AirlockClusterRanges, c.kubernetesServiceHost)
+}
+
+// TimeUnit is the duration of one "second" for the broker's lease, sweep and boot OAuth secret
+// read: TestSecond when set in a test build, otherwise time.Second.
+func (c Config) TimeUnit() time.Duration {
+	return cmp.Or(c.TestSecond, time.Second)
 }
 
 // loadProxyChain holds the proxy chain's settings to their forms: the pool to its resource name,
@@ -2271,6 +2520,17 @@ func onOffSetting(setting, value string) (bool, error) {
 		return false, fmt.Errorf("%s must be true or false, got %q", setting, text)
 	}
 	return on, nil
+}
+
+// parseTestDuration reads a test-only duration setting, name, whose value raw is set: a Go
+// duration, white space around it ignored, from 1ms to most, and anything else refused naming
+// the setting, both bounds and raw as given.
+func parseTestDuration(name, raw string, most time.Duration) (time.Duration, error) {
+	d, err := time.ParseDuration(strings.TrimSpace(raw))
+	if err != nil || d < time.Millisecond || d > most {
+		return 0, fmt.Errorf("%s must be a Go duration between 1ms and %s, got %q", name, most, raw)
+	}
+	return d, nil
 }
 
 // databasePasswordPlaceholder is the removed BROKER_DATABASE_PASSWORD's placeholder. Load refuses a
@@ -2756,6 +3016,17 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
+	if raw := getenv("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL"); raw != "" {
+		if cfg.kubernetesServiceHost != "" {
+			return Config{}, errors.New("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL is for tests alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out")
+		}
+		if cfg.ProjectAccessURL == "" {
+			return Config{}, errors.New("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL is set and BROKER_PROJECT_ACCESS_URL is not: with no Dispatch URL there is no project-access client; set BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE, or unset BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL")
+		}
+		if cfg.ProjectAccessTestFailureTTL, err = parseTestDuration("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", raw, 2*time.Second); err != nil {
+			return Config{}, err
+		}
+	}
 	if cfg.HoldRequiresDeadline, err = onOffSetting("BROKER_HOLD_REQUIRES_DEADLINE", getenv("BROKER_HOLD_REQUIRES_DEADLINE")); err != nil {
 		return Config{}, err
 	}
@@ -2773,12 +3044,12 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := secondPrefixRefusal(cfg.Secrets.Prefix(), cfg.Secrets.SecondPrefix()); err != nil {
 		return Config{}, err
 	}
-	services, err := parseServiceAccounts("BROKER_SERVICES", getenv("BROKER_SERVICES"))
+	services, err := parseServiceAccounts("BROKER_SERVICES", getenv("BROKER_SERVICES"), false)
 	if err != nil {
 		return Config{}, err
 	}
 	cfg.ServicesByAccount = servicesByAccount(services)
-	logins, err := parseServiceAccounts("BROKER_SERVICE_LOGINS", getenv("BROKER_SERVICE_LOGINS"))
+	logins, err := parseServiceAccounts("BROKER_SERVICE_LOGINS", getenv("BROKER_SERVICE_LOGINS"), true)
 	if err != nil {
 		return Config{}, err
 	}
@@ -2787,12 +3058,15 @@ func Load(getenv func(string) string) (Config, error) {
 	// itself (agent-secrets enroll --pod). What narrows such a login to one pod is
 	// enroll.Service.podUnderTokenLogin rather than this loader, as the ServiceLogins field
 	// doc says. An account BROKER_POD_OPERATORS maps is the exception: mappedAccountRefusal,
-	// below, refuses it.
-	cfg.ServiceLogins = servicesByAccount(logins)
-	if cfg.ServiceEnrollers, err = parseServiceEnrollers("BROKER_SERVICE_ENROLLERS", getenv("BROKER_SERVICE_ENROLLERS"), cfg.ServiceLogins, cfg.ServicesByAccount); err != nil {
+	// below, refuses it. Each login's issuer names are read once the providers' settings are
+	// (serviceLogins, below).
+	if cfg.ServiceEnrollers, err = parseServiceEnrollers("BROKER_SERVICE_ENROLLERS", getenv("BROKER_SERVICE_ENROLLERS"), servicesByAccount(logins), cfg.ServicesByAccount); err != nil {
 		return Config{}, err
 	}
 	if cfg.SessionAccountPairs, err = parseSessionAccountPairs("BROKER_SESSION_ACCOUNT_PAIRS", getenv("BROKER_SESSION_ACCOUNT_PAIRS")); err != nil {
+		return Config{}, err
+	}
+	if cfg.SessionHandovers, err = parseSessionHandovers("BROKER_SESSION_HANDOVERS", getenv("BROKER_SESSION_HANDOVERS")); err != nil {
 		return Config{}, err
 	}
 	if cfg.ServiceAccountSecrets, err = parseServiceAccountSecrets("BROKER_SERVICE_ACCOUNT_SECRETS", getenv("BROKER_SERVICE_ACCOUNT_SECRETS")); err != nil {
@@ -2830,12 +3104,28 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.Identity, err = boot.Load(getenv); err != nil {
 		return Config{}, err
 	}
+	if cfg.ServiceLogins, err = serviceLogins(cfg.Identity, logins); err != nil {
+		return Config{}, err
+	}
+	if len(cfg.SessionHandovers) > 0 {
+		reserved, err := cfg.Identity.Reservations()
+		if err != nil {
+			return Config{}, err
+		}
+		for _, handover := range cfg.SessionHandovers {
+			for _, reservation := range reserved {
+				if handover.Session == reservation.Session {
+					return Config{}, fmt.Errorf("BROKER_SESSION_HANDOVERS names session %q, which the exchange configuration fixes for %q: a fixed name goes to its entry alone", handover.Session, reservation.Principal)
+				}
+			}
+		}
+	}
 	if len(cfg.ServiceLogins) > 0 {
 		if err := cfg.Identity.PodsServed("BROKER_SERVICE_LOGINS"); err != nil {
 			return Config{}, err
 		}
 	}
-	callers, err := parseAPIAccounts("BROKER_API_ACCOUNTS", getenv("BROKER_API_ACCOUNTS"))
+	callers, err := parseAPIAccounts("BROKER_API_ACCOUNTS", getenv("BROKER_API_ACCOUNTS"), cfg.Identity)
 	if err != nil {
 		return Config{}, err
 	}
@@ -2853,6 +3143,7 @@ func Load(getenv func(string) string) (Config, error) {
 		if cfg.APIAccounts == nil {
 			cfg.APIAccounts = map[identity.Account]api.Account{}
 		}
+		account.Issuers = entry.issuers
 		cfg.APIAccounts[entry.account] = account
 		callerKinds[entry.account.Kind] = true
 	}
@@ -2873,7 +3164,7 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, errors.New("BROKER_ENVOY_URL needs BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the broker's own projected ServiceAccount token, which it presents to the listener")
 		}
 	}
-	if cfg.NATS, err = loadNATSCallout(getenv, cfg.Identity.NATSAudience()); err != nil {
+	if cfg.NATS, err = loadNATSCallout(getenv, cfg.Identity); err != nil {
 		return Config{}, err
 	}
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
@@ -2910,10 +3201,6 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := cfg.Identity.WithShared(shared).Check(); err != nil {
 		return Config{}, err
 	}
-	// BROKER_POD_REGISTRARS needs a pod provider that trusts a cluster: its registrars log in
-	// with those tokens and its pods' tokens are verified against the same issuer.
-	// BROKER_POD_REGISTRATION_AUDIENCE is the pod provider's own variable, which its LoadConfig
-	// has already held to every other audience of that issuer's tokens.
 	if cfg.PodRegistrars, err = parsePodRegistrars("BROKER_POD_REGISTRARS", getenv("BROKER_POD_REGISTRARS")); err != nil {
 		return Config{}, err
 	}
@@ -2938,7 +3225,6 @@ func Load(getenv func(string) string) (Config, error) {
 		min, max int
 	}{
 		{"BROKER_LEASE_SECONDS", &cfg.LeaseSeconds, 900, 1, 3600},
-		{"BROKER_LEASE_TEST_SECONDS", &cfg.LeaseTestSeconds, 0, 1, 3600},
 		{"BROKER_SESSION_CARRY_SECONDS", &cfg.SessionCarrySeconds, 43200, 0, 86400},
 		{"BROKER_PROOF_SKEW_SECONDS", &cfg.ProofSkewSeconds, 60, 1, 300},
 		{"BROKER_ACCESS_TOKEN_SECONDS", &cfg.AccessTokenSeconds, 900, 1, 3600},
@@ -2962,6 +3248,14 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		*i.dst = n
 	}
+	if raw := getenv("BROKER_TEST_SECOND"); raw != "" {
+		if cfg.kubernetesServiceHost != "" {
+			return Config{}, errors.New("BROKER_TEST_SECOND is for tests alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out")
+		}
+		if cfg.TestSecond, err = parseTestDuration("BROKER_TEST_SECOND", raw, time.Second); err != nil {
+			return Config{}, err
+		}
+	}
 	if !cfg.SignInOff {
 		if cfg.SignIn, err = parseSignIn(getenv, time.Duration(sessionSeconds)*time.Second); err != nil {
 			return Config{}, err
@@ -2980,10 +3274,15 @@ func Load(getenv func(string) string) (Config, error) {
 	// This refuses pairs an older broker booted: the rule it replaced counted only two thirds
 	// of the lease, so a deployment whose BROKER_LEASE_SECONDS is below the floor this prints
 	// has to raise it before the broker rolls, which operate.md says too.
-	lease, sweep := time.Duration(cfg.LeaseSeconds)*time.Second, time.Duration(cfg.SweepSeconds)*time.Second
-	if model := leasetime.Production(); !model.Survives(lease, sweep) {
-		return Config{}, fmt.Errorf("BROKER_LEASE_SECONDS (%d) is too short for BROKER_SWEEP_SECONDS (%d): a session must outlive a gap of %d s that still counts as a broker serving and the time its renewer then takes to renew. The shortest lease that survives both renewers at this sweep is %d s.",
-			cfg.LeaseSeconds, cfg.SweepSeconds, leasetime.NotServingSweeps*cfg.SweepSeconds, int(model.Shortest(sweep)/time.Second))
+	if cfg.TestSecond == 0 {
+		lease, sweep := time.Duration(cfg.LeaseSeconds)*time.Second, time.Duration(cfg.SweepSeconds)*time.Second
+		if model := leasetime.Production(); !model.Survives(lease, sweep) {
+			return Config{}, fmt.Errorf("BROKER_LEASE_SECONDS (%d) is too short for BROKER_SWEEP_SECONDS (%d): a session must outlive a gap of %d s that still counts as a broker serving and the time its renewer then takes to renew. The shortest lease that survives both renewers at this sweep is %d s.",
+				cfg.LeaseSeconds, cfg.SweepSeconds, leasetime.NotServingSweeps*cfg.SweepSeconds, int(model.Shortest(sweep)/time.Second))
+		}
+	} else if cfg.LeaseSeconds <= leasetime.NotServingSweeps*cfg.SweepSeconds {
+		return Config{}, fmt.Errorf("BROKER_LEASE_SECONDS (%d) must be greater than %d * BROKER_SWEEP_SECONDS (%d) when BROKER_TEST_SECOND is set",
+			cfg.LeaseSeconds, leasetime.NotServingSweeps, cfg.SweepSeconds)
 	}
 	// BROKER_PUBLIC_URL's scheme, http or https and nothing else: every proof, request object and
 	// metadata endpoint the broker names is under this URL, which its clients reach over HTTP.

@@ -97,7 +97,7 @@ func TestTheSuccessorsRouteNamesTheSessionsThatReplacedASession(t *testing.T) {
 	// bound on an acknowledgement and the routes are, so the known-session store's open and reads end
 	// when the server answers them, not at the bus's RequestTimeout on the machine's clock.
 	client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
-	known := openKnownSessionsOn(t, client.Conn, time.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
+	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	const replaced, unrecorded = "ses_successors_route_replaced", "ses_successors_route_unrecorded"
 	registerAs(t, known, "", replaced, "ses_successors_route_a", "ses_successors_route_b")
 	writeHandoverRecords(t, client,
@@ -140,7 +140,7 @@ func TestTheSuccessorsRouteFollowsAChainOfOnePrincipal(t *testing.T) {
 	// bound on an acknowledgement and the routes are, so the known-session store's open and reads end
 	// when the server answers them, not at the bus's RequestTimeout on the machine's clock.
 	client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
-	known := openKnownSessionsOn(t, client.Conn, time.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
+	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	const (
 		first, heir, spare, grandheir = "ses_chain_first", "ses_chain_heir", "ses_chain_spare", "ses_chain_grandheir"
 		stranger, beyond              = "ses_chain_stranger", "ses_chain_beyond"
@@ -184,7 +184,7 @@ func TestTheSuccessorsRouteFollowsAChainOfAnyLength(t *testing.T) {
 	// bound on an acknowledgement and the routes are, so the known-session store's open and reads end
 	// when the server answers them, not at the bus's RequestTimeout on the machine's clock.
 	client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
-	known := openKnownSessionsOn(t, client.Conn, time.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
+	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	chain := make([]string, 11)
 	for i := range chain {
 		chain[i] = fmt.Sprintf("ses_long_chain_%02d", i)
@@ -228,7 +228,7 @@ func TestTheSuccessorsRouteNamesThePrincipalToDispatchAlone(t *testing.T) {
 	// bound on an acknowledgement and the routes are, so the known-session store's open and reads end
 	// when the server answers them, not at the bus's RequestTimeout on the machine's clock.
 	client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
-	known := openKnownSessionsOn(t, client.Conn, time.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
+	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	const replaced, heir = "ses_successors_principal_replaced", "ses_successors_principal_heir"
 	registerAs(t, known, "person:ada@example.com", replaced, heir)
 	writeHandoverRecords(t, client, bus.HandoverSubject("plain-role", replaced, heir))
@@ -272,7 +272,7 @@ func TestTheSuccessorsRouteNamesNoneWhileTheKnownSessionBucketIsNotOpen(t *testi
 	// bound on an acknowledgement and the routes are, so the known-session store's open and reads end
 	// when the server answers them, not at the bus's RequestTimeout on the machine's clock.
 	client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
-	known := openKnownSessionsOn(t, client.Conn, time.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
+	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	const replaced, heir = "ses_successors_shut_replaced", "ses_successors_shut_heir"
 	registerAs(t, known, "example-fleet", replaced, heir)
 	writeHandoverRecords(t, client, bus.HandoverSubject("plain-role", replaced, heir))
@@ -317,7 +317,7 @@ func TestTheSuccessorsRouteAnswersAnUnansweredReadWith503(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	const replaced = "ses_successors_silent_replaced"
-	known := openKnownSessionsOn(t, client.Conn, time.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
+	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	registerAs(t, known, "", replaced, "ses_successors_silent_b")
 	writeHandoverRecords(t, client, bus.HandoverSubject("plain-role", replaced, "ses_successors_silent_b"))
 	mux := http.NewServeMux()
@@ -381,7 +381,7 @@ func TestAnEdgeNamesOnlyTheSuccessorsOfTheTokensProjects(t *testing.T) {
 	)
 	// The three sessions last registered as one principal, as the claim route requires of a
 	// handover, recorded once the edge's own registration of the PRIV one has been.
-	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
+	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 	registerAs(t, rig.deps.known, "example-fleet", replaced, priv, infra)
 
 	if control, recorder := readSuccessors(t, rig.mux, replaced); recorder.Code != http.StatusOK || !slices.Equal(control.Successors, []string{infra, priv}) {

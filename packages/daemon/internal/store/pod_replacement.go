@@ -391,5 +391,5 @@ func endTakenPodHold(ctx context.Context, tx pgx.Tx, project, issue string, fini
 	}
 	return retellStarts(ctx, tx, issue, wakeTask, `where outbox.issue = $1 and `+wakeStartRow+`
 		and exists (select 1 from pod_resumes r where r.project = $2 and r.issue = $1
-			and r.role = outbox.payload->>'role' and r.first_turn_at is null and r.closed_at is null)`, issue, project)
+			and `+startNamesClaim("r.claim")+` and r.first_turn_at is null and r.closed_at is null)`, issue, project)
 }

@@ -30,6 +30,7 @@ import { hostname, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_WATCH_TTL_MS,
@@ -57,14 +58,16 @@ import {
 } from "@legion/envoy-client/askgate-marker";
 import { brokerTokenFor, forgetBrokerClients } from "@legion/envoy-client/broker-credential";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
+import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery";
 import { runDispatchCli } from "@legion/envoy-client/dispatch-cli";
+import { DISPATCH_IN_PROCESS_DEADLINE_MS } from "@legion/envoy-client/dispatch-http";
 import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatch-picture-tools";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { appendResult, readSessionTitle } from "@legion/envoy-client/dispatch-session-state";
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings";
 import { machineID } from "@legion/envoy-client/machine";
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection";
-import { RelayHeader, TaskHeader } from "@legion/envoy-client/relay-frame";
+import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import {
   renderSessionAnswers,
   sessionAnswersFailureLine,
@@ -75,7 +78,7 @@ import {
   startEnvoyStack,
   useEnvoyStackDirectory,
 } from "@legion/envoy-client/test/envoy-stack";
-import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
+import { hang, keyedLayer, keyInFlight } from "@legion/envoy-client/test/keyed-layer";
 import {
   NATS_START_HOOK_MS,
   NATS_STOP_HOOK_MS,
@@ -95,13 +98,10 @@ import {
   HANDLED_ATTEMPT_ENTRY,
   MOVED_ACCEPTED_SEND_REPLY,
   MOVED_BTW_REFUSAL,
+  MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
-import {
-  type EnvoyTaskSignal,
-  envoyPluginInterface,
-  LOCAL_ENVOY_NOTICE,
-} from "@legion/pi-shared/interface";
+import { envoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type {
   ContextUsage,
   HostSlashCommand,
@@ -114,7 +114,6 @@ import {
   refusedForRoleNotHeld,
   subscribeLegionNotice,
 } from "@legion/pi-shared/role-claim-bridge";
-import { takeTaskSignals } from "@legion/pi-shared/task-values";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -133,6 +132,7 @@ import { version as packageVersion } from "../package.json" with { type: "json" 
 import { COMMAND_RECEIPT_ENTRY, readLateCommandReceipt } from "../src/dispatch-command-receipts";
 import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
+import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -173,7 +173,13 @@ import {
 } from "../test/listener-stand-in";
 import { runSessionPod } from "../test/session-pod-report";
 import { shutdownOnFakeClock } from "../test/shutdown-on-fake-clock";
-import type { BranchEntry, CommandContext, SessionContext, TestPi } from "../test/stand-in-host";
+import {
+  type BranchEntry,
+  type CommandContext,
+  createQueuedInputHost,
+  type SessionContext,
+  type TestPi,
+} from "../test/stand-in-host";
 
 // The NATS stand-in, the host mocks and the reset every row starts and ends with, which
 // `consumer-delivery.test.ts` shares.
@@ -195,22 +201,6 @@ const FILE_LISTENER_TOKEN = fixtureSecret("listener");
 const PANE_LISTENER_TOKEN = fixtureSecret("listener");
 /** A pod's projected service-account token, which this machine trades at a stub broker. */
 const MACHINE_IDENTITY_TOKEN = fixtureSecret("machine");
-
-test("a row's fetch that hands on through globalThis.fetch fails at once, naming rowFetch", async () => {
-  // The mistake that recursed without end: the row's wrapper takes `globalThis.fetch`, which is
-  // the harness's recording wrapper, and so is handed its own request again on every call, each
-  // after an await, so no stack ever overflows to stop it.
-  const found = globalThis.fetch;
-  globalThis.fetch = standInFetch(async (input, init) => {
-    await Promise.resolve();
-    return found(input, init);
-  });
-  const failure = await fetch("http://broker.test/v1/oauth/token").then(
-    () => undefined,
-    (error: unknown) => error
-  );
-  expect(String(failure)).toContain("take the fetch to hand on to from rowFetch()");
-});
 
 const targetedDispatchPayload = readFileSync(
   new URL("../../contracts/fixtures/dispatch-targeted-delivery.json", import.meta.url),
@@ -291,6 +281,20 @@ const DIRECT_MESSAGE_BODY = "Where is the dashboard?";
 /** Another direct message from the same person: their next Send, not a retry of the first. */
 const NEXT_MESSAGE_ID = "55555555-5555-4555-8555-555555555555";
 
+const DIRECT_SEND_RELAY_HEADERS = { [RelayHeader.storedAt]: "2026-09-30T00:00:01.123456789Z" };
+
+function expectedDirectSendTiming(body: unknown) {
+  const elapsed =
+    typeof body === "object" && body !== null && "plugin_receipt_to_accept_ms" in body
+      ? body.plugin_receipt_to_accept_ms
+      : undefined;
+  expect(elapsed).toBeWithin(0, Infinity);
+  return {
+    envoy_stored_at: DIRECT_SEND_RELAY_HEADERS[RelayHeader.storedAt],
+    plugin_receipt_to_accept_ms: elapsed,
+  };
+}
+
 /**
  * A person's direct message to ses_delivery from Dispatch's Agents page, as the listener hands the
  * session its delivery frame: no issue, the person as the event's actor, `attempt` (1 unless
@@ -310,6 +314,7 @@ function directDispatchEnvelope(
     readonly bodyTruncated?: boolean;
     readonly broadcastID?: string;
     readonly messageID?: string;
+    readonly sessionID?: string;
     readonly topic?: string;
   } = {}
 ): string {
@@ -333,7 +338,7 @@ function directDispatchEnvelope(
           id: frame.messageID ?? DIRECT_MESSAGE_ID,
           in_reply_to: null,
           issue_key: null,
-          target: "session:ses_delivery",
+          target: `session:${frame.sessionID ?? "ses_delivery"}`,
         },
         type: "message.created",
       },
@@ -342,7 +347,7 @@ function directDispatchEnvelope(
     payload_summary: body,
     source: "dispatch",
     source_event_id: "1",
-    topic: frame.topic ?? "notifications.agent.ses_delivery",
+    topic: frame.topic ?? `notifications.agent.${frame.sessionID ?? "ses_delivery"}`,
     trace_id: dedupeKey,
   });
 }
@@ -397,7 +402,8 @@ const acceptOnce =
 function acceptResponse(
   attempt: number,
   answer: AcceptAnswer,
-  messageID = DIRECT_MESSAGE_ID
+  messageID = DIRECT_MESSAGE_ID,
+  sessionID = "ses_delivery"
 ): Response {
   if ("reject" in answer) throw new TypeError(answer.reject);
   const headers: Record<string, string> = { "content-type": "application/json" };
@@ -410,6 +416,7 @@ function acceptResponse(
   const accepted = {
     ...storedAttempt(attempt, answer.delivery ?? "steer", messageID),
     accepted_as: "user_turn",
+    session_id: sessionID,
   };
   const body = answer.body === undefined ? DIRECT_MESSAGE_BODY : answer.body;
   return new Response(JSON.stringify(body === null ? accepted : { ...accepted, body }), {
@@ -432,6 +439,7 @@ async function bootDirectSession(
   query: string,
   options: {
     readonly accept?: (count: number) => AcceptAnswer | Promise<AcceptAnswer>;
+    readonly replyRefusal?: (count: number) => Response | undefined;
     readonly entries?: readonly unknown[];
     readonly branch?: readonly unknown[];
     /** Answers a Dispatch request the fixture has no answer of its own for: the pictures a
@@ -455,6 +463,8 @@ async function bootDirectSession(
     readonly getCommands?: () => readonly HostSlashCommand[];
     readonly idle?: () => boolean;
     readonly abort?: SessionContext["abort"];
+    readonly withdrawQueued?: SessionContext["withdrawQueued"];
+    readonly sessionID?: string;
     /** The host's `ctx.getContextUsage`, which a host that predates it lacks. */
     readonly contextUsage?: () => ContextUsage | undefined;
     /** The host's own session id, read live: the fixture's fixed `ses_delivery` by default, and
@@ -508,7 +518,8 @@ async function bootDirectSession(
             acceptResponse(
               Number(url.pathname.split("/").at(-2)),
               answer,
-              url.pathname.split("/").at(-4)
+              url.pathname.split("/").at(-4),
+              options.sessionID
             ),
           { judged: () => true }
         )(input, init);
@@ -532,6 +543,11 @@ async function bootDirectSession(
         // dispatch-http.ts), so the reply would fail and the session would post its failure as a
         // second reply after the row had read the first.
         const key = new Headers(init?.headers).get("Idempotency-Key");
+        const refusal = options.replyRefusal?.(replies.length);
+        if (refusal !== undefined) {
+          if (key !== null) refusal.headers.set("Idempotency-Key", key);
+          return refusal;
+        }
         return Response.json(
           {},
           { status: 201, ...(key !== null && { headers: { "Idempotency-Key": key } }) }
@@ -594,11 +610,12 @@ async function bootDirectSession(
     getCommands: options.getCommands ?? (() => []),
   });
   const prior = options.entries ?? [];
-  const base = sessionContext("ses_delivery");
+  const base = sessionContext(options.sessionID ?? "ses_delivery");
   const context = withSessionAbort(
     {
       ...base,
       ...(options.idle !== undefined && { isIdle: options.idle }),
+      ...(options.withdrawQueued !== undefined && { withdrawQueued: options.withdrawQueued }),
       ...(options.contextUsage !== undefined && { getContextUsage: options.contextUsage }),
       ...(options.cwd !== undefined && { cwd: options.cwd }),
       ...(options.sideTurn !== undefined && {
@@ -620,7 +637,9 @@ async function bootDirectSession(
   await rowScope.run(currentRow, async () => {
     await fixture.handlers.get("session_start")?.({}, context);
   });
-  const agent = natsState.controls.get("notifications.agent.ses_delivery");
+  const agent = natsState.controls.get(
+    `notifications.agent.${options.sessionID ?? "ses_delivery"}`
+  );
   if (agent === undefined) throw new Error("agent subject was not subscribed");
   const delivered = (count: number): Promise<void> => {
     const waiter = Promise.withResolvers<void>();
@@ -704,14 +723,1153 @@ describe("the live view's stop", () => {
   }
 
   async function bootStop(name: string, options?: Parameters<typeof bootDirectSession>[1]) {
-    const { fixture, context } = await bootDirectSession(`stop-${name}`, options);
+    const fixtureResult = await bootDirectSession(`stop-${name}`, options);
+    const { fixture, context } = fixtureResult;
     const emit = (name: string, event: unknown = {}, at = context) => {
       const handler = fixture.handlers.get(name);
       if (handler === undefined) throw new Error(`No host handler for ${name}`);
       return handler(event, at);
     };
-    return { context, emit };
+    return { ...fixtureResult, emit };
   }
+
+  const stopEntries = (fixture: PiFixture) =>
+    fixture.entries.filter((entry) => entry.customType === STOP_WITHDRAWN_ENTRY);
+
+  const relayAnswers = (subject: string): string[] =>
+    natsState.published
+      .filter((packet) => packet.subject === subject)
+      .map((packet) => new TextDecoder().decode(packet.data));
+
+  const queuedMessageID = (n: number) => `77777777-7777-4777-8777-${String(n).padStart(12, "0")}`;
+
+  function holdDispatchPicture(slug: string) {
+    const address = `dispatch://LEGION-1/artifact/${slug}@v1`;
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
+    const picture = Promise.withResolvers<Response>();
+    const reading = Promise.withResolvers<void>();
+    return {
+      address,
+      body: `Look:\n\n![shot.png](${address})`,
+      reading: reading.promise,
+      release: () =>
+        picture.resolve(new Response(png, { headers: { "Content-Type": "image/png" } })),
+      dispatch: (url: URL) => {
+        if (url.pathname === `/api/v1/issues/LEGION-1/artifacts/${slug}`) {
+          return Response.json({
+            id: `${slug}-id`,
+            kind: "image",
+            name: "shot.png",
+            versions: [{ mime: "image/png", number: 1, size: png.length }],
+          });
+        }
+        if (url.pathname === `/api/v1/artifacts/${slug}-id/versions/1`) {
+          reading.resolve();
+          return picture.promise;
+        }
+        return undefined;
+      },
+    };
+  }
+
+  test("a stop withdraws queued steers and asides before abort in one synchronous turn, settles their claims and records one private entry; a card stays", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture, inputs, replies } = await bootStop("withdraw", {
+      ...host,
+      accept: (count) => ({ accepted: true, delivery: count === 2 ? "aside" : "steer" }),
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    const steer = directDispatchEnvelope("steer", "stop-steer", { messageID: NEXT_MESSAGE_ID });
+    const aside = directDispatchEnvelope("aside", "stop-aside", {
+      actor: { id: "bob", kind: "user" },
+    });
+    agent.push(steer, "stop-steer-claim");
+    agent.push(aside, "stop-aside-claim");
+    agent.push(targetedCommentEnvelope("aside", "stop-card"), "stop-card-claim");
+    await settled("the steer, aside and card to reach the host", delivered(3));
+    await settle();
+    expect(host.queued.map((input) => input.tag)).toEqual([NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID]);
+    expect(relayAnswers("stop-steer-claim")).toEqual(["received"]);
+    expect(relayAnswers("stop-aside-claim")).toEqual(["received"]);
+    expect(fixture.deliveries).toHaveLength(1);
+
+    await interrupt(turnId, "withdraw-stop");
+    await interrupt(turnId, "joined-withdraw-stop");
+    expect(host.calls).toEqual([
+      {
+        kind: "withdraw",
+        tags: [NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID],
+        options: { forInterrupt: true },
+        sessionID: session,
+      },
+      { kind: "abort" },
+      { kind: "after-withdraw" },
+    ]);
+    expect(host.queued).toEqual([]);
+    expect(answers("withdraw-stop")).toEqual([]);
+    await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+    const answer = { ...stopped, withdrawn: [NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID] };
+    expect(answers("withdraw-stop")).toEqual([answer]);
+    expect(answers("joined-withdraw-stop")).toEqual([answer]);
+    expect(stopEntries(fixture)).toEqual([
+      {
+        type: "custom",
+        customType: STOP_WITHDRAWN_ENTRY,
+        data: { turnId, messageIds: [NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID], at: expect.any(Number) },
+      },
+    ]);
+    expect(relayAnswers("stop-steer-claim")).toEqual(["received", "done"]);
+    expect(relayAnswers("stop-aside-claim")).toEqual(["received", "done"]);
+    expect(relayAnswers("stop-card-claim")).toEqual(["received"]);
+    for (const key of ["stop-steer", "stop-aside"]) {
+      expect(fixture.entries).toContainEqual({
+        type: "custom",
+        customType: REPLAY_DELIVERED_ENTRY,
+        data: expect.objectContaining({ event_id: `dispatch-${key}` }),
+      });
+    }
+    // A repeated relay frame is done, never released for redelivery as a card or run again.
+    agent.push(steer, "stop-steer-repeat");
+    agent.push(aside, "stop-aside-repeat");
+    await settle();
+    expect(inputs).toHaveLength(2);
+    expect(fixture.deliveries).toHaveLength(1);
+    expect(fixture.deliveries[0]?.customType).toBe("envoy-message");
+    expect(relayAnswers("stop-steer-repeat")).toEqual(["received", "done"]);
+    expect(relayAnswers("stop-aside-repeat")).toEqual(["received", "done"]);
+    expect(replies).toEqual([]);
+    expect(stopEntries(fixture)).toHaveLength(1);
+  });
+
+  test("a real Stop's private record excludes the queued Send from fresh and cached automatic reference context", async () => {
+    const body = "Withdraw this queued reference-only input.";
+    const keep: SessionAnswer = {
+      kind: "message",
+      relation: "sent_you_a_message",
+      id: "unrelated-reference",
+      at: new Date().toISOString(),
+      author: { kind: "user", id: "bob" },
+      text: "Keep this unrelated person's message.",
+      owner: null,
+      ref: null,
+      href: "/agents/ses_delivery/live",
+    };
+    const queued = { ...keep, id: NEXT_MESSAGE_ID, text: body };
+    let failing = false;
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("withdraw-reference-context", {
+      ...host,
+      idle: () => false,
+      accept: () => ({ accepted: true, body }),
+      dispatch: (url) =>
+        url.pathname === "/api/v1/agents/ses_delivery/answers"
+          ? Response.json(failing ? {} : { session_id: session, total: 2, items: [queued, keep] })
+          : undefined,
+    });
+    await watch();
+    await emit("agent_start");
+    agent.push(
+      directDispatchEnvelope("steer", "stop-reference-send", {
+        body,
+        messageID: NEXT_MESSAGE_ID,
+      }),
+      "stop-reference-claim"
+    );
+    await settled("the queued reference Send", delivered(1));
+    await interrupt(running(), "stop-reference");
+    await emit("agent_end");
+    expect(stopEntries(fixture)).toHaveLength(1);
+    const prompt = {
+      role: "user",
+      content: [{ type: "text", text: "Answer an unrelated question." }],
+      timestamp: Date.now(),
+    };
+    for (const cached of [false, true]) {
+      failing = cached;
+      const result = await emit("context", { messages: [prompt] });
+      expect(JSON.stringify(result)).not.toContain(body);
+      expect(JSON.stringify(result)).not.toContain(STOP_WITHDRAWN_ENTRY);
+      expect(JSON.stringify(result)).toContain(keep.text);
+    }
+  });
+
+  test("withdrawn inputs remain reportable after the initial Stop deadline through the late-answer window", async () => {
+    const host = createQueuedInputHost();
+    const abortPending = Promise.withResolvers<void>();
+    const { agent, delivered, emit, fixture } = await bootStop("withdraw-late-stop-answer", {
+      ...host,
+      abort: () => {
+        expect(relayAnswers("late-stop-answer-claim")).toEqual(["received"]);
+        expect(stopEntries(fixture)).toEqual([]);
+        expect(
+          fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
+        ).toEqual([]);
+        host.abort();
+        return abortPending.promise;
+      },
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    agent.push(directDispatchEnvelope("steer", "late-stop-answer"), "late-stop-answer-claim");
+    await delivered(1);
+    jest.useFakeTimers();
+    try {
+      await interrupt(turnId, "late-stop-answer");
+      expect(relayAnswers("late-stop-answer-claim")).toEqual(["received", "done"]);
+      jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_ANSWER_MS);
+      expect(answers("late-stop-answer")).toEqual([]);
+      jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS - 1);
+      await emit("agent_end");
+      expect(answers("late-stop-answer")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+      expect(stopEntries(fixture)).toEqual([
+        {
+          type: "custom",
+          customType: STOP_WITHDRAWN_ENTRY,
+          data: { turnId, messageIds: [DIRECT_MESSAGE_ID], at: expect.any(Number) },
+        },
+      ]);
+      expect(fixture.entries).toContainEqual({
+        type: "custom",
+        customType: REPLAY_DELIVERED_ENTRY,
+        data: expect.objectContaining({ event_id: "dispatch-late-stop-answer" }),
+      });
+      expect(host.calls.map((call) => call.kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
+    } finally {
+      abortPending.resolve();
+      jest.useRealTimers();
+    }
+  });
+
+  test("a Stop reply carrying withdrawals expires exactly at the shared late-answer cutoff", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("withdraw-late-cutoff", {
+      ...host,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    agent.push(directDispatchEnvelope("steer", "late-cutoff"), "late-cutoff-claim");
+    await delivered(1);
+    jest.useFakeTimers();
+    const warn = spyOn(logger, "warn");
+    try {
+      await interrupt(running(), "late-cutoff");
+      jest.advanceTimersByTime(
+        AGENT_STREAM_INTERRUPT_ANSWER_MS + AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS - 1
+      );
+      expect(warn).not.toHaveBeenCalledWith(
+        "envoy: an agent stream stop reply expired",
+        expect.anything()
+      );
+      jest.advanceTimersByTime(1);
+      expect(warn).toHaveBeenCalledWith("envoy: an agent stream stop reply expired", {
+        sessionID: session,
+        withdrawn: [DIRECT_MESSAGE_ID],
+      });
+      await emit("agent_end");
+      expect(answers("late-cutoff")).toEqual([]);
+      expect(relayAnswers("late-cutoff-claim")).toEqual(["received", "done"]);
+      expect(stopEntries(fixture)).toHaveLength(1);
+      expect(host.calls.filter((call) => call.kind === "abort")).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+      warn.mockRestore();
+    }
+  });
+
+  test.each([false, true])(
+    "a synchronous abort exception releases withdrawn claims without a ledger or private entry (synchronous agent_end: %s)",
+    async (synchronousEnd) => {
+      const hostAnswer = Promise.withResolvers<UserInputResult>();
+      const host = createQueuedInputHost(() => hostAnswer.promise);
+      let end: (() => void) | undefined;
+      const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(
+        `withdraw-abort-throws-${synchronousEnd}`,
+        {
+          ...host,
+          abort: () => {
+            host.abort();
+            end?.();
+            expect(answers("withdraw-abort-throws")).toEqual([]);
+            expect(relayAnswers("withdraw-abort-throws-claim")).toEqual(["received"]);
+            throw new Error("abort failed after host withdrawal");
+          },
+          idle: () => false,
+        }
+      );
+      if (synchronousEnd) end = () => void emit("agent_end");
+      const message = directDispatchEnvelope("steer", "withdraw-abort-throws");
+      await watch();
+      await emit("agent_start");
+      agent.push(message, "withdraw-abort-throws-claim");
+      await delivered(1);
+      try {
+        await interrupt(running(), "withdraw-abort-throws");
+        const failure = {
+          outcome: "cannot_stop",
+          reason: "Oh My Pi's abort failed: abort failed after host withdrawal",
+          v: protocol,
+        };
+        expect(answers("withdraw-abort-throws")).toEqual([failure]);
+        expect(host.queued).toEqual([]);
+        expect(relayAnswers("withdraw-abort-throws-claim")).toEqual(["received", "nak"]);
+        expect(stopEntries(fixture)).toEqual([]);
+        expect(
+          fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
+        ).toEqual([]);
+        hostAnswer.resolve({ handled: "prompt" });
+        await settle();
+        expect(replies).toEqual([]);
+        expect(relayAnswers("withdraw-abort-throws-claim")).toEqual(["received", "nak"]);
+        agent.push(message, "withdraw-abort-throws-redelivered");
+        await settled("the released frame to return as a card", delivered(2));
+        expect(accepts).toHaveLength(1);
+        expect(inputs).toHaveLength(1);
+        expect(fixture.deliveries).toHaveLength(1);
+        expect(stopEntries(fixture)).toEqual([]);
+        await emit("agent_end");
+        expect(answers("withdraw-abort-throws")).toEqual([failure]);
+        expect(host.calls.filter((call) => call.kind === "abort")).toHaveLength(1);
+      } finally {
+        hostAnswer.resolve({ handled: "withdrawn" });
+        await settle();
+      }
+    }
+  );
+
+  test("a withdrawal is included when abort emits agent_end synchronously", async () => {
+    const host = createQueuedInputHost();
+    let end: (() => void) | undefined;
+    const { agent, delivered, emit, fixture } = await bootStop("withdraw-sync-end", {
+      ...host,
+      abort: () => {
+        host.abort();
+        end?.();
+        expect(answers("withdraw-sync-end")).toEqual([]);
+        expect(stopEntries(fixture)).toEqual([]);
+        expect(
+          fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
+        ).toEqual([]);
+      },
+      idle: () => false,
+    });
+    end = () => {
+      void emit("agent_end");
+    };
+    await watch();
+    await emit("agent_start");
+    agent.push(directDispatchEnvelope("steer", "stop-sync-queued"));
+    await delivered(1);
+    await interrupt(running(), "withdraw-sync-end");
+    expect(answers("withdraw-sync-end")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+    expect(host.calls.map((call) => call.kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
+    expect(stopEntries(fixture)).toHaveLength(1);
+  });
+
+  test("on a host without withdrawQueued a stop only aborts and names no message", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture, replies } = await bootStop("old-host-queue", {
+      abort: host.abort,
+      sendUserInput: host.sendUserInput,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    agent.push(directDispatchEnvelope("steer", "old-host-queued"));
+    await delivered(1);
+    const warn = spyOn(logger, "warn");
+    try {
+      await interrupt(running(), "old-host-stop");
+      await emit("agent_end");
+      expect(answers("old-host-stop")).toEqual([stopped]);
+      expect(host.calls).toEqual([{ kind: "abort" }]);
+      expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+      expect(stopEntries(fixture)).toEqual([]);
+      expect(replies).toEqual([]);
+      expect(warn).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ error: expect.any(String), sessionID: session })
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("a host whose withdrawQueued throws still has its turn stopped, names no message and records no entry", async () => {
+    const host = createQueuedInputHost();
+    const withdrawQueued = mock(() => {
+      throw new Error("withdrawal failed inside the host");
+    });
+    const { agent, delivered, emit, fixture } = await bootStop("withdraw-throws", {
+      abort: host.abort,
+      sendUserInput: host.sendUserInput,
+      withdrawQueued,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    agent.push(directDispatchEnvelope("steer", "withdraw-throws-queued"));
+    await delivered(1);
+    await interrupt(running(), "withdraw-throws-stop");
+    // The withdrawal is added to the stop; its failure must not keep the turn running.
+    expect(withdrawQueued).toHaveBeenCalledTimes(1);
+    expect(host.calls).toEqual([{ kind: "abort" }]);
+    await emit("agent_end");
+    expect(answers("withdraw-throws-stop")).toEqual([stopped]);
+    expect(stopEntries(fixture)).toEqual([]);
+  });
+
+  test("an appendEntry failure after withdrawal still aborts and answers stopped with the withdrawn id", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("withdraw-entry-throws", {
+      ...host,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    agent.push(directDispatchEnvelope("steer", "withdraw-entry-throws-queued"));
+    await delivered(1);
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+
+    // appendEntry writes through this fixture's entries array.
+    const push = fixture.entries.push;
+    const append = spyOn(fixture.entries, "push").mockImplementation((...entries) => {
+      if (entries.some((entry) => entry.customType === STOP_WITHDRAWN_ENTRY))
+        throw new Error("private withdrawal entry could not be written");
+      return push.apply(fixture.entries, entries);
+    });
+    try {
+      await interrupt(turnId, "withdraw-entry-throws-stop");
+      expect(host.calls.map((call) => call.kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
+      expect(host.queued).toEqual([]);
+      expect(answers("withdraw-entry-throws-stop")).toEqual([]);
+      await emit("agent_end");
+      expect(answers("withdraw-entry-throws-stop")).toEqual([
+        { ...stopped, withdrawn: [DIRECT_MESSAGE_ID] },
+      ]);
+      expect(stopEntries(fixture)).toEqual([]);
+    } finally {
+      append.mockRestore();
+    }
+  });
+
+  test("a throwing abort releases accepted picture and ordered-handoff inputs without recording or handing them", async () => {
+    const host = createQueuedInputHost();
+    const picture = holdDispatchPicture("abort-throws-before-handoff");
+    const { agent, emit, fixture, inputs, delivered, replies } = await bootStop(
+      "abort-throws-before-handoff",
+      {
+        ...host,
+        abort: () => {
+          host.abort();
+          expect(inputs).toEqual([]);
+          expect(stopEntries(fixture)).toEqual([]);
+          throw new Error("abort failed before handoff");
+        },
+        accept: (count) => ({
+          accepted: true,
+          body: count === 1 ? picture.body : `Waiting input ${count}`,
+        }),
+        dispatch: picture.dispatch,
+        idle: () => false,
+      }
+    );
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    try {
+      agent.push(
+        directDispatchEnvelope("steer", "abort-throws-picture", { body: picture.body }),
+        "abort-throws-picture-claim"
+      );
+      await settled("the picture read before the throwing abort", picture.reading);
+      agent.push(
+        directDispatchEnvelope("steer", "abort-throws-ordered", { messageID: NEXT_MESSAGE_ID }),
+        "abort-throws-ordered-claim"
+      );
+      await until(
+        "both inputs to be accepted before the throwing abort",
+        () =>
+          fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY).length === 2
+      );
+      await interrupt(turnId, "abort-throws-before-handoff");
+      expect(answers("abort-throws-before-handoff")).toEqual([
+        {
+          outcome: "cannot_stop",
+          reason: "Oh My Pi's abort failed: abort failed before handoff",
+          v: protocol,
+        },
+      ]);
+      await until(
+        "both canceled inputs to release their frames",
+        () =>
+          relayAnswers("abort-throws-picture-claim").includes("nak") &&
+          relayAnswers("abort-throws-ordered-claim").includes("nak")
+      );
+      expect(relayAnswers("abort-throws-picture-claim")).toEqual(["received", "nak"]);
+      expect(relayAnswers("abort-throws-ordered-claim")).toEqual(["received", "nak"]);
+      expect(inputs).toEqual([]);
+      expect(stopEntries(fixture)).toEqual([]);
+      expect(
+        fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
+      ).toEqual([]);
+      const messageID = queuedMessageID(3);
+      agent.push(directDispatchEnvelope("steer", "after-abort-throws", { messageID }));
+      await settled("a new input to pass the canceled picture and ordered handoffs", delivered(1));
+      expect(inputs.map((input) => input.options)).toEqual([{ tag: messageID }]);
+      expect(replies).toEqual([]);
+    } finally {
+      picture.release();
+      await settle();
+    }
+    expect(inputs).toHaveLength(1);
+    expect(stopEntries(fixture)).toEqual([]);
+  });
+
+  test("Sends accepted while pictures load or ordered handoff waits are withdrawn before they reach the host, in acceptance order", async () => {
+    const host = createQueuedInputHost();
+    const slug = "stop-before-picture-handoff";
+    const picture = holdDispatchPicture(slug);
+    const { address, body } = picture;
+    const { accepts, agent, context, emit, fixture, inputs, replies } = await bootStop(slug, {
+      ...host,
+      accept: (count) => ({ accepted: true, body: count === 1 ? body : "Waiting behind pictures" }),
+      dispatch: picture.dispatch,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    const first = directDispatchEnvelope("steer", slug, { body });
+    const second = directDispatchEnvelope("steer", `${slug}-next`, { messageID: NEXT_MESSAGE_ID });
+    try {
+      agent.push(first, "picture-stop-claim");
+      await settled("the accepted Send's picture load", picture.reading);
+      agent.push(second, "ordered-stop-claim");
+      await until(
+        "both Sends to be accepted before ordered handoff",
+        () =>
+          fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY).length === 2
+      );
+      expect(accepts).toHaveLength(2);
+      expect(inputs).toEqual([]);
+      await interrupt(turnId, "before-handoff-stop");
+      await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+      expect(answers("before-handoff-stop")).toEqual([
+        { ...stopped, withdrawn: [DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID] },
+      ]);
+    } finally {
+      picture.release();
+    }
+    await until(
+      "both withdrawn pre-handoff claims to settle",
+      () =>
+        relayAnswers("picture-stop-claim").includes("done") &&
+        relayAnswers("ordered-stop-claim").includes("done")
+    );
+    agent.push(first, "picture-stop-repeat");
+    agent.push(second, "ordered-stop-repeat");
+    await settle();
+    expect(inputs).toEqual([]);
+    expect(fixture.deliveries).toEqual([]);
+    expect(replies).toEqual([]);
+    expect(stopEntries(fixture)).toHaveLength(1);
+    expect(shownPictures(session).has(address)).toBe(false);
+    expect(
+      matchInjectedUserTurn(session, {
+        role: "user",
+        tag: DIRECT_MESSAGE_ID,
+        timestamp: 10,
+      })
+    ).toBeUndefined();
+    expect(
+      await fixture.handlers.get("input")?.({ source: "extension", text: body }, context)
+    ).toBeUndefined();
+    expect(relayAnswers("picture-stop-claim")).toEqual(["received", "done"]);
+    expect(relayAnswers("ordered-stop-claim")).toEqual(["received", "done"]);
+  });
+
+  test("an old host keeps accepted Sends waiting for pictures and ordered handoff after Stop", async () => {
+    const host = createQueuedInputHost();
+    const slug = "old-host-stop-before-handoff";
+    const picture = holdDispatchPicture(slug);
+    const { agent, delivered, emit, fixture, inputs, replies } = await bootStop(slug, {
+      abort: host.abort,
+      sendUserInput: host.sendUserInput,
+      accept: (count) => ({
+        accepted: true,
+        body: count === 1 ? picture.body : "Old host ordered handoff",
+      }),
+      dispatch: picture.dispatch,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    try {
+      agent.push(directDispatchEnvelope("steer", slug, { body: picture.body }));
+      await settled("the old host's accepted picture Send", picture.reading);
+      agent.push(directDispatchEnvelope("steer", `${slug}-next`, { messageID: NEXT_MESSAGE_ID }));
+      await until(
+        "both old-host Sends to be accepted",
+        () =>
+          fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY).length === 2
+      );
+      await interrupt(running(), "old-host-before-handoff");
+      await emit("agent_end");
+      expect(answers("old-host-before-handoff")).toEqual([stopped]);
+      expect(stopEntries(fixture)).toEqual([]);
+      expect(inputs).toEqual([]);
+    } finally {
+      picture.release();
+    }
+    await settled("both accepted Sends to reach the old host after Stop", delivered(2));
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID]);
+    expect(host.calls).toEqual([{ kind: "abort" }]);
+    expect(replies).toEqual([]);
+  });
+
+  test.each(["withdrawn", "prompt"] as const)(
+    "a sendUserInput answer of %s after withdrawal posts no reply and changes no disposition",
+    async (handled) => {
+      const answer = Promise.withResolvers<UserInputResult>();
+      const host = createQueuedInputHost(() => answer.promise);
+      const picture = holdDispatchPicture(`late-answer-${handled}`);
+      picture.release();
+      const { agent, context, delivered, emit, fixture, inputs, replies } = await bootStop(
+        `late-answer-${handled}`,
+        {
+          ...host,
+          accept: () => ({ accepted: true, body: picture.body }),
+          dispatch: picture.dispatch,
+          idle: () => false,
+        }
+      );
+      await watch();
+      await emit("agent_start");
+      const envelope = directDispatchEnvelope("steer", `late-answer-${handled}`, {
+        body: picture.body,
+      });
+      try {
+        agent.push(envelope, "late-answer-claim");
+        await delivered(1);
+        await interrupt(running(), "late-answer-stop");
+        await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+        expect(answers("late-answer-stop")).toEqual([
+          { ...stopped, withdrawn: [DIRECT_MESSAGE_ID] },
+        ]);
+        expect(relayAnswers("late-answer-claim")).toEqual(["received", "done"]);
+        expect(
+          await fixture.handlers.get("input")?.(
+            { source: "extension", text: picture.body },
+            context
+          )
+        ).toBeUndefined();
+        expect(shownPictures(session).has(picture.address)).toBe(false);
+      } finally {
+        answer.resolve({ handled, output: "Output prepared before Stop." });
+      }
+      const recorded = fixture.entries.filter(
+        (entry) => entry.customType === REPLAY_DELIVERED_ENTRY
+      );
+      await settle();
+      await emit("message_end", {
+        message: { role: "user", tag: DIRECT_MESSAGE_ID, content: picture.body, timestamp: 10 },
+      });
+      agent.push(envelope, "late-answer-repeat");
+      await settle();
+      expect(replies).toEqual([]);
+      expect(inputs).toHaveLength(1);
+      expect(fixture.deliveries).toEqual([]);
+      expect(host.queued).toEqual([]);
+      expect(stopEntries(fixture)).toHaveLength(1);
+      expect(
+        fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
+      ).toEqual(recorded);
+      expect(
+        matchInjectedUserTurn(session, {
+          role: "user",
+          tag: DIRECT_MESSAGE_ID,
+          timestamp: 11,
+        })
+      ).toBeUndefined();
+      expect(relayAnswers("late-answer-repeat")).toEqual(["received", "done"]);
+      expect(
+        await fixture.handlers.get("input")?.({ source: "extension", text: picture.body }, context)
+      ).toBeUndefined();
+      expect(shownPictures(session).has(picture.address)).toBe(false);
+    }
+  );
+
+  test("a written Send is not offered for withdrawal, and taken input is not named in the answer", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("written-and-taken", {
+      ...host,
+      accept: () => ({ accepted: true }),
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const ids = [DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID, queuedMessageID(3)];
+    for (const [index, messageID] of ids.entries()) {
+      agent.push(directDispatchEnvelope("steer", `written-and-taken-${index}`, { messageID }));
+    }
+    await delivered(3);
+    await emit("message_end", {
+      message: {
+        role: "user",
+        tag: DIRECT_MESSAGE_ID,
+        content: DIRECT_MESSAGE_BODY,
+        timestamp: 10,
+      },
+    });
+    host.write(DIRECT_MESSAGE_ID);
+    host.take(NEXT_MESSAGE_ID);
+    await interrupt(running(), "written-and-taken-stop");
+    await emit("agent_end");
+    expect(host.calls[0]).toEqual({
+      kind: "withdraw",
+      tags: [NEXT_MESSAGE_ID, ids[2]],
+      options: { forInterrupt: true },
+      sessionID: session,
+    });
+    expect(answers("written-and-taken-stop")).toEqual([{ ...stopped, withdrawn: [ids[2]] }]);
+    expect(stopEntries(fixture)).toEqual([
+      expect.objectContaining({
+        data: { turnId: expect.any(String), messageIds: [ids[2]], at: expect.any(Number) },
+      }),
+    ]);
+  });
+
+  test("a stop naming an ended turn withdraws nothing from the current turn", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("stale-with-queue", {
+      ...host,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const old = running();
+    await emit("agent_end");
+    await emit("agent_start");
+    const live = running();
+    agent.push(directDispatchEnvelope("steer", "stale-stop-queued"));
+    await delivered(1);
+    await interrupt(old, "stale-with-queue");
+    expect(answers("stale-with-queue")).toEqual([nothingToStop]);
+    expect(running()).toBe(live);
+    expect(host.calls).toEqual([]);
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    expect(stopEntries(fixture)).toEqual([]);
+  });
+
+  test("a Stop withdraws no Send from another session", async () => {
+    const host = createQueuedInputHost();
+    const first = await bootStop("first-session-queue", { ...host, idle: () => false });
+    await watch();
+    await first.emit("agent_start");
+    const turnId = running();
+    first.agent.push(directDispatchEnvelope("steer", "first-session-queued"));
+    await first.delivered(1);
+
+    const otherID = "ses_other_stop_queue";
+    const otherHost = createQueuedInputHost();
+    const other = await bootStop("other-session-queue", {
+      ...otherHost,
+      sessionID: otherID,
+      idle: () => false,
+    });
+    other.agent.push(
+      directDispatchEnvelope("steer", "other-session-queued", {
+        messageID: NEXT_MESSAGE_ID,
+        sessionID: otherID,
+      })
+    );
+    await other.delivered(1);
+    await interrupt(turnId, "first-session-stop");
+    await first.emit("agent_end");
+    expect(answers("first-session-stop")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+    expect(host.queued).toEqual([]);
+    expect(otherHost.calls).toEqual([]);
+    expect(otherHost.queued.map((input) => input.tag)).toEqual([NEXT_MESSAGE_ID]);
+    expect(stopEntries(other.fixture)).toEqual([]);
+    expect(
+      matchInjectedUserTurn(otherID, {
+        role: "user",
+        tag: NEXT_MESSAGE_ID,
+        timestamp: 10,
+      })
+    ).toBe(NEXT_MESSAGE_ID);
+  });
+
+  test("the 101st eligible Send is refused before accept while 100 slots include host promises, pictures and ordered handoffs; Stop frees them all", async () => {
+    const hostAnswer = Promise.withResolvers<UserInputResult>();
+    const host = createQueuedInputHost(() => hostAnswer.promise);
+    const slug = "stop-queue-bound";
+    const picture = holdDispatchPicture(slug);
+    const ids = Array.from({ length: 100 }, (_, index) => queuedMessageID(100 - index));
+    const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(slug, {
+      ...host,
+      accept: (count) => ({
+        accepted: true,
+        body: count === 51 ? picture.body : `Queued Send ${count}`,
+      }),
+      dispatch: picture.dispatch,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    try {
+      for (const [index, messageID] of ids.slice(0, 50).entries()) {
+        agent.push(directDispatchEnvelope("steer", `${slug}-${index}`, { messageID }));
+      }
+      await settled("50 host calls whose answers are still pending", delivered(50));
+      agent.push(directDispatchEnvelope("steer", `${slug}-50`, { messageID: ids[50] }));
+      await settled("the 51st accepted Send's picture load", picture.reading);
+      for (const [index, messageID] of ids.slice(51).entries()) {
+        agent.push(directDispatchEnvelope("steer", `${slug}-${index + 51}`, { messageID }));
+      }
+      await until(
+        "all 100 accepted Sends, including ordered handoffs",
+        () =>
+          fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY).length ===
+          100
+      );
+      expect(inputs).toHaveLength(50);
+      const refused = queuedMessageID(101);
+      agent.push(directDispatchEnvelope("steer", `${slug}-refused`, { messageID: refused }));
+      // An erroneous accept is a completed disposition too: fail here, not on a missing reply.
+      await until(
+        "the 101st Send to be refused or incorrectly accepted",
+        () => replies.length !== 0 || accepts.length > 100
+      );
+      expect(accepts).toHaveLength(100);
+      const { error } = z.object({ error: z.string() }).parse(replies[0]?.body);
+      expect(replies).toEqual([
+        {
+          path: `/api/v1/messages/${refused}/reply`,
+          body: {
+            actor: { id: session, kind: "session" },
+            attempt: 1,
+            error,
+          },
+        },
+      ]);
+      expect(error).toMatch(/100/);
+      expect(error).toMatch(/(?:resend|send\b.*\bagain)/i);
+      expect(error).toMatch(/later|after|once/i);
+      expect(
+        fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY)
+      ).toHaveLength(100);
+      expect(inputs).toHaveLength(50);
+
+      await interrupt(turnId, "bound-stop");
+      await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+      expect(answers("bound-stop")).toEqual([{ ...stopped, withdrawn: ids }]);
+      const withdrawn = answers("bound-stop").flatMap((answer) =>
+        answer.outcome === "stopped" ? answer.withdrawn : []
+      );
+      expect(new Set(withdrawn).size).toBe(100);
+      expect(stopEntries(fixture)).toEqual([
+        {
+          type: "custom",
+          customType: STOP_WITHDRAWN_ENTRY,
+          data: { turnId, messageIds: ids, at: expect.any(Number) },
+        },
+      ]);
+      expect(host.queued).toEqual([]);
+      const resend = queuedMessageID(102);
+      agent.push(directDispatchEnvelope("steer", `${slug}-resend`, { messageID: resend }));
+      await until(
+        "a new Send to be accepted after Stop frees the slots",
+        () => accepts.length === 101
+      );
+      picture.release();
+      await settled("only the new Send to pass the withdrawn ordered handoffs", delivered(51));
+      expect(inputs.map((input) => input.options)).toEqual([
+        ...ids.slice(0, 50).map((tag) => ({ tag })),
+        { tag: resend },
+      ]);
+      expect(replies).toHaveLength(1);
+      expect(shownPictures(session).has(picture.address)).toBe(false);
+    } finally {
+      picture.release();
+      hostAnswer.resolve({ handled: "withdrawn" });
+      await settle();
+    }
+  });
+
+  test("a host without withdrawQueued accepts 101 Sends with unanswered host calls and reserves no Stop slots", async () => {
+    const answer = Promise.withResolvers<UserInputResult>();
+    const host = createQueuedInputHost(() => answer.promise);
+    const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(
+      "old-host-no-queue-bound",
+      {
+        abort: host.abort,
+        sendUserInput: host.sendUserInput,
+        accept: () => ({ accepted: true }),
+        idle: () => false,
+      }
+    );
+    await watch();
+    await emit("agent_start");
+    const ids = Array.from({ length: 101 }, (_, index) => queuedMessageID(index + 1));
+    try {
+      for (const [index, messageID] of ids.entries()) {
+        agent.push(directDispatchEnvelope("steer", `old-host-no-bound-${index}`, { messageID }));
+      }
+      await settled("all 101 Sends to reach the old host", delivered(101));
+      expect(accepts).toHaveLength(101);
+      expect(inputs).toHaveLength(101);
+      expect(replies).toEqual([]);
+      await interrupt(running(), "old-host-no-bound-stop");
+      await emit("agent_end");
+      expect(answers("old-host-no-bound-stop")).toEqual([stopped]);
+      expect(host.queued.map((input) => input.tag)).toEqual(ids);
+      expect(host.calls).toEqual([{ kind: "abort" }]);
+      expect(stopEntries(fixture)).toEqual([]);
+    } finally {
+      answer.resolve({ handled: "prompt" });
+      await settle();
+    }
+  });
+
+  const makeStopCommandDirectory = temporaryDirectories("envoy-stop-command-");
+
+  test("shell commands and cards use no withdrawal reservation when 100 model inputs are queued", async () => {
+    const answer = Promise.withResolvers<UserInputResult>();
+    const host = createQueuedInputHost(() => answer.promise);
+    const cwd = makeStopCommandDirectory();
+    const shell = "!printf 'The shell ran outside the model queue.'";
+    const shellID = queuedMessageID(101);
+    const { accepts, agent, delivered, emit, fixture, inputs, replied, replies } = await bootStop(
+      "non-model-input-at-bound",
+      {
+        ...host,
+        cwd,
+        accept: (count) => ({ accepted: true, ...(count === 101 && { body: shell }) }),
+        dispatch: (url) =>
+          url.pathname === `/api/v1/messages/${shellID}`
+            ? Response.json({ message: { id: shellID, body: shell }, replies: [] })
+            : undefined,
+        idle: () => false,
+      }
+    );
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    const ids = Array.from({ length: 100 }, (_, index) => queuedMessageID(index + 1));
+    try {
+      for (const [index, messageID] of ids.entries()) {
+        agent.push(directDispatchEnvelope("steer", `non-model-bound-${index}`, { messageID }));
+      }
+      await settled("100 queued model inputs", delivered(100));
+      agent.push(targetedCommentEnvelope("aside", "card-at-withdrawal-bound"));
+      await settled("a card that uses no withdrawal slot", delivered(101));
+      expect(fixture.deliveries).toHaveLength(1);
+      const card = structuredClone(fixture.deliveries[0]);
+      agent.push(
+        directDispatchEnvelope("steer", "shell-at-withdrawal-bound", {
+          body: shell,
+          messageID: shellID,
+        })
+      );
+      await settled("the shell command's reply at the model-input bound", replied(1));
+      expect(accepts).toHaveLength(101);
+      expect(inputs).toHaveLength(100);
+      expect(replies).toEqual([
+        {
+          path: `/api/v1/messages/${shellID}/reply`,
+          body: {
+            actor: { id: session, kind: "session" },
+            attempt: 1,
+            body: expect.stringContaining("The shell ran outside the model queue."),
+            command_outcome: "ran",
+          },
+        },
+      ]);
+      const beforeStop = structuredClone(fixture.deliveries);
+      expect(beforeStop).toHaveLength(2);
+      expect(beforeStop[0]).toEqual(card);
+      expect(beforeStop[1]?.content).toContain("The shell ran outside the model queue.");
+      expect(beforeStop[1]?.details).toEqual({
+        ...LOCAL_ENVOY_NOTICE,
+        dispatchMessageId: shellID,
+      });
+      expect(beforeStop[1]?.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
+      await interrupt(turnId, "non-model-bound-stop");
+      await emit("agent_end");
+      expect(answers("non-model-bound-stop")).toEqual([{ ...stopped, withdrawn: ids }]);
+      expect(fixture.deliveries).toEqual(beforeStop);
+      expect(stopEntries(fixture)).toEqual([
+        {
+          type: "custom",
+          customType: STOP_WITHDRAWN_ENTRY,
+          data: { turnId, messageIds: ids, at: expect.any(Number) },
+        },
+      ]);
+    } finally {
+      answer.resolve({ handled: "withdrawn" });
+      await settle();
+    }
+  });
+
+  test.each(["steer", "aside"] as const)(
+    "a shell-looking %s whose stored body is model input is refused before acceptance at the 100-input bound",
+    async (mode) => {
+      const host = createQueuedInputHost();
+      const refused = queuedMessageID(101);
+      const storedBody = "This stored message is model input, not a shell command.";
+      const { accepts, agent, delivered, emit, fixture, inputs, posts, replied, replies } =
+        await bootStop(`false-shell-at-bound-${mode}`, {
+          ...host,
+          accept: () => ({ accepted: true, body: storedBody }),
+          dispatch: (url) =>
+            url.pathname === `/api/v1/messages/${refused}`
+              ? Response.json({ message: { id: refused, body: storedBody }, replies: [] })
+              : undefined,
+          idle: () => false,
+        });
+      await watch();
+      await emit("agent_start");
+      const ids = Array.from({ length: 100 }, (_, index) => queuedMessageID(index + 1));
+      for (const [index, messageID] of ids.entries()) {
+        agent.push(directDispatchEnvelope("steer", `false-shell-bound-${index}`, { messageID }));
+      }
+      await settled("100 model inputs before the shell-looking frame", delivered(100));
+      agent.push(
+        directDispatchEnvelope(mode, `false-shell-at-bound-${mode}`, {
+          body: "!printf 'Only the untrusted frame looks like a shell.'",
+          messageID: refused,
+        })
+      );
+      await until(
+        "the shell-looking model input to be refused or incorrectly accepted",
+        () => replies.length !== 0 || accepts.length > 100
+      );
+      expect(accepts).toHaveLength(100);
+      expect(inputs).toHaveLength(100);
+      expect(fixture.deliveries).toEqual([]);
+      expect(
+        fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY)
+      ).toHaveLength(100);
+      await settled("the pre-accept refusal of the shell-looking model input", replied(1));
+      expect(posts).toEqual([
+        `GET /api/v1/messages/${refused}`,
+        `POST /api/v1/messages/${refused}/reply`,
+      ]);
+      expect(replies).toEqual([
+        {
+          path: `/api/v1/messages/${refused}/reply`,
+          body: {
+            actor: { id: session, kind: "session" },
+            attempt: 1,
+            error: expect.stringMatching(/100.*resend later/i),
+          },
+        },
+      ]);
+      expect(host.queued.map((input) => input.tag)).toEqual(ids);
+      await interrupt(running(), `false-shell-bound-stop-${mode}`);
+      await emit("agent_end");
+      expect(answers(`false-shell-bound-stop-${mode}`)).toEqual([{ ...stopped, withdrawn: ids }]);
+    }
+  );
+
+  test("skills and prompt-producing slash inputs consume withdrawal slots and are named by Stop", async () => {
+    const body = (index: number) =>
+      index % 2 === 0 ? "/skill:review inspect this input" : "/review-template inspect this input";
+    const host = createQueuedInputHost(async (text) => ({
+      handled: text.startsWith("/skill:") ? "skill" : "prompt",
+    }));
+    const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(
+      "slash-model-input-bound",
+      {
+        ...host,
+        accept: (count) => ({ accepted: true, body: body(count - 1) }),
+        idle: () => false,
+      }
+    );
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    const ids = Array.from({ length: 100 }, (_, index) => queuedMessageID(index + 1));
+    for (const [index, messageID] of ids.entries()) {
+      agent.push(
+        directDispatchEnvelope("steer", `slash-model-bound-${index}`, {
+          body: body(index),
+          messageID,
+        })
+      );
+    }
+    await settled("100 queued skill or prompt-producing slash inputs", delivered(100));
+    await settle();
+    expect(inputs.map((input) => input.text)).toEqual(ids.map((_, index) => body(index)));
+
+    const refused = [queuedMessageID(101), queuedMessageID(102)];
+    for (const [index, messageID] of refused.entries()) {
+      agent.push(
+        directDispatchEnvelope("steer", `slash-model-bound-refused-${index}`, {
+          body: body(index),
+          messageID,
+        })
+      );
+    }
+    await until(
+      "both slash inputs at the bound to be refused or incorrectly accepted",
+      () => replies.length === 2 || accepts.length > 100
+    );
+    expect(accepts).toHaveLength(100);
+    expect(inputs).toHaveLength(100);
+    expect(replies).toHaveLength(refused.length);
+    for (const messageID of refused) {
+      const path = `/api/v1/messages/${messageID}/reply`;
+      expect(replies.filter((reply) => reply.path === path)).toEqual([
+        {
+          path,
+          body: {
+            actor: { id: session, kind: "session" },
+            attempt: 1,
+            error: expect.stringMatching(/100.*resend later/i),
+          },
+        },
+      ]);
+    }
+
+    await interrupt(turnId, "slash-model-bound-stop");
+    await emit("agent_end");
+    expect(answers("slash-model-bound-stop")).toEqual([{ ...stopped, withdrawn: ids }]);
+    expect(host.queued).toEqual([]);
+    expect(stopEntries(fixture)).toEqual([
+      expect.objectContaining({
+        data: { turnId, messageIds: ids, at: expect.any(Number) },
+      }),
+    ]);
+  });
+
+  test("a supported Stop with only taken input names no withdrawal and appends no private entry", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("nothing-withdrawable", {
+      ...host,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    agent.push(directDispatchEnvelope("steer", "already-taken-at-stop"), "taken-stop-claim");
+    await delivered(1);
+    host.take(DIRECT_MESSAGE_ID);
+    await interrupt(running(), "taken-stop");
+    await emit("agent_end");
+    expect(answers("taken-stop")).toEqual([stopped]);
+    expect(stopEntries(fixture)).toEqual([]);
+    expect(relayAnswers("taken-stop-claim")).toEqual(["received"]);
+    expect(host.calls.map((call) => call.kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
+  });
 
   test("session start reports idle, and agent_start creates one id for the run and its continuation", async () => {
     const { emit } = await bootStop("start", { abort: () => undefined });
@@ -856,15 +2014,26 @@ describe("the live view's stop", () => {
   test("a control queued for the old session cannot abort during a session switch", async () => {
     let host = session;
     const abort = mock(() => undefined);
-    const { emit } = await bootStop("stale-subject", { abort, hostSessionID: () => host });
+    const queue = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("stale-subject", {
+      abort,
+      sendUserInput: queue.sendUserInput,
+      withdrawQueued: queue.withdrawQueued,
+      hostSessionID: () => host,
+    });
     await watch();
     await emit("agent_start");
     const old = running();
+    agent.push(directDispatchEnvelope("steer", "old-session-stop-queued"));
+    await delivered(1);
     control().push(JSON.stringify({ type: "interrupt", turnId: old, v: protocol }), "old-subject");
     host = "ses_other";
     await settle();
     expect(answers("old-subject")).toEqual([]);
     expect(abort).not.toHaveBeenCalled();
+    expect(queue.calls).toEqual([]);
+    expect(queue.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    expect(stopEntries(fixture)).toEqual([]);
     await emit("session_switch", { reason: "resume" });
     await watch(host);
     await emit("agent_start");
@@ -1211,7 +2380,7 @@ async function stopAfterDispatchCard(query: string, actor?: DispatchCardActor) {
 }
 
 /** The transcript record a landed claim of `role` for `session` writes: the role, the session
- *  claimed for and the process that claimed it (INFRA-783). */
+ *  claimed for and the process that claimed it. */
 function roleClaimRecord(role: string, session: string): BranchEntry {
   return {
     type: "custom",
@@ -1221,7 +2390,7 @@ function roleClaimRecord(role: string, session: string): BranchEntry {
 }
 
 /** The body a claim of `role` for `session` sends, `rest` carrying what that claim adds (`soft`,
- *  `previous_session_id`): every claim names the process making it (INFRA-783). */
+ *  `previous_session_id`): every claim names the process making it. */
 function roleClaimBody(
   session: string,
   role: string,
@@ -1440,7 +2609,7 @@ async function bootAskNudge(
     readonly as_of?: string;
     readonly count?: number;
     readonly opened_since?: boolean;
-    readonly asks?: readonly { readonly question: string }[];
+    readonly asks?: readonly { readonly question: string; readonly age_seconds?: number }[];
   },
   options: {
     /** Transcript this session resumes from, as `getBranch()` returns it. */
@@ -1529,7 +2698,7 @@ async function bootAskNudge(
           kind: "question",
           urgency: "normal",
           created_at: "2026-09-13T00:00:00Z",
-          age_seconds: 0,
+          age_seconds: ask.age_seconds ?? 0,
           priority: null,
           owner: { issue: { key: `LEGION-${index}`, title: "Test" } },
           human_replied: false,
@@ -2813,6 +3982,7 @@ describe("envoy OMP extension", () => {
               actor: { kind: "session", id: "ses_delivery" },
               attempt: 1,
               body: `${body}\n\n\`\`\`\ncanonical\n\`\`\``,
+              command_outcome: "ran",
             },
           },
         ]);
@@ -2886,6 +4056,7 @@ describe("envoy OMP extension", () => {
                 actor: { id: "ses_delivery", kind: "session" },
                 attempt: 1,
                 body: age < 60_000 ? `${body}\n\n\`\`\`\nfresh\n\`\`\`` : SHELL_COMMAND_LATE_REPLY,
+                command_outcome: age < 60_000 ? "ran" : "not_sent",
               },
             },
           ]);
@@ -2956,6 +4127,7 @@ describe("envoy OMP extension", () => {
               actor: { id: "ses_delivery", kind: "session" },
               attempt: 1,
               body: "The command was not run: it did not return to this session before the 60-second deadline.",
+              command_outcome: "not_sent",
             },
           },
         ]);
@@ -2998,6 +4170,128 @@ describe("envoy OMP extension", () => {
       broker.stop();
     }
   });
+
+  for (const [name, mode] of [
+    ["Send", "steer"],
+    ["Aside", "aside"],
+  ] as const) {
+    test(`keeps the expired shell ${name}'s outcome when Dispatch refuses its report`, async () => {
+      const slug = `expired-shell-reply-fallback-${mode}`;
+      const body = "!touch ran";
+      const cwd = makeCommandDirectory();
+      const { accepts, agent, inputs, replied, replies } = await bootDirectSession(slug, {
+        cwd,
+        entries: [
+          {
+            type: "custom",
+            customType: COMMAND_RECEIPT_ENTRY,
+            data: {
+              session_id: "ses_delivery",
+              message_id: DIRECT_MESSAGE_ID,
+              attempt: 1,
+              state: "pending",
+              body,
+              mode,
+              confirmed_at_ms: Date.now() - 60_000,
+            },
+          },
+        ],
+        replyRefusal: (count) =>
+          count === 1
+            ? Response.json(
+                { code: "INVALID_REPLY", error: "the command report was refused" },
+                { status: 400 }
+              )
+            : undefined,
+        sendUserInput: async () => ({ handled: "prompt" }),
+      });
+
+      // The restored acceptance, not the frame's mode, determines the command's outcome.
+      agent.push(directDispatchEnvelope("steer", slug, { body }));
+      await replied(2);
+
+      expect(replies.map((reply) => reply.body)).toEqual(
+        [
+          SHELL_COMMAND_LATE_REPLY,
+          "Dispatch refused the command report: the command report was refused",
+        ].map((report) => ({
+          actor: { id: "ses_delivery", kind: "session" },
+          attempt: 1,
+          body: report,
+          command_outcome: "not_sent",
+        }))
+      );
+      expect(accepts).toEqual([]);
+      expect(inputs).toEqual([]);
+      expect(existsSync(join(cwd, "ran"))).toBe(false);
+    });
+  }
+
+  for (const [name, state, outcome] of [
+    ["a moved command", "refuse", "not_sent"],
+    ["an expired command", "shell-too-late", "not_sent"],
+    ["a stopped shell command", "shell-refused", "not_sent"],
+    ["a busy shell command", "shell-refused", "refused"],
+    ["an older moved command", "refuse", undefined],
+    ["an older shell refusal", "shell-refused", undefined],
+    ["an older expired command", "shell-too-late", undefined],
+  ] as const) {
+    test(`replays the stored refusal of ${name} without trusting the frame's mode or running it`, async () => {
+      const slug = `stored-command-refusal-${name.replaceAll(" ", "-")}`;
+      const body = "!touch ran";
+      const cwd = makeCommandDirectory();
+      const { accepts, agent, fixture, inputs, replied, replies } = await bootDirectSession(slug, {
+        cwd,
+        entries: [
+          {
+            type: "custom",
+            customType: COMMAND_RECEIPT_ENTRY,
+            data: {
+              session_id: "ses_delivery",
+              message_id: DIRECT_MESSAGE_ID,
+              attempt: 1,
+              state,
+              ...(outcome === undefined ? {} : { command_outcome: outcome }),
+            },
+          },
+        ],
+        sendUserInput: async () => ({ handled: "prompt" }),
+      });
+      const inbox = `_INBOX.${slug}`;
+      agent.push(directDispatchEnvelope("steer", slug, { body }), inbox);
+      agent.push(directDispatchEnvelope("steer", `${slug}-copy`, { body }), `${inbox}.copy`);
+      await replied(1);
+      await until(
+        "both copies of the stored refusal to settle",
+        () =>
+          natsState.published.filter(
+            ({ subject, data }) =>
+              (subject === inbox || subject === `${inbox}.copy`) &&
+              new TextDecoder().decode(data) === "done"
+          ).length === 2
+      );
+
+      const report =
+        state === "refuse"
+          ? "The message was not sent: this session closed before the command ran."
+          : state === "shell-too-late"
+            ? SHELL_COMMAND_LATE_REPLY
+            : "The shell command was not run.";
+      expect(replies.map((reply) => reply.body)).toEqual([
+        {
+          actor: { id: "ses_delivery", kind: "session" },
+          attempt: 1,
+          body: report,
+          ...(outcome === undefined ? {} : { command_outcome: outcome }),
+        },
+      ]);
+      expect(accepts).toEqual([]);
+      expect(inputs).toEqual([]);
+      expect(fixture.userMessages).toEqual([]);
+      expect(fixture.deliveries.filter(({ content }) => content.includes(body))).toEqual([]);
+      expect(existsSync(join(cwd, "ran"))).toBe(false);
+    });
+  }
 
   // Pi is killed (SIGKILL) while a person's confirmed `!` command runs. The transcript then holds
   // the handled attempt and a shell-started receipt, but no reply.
@@ -3132,6 +4426,7 @@ describe("envoy OMP extension", () => {
             actor: { kind: "session", id: "ses_delivery" },
             attempt: 1,
             body: `${body}\n\n\`\`\`\noriginal\n\`\`\``,
+            command_outcome: "ran",
           },
         },
       ]);
@@ -3254,6 +4549,7 @@ describe("envoy OMP extension", () => {
             actor: { id: "ses_delivery", kind: "session" },
             attempt: 1,
             body: `${pending}\n\n\`\`\`\nsecond\n\`\`\``,
+            command_outcome: "ran",
           },
         },
       ]);
@@ -3276,6 +4572,58 @@ describe("envoy OMP extension", () => {
 
   test("a returned shell waits off the handoff and returns whole if its session moves again", () =>
     checkReturnedShellWait(true));
+
+  test("reports and stores not_sent for a restored pending slash command", async () => {
+    const slug = "restored-pending-slash";
+    const { accepts, agent, fixture, inputs, replied, replies } = await bootDirectSession(slug, {
+      entries: [
+        {
+          type: "custom",
+          customType: COMMAND_RECEIPT_ENTRY,
+          data: {
+            session_id: "ses_delivery",
+            message_id: DIRECT_MESSAGE_ID,
+            attempt: 1,
+            state: "pending",
+            body: "/compact",
+            mode: "aside",
+            confirmed_at_ms: Date.now(),
+          },
+        },
+      ],
+      sendUserInput: async () => ({ handled: "command", output: "must not run" }),
+    });
+    agent.push(directDispatchEnvelope("steer", slug, { body: "/forged-command" }));
+    await replied(1);
+    expect(replies.map(({ body }) => body)).toEqual([
+      {
+        actor: { id: "ses_delivery", kind: "session" },
+        attempt: 1,
+        body: MOVED_COMMAND_REFUSAL,
+        command_outcome: "not_sent",
+      },
+    ]);
+    await until(
+      "the restored slash refusal's outcome to reach its receipt",
+      () =>
+        readLateCommandReceipt(process.env, {
+          session_id: "ses_delivery",
+          message_id: DIRECT_MESSAGE_ID,
+          attempt: 1,
+        })?.state === "answered"
+    );
+    expect(
+      readLateCommandReceipt(process.env, {
+        session_id: "ses_delivery",
+        message_id: DIRECT_MESSAGE_ID,
+        attempt: 1,
+      })
+    ).toMatchObject({ state: "answered", command_outcome: "not_sent" });
+    expect(accepts).toEqual([]);
+    expect(inputs).toEqual([]);
+    expect(fixture.userMessages).toEqual([]);
+    expect(fixture.deliveries).toEqual([]);
+  });
 
   test("refuses a confirmed queued slash Send once after a session move without showing it", async () => {
     const body = "/unknown-queued-command";
@@ -3314,6 +4662,7 @@ describe("envoy OMP extension", () => {
             actor: { kind: "session", id: "ses_delivery" },
             attempt: 1,
             body: "The message was not sent: this session closed before the command ran.",
+            command_outcome: "not_sent",
           },
         },
       ]);
@@ -3380,6 +4729,19 @@ describe("envoy OMP extension", () => {
       );
       await settled("the slash refusal to start while the flush is held", posting.promise);
       expect(answers(inbox)).toEqual(["received", "nak"]);
+      expect(
+        readLateCommandReceipt(process.env, {
+          session_id: "ses_delivery",
+          message_id: DIRECT_MESSAGE_ID,
+          attempt: 1,
+        })
+      ).toEqual({
+        session_id: "ses_delivery",
+        message_id: DIRECT_MESSAGE_ID,
+        attempt: 1,
+        state: "refuse",
+        command_outcome: "not_sent",
+      });
 
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
       const resumed = natsState.controls.get("notifications.agent.ses_delivery");
@@ -3408,6 +4770,7 @@ describe("envoy OMP extension", () => {
             actor: { id: "ses_delivery", kind: "session" },
             attempt: 1,
             body: "The message was not sent: this session closed before the command ran.",
+            command_outcome: "not_sent",
           },
         },
       ]);
@@ -3524,6 +4887,18 @@ describe("envoy OMP extension", () => {
           await until("the recipient check to return the original frame", () =>
             answers(inbox).includes("nak")
           );
+          expect(
+            readLateCommandReceipt(process.env, {
+              session_id: "ses_delivery",
+              message_id: DIRECT_MESSAGE_ID,
+              attempt: 1,
+            })
+          ).toEqual({
+            session_id: "ses_delivery",
+            message_id: DIRECT_MESSAGE_ID,
+            attempt: 1,
+            state: "refuse",
+          });
           await fixture.handlers.get("session_switch")?.({ reason: "new" }, sessionContext(host));
           host = "ses_delivery";
           await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
@@ -4675,10 +6050,8 @@ describe("envoy OMP extension", () => {
           calls += 1;
           if (calls > 1) return Promise.reject(new Error("provider unavailable"));
           // A host that honours the signal rejects with its reason, as the pin's does.
-          const pending = Promise.withResolvers<{ readonly replyText: string }>();
-          signal?.addEventListener("abort", () => pending.reject(signal.reason));
           started.resolve();
-          return pending.promise;
+          return hang<{ readonly replyText: string }>(signal);
         },
       });
 
@@ -4741,21 +6114,27 @@ describe("envoy OMP extension", () => {
     expect(session.fixture.deliveries).toEqual([]);
   });
 
-  test("names no open asks or the first five held ask questions in the self-check", async () => {
+  test("names no open asks, or the age and question of the first five held asks, in the self-check", async () => {
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?ask-nudge-prompt-asks"
     );
     const longQuestion = `A held question that exceeds the prompt limit: ${"x".repeat(130)}`;
-    const heldQuestions = [
-      "First held question",
-      "Second held question\u2028with details that do not belong in the prompt",
-      "Third held question\rwith details that do not belong in the prompt",
-      "Fourth held question with\ta bell\u0007character",
-      longQuestion,
-      "Sixth held question",
+    const heldAsks = [
+      { question: "First held question", age_seconds: 8_100 },
+      {
+        question: "Second held question\u2028with details that do not belong in the prompt",
+        age_seconds: 90_000,
+      },
+      {
+        question: "Third held question\rwith details that do not belong in the prompt",
+        age_seconds: 45,
+      },
+      { question: "Fourth held question with\ta bell\u0007character", age_seconds: 259_200 },
+      { question: longQuestion, age_seconds: 720 },
+      { question: "Sixth held question", age_seconds: 3_600 },
     ];
     const held = await bootAskNudge(envoyExtension, "ses_nudge_prompt_held", () => ({
-      asks: heldQuestions.map((question) => ({ question })),
+      asks: heldAsks,
     }));
     await held.userTurn();
     await held.stop();
@@ -4763,13 +6142,14 @@ describe("envoy OMP extension", () => {
     const heldPrompt = held.asked[0]?.prompt ?? "";
     const askListStart = heldPrompt.indexOf("Your open asks in Dispatch:");
     const askListEnd = heldPrompt.indexOf("\n\nAre you right now waiting");
+    // Each line gives the ask's age, then the first line of its question.
     expect(heldPrompt.slice(askListStart, askListEnd).split("\n")).toEqual([
       "Your open asks in Dispatch:",
-      "- First held question",
-      "- Second held question",
-      "- Third held question",
-      "- Fourth held question with a bell character",
-      `- ${longQuestion.slice(0, 119)}…`,
+      "- 2h 15m · First held question",
+      "- 1d 1h · Second held question",
+      "- 45s · Third held question",
+      "- 3d · Fourth held question with a bell character",
+      `- 12m · ${longQuestion.slice(0, 119)}…`,
       "+1 more",
     ]);
     expect(heldPrompt).not.toContain("with details that do not belong in the prompt");
@@ -5273,7 +6653,7 @@ describe("envoy OMP extension", () => {
           title: "",
           driving: false,
           self_subscribed: true,
-          // Minted once per extension instance and sent on every registration (R5).
+          // Minted once per extension instance and sent on every registration.
           client_instance_id: expect.stringMatching(/^[0-9a-f]{32}$/),
           capabilities: ["aside", "steer"],
           // The relay subject is open, so the registration asks for consumer delivery.
@@ -5288,7 +6668,7 @@ describe("envoy OMP extension", () => {
         body: {
           session_id: "ses_omp",
           role: "controller",
-          // The process making the claim, the same id the registration carries (INFRA-783).
+          // The process making the claim, the same id the registration carries.
           client_instance_id: expect.stringMatching(/^[0-9a-f]{32}$/),
         },
       },
@@ -5385,8 +6765,8 @@ describe("envoy OMP extension", () => {
   // No live session holds the role, so the listener kept the message for one hour and answered
   // 202 with kept_until, the end of that hour. The tool must not read that as a failure, and it
   // tells the sender until when the copy waits and what comes if no session takes it: a message
-  // to the publish's source session (dispatch://INFRA-2846, R3). A subagent whose parent this
-  // process cannot resolve publishes from no session, so no such message comes to it.
+  // to the publish's source session. A subagent whose parent this process cannot resolve
+  // publishes from no session, so no such message comes to it.
   test("a kept publish says until when it is kept", async () => {
     const keptUntil = Date.UTC(2026, 10, 15, 10, 30);
     const until = "2026-11-15T10:30:00.000Z";
@@ -5875,7 +7255,7 @@ describe("envoy OMP extension", () => {
   // sets `watchedWorkflowsRoleOwned` (pi-legion's legion.ts), and its resumed session unregisters
   // each such topic of its stored row before it restores the rest. The Slack topics follow their
   // own flag, which only the daemon's controller sets: the operator's controller restores its
-  // stored Slack topic as before. The two rows after this one are the daemon's controller, with
+  // stored Slack topic. The two rows after this one are the daemon's controller, with
   // both flags, and the control, a session with neither.
   const watchedTopic = githubDefaultBranchWorkflowSubject(
     "acme",
@@ -7251,6 +8631,14 @@ describe("envoy OMP extension", () => {
       mock.module("@oh-my-pi/pi-coding-agent/session/settings", () => ({
         cfgRetry: { get: () => ({ enabled: false, modelFallback: false }) },
       }));
+      // The gate asks a scheme's handler for the file behind an internal URL; the stand-in host
+      // registers none.
+      mock.module("@oh-my-pi/pi-coding-agent/internal-urls/router", () => ({
+        InternalUrlRouter: { instance: () => ({ getHandler: () => undefined }) },
+      }));
+      mock.module("@oh-my-pi/pi-coding-agent/internal-urls/parse", () => ({
+        parseInternalUrl: (input: string) => new URL(input),
+      }));
       // The gate declares `askgate.sharedAccountProviders` on this registry at load; the stand-in
       // host declares no provider pair, so every comparison is the plain provider-id one.
       const settingHandles = new Map<string, { get: () => unknown }>();
@@ -7527,11 +8915,11 @@ console.log(JSON.stringify(args));
         jest.useRealTimers();
       }
     });
-    // The independent review at 6fd926853, item 1: every session start, switch, branch and host
-    // move rebinds a session, and the rebind wrote this process's owner file from OMP_ASKGATE
-    // alone. A session on block through its experiments arm then read warn on disk until its main
-    // agent's next bash or eval call, and an unmarked write from a subagent or a background job
-    // posted in that window. A rebind of the same session id keeps the block that session recorded.
+    // Every session start, switch, branch and host move rebinds a session. A rebind that wrote
+    // this process's owner file from OMP_ASKGATE alone would leave a session on block through its
+    // experiments arm reading warn on disk until its main agent's next bash or eval call, and an
+    // unmarked write from a subagent or a background job would post in that window. So a rebind
+    // of the same session id keeps the block that session recorded.
     test("a rebind of the same session keeps a block it recorded, never turning it back to warn", async () => {
       gateOn();
       const { default: envoyExtension }: EnvoyModule = await import(
@@ -7799,9 +9187,8 @@ console.log(JSON.stringify(args));
     };
     /**
      * Waits for `wanted` records to reach the stand-in Dispatch. An unmarked write's record runs
-     * behind its tool result (#2161, reviewer round 17), so what a test reads is what landed
-     * after the handler returned, not what it returned with: the wait is on the write itself,
-     * never on a delay.
+     * behind its tool result, so what a test reads is what landed after the handler returned,
+     * not what it returned with: the wait is on the write itself, never on a delay.
      */
     const recordsLanded = async (wanted: number) => {
       while (published.length < wanted) {
@@ -7867,7 +9254,7 @@ console.log(JSON.stringify(args));
             { toolName: "bash", toolCallId, input: { command: ASK } },
             context
           )) as { block?: boolean } | undefined;
-          // The gate's own decision record runs after its handler has returned (#2161), so the
+          // The gate's own decision record runs after its handler has returned, so the
           // call's answer comes first and the record lands behind it, on the write the stand-in
           // Dispatch answers.
           await recordsLanded(before + 1);
@@ -7898,7 +9285,7 @@ console.log(JSON.stringify(args));
         {
           session: "ses_askgate",
           // The tool call the CLI's line was read from, and the line's own place in it: what
-          // tells this record from another write of the same call (#2161).
+          // tells this record from another write of the same call.
           id: "call-py#0",
           project: "INFRA",
           tool: "dispatch_ask",
@@ -7981,11 +9368,11 @@ console.log(JSON.stringify(args));
       expect(JSON.stringify(run.records)).not.toContain("deployment window");
       await run.shutdown();
     });
-    // #2161, reviewer round 17: the handler used to await the record, which queues behind the
-    // session's other records and has the client's own deadline on each read and write, so a
-    // Dispatch that accepts the connection and never answers stalled every unmarked write past
-    // the host's handler limit, and the entry that is the only local count of the decision was
-    // not written meanwhile.
+    // The handler does not await the record, which queues behind the session's other records and
+    // has the client's own deadline on each read and write: awaited, a Dispatch that accepts the
+    // connection and never answers would stall every unmarked write past the host's handler
+    // limit, and the entry that is the only local count of the decision would not be written
+    // meanwhile.
     const hangingRecordProject = () => {
       standInRecordProject();
       const other = rowFetch();
@@ -8090,7 +9477,7 @@ console.log(JSON.stringify(args));
       expect(run.entriesOf("advisor-gate")[0]).not.toHaveProperty("recordError");
     });
 
-    // #2161: the record of an unmarked write is the host's, the record of a gated call the core's,
+    // The record of an unmarked write is the host's, the record of a gated call the core's,
     // and a session makes both. Each recorder holds its own map of the documents it created, so
     // two of them create the session's document twice under its one name, which Dispatch answers
     // by replacing it: the first recorder's records are dropped. One recorder serves both.
@@ -8206,10 +9593,10 @@ console.log(JSON.stringify(args));
         "halted",
       ]);
     });
-    // The second re-gate of #2159, non-blocking: at the host's default handler limit of 30 s the
-    // review deadline is 25 s (the 5 s margin covers the aborted call's usage report and the
-    // entry), which measured reviews often pass, and the warning that says so went only
-    // to the log. A profile that sets nothing is the case this gate is for.
+    // At the host's default handler limit of 30 s the review deadline is 25 s (the 5 s margin
+    // covers the aborted call's usage report and the entry), which measured reviews often pass,
+    // so the warning that says so is shown at session start, not only written to the log. A
+    // profile that sets nothing is the case this gate is for.
     test("a review deadline under 30 s is said at session start, not only logged", async () => {
       writeFileSync(process.env.ENVOY_CONFIG_FILE ?? "", "{}\n");
       process.env.DISPATCH_URL = "http://dispatch.test";
@@ -8299,8 +9686,8 @@ console.log(JSON.stringify(args));
       expect(fixture.entries.filter((entry) => entry.customType === "advisor-gate")).toEqual([]);
     });
 
-    // The second final review of #2159: the gate bound wherever its switch was on, so a session or
-    // pod with no Dispatch got its refusals too. It binds only where Dispatch is on.
+    // The gate binds only where Dispatch is on, not wherever its switch is on, so a session or
+    // pod with no Dispatch gets none of its refusals.
     test("with Dispatch off and the switch on, the gate does not bind: no handler acts, nothing is refused or recorded", async () => {
       writeFileSync(process.env.ENVOY_CONFIG_FILE ?? "", "{}\n");
       delete process.env.DISPATCH_URL;
@@ -9267,10 +10654,10 @@ console.log(JSON.stringify(args));
     ]);
   });
 
-  // INFRA-771: a session takes its messages from its own consumer, whose filter is the topics it
+  // A session takes its messages from its own consumer, whose filter is the topics it
   // registered, so the controller's notice lane and its Slack mention topics have to be in the
-  // registration while it holds the role — on the base they came in on a core subscription this
-  // change deleted. Each test here imports its own copy of the extension, as every row does.
+  // registration while it holds the role. Each test here imports its own copy of the extension,
+  // as every row does.
   test("a controller session registers its project's notice lane and its Slack mention topics, and takes a notice on the lane", async () => {
     const role = "legion-acme-controller";
     const lane = "notifications.legion.acme.controller";
@@ -12337,7 +13724,7 @@ console.log(JSON.stringify(args));
   // by the holder's own renewal, re-sent at the new revision, and a claim renewed under each of
   // the three deletes fails the route rather than reporting a release it did not make. Swallowed
   // here, the role would stay held while this process's own registrations went on renewing its
-  // claim — the defect a release naming its process fixed, reached by another path — so the pass
+  // claim — what a release that names its process prevents, reached by another path — so the pass
   // that follows sends the hand-back again and the role ends up free.
   test("a hand-back the listener's release could not make is sent again by the next heartbeat, and the role ends up free", async () => {
     const role = "legion-controller";
@@ -14296,7 +15683,7 @@ console.log(JSON.stringify(args));
 
   // A claim the model or a plugin asks for is no way round the rule: envoy_role_set and the Legion
   // plugin's claim refuse the launch's role to any session but the one the launch named, with the
-  // line the pass logs, and take any other role as before.
+  // line the pass logs, and accept any other role.
   test("envoy_role_set and the Legion claim refuse ENVOY_SESSION_ROLE to a session ENVOY_SESSION_ROLE_SESSION does not name", async () => {
     const listener = sessionPodListener();
     const review = await bootSessionPod("session-role-asked", "ses_pod_asked", listener, {
@@ -14561,8 +15948,8 @@ console.log(JSON.stringify(args));
         });
       }
       if (url.pathname === `/v1/interests/${session}`) {
-        // The row an earlier build left: it expanded `notifications.team.>` to the bare base
-        // beside it, which no stream subject captures.
+        // This stored row includes the bare base of `notifications.team.>` beside a child topic.
+        // No stream subject captures the bare base.
         return response({
           session_id: session,
           machine_id: "test",
@@ -15090,10 +16477,10 @@ console.log(JSON.stringify(args));
   });
 
   test("the role read's 404 still means no live holder: the kept lane changed only the publish route", async () => {
-    // INFRA-839 gave a role publish a kept lane, so POST /v1/messages/publish answers 202 where
-    // it used to answer 404. GET /v1/roles/<role> is untouched: it still answers 404, with the
-    // role-holder body, when no live session holds the role. The heartbeat's re-assertion reads
-    // that route, so it stays as it is — this pins the body it must keep reading as an absence.
+    // A role publish has a kept lane, so POST /v1/messages/publish answers 202 when no live
+    // session holds the role. GET /v1/roles/<role> answers 404 then, with the role-holder body.
+    // The heartbeat's re-assertion reads that route, so this pins the body it must keep reading
+    // as an absence.
     const role = "legion-reviewer";
     const roleClaims: Record<string, unknown>[] = [];
     const reasserted = Promise.withResolvers<void>();
@@ -15388,7 +16775,7 @@ console.log(JSON.stringify(args));
   // the new session's own pass is queued behind the wedge and cannot register it — so an age
   // measured from the old session's acceptance leaves the new session out of `GET /v1/sessions`
   // for a whole refresh interval while its pane runs, and every peer that asks for it is told
-  // there is no live session: the symptom this issue is about.
+  // there is no live session: the failure this test is here for.
   test("a session the host moves to during a stall is registered once its relay subject is open", async () => {
     // The refresh is decided on a real-clock age, and the interval is long here on purpose, so
     // the old session's registration is far younger than it when the host moves and only the
@@ -15935,7 +17322,7 @@ console.log(JSON.stringify(args));
         title: "",
         driving: false,
         self_subscribed: true,
-        // Minted once per extension instance and sent on every registration (R5).
+        // Minted once per extension instance and sent on every registration.
         client_instance_id: expect.stringMatching(/^[0-9a-f]{32}$/),
         capabilities: ["aside", "steer"],
         // The relay subject is open, so the registration asks for consumer delivery.
@@ -16240,6 +17627,66 @@ console.log(JSON.stringify(args));
     });
   });
 
+  // Where Dispatch holds a BTW's reply, it lands without this side and settles the attempt when it
+  // does: an error reply under a key of its own could settle the attempt first, with words the
+  // person would read in place of the answer. So the reply still running at its deadline is
+  // logged under its key, and nothing more is posted.
+  test("a BTW reply still running on Dispatch gets no replacement error reply", async () => {
+    process.env.DISPATCH_URL = "http://dispatch.test";
+    process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
+    const replies: Array<{ key: string; body: Record<string, unknown> }> = [];
+    const warnedKeys: string[] = [];
+    globalThis.fetch = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(input.toString()).pathname;
+      if (path === "/v1/interests/subscribe") {
+        return response({
+          session_id: "ses_delivery",
+          machine_id: "test",
+          dir: "/work",
+          topics: ["notifications.agent.ses_delivery"],
+          delivery: consumerDelivery("ses_delivery", { streamID: TEST_STREAM_ID }),
+        });
+      }
+      if (path.endsWith("/reply")) {
+        const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
+        replies.push({ key, body: JSON.parse(init?.body?.toString() ?? "{}") });
+        return keyInFlight();
+      }
+      return response({});
+    }) as typeof fetch;
+    const stopSink = logger.registerLogSink((entry) => {
+      const key = (entry.context as { key?: unknown } | undefined)?.key;
+      if (entry.level === "warn" && typeof key === "string") warnedKeys.push(key);
+    });
+    try {
+      // Query-string isolation gives this stateful extension its own NATS subscription.
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?btw-reply-running");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const context = {
+        ...sessionContext("ses_delivery"),
+        runEphemeralTurn: async () => ({ replyText: "Comment reply." }),
+      };
+      await fixture.handlers.get("session_start")?.({}, context);
+      const agent = natsState.controls.get("notifications.agent.ses_delivery");
+      if (agent === undefined) throw new Error("agent subject was not subscribed");
+      jest.useFakeTimers();
+      agent.push(targetedCommentEnvelope("btw", "btw-reply-running"));
+      await turnsUntil(() => replies.length > 0, "the BTW reply to reach Dispatch");
+      jest.advanceTimersByTime(DISPATCH_IN_PROCESS_DEADLINE_MS);
+      await turnsUntil(() => warnedKeys.length > 0, "the running reply to be logged");
+
+      expect(new Set(replies.map(({ key }) => key))).toEqual(new Set(warnedKeys));
+      expect(warnedKeys).toHaveLength(1);
+      expect(replies.every(({ body }) => body.error === undefined)).toBe(true);
+      jest.useRealTimers();
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    } finally {
+      jest.useRealTimers();
+      stopSink();
+    }
+  });
+
   test("delivers a targeted Steer card and an Aside each as an aside, a turn running or not", async () => {
     let idle = false;
     const { agent, delivered, fixture } = await bootDirectSession("targeted-modes", {
@@ -16418,7 +17865,7 @@ console.log(JSON.stringify(args));
       const { accepts, agent, delivered, fixture, posts, recordedWhenDelivered } =
         await bootDirectSession("direct-send");
 
-      agent.push(directDispatchEnvelope("steer", "direct-send"));
+      agent.push(directDispatchEnvelope("steer", "direct-send"), "", DIRECT_SEND_RELAY_HEADERS);
       await delivered(1);
 
       expect(accepts).toEqual([
@@ -16426,7 +17873,10 @@ console.log(JSON.stringify(args));
           authorization: `Bearer ${DISPATCH_TOKEN}`,
           // The accept is a write, so it carries an Idempotency-Key of its own.
           key: expect.stringMatching(/^[A-Za-z0-9._:-]{1,128}$/),
-          body: { actor: { id: "ses_delivery", kind: "session" } },
+          body: {
+            actor: { id: "ses_delivery", kind: "session" },
+            ...expectedDirectSendTiming(accepts[0]?.body),
+          },
           path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
         },
       ]);
@@ -16558,74 +18008,6 @@ console.log(JSON.stringify(args));
       expect(sends[1]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
     });
 
-    // The Legion entry's take names this session in the task-turn mark from the moment it holds
-    // a value it will ask about until the task's turn starts or the take is refused or dropped
-    // (`../src/card-wake`): an idle card meanwhile, in any mode and long after the startup phase,
-    // is a follow-up that starts no turn, so the take's text keeps the turn. Once the mark is
-    // gone, an idle card starts its own turn again.
-    test("holds a card that reaches an idle session while the task-turn mark names it as a follow-up that starts no turn, and releases the next once the mark is gone", async () => {
-      const { agent, delivered, sends } = await bootDirectSession("idle-card-task-turn", {
-        idle: () => true,
-      });
-      const iface = envoyPluginInterface();
-
-      iface.taskTurnPending = { session: "ses_delivery" };
-      agent.push(forwardedRoleEnvelope("legion-controller", "kept lane", "task-turn-card"));
-      await delivered(1);
-      expect(sends[0]?.options).toEqual({ deliverAs: "followUp", triggerTurn: false });
-
-      iface.taskTurnPending = { session: "ses_task_subagent" };
-      agent.push(forwardedRoleEnvelope("legion-controller", "another mark", "other-task-mark"));
-      await delivered(2);
-      expect(sends[1]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
-
-      iface.taskTurnPending = undefined;
-      agent.push(forwardedRoleEnvelope("legion-controller", "after the task", "after-task-card"));
-      await delivered(3);
-      expect(sends[2]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
-    });
-
-    // A claim's task value reaches the Legion entry only through this entry: the listener relays
-    // it on the session's relay subject as a task frame, which is no message of the consumer and
-    // is never answered, and each epoch of the relay the listener answers tells the claim to read
-    // its value again, since a frame relayed while the session was not subscribed is lost.
-    test("hands each task frame its relay carries, and each new epoch of that relay, to the Legion entry's taker, answering the frame nothing", async () => {
-      const signals: EnvoyTaskSignal[] = [];
-      takeTaskSignals((signal) => signals.push(signal));
-      const { sends } = await bootDirectSession("task-frame-taker", { idle: () => true });
-      await until("the first epoch's signal", () => signals.length > 0);
-      expect(signals).toEqual([{ kind: "epoch", session: "ses_delivery" }]);
-
-      const relay = natsState.controls.get(deliverSubject("ses_delivery"));
-      const publishedBefore = natsState.published.length;
-      // The listener sends a task frame with no reply subject.
-      relay?.push(JSON.stringify({ task: 4 }), "", {
-        [TaskHeader.claim]: "legion-legion-legion-208-implementer",
-        [TaskHeader.epoch]: "2026-11-13T16:21:44.123456789Z",
-        [TaskHeader.revision]: "12",
-        [TaskHeader.op]: "put",
-      });
-      await until("the task frame's signal", () => signals.length > 1);
-      expect(signals[1]).toEqual({
-        kind: "value",
-        session: "ses_delivery",
-        value: {
-          claim: "legion-legion-legion-208-implementer",
-          epoch: "2026-11-13T16:21:44.123456789Z",
-          revision: 12,
-          op: "put",
-          task: 4,
-        },
-      });
-      expect(natsState.published.slice(publishedBefore)).toEqual([]);
-      expect(sends).toEqual([]);
-
-      // A NATS reconnect begins a new epoch, which tells the claim once the listener answered it.
-      pushNatsStatus("reconnect");
-      await until("the reconnect's epoch signal", () => signals.length > 2);
-      expect(signals[2]).toEqual({ kind: "epoch", session: "ses_delivery" });
-    });
-
     // Only Dispatch's 200 makes a turn: whatever it refuses, and whatever keeps it from answering,
     // keeps the card, and the session posts nothing and injects nothing. A failure that can clear
     // (a 5xx, a transport failure) is asked again under the accept's one key, at 0, 1, 3 and 7 s,
@@ -16731,8 +18113,8 @@ console.log(JSON.stringify(args));
       expect(fixture.userMessages).toEqual([{ content: DIRECT_MESSAGE_BODY, options: {} }]);
     });
 
-    // The ways a session could otherwise make a person's message a fresh user turn (Deep's
-    // reviews of #1592): Dispatch refuses the first three, and the session itself the rest.
+    // The ways a session could otherwise make a person's message a fresh user turn: Dispatch
+    // refuses the first three, and the session itself the rest.
     test("a person's earlier message a session re-sent through the retry route stays a card", async () => {
       const { accepts, agent, delivered, fixture } = await bootDirectSession(
         "direct-bearer-retry",
@@ -16785,9 +18167,9 @@ console.log(JSON.stringify(args));
     });
 
     test("a Send that arrived as a card when Dispatch refused the token stays a card when a frame forged for it arrives once the token works", async () => {
-      // The acceptance run's sequence at add7ac87: the accept is refused on the session's token, so
-      // the Send arrives as a card; the token is restored, and a frame forged with the listener
-      // token names that attempt inside its minute, which Dispatch would accept.
+      // The accept is refused on the session's token, so the Send arrives as a card; the token
+      // is restored, and a frame forged with the listener token names that attempt inside its
+      // minute, which Dispatch would accept.
       const { accepts, agent, delivered, fixture } = await bootDirectSession(
         "direct-carded-forged",
         {
@@ -16994,9 +18376,9 @@ console.log(JSON.stringify(args));
     }
 
     // The live view draws the Envoy cards the session displays from its stream, and a person's
-    // Dispatch message from Dispatch's store (dispatch://INFRA-5271, R1). So a card that delivers
-    // a Dispatch message to the session names that message in its `details`, and the stream
-    // leaves the card out; every other card is streamed as the terminal shows it.
+    // Dispatch message from Dispatch's store. So a card that delivers a Dispatch message to the
+    // session names that message in its `details`, and the stream leaves the card out; every
+    // other card is streamed as the terminal shows it.
     const cardFrames = () =>
       natsState.published
         .filter((published) => published.subject === "agentstream.ses_delivery.frames")
@@ -17084,10 +18466,10 @@ console.log(JSON.stringify(args));
       });
     }
 
-    // On a host with `pi.sendUserInput` (our fork, can1357/oh-my-pi#14323) a person's accepted
-    // Send or Aside runs as typed at the terminal: a command, a skill, a template or a prompt.
-    // Whatever a command printed, or why it did not run, is the session's reply on Dispatch, which
-    // the conversation shows; a turn the model now works on is its own answer.
+    // On a host with `pi.sendUserInput` a person's accepted Send or Aside runs as typed at the
+    // terminal: a command, a skill, a template or a prompt. Whatever a command printed, or why it
+    // did not run, is the session's reply on Dispatch, which the conversation shows; a turn the
+    // model now works on is its own answer.
     describe("on a host that runs typed input", () => {
       // Each is the person's own turn, sent with no `origin`: it ends no cyber-policy hold.
       for (const [name, frameMode, acceptedMode, inputOptions] of [
@@ -17127,34 +18509,178 @@ console.log(JSON.stringify(args));
         });
       }
 
-      for (const [name, result, reply] of [
-        [
-          "a built-in only the terminal runs",
-          { handled: "terminal-only" },
-          "/new runs only in the session's own terminal; nothing was sent.",
-        ],
+      const commandReplies = JSON.parse(
+        readFileSync(
+          new URL("../../contracts/fixtures/command-reply-outcomes.json", import.meta.url),
+          "utf8"
+        )
+      ) as readonly {
+        name: string;
+        source: "pi" | "claude" | "plugin";
+        line: string;
+        reply: string;
+        outcome: "ran" | "refused" | "not_sent" | "not_known";
+        pi?: "command" | "terminal-only" | "prompt" | "shell" | "output-rejection";
+        piOutcome?: "ran" | "refused" | "not_sent" | "not_known";
+      }[];
+
+      // Host rows use the bytes captured on Pi 18.18.6 and Claude Code 2.1.310.
+      // Claude's replies also pass through Pi's matcher, with Pi's own expected outcome.
+      // Pi's rows that became a prompt post no reply: the `posts no reply` table below runs them.
+      for (const row of commandReplies) {
+        if (row.pi === "prompt") continue;
+        if (row.pi === undefined && !(row.source === "claude" && row.reply !== "")) continue;
+        test(`answers shared command reply fixture: ${row.name}`, async () => {
+          const handled = row.pi ?? "command";
+          const rejecting = handled === "output-rejection";
+          const outcome = row.piOutcome ?? row.outcome;
+          const { agent, replied, replies } = await bootDirectSession(`contract-${row.name}`, {
+            accept: () => ({ accepted: true, body: row.line }),
+            ...(handled === "shell" && { cwd: makeCommandDirectory() }),
+            sendUserInput: async () =>
+              handled === "terminal-only"
+                ? { handled }
+                : { handled: "command", output: rejecting ? "part one\0part two" : row.reply },
+            ...(rejecting && {
+              replyRefusal: (count: number) =>
+                count === 1
+                  ? Response.json(
+                      { code: "NUL_CHARACTER", error: "the reply contains a NUL character" },
+                      { status: 400 }
+                    )
+                  : undefined,
+            }),
+          });
+          agent.push(directDispatchEnvelope("steer", `contract-${row.name}`));
+          await replied(rejecting ? 2 : 1);
+          if (rejecting) {
+            expect(replies[0]?.body).toEqual({
+              actor: { id: "ses_delivery", kind: "session" },
+              attempt: 1,
+              body: "part one\0part two",
+              command_outcome: "ran",
+            });
+          }
+          expect(replies.at(-1)?.body).toEqual({
+            actor: { id: "ses_delivery", kind: "session" },
+            attempt: 1,
+            body: row.reply,
+            ...(outcome === "not_known" ? {} : { command_outcome: outcome }),
+          });
+          expect(replies).toHaveLength(rejecting ? 2 : 1);
+        });
+      }
+
+      for (const [name, line, result, reply, outcome] of [
         [
           "a host mode that cannot run it",
+          "/new",
           { handled: "unavailable" },
           "/new was not run: this session's host cannot run typed input from Dispatch; nothing was sent.",
+          "refused",
         ],
         [
           "a built-in that printed its output",
+          "/jobs",
           { handled: "command", output: "3 jobs running" },
           "3 jobs running",
+          "ran",
         ],
-        // `/force:<tool> <prompt>` prints its confirmation, then submits the prompt.
         [
           "a built-in that printed its output and then submitted a prompt",
+          "/force:read read the file",
           { handled: "prompt", output: "Next turn forced to use read." },
           "Next turn forced to use read.",
+          "ran",
         ],
-      ] as const satisfies readonly (readonly [string, UserInputResult, string])[]) {
+        [
+          "a model turn handled as a prompt",
+          "/model example/test",
+          { handled: "prompt", output: "Model selection is pending." },
+          "Model selection is pending.",
+          undefined,
+        ],
+        [
+          "an effort turn handled as a skill",
+          "/effort low",
+          { handled: "skill", output: "Thinking selection is pending." },
+          "Thinking selection is pending.",
+          undefined,
+        ],
+        [
+          "another command that prints words like a model refusal",
+          "/diagnostics",
+          { handled: "command", output: "Unknown model: missing" },
+          "Unknown model: missing",
+          "ran",
+        ],
+        [
+          "a bare slash",
+          "/",
+          { handled: "unavailable" },
+          "This message was not run: this session's host cannot run typed input from Dispatch; nothing was sent.",
+          undefined,
+        ],
+        [
+          "a blank bang line",
+          "! \t",
+          { handled: "unavailable" },
+          "This message was not run: this session's host cannot run typed input from Dispatch; nothing was sent.",
+          undefined,
+        ],
+        [
+          "model query words with an argument",
+          "/model bogus",
+          { handled: "command", output: "Current model: anthropic/claude-haiku-4-5" },
+          "Current model: anthropic/claude-haiku-4-5",
+          undefined,
+        ],
+        [
+          "colon model query words with an argument",
+          "/models:bogus",
+          { handled: "command", output: "Current model: anthropic/claude-haiku-4-5" },
+          "Current model: anthropic/claude-haiku-4-5",
+          undefined,
+        ],
+        [
+          "thinking query words with an argument",
+          "/effort low",
+          {
+            handled: "command",
+            output: "Thinking: off\nAvailable: off, auto, minimal, low, medium, high, xhigh",
+          },
+          "Thinking: off\nAvailable: off, auto, minimal, low, medium, high, xhigh",
+          undefined,
+        ],
+        [
+          "model query with JavaScript whitespace",
+          "/models:\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff",
+          { handled: "command", output: "Current model: anthropic/claude-haiku-4-5" },
+          "Current model: anthropic/claude-haiku-4-5",
+          "ran",
+        ],
+        [
+          "thinking query with JavaScript whitespace",
+          "/effort:\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff",
+          {
+            handled: "command",
+            output: "Thinking: off\nAvailable: off, auto, minimal, low, medium, high, xhigh",
+          },
+          "Thinking: off\nAvailable: off, auto, minimal, low, medium, high, xhigh",
+          "ran",
+        ],
+      ] as const satisfies readonly (readonly [
+        string,
+        string,
+        UserInputResult,
+        string,
+        DeliveryReplyArgs["command_outcome"],
+      ])[]) {
         test(`answers ${name} with the session's reply`, async () => {
           const { agent, delivered, replied, replies } = await bootDirectSession(
             `typed-input-reply-${name}`,
             {
-              accept: () => ({ accepted: true, body: "/new" }),
+              accept: () => ({ accepted: true, body: line }),
               sendUserInput: async () => result,
             }
           );
@@ -17165,20 +18691,32 @@ console.log(JSON.stringify(args));
 
           expect(replies).toEqual([
             {
-              body: { actor: { id: "ses_delivery", kind: "session" }, attempt: 1, body: reply },
+              body: {
+                actor: { id: "ses_delivery", kind: "session" },
+                attempt: 1,
+                body: reply,
+                ...(outcome === undefined ? {} : { command_outcome: outcome }),
+              },
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
           ]);
         });
       }
 
-      for (const [name, firstResult] of [
-        ["a prompt", { handled: "prompt" }],
-        ["a skill", { handled: "skill" }],
-        ["a command with no output", { handled: "command" }],
-        ["a command with whitespace output", { handled: "command", output: "  \n" }],
-        ["a prompt with whitespace output", { handled: "prompt", output: "  \n" }],
-      ] as const satisfies readonly (readonly [string, UserInputResult])[]) {
+      for (const [name, line, firstResult] of [
+        ["a prompt", DIRECT_MESSAGE_BODY, { handled: "prompt" }],
+        ["a skill", "/skill:summary", { handled: "skill" }],
+        ["a command with no output", "/silent", { handled: "command" }],
+        ["a command with whitespace output", "/silent", { handled: "command", output: "  \n" }],
+        [
+          "a prompt with whitespace output",
+          DIRECT_MESSAGE_BODY,
+          { handled: "prompt", output: "  \n" },
+        ],
+        ...commandReplies
+          .filter((row) => row.pi === "prompt")
+          .map((row) => [row.name, row.line, { handled: "prompt" }] as const),
+      ] as const satisfies readonly (readonly [string, string, UserInputResult])[]) {
         test(`posts no reply for ${name}`, async () => {
           let inputs = 0;
           const { agent, delivered, replied, replies } = await bootDirectSession(
@@ -17186,7 +18724,7 @@ console.log(JSON.stringify(args));
             {
               accept: (count) => ({
                 accepted: true,
-                body: count === 1 ? DIRECT_MESSAGE_BODY : "/new",
+                body: count === 1 ? line : "/new",
               }),
               sendUserInput: async () => {
                 inputs++;
@@ -17209,6 +18747,7 @@ console.log(JSON.stringify(args));
                 actor: { id: "ses_delivery", kind: "session" },
                 attempt: 2,
                 body: "/new runs only in the session's own terminal; nothing was sent.",
+                command_outcome: "refused",
               },
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
@@ -17305,6 +18844,7 @@ console.log(JSON.stringify(args));
             actor: { id: "ses_delivery", kind: "session" },
             attempt: 1,
             body: "/compact was not run: compaction is already running",
+            command_outcome: "refused",
           },
         ]);
       });
@@ -17328,6 +18868,7 @@ console.log(JSON.stringify(args));
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: "/compact was not run: sync failure",
+          command_outcome: "refused",
         });
         expect(
           envoyPluginInterface()
@@ -17356,13 +18897,14 @@ console.log(JSON.stringify(args));
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: "/new runs only in the session's own terminal; nothing was sent.",
+          command_outcome: "refused",
         });
       });
 
       // The closed relay replies as the original recipient without handing the Send to the host.
       test("replies as the original recipient when the host leaves during a Send's picture read", async () => {
         const slug = "typed-input-picture-reply-session";
-        const body = `Look:\n\n![shot.png](dispatch://LEGION-1/artifact/${slug}@v1)`;
+        const body = `/new\n\n![shot.png](dispatch://LEGION-1/artifact/${slug}@v1)`;
         const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 1, 2]);
         const picture = Promise.withResolvers<Response>();
         const requested = Promise.withResolvers<void>();
@@ -17389,7 +18931,11 @@ console.log(JSON.stringify(args));
           }
         );
 
-        agent.push(directDispatchEnvelope("steer", "typed-input-picture-reply-session", { body }));
+        agent.push(
+          directDispatchEnvelope("steer", "typed-input-picture-reply-session", { body }),
+          "",
+          DIRECT_SEND_RELAY_HEADERS
+        );
         await requested.promise;
         await fixture.handlers.get("session_switch")?.(
           {},
@@ -17400,7 +18946,10 @@ console.log(JSON.stringify(args));
         await returned;
 
         expect(accepts.map((accept) => accept.body)).toEqual([
-          { actor: { id: "ses_delivery", kind: "session" } },
+          {
+            actor: { id: "ses_delivery", kind: "session" },
+            ...expectedDirectSendTiming(accepts[0]?.body),
+          },
         ]);
         await settled("the accepted picture Send's closure reply", replied(1));
         expect(replies).toEqual([
@@ -17409,7 +18958,8 @@ console.log(JSON.stringify(args));
             body: {
               actor: { id: "ses_delivery", kind: "session" },
               attempt: 1,
-              body: MOVED_ACCEPTED_SEND_REPLY,
+              body: "The message was not sent: this session closed before the command ran.",
+              command_outcome: "not_sent",
             },
           },
         ]);
@@ -17425,18 +18975,25 @@ console.log(JSON.stringify(args));
         const accepted = Promise.withResolvers<AcceptAnswer>();
         const acceptRequested = Promise.withResolvers<void>();
         try {
-          const { accepts, agent, fixture, replies, sends } = await bootDirectSession(slug, {
-            accept: () => {
-              acceptRequested.resolve();
-              return accepted.promise;
-            },
-            dispatch: broker.trade,
-            dispatchCredential: "broker",
-            sendUserInput: async () => ({ handled: "terminal-only" }),
-          });
+          const { accepts, agent, fixture, inputs, replies, sends } = await bootDirectSession(
+            slug,
+            {
+              accept: () => {
+                acceptRequested.resolve();
+                return accepted.promise;
+              },
+              dispatch: broker.trade,
+              dispatchCredential: "broker",
+              sendUserInput: async () => ({ handled: "terminal-only" }),
+            }
+          );
           broker.watch();
 
-          agent.push(directDispatchEnvelope("steer", slug, { body }));
+          agent.push(
+            directDispatchEnvelope("steer", slug, { body }),
+            "",
+            DIRECT_SEND_RELAY_HEADERS
+          );
           await settled("the slash command's accept POST", acceptRequested.promise);
           await fixture.handlers.get("session_switch")?.(
             { reason: "new" },
@@ -17447,7 +19004,10 @@ console.log(JSON.stringify(args));
           await returned;
 
           expect(accepts.map((accept) => accept.body)).toEqual([
-            { actor: { id: "ses_delivery", kind: "session" } },
+            {
+              actor: { id: "ses_delivery", kind: "session" },
+              ...expectedDirectSendTiming(accepts[0]?.body),
+            },
           ]);
           expect(replies).toEqual([
             {
@@ -17456,6 +19016,7 @@ console.log(JSON.stringify(args));
                 actor: { id: "ses_delivery", kind: "session" },
                 attempt: 1,
                 body: "The message was not sent: this session closed before the command ran.",
+                command_outcome: "not_sent",
               },
             },
           ]);
@@ -17463,6 +19024,7 @@ console.log(JSON.stringify(args));
             { signedAs: "ses_delivery", path: replyPath },
           ]);
           expect(sends).toEqual([]);
+          expect(inputs).toEqual([]);
         } finally {
           broker.stop();
         }
@@ -17602,10 +19164,10 @@ console.log(JSON.stringify(args));
       });
     });
 
-    // A person's `!command` (R4 of dispatch://INFRA-812). The host is never handed the line: the
-    // session runs the rest of it under the host's own shell configuration, in its own working
-    // directory, and what it printed goes three ways - the live view's conversation, the
-    // person's message on Dispatch, and the agent's transcript for its next turn.
+    // A person's `!command`. The host is never handed the line: the session runs the rest of it
+    // under the host's own shell configuration, in its own working directory, and what it
+    // printed goes three ways - the live view's conversation, the person's message on Dispatch,
+    // and the agent's transcript for its next turn.
     describe("a person's shell command", () => {
       /** The working directories these rows ran their commands in. */
       const workDirectories: string[] = [];
@@ -17741,6 +19303,7 @@ console.log(JSON.stringify(args));
               actor: { id: "ses_delivery", kind: "session" },
               attempt: 1,
               body: "!printf hi\n\n```\nhi\n```",
+              command_outcome: "ran",
             },
             path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
           },
@@ -17754,7 +19317,7 @@ console.log(JSON.stringify(args));
       });
 
       // A host busy with a turn as the command ends queues the agent's copy for its next prompt
-      // and fires `message_start` and `message_end` for it then (dispatch://INFRA-5271 review).
+      // and fires `message_start` and `message_end` for it then.
       // The live view holds the report already, keyed on the person's message, so the copy names
       // that message and the stream leaves it out: the report is drawn once.
       test("the agent's copy of the report, written by a busy host at its next prompt, adds nothing to the live stream", async () => {
@@ -17811,6 +19374,7 @@ console.log(JSON.stringify(args));
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: "!true\n\nThe command printed nothing.",
+          command_outcome: "ran",
         });
       });
 
@@ -17827,7 +19391,40 @@ console.log(JSON.stringify(args));
         const answer =
           "!exit 3\n\nThe command printed nothing.\n\nThe command ended with exit status 3.";
         expect(streamFrames()[0]?.message.parts).toEqual([{ text: answer, type: "text" }]);
-        expect(replies[0]?.body).toMatchObject({ body: answer });
+        expect(replies[0]?.body).toMatchObject({ body: answer, command_outcome: "ran" });
+      });
+
+      test("answers that a shell which could not launch did not run", async () => {
+        const { agent, replied, replies, work } = await bootShellSession("shell-cannot-launch", {
+          accept: () => ({ accepted: true, body: "!printf hi" }),
+        });
+        rmSync(work, { recursive: true });
+
+        agent.push(directDispatchEnvelope("steer", "shell-cannot-launch"));
+        await replied(1);
+
+        expect(replies[0]?.body).toMatchObject({
+          body: expect.stringMatching(
+            /^!printf hi\n\nThe command printed nothing\.\n\nThe command could not start: .+\.$/s
+          ),
+          command_outcome: "refused",
+        });
+      });
+
+      test("runs a shell command accepted as an Aside and reports its outcome", async () => {
+        const { agent, replied, replies } = await bootShellSession("shell-accepted-aside", {
+          accept: () => ({ accepted: true, body: "!printf hi", delivery: "aside" }),
+        });
+
+        agent.push(directDispatchEnvelope("steer", "shell-accepted-aside"));
+        await replied(1);
+
+        expect(replies[0]?.body).toEqual({
+          actor: { id: "ses_delivery", kind: "session" },
+          attempt: 1,
+          body: "!printf hi\n\n```\nhi\n```",
+          command_outcome: "ran",
+        });
       });
 
       // The limit is the module's own timer, so the row holds it on Bun's fake clock from before
@@ -17836,9 +19433,9 @@ console.log(JSON.stringify(args));
       // answer a ping, and only then does the clock move past the limit. A limit that fires early
       // - at half of it, say - kills the command before that answer, and the row fails naming it.
       // The message, Dispatch's answers and the command itself still run on the real event loop
-      // (`@legion/test-fixtures/fake-clock`). On the real clock a 1,000 ms limit decided this row:
-      // a shell that starts later than that is stopped before it has printed anything. The one
-      // wait's bound is the row's deadline, read before the clock is held.
+      // (`@legion/test-fixtures/fake-clock`). On a real clock, a shell starting after a 1,000 ms
+      // limit expires is stopped before it prints anything. The wait uses the row's deadline,
+      // read before the clock is held.
       test("stops a command past its limit and says when, keeping what it printed", async () => {
         const command =
           "!printf early; : > printed;" +
@@ -17893,7 +19490,7 @@ console.log(JSON.stringify(args));
       // answered as stopped. On the real clock a 1,000 ms limit could end the first command before
       // the second was taken.
       test("answers a second command naming the one still running", async () => {
-        const { agent, replies } = await bootShellSession("shell-command-busy", {
+        const { agent, fixture, replies } = await bootShellSession("shell-command-busy", {
           accept: (count) => ({ accepted: true, body: count === 1 ? "!sleep 600" : "!printf hi" }),
           limitMs: 1_000,
         });
@@ -17922,10 +19519,22 @@ console.log(JSON.stringify(args));
 
         expect(replies.find((reply) => reply.path.includes(NEXT_MESSAGE_ID))?.body).toMatchObject({
           body: "!printf hi\n\nThe command was not run: this session is still running !sleep 600.",
+          command_outcome: "refused",
         });
+        expect(fixture.entries).toContainEqual(
+          expect.objectContaining({
+            customType: COMMAND_RECEIPT_ENTRY,
+            data: expect.objectContaining({
+              message_id: NEXT_MESSAGE_ID,
+              state: "shell-refused",
+              command_outcome: "refused",
+            }),
+          })
+        );
         expect(replies.find((reply) => reply.path.includes(DIRECT_MESSAGE_ID))?.body).toMatchObject(
           {
             body: "!sleep 600\n\nThe command printed nothing.\n\nThe command was stopped after 1000 ms.",
+            command_outcome: "ran",
           }
         );
       });
@@ -18113,13 +19722,12 @@ console.log(JSON.stringify(args));
 
       // The same move, made before the command is asked for: the delivery awaits the whole body
       // and then the Dispatch accept, and a host that leaves inside that window is already on
-      // another conversation when the command starts. This row expected the command to run and
-      // the agent's copy alone to be withheld; the architect's decision of 2026-11-09T14:17Z made
-      // it a refusal. The half of `sessionOpen` that fails here is the host's live id: no
-      // session event fired, so this instance's own `sessionID`, and the `sessionDirectory` it
-      // recorded beside it, both still read ses_delivery. The command is the addressed
-      // session's and that session is open nowhere, so nothing runs: the person is told, and
-      // the conversation the host moved to is handed nothing.
+      // another conversation when the command starts. The command is refused, rather than run
+      // with the agent's copy alone withheld. The half of `sessionOpen` that fails here is the
+      // host's live id: no session event fired, so this instance's own `sessionID`, and the
+      // `sessionDirectory` it recorded beside it, both still read ses_delivery. The command is
+      // the addressed session's and that session is open nowhere, so nothing runs: the person is
+      // told, and the conversation the host moved to is handed nothing.
       test("refuses the command when the host moved on before the command was asked", async () => {
         const warnings: string[] = [];
         const stopSink = logger.registerLogSink((entry) => {
@@ -18146,6 +19754,7 @@ console.log(JSON.stringify(args));
 
           expect(replies[0]?.body).toMatchObject({
             body: "!printf hi\n\nThe command was not run: this session is no longer the one open here.",
+            command_outcome: "not_sent",
           });
           // No command ran, so no report reached any of the three surfaces.
           expect(streamFrames()).toEqual([]);
@@ -18214,6 +19823,7 @@ console.log(JSON.stringify(args));
 
         expect(replies[0]?.body).toMatchObject({
           body: "!touch ran\n\nThe command was not run: this session is no longer the one open here.",
+          command_outcome: "not_sent",
         });
         // Nothing ran: neither directory holds the file the command would have written.
         expect(existsSync(join(other, "ran"))).toBe(false);
@@ -18301,6 +19911,10 @@ console.log(JSON.stringify(args));
         );
         expect(replies).toHaveLength(1);
         expect(reportedNotRun).toBe(true);
+        expect(replies[0]?.body).toMatchObject({
+          actor: { id: "ses_delivery", kind: "session" },
+          command_outcome: "not_sent",
+        });
         expect(existsSync(join(other, "ran"))).toBe(false);
         expect(shownLine()).toEqual([]);
         expect(fixture.userMessages).toEqual([]);
@@ -18429,7 +20043,9 @@ console.log(JSON.stringify(args));
           agent.push(
             directDispatchEnvelope("steer", "shell-command-switched-in-body-read", {
               bodyTruncated: true,
-            })
+            }),
+            "",
+            DIRECT_SEND_RELAY_HEADERS
           );
           await until("the delivery the moved host did not take to be reported", () =>
             warnings.some((warning) => warning.includes("the session it names is closed"))
@@ -18440,7 +20056,10 @@ console.log(JSON.stringify(args));
           expect(reads).toEqual(["ses_delivery"]);
 
           expect(accepts.map((accept) => accept.body)).toEqual([
-            { actor: { id: "ses_delivery", kind: "session" } },
+            {
+              actor: { id: "ses_delivery", kind: "session" },
+              ...expectedDirectSendTiming(accepts[0]?.body),
+            },
           ]);
           expect(replies).toEqual([]);
           expect(existsSync(join(other, "ran"))).toBe(false);
@@ -18523,6 +20142,7 @@ console.log(JSON.stringify(args));
               actor: { id: "ses_delivery", kind: "session" },
               attempt: 1,
               body: "!printf hi\n\n```\nhi\n```",
+              command_outcome: "ran",
             },
             path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
           },
@@ -18658,6 +20278,7 @@ console.log(JSON.stringify(args));
                 actor: { id: "ses_delivery", kind: "session" },
                 attempt: 1,
                 body: "!printf hi\n\n```\nhi\n```",
+                command_outcome: "ran",
               },
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
@@ -18828,6 +20449,7 @@ console.log(JSON.stringify(args));
                 actor: { id: "ses_delivery", kind: "session" },
                 attempt: 1,
                 body: "!printf hi\n\nThe command was not run: this session is no longer the one open here.",
+                command_outcome: "not_sent",
               },
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
@@ -18895,6 +20517,7 @@ console.log(JSON.stringify(args));
           actor: { id: "ses_after_shell", kind: "session" },
           attempt: 1,
           body: "!touch ran; printf second\n\n```\nsecond\n```",
+          command_outcome: "ran",
         });
         expect(existsSync(join(other, "ran"))).toBe(true);
         expect(existsSync(join(work, "ran"))).toBe(false);
@@ -18908,6 +20531,7 @@ console.log(JSON.stringify(args));
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: `!touch running; until [ -f go ]; do sleep 0.05; done; printf first\n\n\`\`\`\nfirst\n\`\`\`\n\n${withheldOutput}`,
+          command_outcome: "ran",
         });
       });
 
@@ -19020,6 +20644,7 @@ console.log(JSON.stringify(args));
 
         expect(replies[0]?.body).toMatchObject({
           body: "!printf hi\n\nThe command was not run: this session is shutting down.",
+          command_outcome: "not_sent",
         });
         expect(sends).toEqual([]);
         expect(streamFrames()).toEqual([]);
@@ -19096,8 +20721,7 @@ console.log(JSON.stringify(args));
     // Send, which the host is handed, and a BTW, which the model answers. The frame names one
     // session, and every await before the work - the acknowledgement, the read of the body
     // whole, the accept, the picture load - is a window a `/new` or a `/resume` lands in. The
-    // conversation the host moved to must neither run a person's line nor answer for it
-    // (dispatch://INFRA-812, the architect's decision of 2026-11-09T17:28Z).
+    // conversation the host moved to must neither run a person's line nor answer for it.
     describe("a delivery whose session the host leaves", () => {
       /** The refusal for a BTW the addressed session could not answer. */
       const notSent = "The message was not sent: this session is no longer the one open here.";
@@ -19129,7 +20753,7 @@ console.log(JSON.stringify(args));
         };
         const frame = directDispatchEnvelope("steer", "typed-send-left-before-accept");
 
-        agent.push(frame, inbox);
+        agent.push(frame, inbox, DIRECT_SEND_RELAY_HEADERS);
         await settled("the closed session to nak the frame", refused.promise);
 
         // The attempt was not spent. Nothing reached the host or replied to the person.
@@ -19141,6 +20765,8 @@ console.log(JSON.stringify(args));
           fixture.entries.filter((entry) => entry.customType === "envoy-dispatch-handled-attempt")
         ).toEqual([]);
 
+        // The session the message names is open again, and the copy the listener sends again
+        // is taken: accepted as that session, and run as the person typed it.
         await moveHost(fixture, "ses_after_send");
         host = "ses_delivery";
         await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
@@ -19148,10 +20774,14 @@ console.log(JSON.stringify(args));
           "the resumed session's agent subject to be subscribed again",
           () => natsState.controls.get("notifications.agent.ses_delivery") !== agent
         );
-        natsState.controls.get("notifications.agent.ses_delivery")?.push(frame);
+        natsState.controls
+          .get("notifications.agent.ses_delivery")
+          ?.push(frame, "", DIRECT_SEND_RELAY_HEADERS);
         await until("the person's line to reach the host", () => inputs.length === 1);
 
-        expect(accepts.map((accept) => accept.body)).toEqual([{ actor }]);
+        expect(accepts.map((accept) => accept.body)).toEqual([
+          { actor, ...expectedDirectSendTiming(accepts[0]?.body) },
+        ]);
         expect(inputs).toEqual([
           { options: { tag: DIRECT_MESSAGE_ID }, text: DIRECT_MESSAGE_BODY },
         ]);
@@ -19349,11 +20979,17 @@ console.log(JSON.stringify(args));
         move.fire = () => moveHost(fixture, "ses_after_send");
 
         const returned = deliveryHandback("dispatch-typed-send-left-in-accept");
-        agent.push(directDispatchEnvelope("steer", "typed-send-left-in-accept"));
+        agent.push(
+          directDispatchEnvelope("steer", "typed-send-left-in-accept"),
+          "",
+          DIRECT_SEND_RELAY_HEADERS
+        );
         await returned;
         await settled("the original session's reply", replied(1));
 
-        expect(accepts.map((accept) => accept.body)).toEqual([{ actor }]);
+        expect(accepts.map((accept) => accept.body)).toEqual([
+          { actor, ...expectedDirectSendTiming(accepts[0]?.body) },
+        ]);
         expect(replies).toEqual([
           { path: replyPath, body: { actor, attempt: 1, body: MOVED_ACCEPTED_SEND_REPLY } },
         ]);
@@ -19639,6 +21275,7 @@ console.log(JSON.stringify(args));
           body: expect.stringMatching(
             /^\/compact was not run: this session's agent, version \S+, cannot run commands sent from Dispatch; nothing was sent\.$/
           ),
+          command_outcome: "refused",
         },
       ]);
     });
@@ -20141,6 +21778,10 @@ console.log(JSON.stringify(args));
         "openai/gpt-5.5",
       ]);
       expect(repliesWhenPublished).toEqual([0]);
+      expect(replies[0]?.body).toMatchObject({
+        body: "Model set to openai/gpt-5.5.",
+        command_outcome: "ran",
+      });
     });
 
     test("still answers replay when a getter throws", async () => {
@@ -20171,11 +21812,11 @@ console.log(JSON.stringify(args));
     });
   });
 
-  // The ring a viewer draws over the session's context window (INFRA-812). The host fires no
+  // The ring a viewer draws over the session's context window. The host fires no
   // event for its filling either, so it is read from `ctx.getContextUsage()` after each message of
   // a turn, at each turn's start and after a compaction, at most once in each
   // `ENVOY_CONTEXT_FRAME_INTERVAL_MS`. A host that reports no window takes the ring away with the
-  // `context-cleared` frame in a reading's place (INFRA-4325); a reading that names a window and
+  // `context-cleared` frame in a reading's place; a reading that names a window and
   // no figure is not sent at all.
   describe("the session's context frame", () => {
     const framesSubject = "agentstream.ses_delivery.frames";
@@ -20580,7 +22221,7 @@ console.log(JSON.stringify(args));
 
     // A card is the addressed session's, whatever the host does while the accept runs: a switch
     // inside it leaves the card unshown and its picture unshown with it, so the copy that
-    // reaches that session carries the picture (dispatch://INFRA-812).
+    // reaches that session carries the picture.
     test("shows no card refused after a switch during the accept, and leaves its picture unshown", async () => {
       const slug = "card-after-accept-switch";
       const address = `dispatch://LEGION-1/artifact/${slug}@v1`;
@@ -20663,7 +22304,7 @@ console.log(JSON.stringify(args));
     // addressed: its card is handed to nobody, and the copy the listener sends that session
     // again carries the picture. A frame that is no delivery is held to no session, on that
     // session's own subject as anywhere else: nothing sends it again, so its card goes to the
-    // conversation the host moved to rather than to nobody (dispatch://INFRA-812).
+    // conversation the host moved to rather than to nobody.
     for (const [kind, reason] of [
       ["a delivery", "new"],
       ["a comment", "new"],
@@ -20731,7 +22372,7 @@ console.log(JSON.stringify(args));
     // conversation's file. The card is itself the record: its `details` carry the frame's
     // identity (`replayLedgerIdentity` in `handCard`), and a restore reads a ledger entry from
     // every written card (`writtenCardIdentity`), so that conversation's own sweep passes the
-    // stream's copy over instead of carding the comment a second time (dispatch://INFRA-812).
+    // stream's copy over instead of carding the comment a second time.
     // No ledger entry is appended for it: that write would be bound to a session this instance
     // is not on, and would carry this session's whole replay state into the other's file.
     test("cards a comment once when the host moved with no session event, the moved-to conversation's own relay included", async () => {
@@ -20827,7 +22468,7 @@ console.log(JSON.stringify(args));
     // would go into the file of the conversation the host moved to, which was never shown the
     // comment, and whose sweep would pass over the stream's copy of a comment nobody showed it.
     // Nothing is recorded instead: a resume of ses_delivery cards the comment a second time, and
-    // no session's ledger holds a frame it never showed (dispatch://INFRA-812). The comment
+    // no session's ledger holds a frame it never showed. The comment
     // written before the move is the control: it shows that the ledger this row reads records
     // what it is given.
     test("records in no other conversation's ledger a card the host wrote after moving", async () => {
@@ -20883,7 +22524,7 @@ console.log(JSON.stringify(args));
     // addressed: a delivery's card is handed to nobody once the host is on another conversation,
     // so that conversation is shown nothing of the frame and its ledger gains nothing for it.
     // The picture stays unshown in both sessions, so the copy the listener sends ses_delivery
-    // again carries it (dispatch://INFRA-812).
+    // again carries it.
     test("hands a delivery's card to nobody when the host moved with no session event, and records it nowhere", async () => {
       const slug = "card-load-delivery-no-event";
       const address = `dispatch://LEGION-1/artifact/${slug}@v1`;
@@ -22169,7 +23810,7 @@ console.log(JSON.stringify(args));
   }
 
   /** The answers messages the extension recorded in the session (`ANSWERS_SENT`), in the order it
-   *  wrote them. */
+   *  wrote them. These are live fixture entries. Clone them before applying asymmetric matchers. */
   const answersSent = (entries: readonly BranchEntry[]) =>
     entries.filter((entry) => entry.customType === ANSWERS_SENT);
 
@@ -22223,7 +23864,7 @@ console.log(JSON.stringify(args));
     // message, with the sentence saying it replaces every earlier one as its second block.
     expect(JSON.stringify(messages[0])).toContain("<dispatch-first-skill>");
     expect(messages.slice(1, -1)).toEqual(conversation);
-    const list = renderSessionAnswers([item], { now: Date.now() });
+    const list = renderSessionAnswers([item], { now: Date.now() }).text;
     expect(messages.at(-1)).toEqual({
       role: "user",
       content: [
@@ -22234,7 +23875,8 @@ console.log(JSON.stringify(args));
     });
     // The session records the message as it was sent, after the message it followed, so every
     // later request rebuilds it there with these bytes.
-    expect(answersSent(fixture.entries)).toEqual([
+    expect(answersSent(fixture.entries)).toHaveLength(1);
+    expect(structuredClone(answersSent(fixture.entries))).toMatchObject([
       {
         type: "custom",
         customType: ANSWERS_SENT,
@@ -22563,7 +24205,7 @@ console.log(JSON.stringify(args));
     try {
       const first = await request([prompt]);
       const [skill] = first;
-      const blocks = [renderSessionAnswers([item], { now: Date.now() }), REPLACES];
+      const blocks = [renderSessionAnswers([item], { now: Date.now() }).text, REPLACES];
       const placed = {
         role: "user",
         content: blocks.map((block) => ({ type: "text", text: block })),
@@ -22571,7 +24213,8 @@ console.log(JSON.stringify(args));
       };
       expect(first).toEqual([skill, prompt, placed]);
       const recorded = answersSent(fixture.entries);
-      expect(recorded).toEqual([
+      expect(recorded).toHaveLength(1);
+      expect(structuredClone(recorded)).toMatchObject([
         {
           type: "custom",
           customType: ANSWERS_SENT,
@@ -22588,7 +24231,7 @@ console.log(JSON.stringify(args));
       // the request carries the new list after its last message, and the session gains no record.
       text = "Go the third way.";
       moveTo = "ses_answers_moved";
-      const edited = renderSessionAnswers([{ ...item, text }], { now: Date.now() });
+      const edited = renderSessionAnswers([{ ...item, text }], { now: Date.now() }).text;
       expect(await request([prompt, ...round1, ...round2])).toEqual([
         skill,
         prompt,
@@ -22637,6 +24280,73 @@ console.log(JSON.stringify(args));
       expect(messages.slice(1, -1)).toEqual([prompt]);
       expect(JSON.stringify(messages.at(-1))).toContain("Go the parent's way.");
     } finally {
+      fixture.remove();
+    }
+  });
+
+  test("a subagent filters its parent's withdrawn ids, including a Stop while its inherited answers read waits", async () => {
+    const fixture = transcriptFixture();
+    const release = Promise.withResolvers<void>();
+    try {
+      const { item } = answeringDispatch("Keep the parent's unrelated answer.");
+      const queued: SessionAnswer = {
+        ...item,
+        kind: "message",
+        relation: "sent_you_a_message",
+        id: "parent-withdrawn-message",
+        text: "Never deliver this parent's queued Send.",
+        ask: undefined,
+      };
+      const reading = Promise.withResolvers<void>();
+      const answering = rowFetch();
+      globalThis.fetch = standInFetch(async (input, init) => {
+        if (
+          new URL(input.toString()).pathname !== "/api/v1/agents/ses_answers_parent_stop/answers"
+        ) {
+          return answering(input, init);
+        }
+        reading.resolve();
+        await release.promise;
+        return Response.json({
+          session_id: "ses_answers_parent_stop",
+          total: 2,
+          items: [queued, item],
+        });
+      });
+      const host = await subagentProcess(
+        "session-answers-parent-stop",
+        "ses_answers_parent_stop",
+        fixture.transcript
+      );
+      const manager = {
+        getSessionId: () => "ses_answers_parent_stop",
+        getBranch: () => host.parent.entries,
+      };
+      testAgentRoster().push({
+        id: "answers-parent",
+        kind: "main",
+        session: { sessionManager: manager },
+        sessionFile: host.parentFile,
+      });
+      const child = await host.boot(
+        "ses_answers_child_stop",
+        fixture.transcript("2026-09-23T00-00-00-000Z_ses_answers_parent_stop/Scout.jsonl")
+      );
+      const prompt = { role: "user", content: [{ type: "text", text: "Look." }], timestamp: 1 };
+      const pending = child.handlers.get("context")?.({ messages: [prompt] }, child.context);
+      await settled("the child's inherited answers read", reading.promise);
+      host.parent.entries.push({
+        type: "custom",
+        customType: STOP_WITHDRAWN_ENTRY,
+        data: { turnId: "parent-stop", messageIds: [queued.id], at: Date.now() },
+      });
+      release.resolve();
+      const messages = contextMessages(await pending);
+      expect(JSON.stringify(messages)).not.toContain(queued.text);
+      expect(JSON.stringify(messages)).toContain(item.text);
+      expect(JSON.stringify(messages)).not.toContain("envoy-stop-withdrawn");
+    } finally {
+      release.resolve();
       fixture.remove();
     }
   });
@@ -23876,7 +25586,7 @@ console.log(JSON.stringify(args));
     await subscribeTool.execute("", { topics: [topic] });
     expect(await followedTopics(fixture.tools, context)).toContain(topic);
 
-    // This issue's own topic reaches every subscriber, not just the session
+    // The topic reaches every subscriber, not just the session
     // named in the payload — ses_other must not act on a removal that names
     // a different session (ses_target).
     const inbox = natsState.controls.get("notifications.agent.ses_other");
@@ -24521,7 +26231,7 @@ console.log(JSON.stringify(args));
 
   // A registration still on the wire when the session ends lands after the DELETE and writes the
   // record back: the session is registered again with nobody heartbeating it, and peers read it
-  // as live for the live window and as unresponsive for an hour after (dispatch://INFRA-392).
+  // as live for the live window and as unresponsive for an hour after.
   test("session_shutdown holds the deregistration until a registration in flight settles", async () => {
     const requests: string[] = [];
     const registration = Promise.withResolvers<Response>();
@@ -24587,7 +26297,7 @@ console.log(JSON.stringify(args));
   // The wait above is bounded on the shutdown path, because Oh My Pi abandons a shutdown handler
   // after 2 s: a registration slower than the wait must not cost the DELETE. One never sent
   // leaves the record behind for the whole gone horizon, where one that overtakes a registration
-  // only may (dispatch://INFRA-392).
+  // only may.
   test("session_shutdown sends the DELETE when the registration in flight never settles", async () => {
     const requests: string[] = [];
     const registration = Promise.withResolvers<Response>();
@@ -24929,8 +26639,8 @@ console.log(JSON.stringify(args));
     const twoIndex = lines.findIndex((line) => line.includes("- two"));
     expect(oneIndex).toBeGreaterThan(-1);
     expect(twoIndex).toBeGreaterThan(oneIndex);
-    // A markdown paragraph merge (the bug's actual symptom) would join
-    // adjacent lines onto one row; plain-text rendering keeps them apart.
+    // A markdown paragraph merge would join adjacent lines onto one row; plain-text rendering
+    // keeps them apart.
     expect(rendered).not.toContain("- one - two");
   });
 });
@@ -25029,7 +26739,7 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
 // service gives a session (`sessionGrantConfig`, `natsgrant.Session` itself): publish its replies
 // under `_INBOX.*.<session id>.>` alone. The scenario is the one claude-envoy's row runs too
 // (`runReplayGrantScenario`): a replay asked on a reply subject naming the session is answered;
-// one asked on nats.go's own request inbox, the subject Dispatch used before, is refused by the
+// one asked on nats.go's own request inbox is refused by the
 // server and reaches nobody; the session then answers on its own prefix again. This row keeps the
 // extension's own boot, connection and shutdown. Docker-backed: the pi-envoy job runs this suite
 // with LEGION_E2E=1, its NATS service having pulled the image.
@@ -25094,9 +26804,9 @@ describe.skipIf(process.env.LEGION_E2E !== "1")(
   }
 );
 
-// What the envoy_send and envoy_publish tools tell the model about where a message went
-// (INFRA-626): a send to a stopped session is queued and never sent, and a publish counts the
-// other sessions it reaches, or says it reaches none.
+// What the envoy_send and envoy_publish tools tell the model about where a message went: a send
+// to a stopped session is queued and never sent, and a publish counts the other sessions it
+// reaches, or says it reaches none.
 describe("the send and publish answers", () => {
   const SESSION = "ses_answers";
 
@@ -25264,7 +26974,7 @@ describe("the send and publish answers", () => {
 // Every reader of an envelope a listener delivers in this extension, given one that carries
 // `role`: the field the listener stores on a message Dispatch's API sent to a role's holder for a
 // route to that role, and echoes in the answer to that send. Each row reads one envelope with the
-// field and without it, and checks that the reader reads every other field as before. No reader
+// field and without it, and checks that the reader preserves every other field. No reader
 // here names the field: each parses with the shared renderer, the shared identity schema or the
 // shared transport (`@legion/envoy-client`), whose own rows are in its `transport.test.ts`.
 describe("an envelope that carries the role field", () => {
@@ -25440,4 +27150,299 @@ describe("an envelope that carries the role field", () => {
       });
     });
   }
+});
+
+describe("controller watched-workflow green-run filter", () => {
+  const WATCHED_TOPIC = githubDefaultBranchWorkflowSubject(
+    "acme",
+    "widgets",
+    "nightly.yaml",
+    "completed",
+    "schedule"
+  );
+  const IN_PROGRESS_TOPIC = githubDefaultBranchWorkflowSubject(
+    "acme",
+    "widgets",
+    "nightly.yaml",
+    "in_progress",
+    "schedule"
+  );
+  const ROLE = "legion-acme-controller";
+
+  const relayAnswers = (inbox: string): string[] =>
+    natsState.published
+      .filter((packet) => packet.subject === inbox)
+      .map((packet) => new TextDecoder().decode(packet.data));
+
+  const workflowEnvelope = (
+    id: string,
+    options: {
+      readonly subject?: string;
+      readonly source?: string;
+      readonly summary?: string;
+      readonly payload?: unknown;
+    } = {}
+  ): string =>
+    JSON.stringify({
+      event_id: `evt-${id}`,
+      source: options.source ?? "github",
+      source_event_id: `github-${id}`,
+      topic: options.subject ?? WATCHED_TOPIC,
+      dedupe_key: `github:workflow_run:${id}`,
+      issued_at: 1,
+      payload_summary: options.summary ?? `workflow nightly.yaml run ${id}`,
+      ...(options.payload === undefined ? {} : { payload: options.payload }),
+      trace_id: `trace-${id}`,
+    });
+
+  async function bootWatchedSession(
+    query: string,
+    sessionID: string,
+    options: {
+      readonly controller: boolean;
+      readonly claimsRole: boolean;
+      readonly roleBoundTopics: readonly string[];
+    }
+  ) {
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const url = new URL(input.toString());
+      if (url.pathname === "/v1/roles/set") {
+        return response({
+          session_id: sessionID,
+          machine_id: "test",
+          dir: "/tmp/envoy-omp-test",
+          topics: [`notifications.role.${ROLE}`],
+        });
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    // Each session needs fresh module state; the runtime query chooses its extension instance.
+    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+    const fixture = createPi();
+    await envoyExtension(fixture.pi);
+    envoyPluginInterface().roleClaim.watchedWorkflowsRoleOwned = options.controller;
+    const context = sessionContext(sessionID);
+    await fixture.handlers.get("session_start")?.({}, context);
+    if (options.claimsRole) {
+      await claimEnvoyRole(sessionID, ROLE, context);
+    }
+    for (const topic of options.roleBoundTopics) {
+      await subscribeLegionNotice(sessionID, topic, context, ROLE);
+    }
+    const tool = (name: string) => {
+      const found = fixture.tools.find((candidate) => candidate.name === name);
+      if (found === undefined) throw new Error(`${name} was not registered`);
+      return found;
+    };
+    const cards = () =>
+      fixture.deliveries.filter((delivery) => delivery.customType === "envoy-message");
+    return {
+      fixture,
+      context,
+      tool,
+      cards,
+      stop: () => fixture.handlers.get("session_shutdown")?.({}, context),
+    };
+  }
+
+  test("suppresses explicit success on a controller's role-owned watched completed workflow before claiming or carding, settles done, and keeps delivering later frames", async () => {
+    const session = await bootWatchedSession("watched-green-suppressed", "ses_ctrl_green", {
+      controller: true,
+      claimsRole: true,
+      roleBoundTopics: [WATCHED_TOPIC],
+    });
+    try {
+      const watched = natsState.controls.get(WATCHED_TOPIC);
+      if (watched === undefined) throw new Error("the watched topic reaches no relay");
+
+      watched.push(
+        workflowEnvelope("green-1", {
+          summary: "workflow nightly.yaml run green-1 completed/success",
+          payload: JSON.stringify({ conclusion: "success", event: "schedule", branch: "main" }),
+        }),
+        "_INBOX.watched-green"
+      );
+      await until("the green workflow frame to settle done", () =>
+        relayAnswers("_INBOX.watched-green").includes("done")
+      );
+      await settle();
+
+      expect(relayAnswers("_INBOX.watched-green")).toEqual(["received", "done"]);
+      expect(session.cards()).toEqual([]);
+      expect(session.fixture.messages).toEqual([]);
+      expect(session.fixture.userMessages).toEqual([]);
+      expect(
+        session.fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
+      ).toEqual([]);
+      const inbox = await session.tool("envoy_inbox").execute("", {});
+      expect(JSON.parse(inbox.content[0]?.text ?? "[]")).toEqual([]);
+
+      // A failure on the same topic right behind it still delivers in order.
+      watched.push(
+        workflowEnvelope("fail-after-green", {
+          summary: "workflow nightly.yaml run fail-after-green completed/failure",
+          payload: JSON.stringify({ conclusion: "failure", event: "schedule", branch: "main" }),
+        }),
+        "_INBOX.watched-fail-after-green"
+      );
+      await until("the failure workflow card after the suppressed green run", () =>
+        session.cards().some((card) => card.content.includes("evt-fail-after-green"))
+      );
+      expect(session.cards()).toHaveLength(1);
+      expect(session.cards()[0]?.content).toContain("evt-fail-after-green");
+      expect(session.cards()[0]?.content).not.toContain("evt-green-1");
+    } finally {
+      await session.stop();
+    }
+  });
+
+  test("delivers failure, cancellation, timeout, startup_failure, neutral, skipped, unknown, missing/null conclusion, unreadable/non-object/prototype payloads, summary-only success, non-github source, and non-completed actions on a controller's watched workflow", async () => {
+    const session = await bootWatchedSession("watched-fail-open", "ses_ctrl_fail_open", {
+      controller: true,
+      claimsRole: true,
+      roleBoundTopics: [WATCHED_TOPIC, IN_PROGRESS_TOPIC],
+    });
+    try {
+      const watched = natsState.controls.get(WATCHED_TOPIC);
+      const inProgress = natsState.controls.get(IN_PROGRESS_TOPIC);
+      if (watched === undefined || inProgress === undefined) {
+        throw new Error("the watched topics reach no relay");
+      }
+
+      const cases: readonly {
+        readonly id: string;
+        readonly subject?: string;
+        readonly source?: string;
+        readonly summary?: string;
+        readonly payload?: unknown;
+      }[] = [
+        { id: "failure", payload: JSON.stringify({ conclusion: "failure", event: "schedule" }) },
+        {
+          id: "cancelled",
+          payload: JSON.stringify({ conclusion: "cancelled", event: "schedule" }),
+        },
+        {
+          id: "timed-out",
+          payload: JSON.stringify({ conclusion: "timed_out", event: "schedule" }),
+        },
+        {
+          id: "startup-failure",
+          payload: JSON.stringify({ conclusion: "startup_failure", event: "schedule" }),
+        },
+        { id: "neutral", payload: JSON.stringify({ conclusion: "neutral", event: "schedule" }) },
+        { id: "skipped", payload: JSON.stringify({ conclusion: "skipped", event: "schedule" }) },
+        {
+          id: "action-required",
+          payload: JSON.stringify({ conclusion: "action_required", event: "schedule" }),
+        },
+        {
+          id: "unknown-future",
+          payload: JSON.stringify({ conclusion: "stale_future", event: "schedule" }),
+        },
+        { id: "missing-conclusion", payload: JSON.stringify({ event: "schedule" }) },
+        { id: "null-conclusion", payload: JSON.stringify({ conclusion: null, event: "schedule" }) },
+        { id: "empty-conclusion", payload: JSON.stringify({ conclusion: "" }) },
+        { id: "boolean-conclusion", payload: JSON.stringify({ conclusion: true }) },
+        { id: "object-conclusion", payload: JSON.stringify({ conclusion: { success: true } }) },
+        { id: "missing-payload" },
+        { id: "empty-payload", payload: "" },
+        { id: "null-payload", payload: null },
+        { id: "object-payload", payload: { conclusion: "success" } },
+        { id: "number-payload", payload: 1 },
+        { id: "invalid-json", payload: "{not-json" },
+        { id: "array-json", payload: JSON.stringify(["success"]) },
+        { id: "string-json", payload: JSON.stringify("success") },
+        { id: "null-json", payload: "null" },
+        { id: "proto-spoof", payload: '{"__proto__":{"conclusion":"success"}}' },
+        {
+          id: "summary-only-success",
+          summary: "workflow nightly.yaml run summary-only completed/success",
+          payload: JSON.stringify({ event: "schedule" }),
+        },
+        {
+          id: "non-github-source",
+          source: "agent",
+          payload: JSON.stringify({ conclusion: "success", event: "schedule" }),
+        },
+        {
+          id: "non-completed-action",
+          subject: IN_PROGRESS_TOPIC,
+          payload: JSON.stringify({ conclusion: "success", event: "schedule" }),
+        },
+      ];
+
+      for (const entry of cases) {
+        const channel = entry.subject === IN_PROGRESS_TOPIC ? inProgress : watched;
+        channel.push(workflowEnvelope(entry.id, entry), `_INBOX.${entry.id}`);
+      }
+
+      await until(
+        "every non-suppressed watched workflow frame to arrive as a card",
+        () => session.cards().length === cases.length
+      );
+      const deliveredIds = session
+        .cards()
+        .map((card) => card.content.match(/\n {2}id: (\S+)/)?.[1]);
+      expect(deliveredIds).toEqual(cases.map((entry) => `evt-${entry.id}`));
+      for (const card of session.cards()) {
+        expect(card.options).toMatchObject({ triggerTurn: true });
+      }
+    } finally {
+      await session.stop();
+    }
+  });
+
+  test("delivers explicit success on the same watched workflow topic when the session is not a controller", async () => {
+    const session = await bootWatchedSession("watched-non-controller", "ses_ordinary_user", {
+      controller: false,
+      claimsRole: true,
+      roleBoundTopics: [WATCHED_TOPIC],
+    });
+    try {
+      const watched = natsState.controls.get(WATCHED_TOPIC);
+      if (watched === undefined) throw new Error("the watched topic reaches no relay");
+
+      watched.push(
+        workflowEnvelope("ordinary-green", {
+          summary: "workflow nightly.yaml run ordinary-green completed/success",
+          payload: JSON.stringify({ conclusion: "success", event: "schedule", branch: "main" }),
+        }),
+        "_INBOX.ordinary-green"
+      );
+      await until("the ordinary session's green workflow card", () => session.cards().length === 1);
+      expect(session.cards()[0]?.content).toContain("evt-ordinary-green");
+      expect(session.cards()[0]?.options).toMatchObject({ triggerTurn: true });
+    } finally {
+      await session.stop();
+    }
+  });
+
+  test("delivers explicit success on a watched workflow topic the controller subscribed outside its role", async () => {
+    const session = await bootWatchedSession("watched-controller-own-sub", "ses_ctrl_own_sub", {
+      controller: true,
+      claimsRole: true,
+      roleBoundTopics: [],
+    });
+    try {
+      await session.tool("envoy_subscribe").execute("", { topics: [WATCHED_TOPIC] });
+      const watched = natsState.controls.get(WATCHED_TOPIC);
+      if (watched === undefined) throw new Error("the watched topic reaches no relay");
+
+      watched.push(
+        workflowEnvelope("own-sub-green", {
+          summary: "workflow nightly.yaml run own-sub-green completed/success",
+          payload: JSON.stringify({ conclusion: "success", event: "schedule", branch: "main" }),
+        }),
+        "_INBOX.own-sub-green"
+      );
+      await until(
+        "the controller's non-role-bound green workflow card",
+        () => session.cards().length === 1
+      );
+      expect(session.cards()[0]?.content).toContain("evt-own-sub-green");
+      expect(session.cards()[0]?.options).toMatchObject({ triggerTurn: true });
+    } finally {
+      await session.stop();
+    }
+  });
 });

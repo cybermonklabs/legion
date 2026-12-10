@@ -1,9 +1,11 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -49,6 +51,44 @@ func (s *Service) InjectUnknownElementForTest(ctx context.Context, artifactID st
 			text.Insert(transaction, 0, "Written by a newer build.", nil)
 		})
 	})
+}
+
+// InjectEmptiedTaskForTest appends to artifactID's live document, with no editor, a task list
+// whose one item's first paragraph is empty and holds a list after it, a task `B` under it: the
+// item Tab, Backspace over a task's words or a paste leaves in the browser editor, written as a
+// document already stored holds it. Each block it writes carries an id, so a browser that opens
+// the document stamps none and writes nothing. It is mounted only through Dispatch's test-hook
+// route.
+func (s *Service) InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error {
+	item := pmdoc.Attrs{Core: pmdoc.ListItemAttrs{Checked: pmdoc.Some(false), Label: pmdoc.Some("•"), ListType: pmdoc.Some("bullet"), Spread: pmdoc.Some(false)}}
+	tight := pmdoc.Attrs{Core: pmdoc.BulletListAttrs{Spread: pmdoc.Some(false)}}
+	list := &pmdoc.Node{Type: "bullet_list", Attrs: tight, Children: []*pmdoc.Node{{
+		Type:  "list_item",
+		Attrs: item,
+		Children: []*pmdoc.Node{
+			{Type: "paragraph"},
+			{Type: "bullet_list", Attrs: tight, Children: []*pmdoc.Node{{
+				Type:     "list_item",
+				Attrs:    item,
+				Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "B"}}}},
+			}}},
+		},
+	}}}
+	pmdoc.EnsureBlockIDs(list)
+	var writeErr error
+	err := s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+		fragment := doc.GetXmlFragment(fragmentName)
+		transact(func(transaction *crdt.Transaction) {
+			tree, err := pmdoc.ReadInTransaction(transaction, fragment)
+			if err != nil {
+				writeErr = err
+				return
+			}
+			tree.Children = append(tree.Children, list)
+			writeErr = pmdoc.Update(transaction, fragment, tree)
+		})
+	})
+	return errors.Join(err, writeErr)
 }
 
 // AfterSettleLockForTest sets the hook every settlement runs once it holds its document's owner
@@ -191,22 +231,16 @@ func settlesBeforeForTest(ctx context.Context, left time.Duration) bool {
 }
 
 // AppendRenderOnlySchemaViolationForTest appends to artifactID's stored history a tree the
-// validator reads and the renderer refuses: a checked task whose empty first paragraph precedes a
-// heading has no markdown the browser reads back as a task. Tests here and in package api build
-// that history with it, while no room holds the document.
+// validator reads and the renderer refuses: a callout with no block id, whose directive line has
+// no id to write. A crafted client can write it; the live editor gives every block an id. Tests
+// here and in package api build that history with it, while no room holds the document.
 func AppendRenderOnlySchemaViolationForTest(ctx context.Context, database *store.Store, artifactID string) error {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
 	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{
-		Type: "bullet_list",
-		Children: []*pmdoc.Node{{
-			Type:  "list_item",
-			Attrs: pmdoc.Attrs{"checked": true},
-			Children: []*pmdoc.Node{
-				{Type: "paragraph"},
-				{Type: "heading", Attrs: pmdoc.Attrs{"level": float64(2)}, Children: []*pmdoc.Node{{Type: "text", Text: "Unreadable task"}}},
-			},
-		}},
+		Type:     "callout",
+		Attrs:    pmdoc.Attrs{Block: pmdoc.BlockValues{"kind": "note"}},
+		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Unreadable callout"}}}},
 	}}}
 	if err := doc.TransactE(func(transaction *crdt.Transaction) error {
 		return pmdoc.Update(transaction, fragment, tree)
@@ -224,7 +258,8 @@ func AppendRenderOnlySchemaViolationForTest(ctx context.Context, database *store
 // document, as a crafted client or an older server could have left it. Refusal is the schema's
 // refusal of the tree, the part of every read's error that names what is wrong. RenderOnly marks
 // a tree the reader takes and only the renderer refuses, so a read of the tree alone (a block's
-// path) answers it.
+// path) answers it, and an edit, which gives each block of the tree it writes the id it lacks,
+// repairs the one such tree (AppendRenderOnlySchemaViolationForTest).
 type OutsideSchemaCorruptionForTest struct {
 	Name       string
 	Corrupt    func(ctx context.Context, database *store.Store, artifactID string) error
@@ -244,7 +279,7 @@ var OutsideSchemaCorruptionsForTest = []OutsideSchemaCorruptionForTest{
 	{Name: "a tree the reader refuses", Corrupt: appendSchemaInvalidUpdate,
 		Refusal: `typed block "callout" content "block+" requires one or more blocks`},
 	{Name: "a tree only the renderer refuses", Corrupt: AppendRenderOnlySchemaViolationForTest,
-		Refusal: "a task item whose first paragraph is empty cannot hold another block after it; the browser editor reads no such item as a task", RenderOnly: true},
+		Refusal: `typed block "callout" is missing blockId`, RenderOnly: true},
 	{Name: "a paragraph whose text holds an embed", Corrupt: appendTextEmbed,
 		Refusal: "unsupported yjs text embed map[string]interface {}"},
 	{Name: "a mark nested past the bound", Corrupt: AppendNestedLinkForTest,
@@ -413,6 +448,132 @@ func DocumentReadWeightForTest(markdown string) (int64, error) {
 		return 0, err
 	}
 	return read.weight, nil
+}
+
+// ResidentReadBuildsForTest counts the room-generation builds started by resident reads,
+// including builds that reuse a rendering or refuse the tree.
+func (s *Service) ResidentReadBuildsForTest() int64 {
+	return int64(s.renderPaths.residentReadBuilds.Load())
+}
+
+// OnCommitNoteForTest sets the hook every room's commit note runs once the note is complete,
+// still under the document's write lock, with the note's JSON (commitNote.MarshalJSON). While a
+// hook is set every note of every room is also recorded for CommitNotesForTest, a room's list
+// starting at its load. It is set before the room loads; nil clears it.
+func (s *Service) OnCommitNoteForTest(hook func(room string, note []byte)) {
+	if hook == nil {
+		s.commitHooks.afterCommitNote.Store(nil)
+		return
+	}
+	s.commitHooks.afterCommitNote.Store(&hook)
+}
+
+// CommitNotesForTest is the JSON array of the notes recorded for artifactID's resident room
+// since its load, in commit order, read inside one read of the room's document: those its commit
+// note made while OnCommitNoteForTest had a hook. It is [] where none is recorded or no room is
+// resident.
+func (s *Service) CommitNotesForTest(artifactID string) []byte {
+	var notes [][]byte
+	if live, rendering := s.residentRoom(artifactID); rendering != nil {
+		live.View(func(*crdt.ApplyView) { notes = slices.Clone(rendering.notes) })
+	}
+	return append(append([]byte{'['}, bytes.Join(notes, []byte{','})...), ']')
+}
+
+// CommitPositionForTest is the commit position of artifactID's resident room (roomRendering.seq),
+// read inside one read of the room's document, or an error where no room is resident.
+func (s *Service) CommitPositionForTest(artifactID string) (uint64, error) {
+	live, rendering := s.residentRoom(artifactID)
+	if live == nil {
+		return 0, fmt.Errorf("%s: no room is resident", artifactID)
+	}
+	if rendering == nil {
+		return 0, fmt.Errorf("%s: the resident room keeps no rendering state", artifactID)
+	}
+	return rendering.position(live), nil
+}
+
+// OnClassQueuedForTest sets the hook queueUpdateClass runs, under the room state's lock, with the
+// class it queues: its room instance's *roomCursor, its commit position, whether it changed the
+// content and whether it was queued stored. nil clears it.
+func (s *Service) OnClassQueuedForTest(hook func(room string, cursor *roomCursor, seq uint64, contentChanged, stored bool)) {
+	if hook == nil {
+		s.commitHooks.afterClassQueued.Store(nil)
+		return
+	}
+	s.commitHooks.afterClassQueued.Store(&hook)
+}
+
+// OnForkPointPositionForTest sets the hook forkPoint runs inside the live-document read, after it
+// has read the commit position and before it copies the document. nil clears it.
+func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
+	if hook == nil {
+		s.commitHooks.afterForkPointPosition.Store(nil)
+		return
+	}
+	s.commitHooks.afterForkPointPosition.Store(&hook)
+}
+
+// OnReadPointDrainForTest sets the hook atPoint runs after its live-document read has returned and
+// before its drain under deliver. nil clears it.
+func (s *Service) OnReadPointDrainForTest(hook func(room string)) {
+	if hook == nil {
+		s.commitHooks.beforeReadPointDrain.Store(nil)
+		return
+	}
+	s.commitHooks.beforeReadPointDrain.Store(&hook)
+}
+
+// NoteReusedForTest is the service-wide count of commits whose note took its write's published
+// rendering (renderPathCounts.noteReused).
+func (s *Service) NoteReusedForTest() int64 {
+	return int64(s.renderPaths.noteReused.Load())
+}
+
+// ResidentEntryHoldsTreeForTest reports whether artifactID's resident room's cached read entry
+// keeps a document tree, and whether that entry records holdsAsk.
+func (s *Service) ResidentEntryHoldsTreeForTest(artifactID string) (holdsTree, holdsAsk bool) {
+	_, rendering := s.residentRoom(artifactID)
+	if rendering == nil {
+		return false, false
+	}
+	rendering.resident.mu.Lock()
+	entry := rendering.resident.entry
+	rendering.resident.mu.Unlock()
+	if entry == nil {
+		return false, false
+	}
+	return entry.tree != nil, entry.holdsAsk
+}
+
+// RoomLogHoldsBaseForTest runs artifactID's resident room's own drain of its update log under
+// deliver and answers whether that drain handed over a base.
+func (s *Service) RoomLogHoldsBaseForTest(artifactID string) (bool, error) {
+	live, rendering := s.residentRoom(artifactID)
+	if live == nil {
+		return false, fmt.Errorf("%s: no room is resident", artifactID)
+	}
+	if rendering == nil {
+		return false, fmt.Errorf("%s: the resident room keeps no rendering state", artifactID)
+	}
+	hasBase, outcome, _ := rendering.drain(math.MaxUint64)
+	s.armDrainedSettle(artifactID, outcome)
+	return hasBase, nil
+}
+
+// ResidentReadJoinsForTest counts resident reads that waited for a build of their generation.
+func (s *Service) ResidentReadJoinsForTest() int64 {
+	return int64(s.renderPaths.residentReadJoins.Load())
+}
+
+// OnResidentBuildForTest sets the hook residentRead runs on the build's leader after it has taken
+// its snapshot inside the live-document read and before it installs its entry. nil clears it.
+func (s *Service) OnResidentBuildForTest(hook func(room string)) {
+	if hook == nil {
+		s.commitHooks.beforeResidentBuildPublish.Store(nil)
+		return
+	}
+	s.commitHooks.beforeResidentBuildPublish.Store(&hook)
 }
 
 // documentRenders is the record a test installs over every rendering of a document tree this

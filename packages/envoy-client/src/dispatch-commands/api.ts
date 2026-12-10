@@ -16,7 +16,7 @@
 // after Dispatch answers that the token it presented is not live (Dispatch authenticated
 // nothing, so nothing ran), and, once the answer's `Retry-After` passes, after a
 // `429 OVERLOADED` or `429 EDIT_QUEUE_FULL` (Dispatch answers both before the request runs) or a
-// GET's `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`. It sends at most
+// GET's `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`. It sends at most
 // three times and never waits past the client's deadline. The command prints a refusal and
 // exits 1. A write that may have taken effect throws `DispatchWriteUnsettledError`.
 //
@@ -41,6 +41,7 @@ import {
   stringArg,
   type ToolArguments,
 } from "./context";
+import { searchNotRun } from "./failures";
 
 /** Why the gate refuses a write here, as the refusal and its ledger line's AskGate mark say it:
  *  AskGate reviews the `dispatch` commands, and no `dispatch api` call. */
@@ -62,9 +63,9 @@ export interface WriteRoute {
  * Each write route a `dispatch` command sends, with the commands that send it, which the refusal
  * of a gated session names, and the first of which `dispatch proxy`'s 405 for that write names
  * (dispatch-proxy.ts, `methodRefusal`). A route that writes nothing (`markdown/round-trip`,
- * `markdown/file-round-trip`, `related`, `results/dry-run`) names the command that sends it,
- * since the gate refuses it all the same. A write method of `DispatchClient` that no command calls
- * has no row, and neither has `sendRoute`, which sends the route its caller names:
+ * `markdown/file-round-trip`, `related`, `delivery-rank`, `results/dry-run`) names the command that
+ * sends it, since the gate refuses it all the same. A write method of `DispatchClient` that no
+ * command calls has no row, and neither has `sendRoute`, which sends the route its caller names:
  * `dispatch-api-routes.test.ts` names each in its `NO_COMMAND`, and holds the table to every write
  * `DispatchClient` sends.
  */
@@ -124,6 +125,20 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
   { method: "POST", pattern: "/api/v1/deploys", commands: ["deploy"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/handoffs/{phase}", commands: ["handoff-write"] },
+  // The reasoning nodes: a lens, its findings and risks, a constraint, a node's pointers, its
+  // state and its settle, and a pre-mortem document's conversion into a lens.
+  { method: "POST", pattern: "/api/v1/issues/{key}/lenses", commands: ["lens"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/findings", commands: ["finding"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/risks", commands: ["risk"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/constraints", commands: ["constraint"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/pointers", commands: ["pointer"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/state", commands: ["state"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/settle", commands: ["settle"] },
+  {
+    method: "POST",
+    pattern: "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
+    commands: ["premortem-convert"],
+  },
   // The first two also carry the pictures of a comment, an ask or a message (`postWithPictures`,
   // command-context.ts).
   { method: "POST", pattern: "/api/v1/issues/{key}/artifacts", commands: ["artifact"] },
@@ -142,6 +157,7 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
     commands: ["project-update"],
   },
   { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
+  { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
   {
     method: "POST",
     pattern: "/api/v1/projects/{key}/architecture-sources/sync",
@@ -156,6 +172,17 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
     method: "POST",
     pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
     commands: ["architecture-sync"],
+  },
+  // `dispatch architecture-source --action add` saves a source and `--action remove` takes it off.
+  {
+    method: "PUT",
+    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+    commands: ["architecture-source"],
+  },
+  {
+    method: "DELETE",
+    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+    commands: ["architecture-source"],
   },
   // `dispatch spec-source --action add` names a spec source and `--action remove` takes it off.
   {
@@ -283,12 +310,16 @@ export async function sendApiCall(
   const cuts: ReadCut[] = [];
   const answer =
     method === undefined
-      ? await client.readRoute(path, {
-          answeredAt: (cut) => {
-            cuts.push(new ReadCut(cut));
-          },
-          absent: (pointers) => cuts[0]?.absent(pointers),
-        })
+      ? await client
+          .readRoute(path, {
+            answeredAt: (cut) => {
+              cuts.push(new ReadCut(cut));
+            },
+            absent: (pointers) => cuts[0]?.absent(pointers),
+          })
+          .catch((error: unknown) => {
+            throw searchNotRun(error);
+          })
       : await client.sendRoute(method, path, optionalString(args, "body"));
   const warnings = cuts.map((cut) => cut.line());
   const details = { path, ...defined("method", method) };

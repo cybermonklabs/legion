@@ -4,16 +4,21 @@
  * resolves is a patch that applies to nothing, silently. And each patch of the editor or of its
  * markdown parsers changes behaviour this package relies on, so `docs/upstream.md` lists it with
  * the test file whose rows fail without it: a patch no row holds can be lost at the next upgrade
- * and nothing reports it. The last three rows are those of the two table patches:
- * `@milkdown/preset-gfm`'s two hunks and `prosemirror-tables`' one.
+ * and nothing reports it. The table rows exercise the two table patches:
+ * `@milkdown/preset-gfm`'s cell alignment and pasted-table width, and `prosemirror-tables`' cell
+ * selection across a missing slot and repair of an empty row. `tests/copy-selected-cells.test.ts`
+ * holds `prosemirror-tables`' copy of a missing slot as an empty cell.
  */
 
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { baseKeymap } from "@milkdown/kit/prose/commands";
+import { keymap } from "@milkdown/kit/prose/keymap";
 import { DOMParser, DOMSerializer } from "@milkdown/kit/prose/model";
-import { EditorState, type Transaction } from "@milkdown/kit/prose/state";
-import { fixTables } from "@milkdown/kit/prose/tables";
+import { EditorState, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
+import { CellSelection, fixTables } from "@milkdown/kit/prose/tables";
+import { EditorView } from "@milkdown/kit/prose/view";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
@@ -25,7 +30,7 @@ const packageDir = join(import.meta.dir, "..");
 const repoRoot = join(packageDir, "..", "..");
 
 /** The packages whose patches change neither the editor nor its parsers. */
-const NON_EDITOR_PACKAGES = ["nats", "playwright", "@assistant-ui/react"];
+const NON_EDITOR_PACKAGES = ["nats", "playwright", "@assistant-ui/react", "@biomejs/biome"];
 
 function patchKeys(): string[] {
   const manifest = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {
@@ -181,4 +186,72 @@ test("prosemirror-tables fixTables fills an empty table_header_row with table_he
     ["table_header:", "table_header:"],
     ["table_cell:a", "table_cell:b"],
   ]);
+});
+
+test("prosemirror-tables cellsInRect skips a slot no cell fills, so a cell selection across a short row holds no row as a cell", async () => {
+  // The headless engine reads the short row `| x |` as its one cell, so the grid's slot after `x`,
+  // between `h2` and `b`, is no cell's, and the table's map holds it as 0.
+  const { parseMarkdown } = await createHeadlessProof();
+  const doc = parseMarkdown("| h1 | h2 |\n| --- | --- |\n| x |\n| a | b |\n");
+  const cellBefore = (text: string) => {
+    let at: number | undefined;
+    doc.descendants((node, pos) => {
+      const isCell = node.type.name === "table_cell" || node.type.name === "table_header";
+      if (at === undefined && isCell && node.textContent === text) at = pos;
+      return at === undefined;
+    });
+    if (at === undefined) throw new Error(`the table holds no cell ${text}`);
+    return doc.resolve(at);
+  };
+
+  // The cell selection a drag from `h2` to `b` makes: the rectangle of the second column.
+  const selection = new CellSelection(cellBefore("h2"), cellBefore("b"));
+  const cells: string[] = [];
+  selection.forEachCell((cell) => {
+    cells.push(`${cell.type.name}:${cell.textContent}`);
+  });
+  // Without the patch the 0 reads as the cell at offset 0, which is the header row: `h1h2`.
+  expect(cells).toEqual(["table_header:h2", "table_cell:b"]);
+});
+
+test("prosemirror-view editHandlers.keydown reads a caret move the page has not reported before Backspace at a paragraph's start", async () => {
+  const { schema } = await createHeadlessProof();
+  const abcdef = () => schema.node("paragraph", null, schema.text("abcdef"));
+  // Paragraph 1 spans 8 positions, its six characters and its two ends.
+  const secondStart = 9;
+  await withDomWindow((window) => {
+    const mount = window.document.body.appendChild(window.document.createElement("div"));
+    const view = new EditorView(mount as unknown as HTMLElement, {
+      state: EditorState.create({
+        doc: schema.node("doc", null, [abcdef(), abcdef()]),
+        plugins: [keymap(baseKeymap)],
+      }),
+    });
+    try {
+      view.focus();
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, secondStart)));
+      // The browser moves the caret before paragraph 2's `f`, as five ArrowRight do, and reports
+      // the move later: a capturing listener holds its `selectionchange` back from ProseMirror's.
+      window.addEventListener("selectionchange", (event) => event.stopImmediatePropagation(), true);
+      const { node, offset } = view.domAtPos(secondStart + 5);
+      view.dom.ownerDocument.getSelection()?.collapse(node, offset);
+      view.dom.dispatchEvent(
+        new window.KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key: "Backspace",
+          keyCode: 8,
+        }) as unknown as Event
+      );
+
+      // Without the patch ProseMirror's caret stays at paragraph 2's start, where the base
+      // keymap's Backspace joins the two paragraphs.
+      expect(view.state.doc.childCount, "Backspace joined the two paragraphs").toBe(2);
+      expect(view.state.selection.head, "ProseMirror's caret is not the page's").toBe(
+        secondStart + 5
+      );
+    } finally {
+      view.destroy();
+    }
+  });
 });

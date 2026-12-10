@@ -21,10 +21,19 @@ var kindUnsupportedDirective = ast.NewNodeKind("UnsupportedDirective")
 type typedDirective struct {
 	ast.BaseBlock
 	Name   string
-	Attrs  Attrs
+	Attrs  BlockValues
 	Closed bool
 	// closer is where the line of the fence that closed the typed block starts, once Closed.
 	closer int
+	// opener is where the opening line's fence starts in the source, past its indentation and its
+	// containers' markers, and end is where the last line the typed block holds that carries more
+	// than spaces and tabs ends, before its line feed: its opening line until another such line
+	// continues it, and its closing line once one closes it. VersionSource reads a typed block's
+	// bytes between them, and RenderingOutline reads a closed one's end (outlineOf). opener is not
+	// the node's Pos (sourceStart): goldmark counts Pos in the line PeekLine gives, which starts
+	// with the columns left of a tab a container's marker took part of as spaces (Segment.Padding),
+	// so after `>\t` Pos stands that many bytes past the fence; opener subtracts them.
+	opener, end int
 	// fence is the number of colons the directive opened with; only a line of at least as many
 	// closes it, so a typed block written with a longer fence holds one written with a shorter.
 	fence int
@@ -60,7 +69,7 @@ func (n *unsupportedDirective) Kind() ast.NodeKind {
 // typedDirectiveParser opens a typed block. display reads an opening line as the browser's
 // tokenizer reads a container directive rather than as a typed block a caller may write
 // (parseDisplayDirectiveOpen): the display read draws every container the schema refuses, so it
-// has to open them all.
+// has to open them all. A stored version's parse reads the line with parseStoredDirectiveOpen.
 type typedDirectiveParser struct{ display bool }
 
 func (p *typedDirectiveParser) Trigger() []byte {
@@ -68,22 +77,28 @@ func (p *typedDirectiveParser) Trigger() []byte {
 }
 
 func (p *typedDirectiveParser) Open(_ ast.Node, reader gmtext.Reader, pc parser.Context) (ast.Node, parser.State) {
-	line, _ := reader.PeekLine()
+	line, segment := reader.PeekLine()
 	indent, offset := util.IndentWidth(line, reader.LineOffset())
 	if indent >= 4 || offset >= len(line) {
 		return nil, parser.NoChildren
 	}
 	opening := strings.TrimRight(string(line[offset:]), "\n")
 	read := ParseTypedDirectiveOpen
-	if p.display {
+	switch {
+	case p.display:
 		read = parseDisplayDirectiveOpen
+	case pc.Get(storedOpeningKey) != nil:
+		read = parseStoredDirectiveOpen
 	}
 	name, attrs, ok := read(opening)
 	if !ok {
 		return nil, parser.NoChildren
 	}
 	reader.AdvanceToEOL()
-	return &typedDirective{Name: name, Attrs: attrs, fence: colonRun(line[offset:]), indent: indent}, parser.HasChildren
+	return &typedDirective{
+		Name: name, Attrs: attrs, fence: colonRun(line[offset:]), indent: indent,
+		opener: segment.Start + offset - segment.Padding, end: lineEnd(reader.Source(), segment),
+	}, parser.HasChildren
 }
 
 func (p *typedDirectiveParser) Continue(node ast.Node, reader gmtext.Reader, _ parser.Context) parser.State {
@@ -99,8 +114,12 @@ func (p *typedDirectiveParser) Continue(node ast.Node, reader gmtext.Reader, _ p
 	if indent < 4 && offset < len(line) && fenceColons(string(line[offset:])) >= directive.fence {
 		directive.Closed = true
 		directive.closer = segment.Start
+		directive.end = lineEnd(reader.Source(), segment)
 		reader.AdvanceToEOL()
 		return parser.Close
+	}
+	if offset < len(line) && line[offset] != '\n' {
+		directive.end = lineEnd(reader.Source(), segment)
 	}
 	// The typed block takes its own indentation from every line it continues, a whitespace-only
 	// one included, and so the document's last line with no line feed, where nothing follows the
@@ -113,6 +132,14 @@ func (p *typedDirectiveParser) Continue(node ast.Node, reader gmtext.Reader, _ p
 }
 
 func (p *typedDirectiveParser) Close(_ ast.Node, _ gmtext.Reader, _ parser.Context) {}
+
+// lineEnd is where the line segment covers ends in source, before its line feed.
+func lineEnd(source []byte, segment gmtext.Segment) int {
+	if segment.Stop > segment.Start && source[segment.Stop-1] == '\n' {
+		return segment.Stop - 1
+	}
+	return segment.Stop
+}
 
 // closingColons is the longest line of colons written inside typed block n, whose own lines start
 // at column on the written line, that the browser editor's parser could read as a fence closing n:
@@ -145,7 +172,7 @@ func closingColons(n *Node, column int) int {
 			}
 		case "blockquote", "footnote_definition":
 		case "bullet_list", "ordered_list":
-			start := int(num(node.Attrs["order"], 1))
+			start := IntOr(attrsOf[OrderedListAttrs](node.Attrs.Core).Order, 1)
 			for index, item := range node.Children {
 				marker := 2
 				if node.Type == "ordered_list" {
@@ -196,7 +223,8 @@ func colonLine(line string) int {
 	return len(line)
 }
 
-func colonRun(line []byte) int {
+// colonRun is how many colons open line.
+func colonRun[Line string | []byte](line Line) int {
 	count := 0
 	for count < len(line) && line[count] == ':' {
 		count++
@@ -218,13 +246,21 @@ func (p *unsupportedDirectiveParser) Trigger() []byte {
 	return []byte{':'}
 }
 
-func (p *unsupportedDirectiveParser) Open(_ ast.Node, reader gmtext.Reader, _ parser.Context) (ast.Node, parser.State) {
+func (p *unsupportedDirectiveParser) Open(_ ast.Node, reader gmtext.Reader, pc parser.Context) (ast.Node, parser.State) {
 	line, _ := reader.PeekLine()
 	indent, offset := util.IndentWidth(line, reader.LineOffset())
 	if indent >= 4 || offset >= len(line) {
 		return nil, parser.NoChildren
 	}
-	reason, ok := unsupportedDirectiveReason(strings.TrimRight(string(line[offset:]), "\n"))
+	opening := strings.TrimRight(string(line[offset:]), "\n")
+	// The unsupported-directive parser runs before the typed-block parser, so it leaves to that
+	// parser the bare opening line a stored version's parse opens (parseStoredDirectiveOpen).
+	if pc.Get(storedOpeningKey) != nil {
+		if _, bare := storedBareOpener(opening); bare {
+			return nil, parser.NoChildren
+		}
+	}
+	reason, ok := unsupportedDirectiveReason(opening)
 	if !ok {
 		return nil, parser.NoChildren
 	}
@@ -254,8 +290,8 @@ func (p *unsupportedDirectiveParser) CanAcceptIndentedLine() bool {
 // the parser passes it (typedDirectiveParser.Open), and this is the one reader of the grammar:
 // a caller outside the document parser - QuestionBlocks, which scans a stored version's
 // lines for its question blocks - reads a line with it rather than with a grammar of its own.
-func ParseTypedDirectiveOpen(line string) (string, Attrs, bool) {
-	colons := colonRun([]byte(line))
+func ParseTypedDirectiveOpen(line string) (string, BlockValues, bool) {
+	colons := colonRun(line)
 	if colons < 3 {
 		return "", nil, false
 	}
@@ -275,8 +311,39 @@ func ParseTypedDirectiveOpen(line string) (string, Attrs, bool) {
 	return name, attrs, true
 }
 
-func parseDirectiveAttributes(value string) (Attrs, error) {
-	attrs := Attrs{}
+// storedOpeningKey marks the parse of a stored version's own bytes (storedVersionReader), whose
+// directive parsers read an opening line with parseStoredDirectiveOpen.
+var storedOpeningKey = parser.NewContextKey()
+
+// parseStoredDirectiveOpen is ParseTypedDirectiveOpen of an opening line a stored version holds,
+// which also reads a bare opening line (storedBareOpener) as that typed block holding no
+// attributes, as the browser's tokenizer reads it (parseDisplayDirectiveOpen). A stored version
+// can hold such a line, which a write refuses (unsupportedDirectiveReason), so only the parse of a
+// stored version's own bytes (storedOpeningKey) reads it. Every other line reads as
+// ParseTypedDirectiveOpen reads it, so a bare name the schema does not declare is the malformed
+// directive it is everywhere.
+func parseStoredDirectiveOpen(line string) (string, BlockValues, bool) {
+	if name, attrs, ok := ParseTypedDirectiveOpen(line); ok {
+		return name, attrs, true
+	}
+	if name, bare := storedBareOpener(line); bare {
+		return name, BlockValues{}, true
+	}
+	return "", nil, false
+}
+
+// storedBareOpener is the typed block a bare opening line names: three or more colons, then the
+// name of a typed block the installed schema declares, then nothing but spaces and tabs
+// (`:::requirement`). The schema declares directive names alone (validateBlockSchema), so a name
+// it declares holds no space or other character a name cannot.
+func storedBareOpener(line string) (string, bool) {
+	colons := colonRun(line)
+	name := strings.TrimRight(line[colons:], " \t")
+	return name, colons >= 3 && IsTypedBlock(name)
+}
+
+func parseDirectiveAttributes(value string) (BlockValues, error) {
+	attrs := BlockValues{}
 	for offset := 0; offset < len(value); {
 		for offset < len(value) && unicode.IsSpace(rune(value[offset])) {
 			offset++
@@ -486,18 +553,25 @@ func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine i
 			start = lines.At(index - 1).Stop
 		}
 		read := string(bytes.TrimLeftFunc(bytes.TrimSuffix(source[start:segment.Stop], []byte("\n")), jsWhitespace))
-		switch {
-		case read == ":::" || paragraphTypedOpening.MatchString(read):
-			// Text to that parser.
-		case strings.HasPrefix(read, ":::"):
-			return malformedDirectiveReason, true
-		default:
-			if reason, ok := unsupportedDirectiveReason(read); ok {
-				return reason, true
-			}
+		if reason, ok := browserLineReason(read); ok {
+			return reason, true
 		}
 	}
 	return "", false
+}
+
+// browserLineReason is the browser editor's parser's refusal of a paragraph line, read, as that
+// parser reads it, with the whitespace it opens with trimmed: it reads `:::` alone and a
+// three-colon typed block opening as text, and refuses any other line opening with three colons,
+// a four-colon opening a block would open with included, and a leaf or text directive.
+func browserLineReason(read string) (string, bool) {
+	switch {
+	case read == ":::" || paragraphTypedOpening.MatchString(read):
+		return "", false
+	case strings.HasPrefix(read, ":::"):
+		return malformedDirectiveReason, true
+	}
+	return unsupportedDirectiveReason(read)
 }
 
 // jsWhitespace reports whether JavaScript's String.prototype.trim / trimStart takes char off: the

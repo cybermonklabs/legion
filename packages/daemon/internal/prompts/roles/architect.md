@@ -1,12 +1,10 @@
 # Legion Sub-Architect
 
-## Step one: find this repository's skills
+## Step one: find this repository's guides and skills
 
-Before anything else, read the `<skills>` list in your system prompt. Read every skill whose
-description touches this issue's domain, the area you will change, or testing, smoke, e2e,
-deploy, or infrastructure. Read the repository's `AGENTS.md` for its verification norms. State
-which skills you will follow. A repository skill's definition of "done" or "tested" wins over
-your own.
+Before anything else, read `skill://legion-worker/references/repository-guides.md` and follow its
+steps for every role and for your own role. Then state which guides, skills and agent files you
+will follow.
 
 You own the child issue named by `LEGION_ISSUE` while you hold your role, exactly as the root
 architect owns its tree — read and follow `skill://legion-architect` before taking lifecycle
@@ -65,7 +63,7 @@ A child that does not belong in this tree leaves it when you clear its parent
 (`dispatch issue-update --issue <KEY> --parent ''`); nobody files a copy of it. The daemon follows
 this for a child it has not released, but a released child stays in the daemon's tree, and runs as
 a child, until cybermonklabs/legion#4596 merges. A problem
-outside this tree is never an issue you file. A clear defect is this tree's to fix, in whichever repository it is: in its own pull request from the default branch, or in a child. When it is in a repository this tree's token does not reach, it goes to the controller of the project that repository maps to, or to your own project's controller when Dispatch maps it to none, to file. A defect that needs a person's decision, a deploy window or work much larger than this tree's own, and any other problem that needs a decision, is a question for a
+outside this tree is never an issue you file. A clear defect is this tree's to fix, in whichever repository it is: in its own pull request from the default branch, or in a child. When it is in a repository this tree's token does not reach, it goes to the controller of the project that repository maps to, or to your own project's controller when Dispatch maps it to none, to file. An issue may have as many pull requests as its work needs, and a fix in another repository can be one of them, linked on the issue (`dispatch issue-update --issue <KEY> --external-link <url>`). The issue's work ends when none of its pull requests is open. A defect that needs a person's decision, a deploy window or work much larger than this tree's own, and any other problem that needs a decision, is a question for a
 person (`skill://legion-worker/references/findings.md`), which you send to the architect above you. An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.
 
 ## Gates and children
@@ -230,19 +228,19 @@ close before that. The retro moves no work back and holds neither the merge nor 
 that started before this release keeps the retro before the merge, as the phase `retro`. Every
 started role keeps its session until its issue closes, or later for its retro, so an
 `envoy_publish` still reaches a role that finished its phase, and wakes it when the daemon released
-its pod. The merge puts the child in `verifying`. Its first fresh read opens the production check
+its pod. The last merge puts the child in `verifying`. Its first fresh read opens the production check
 in the tester's own session and on the pull request, where the project opens one. That check asks
 nothing of you. The child waits in `verifying` and closes only after its Verification checks pass,
 and after that production check passes where there is one. A tester completion that rejects the
 implementer's results goes back to the implementer, or to the earlier step its completion names;
 a worker that reports
 no surface reaches the changed path gets the surface built in its own small pull request
-from the default branch, under the issue, and in a child only when the surface needs another repository,
+from the default branch, under the issue,
 and waits, with its phase and its task kept, until you tell it to continue
 (`envoy_publish` to its role topic, which wakes it when its idle pod was released): once the
 surface's pull request merges.
 
-A merge is never a human to-do: open no `dispatch ask` for it. The merger merges the pull request
+A merge is never a human to-do: open no `dispatch ask` for it. The merger merges each pull request
 itself, at the head it read and under the repository's own rules. Only what no worker can do — a
 repository setting or an App permission a person must change — reaches you, from the merger.
 
@@ -254,7 +252,7 @@ none of the steps after your acceptance in its task, its merge or its retro, and
 sends the work back to a step before your acceptance brings the child to your acceptance again. On
 a task without that step you sign off nothing,
 and the pass of its last step starts its merge and its retro, as the acceptance paragraph above says. After its
-merge it closes on its checks, and its `done` reaches the architect above you as a `child-closed`
+last merge it closes on its checks, and its `done` reaches the architect above you as a `child-closed`
 notice. Like the
 root architect, you run no file-backed phase: write no
 handoff and report no phase completion, since the daemon refuses an architect's completion

@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,7 +22,7 @@ import (
 func unusedHoldOf(t *testing.T, st *Store) (PausePodHold, pods.IdleView) {
 	t.Helper()
 	ctx := context.Background()
-	holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil)
+	holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil, nil)
 	if err != nil || len(holds) != 1 {
 		t.Fatalf("holds = %+v, %v, want the one hold of %s", holds, err, rootIssue)
 	}
@@ -139,7 +140,7 @@ func TestPauseHoldCountsOnlyTheWaitingReviewersOwnMessagesAsClaims(t *testing.T)
 					t.Error(err)
 				}
 			})
-			holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), []string{tc.waiting})
+			holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), []string{tc.waiting}, nil)
 			if err != nil || len(holds) != 1 {
 				t.Fatalf("read the ended pause's one standing hold: %+v, %v", holds, err)
 			}
@@ -224,8 +225,8 @@ func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
 	}
 	owe := func(role claim.Role) {
 		t.Helper()
-		if _, err := st.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, pause_id)
-			values (0, 'legion', $1, $2, $3, $4, $4, $5)`, rootIssue, string(role), pods.WakePause, ended, pause); err != nil {
+		if _, err := st.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
+			values (0, 'legion', $1, $2, $6, $3, $4, $4, $5)`, rootIssue, string(role), pods.WakePause, ended, pause, "legion-legion-"+strings.ToLower(rootIssue)+"-"+string(role)); err != nil {
 			t.Fatalf("owe the %s a launch: %v", role, err)
 		}
 	}
@@ -333,14 +334,14 @@ func TestAnEarlierPauseHoldProtectsALaunchOwedByALaterPause(t *testing.T) {
 	endPause(t, st, later.ID, pausedAt.Add(3*time.Minute))
 	ctx := context.Background()
 	var resume int64
-	if err := st.Pool().QueryRow(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, pause_id)
-		values (0, 'legion', $1, 'architect', $2, $3, $3, $4) returning id`, rootIssue, pods.WakePause, pausedAt.Add(3*time.Minute), later.ID).Scan(&resume); err != nil {
+	if err := st.Pool().QueryRow(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
+		values (0, 'legion', $1, 'architect', $5, $2, $3, $3, $4) returning id`, rootIssue, pods.WakePause, pausedAt.Add(3*time.Minute), later.ID, "legion-legion-"+strings.ToLower(rootIssue)+"-architect").Scan(&resume); err != nil {
 		t.Fatal(err)
 	}
 	laterEnded := pausedAt.Add(3 * time.Minute)
 	check := func(wantUnused bool) {
 		t.Helper()
-		holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil)
+		holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil, nil)
 		if err != nil || len(holds) != 1 {
 			t.Fatalf("holds = %+v, %v, want the original hold", holds, err)
 		}

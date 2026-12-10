@@ -77,14 +77,29 @@ type childrenHold struct {
 	// Summary and Verdict are the worker's summary and the tester's verdict the replaced
 	// phase-finished notice carried, and empty where it carried none.
 	Summary, Verdict string
-	// Ended is the role whose phase the move ends and that is told so on its own topic
-	// (record.PhaseEnded): the worker the admission pass stops in the middle of its phase, and ""
-	// for a move the transition's guard holds.
+	// Ended is the role whose phase the move ends and that is told so on the topic of the agent
+	// that worked that phase (record.PhaseEnded, its Claim): the worker the admission pass stops in
+	// the middle of its phase, and "" for a move the transition's guard holds.
 	Ended claim.Role
+	// EndedClaim is the claim of the agent that worked Ended's phase, read once by the admission
+	// pass's stop before anything of the move is written (StopForChildren, workerClaim), and named
+	// by both rows of that move where it is not Ended's own token (claimNamed): the retirement of
+	// its task and its phase-ended message. A row resolved when it runs would reach whichever agent
+	// a later entry of the role's step names by then. It is "" where Ended is "".
+	EndedClaim claim.Token
 	// Back is the phase the return starts for Start where the pull request has not merged
 	// (record.ReturnStep on the walk of the issue's run), which the notice names; the move fills
 	// it (awaitChildren), and "" reads as Start.
 	Back phase.Phase
+	// Readmission is the person's re-admission the held start would have named, which the wait
+	// keeps (record.ChildrenWait.Readmission, record.HeldStart.Readmission) and the return's start
+	// names (ReturnFromChildren, start), nil for none: a held root's
+	// release names its todo (retryPhase, startAtFirstStep, and a move of a review round the release
+	// settled, holdForChildren, each reading withReadmission), a re-admitted tree's member brought
+	// back names the tree's (holdPromotedStart), a task's first step names what its start would
+	// have (holdFirstStep), and the admission pass's stop names the one its queued start named
+	// (StopForChildren, queuedReadmission).
+	Readmission *record.Readmission
 }
 
 // awaitChildren moves the issue of s into awaiting_children in place of the start hold names, and
@@ -132,9 +147,14 @@ type childrenHold struct {
 //     mergeForward addresses its ask
 //     (addressRoles). The phase-ended message of any other worker carries it too, and tells that
 //     worker to write and push nothing more, since the role asked may be merging in the
-//     workspace they share (record.PhaseEnded.Message). A merge forward that landed, one on a
-//     pull request that closed, and one withdrawn are dropped with no word of it: a role told to
-//     merge nothing for the head, or a pull request that takes no push, leaves no merge to finish.
+//     workspace they share (record.PhaseEnded.Message). Where that worker's claim is the claim
+//     the role message reaches (childrenHold.EndedClaim), one agent on both steps as the steps of
+//     one key make it, the role message tells it the dropped merge forward, and its phase-ended
+//     message carries none, so it tells that agent to commit and push what it has, as the role
+//     message does of a merge it has begun: the merging is its own. A
+//     merge forward that landed, one on a pull request that closed, and one withdrawn are dropped
+//     with no word of it: a role told to merge nothing for the head, or a pull request that takes
+//     no push, leaves no merge to finish.
 //
 // A released role gets nothing of that role message, which the outbox ends with no publish and no
 // wake as it ends every role message to a released role (the daemon's outbox.roleMessage).
@@ -180,7 +200,7 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, hold
 	if err := e.status(ctx, tx, issue, status, ""); err != nil {
 		return err
 	}
-	wait, stored, err := e.heldWait(ctx, tx, &s, record.HeldStart{Start: hold.Start, Task: hold.Task, Reason: reason}, hold.Open, now)
+	wait, stored, err := e.heldWait(ctx, tx, &s, record.HeldStart{Start: hold.Start, Task: hold.Task, Reason: reason, Readmission: hold.Readmission}, hold.Open, now)
 	if err != nil {
 		return err
 	}
@@ -234,6 +254,12 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, hold
 	if err := e.notice(ctx, tx, issue.Key, awaitingChildrenNotice(issue.Key, from, hold)); err != nil {
 		return err
 	}
+	// oneAgent is whether the claim the dropped merge forward was asked of is the claim whose phase
+	// the move ends (hold.EndedClaim), one agent on both steps as the steps of one key make it, so
+	// that agent is told the dropped merge forward by the role message alone, and its phase-ended
+	// message tells it to commit and push what it has, as to a worker no merge forward was asked of:
+	// the other form would tell it to write nothing because the role asked, itself, may be merging.
+	oneAgent := false
 	if dropped != nil && hold.Ended != dropped.Role {
 		addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: issue.Key, role: dropped.Role, row: issue.Key}}, nil, nil)
 		if err != nil {
@@ -243,13 +269,21 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, hold
 			if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: dropped.RoleMessageBody(issue.Key)}); err != nil {
 				return err
 			}
+			oneAgent = oneAgent || (hold.EndedClaim != "" && to.token == hold.EndedClaim)
 		}
 	}
 	if hold.Ended == "" {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.PhaseEnded{Role: hold.Ended, From: from, To: phase.AwaitingChildren, Reason: reason,
-		MergeForward: dropped})
+	named, err := claimNamed(issue, hold.Ended, hold.EndedClaim)
+	if err != nil {
+		return err
+	}
+	ended := record.PhaseEnded{Role: hold.Ended, Claim: named, From: from, To: phase.AwaitingChildren, Reason: reason, MergeForward: dropped}
+	if oneAgent {
+		ended.MergeForward = nil
+	}
+	return e.enqueue(ctx, tx, issue.Key, ended)
 }
 
 // heldWait is the wait on children the move of s's task into awaiting_children writes on its issue
@@ -264,7 +298,7 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, hold
 // one; the moment the wait began, which the move of a later task leaves as it is; and the children
 // the issue's wait is on, with each of open it does not hold yet added (addOpenChildren).
 func (e *Engine) heldWait(ctx context.Context, tx pgx.Tx, s *TaskScope, held record.HeldStart, open []record.OpenChild, now time.Time) (record.ChildrenWait, *record.StoredPlan, error) {
-	wait := record.ChildrenWait{Start: held.Start, Task: held.Task, Reason: held.Reason, Since: now}
+	wait := record.ChildrenWait{Start: held.Start, Task: held.Task, Reason: held.Reason, Since: now, Readmission: held.Readmission}
 	if !waitsByTask(*s) {
 		wait.Children = make([]string, len(open))
 		for i, child := range open {
@@ -437,7 +471,7 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 	waiting.walk = moved.walk
 	return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: to, Task: task(moved.issue, at, handoff, pr, reason),
 		Cause: heldCause(trigger, issue.Phase, replaced, reason), Open: open,
-		Summary: replaced.Summary, Verdict: replaced.Verdict})
+		Summary: replaced.Summary, Verdict: replaced.Verdict, Readmission: readmissionIn(ctx, issue.Key)})
 }
 
 // heldCause is what a start the transition's guard held was for (childrenHold.Cause): the reason
@@ -532,7 +566,10 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold) 
 // delivers later: the wait keeps its start on the record (record.ChildrenWait), and the return
 // writes a start of its own from the moment the wait ended (ReturnFromChildren). The phase stops
 // at this pass, and the slot it held is the pass's own release to free, since awaiting_children
-// keeps none (record.PhaseKeepsSlot).
+// keeps none (record.PhaseKeepsSlot). Where a start of the stopped role's phase is still queued,
+// the person's re-admission it names (queuedReadmission) is the held start's, which the return's
+// start names in its place, so a held root's release whose child opened before the outbox ran its
+// start launches its worker at the return without waiting out the hour.
 //
 // A parent standing anywhere else is left as it stands, by the phase check that opens this
 // function (record.OpenChildHolds): held, whose release is a start the guard in retryPhase reads,
@@ -605,11 +642,26 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		hold.Task, hold.Cause = task(issue, at, report, pr, ""), "the head the step before accepting passed waited in accepting for the architect's sign-off"
 	} else {
 		hold.Task = entryWork(issue, entry, at)
+		if hold.Readmission, err = e.queuedReadmission(ctx, tx, issue, s, role); err != nil {
+			return false, err
+		}
 		if undeliveredStart(issue, role, owed) {
 			hold.Cause = fmt.Sprintf("its start of %s was written and had not reached the %s", issue.Phase, role)
 		} else {
-			hold.Cause, hold.Ended = fmt.Sprintf("the admission pass stopped the %s's %s phase", role, issue.Phase), role
-			if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "retire_task", Tree: issue.Tree, Role: role,
+			// The stopped worker is read once, before anything of the move is written, and both rows
+			// of the move name it where it is not the role's own token (claimNamed, EndedClaim): this
+			// retirement and the phase-ended message, since a row naming none reaches that token. An
+			// issue whose key names no claim has no worker token (stepWorker), and both rows name none.
+			worker, err := e.stepWorker(ctx, tx, issue, role, nil)
+			if err != nil {
+				return false, err
+			}
+			named, err := claimNamed(issue, role, worker)
+			if err != nil {
+				return false, err
+			}
+			hold.Cause, hold.Ended, hold.EndedClaim = fmt.Sprintf("the admission pass stopped the %s's %s phase", role, issue.Phase), role, worker
+			if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "retire_task", Tree: issue.Tree, Role: role, Claim: named,
 				Generation: issue.Generation, Phase: issue.Phase, Entry: entry.Entry}); err != nil {
 				return false, err
 			}
@@ -634,13 +686,44 @@ func (e *Engine) StopPromotedWorker(ctx context.Context, tx pgx.Tx, issue record
 	return e.StopForChildren(ctx, tx, issue, open, owed)
 }
 
+// queuedReadmission is the person's re-admission that the newest queued start of issue's role for
+// the phase issue stands in names (record.SuperviseRequest.Readmission), nil for none or where the
+// issue's key makes no claim token (recordsSteps): the start the admission pass's stop holds for
+// open children (StopForChildren), which keeps the re-admission for the return's start. The start
+// is read as the claim of the worker on role's step of s, issue's standing scope (scopeWorkerOf),
+// the rule the start was queued under (started's scopeWorkerNamed, StartPromotedWorker's
+// ScopeWorker), so the held start of a second agent of the role, which names its own claim, keeps
+// its re-admission too. A start the outbox ran is no longer queued, and the claim took its
+// re-admission when it ran.
+func (e *Engine) queuedReadmission(ctx context.Context, tx pgx.Tx, issue record.Issue, s TaskScope, role claim.Role) (*record.Readmission, error) {
+	if !recordsSteps(issue) {
+		return nil, nil
+	}
+	worker, err := e.scopeWorkerOf(ctx, tx, s, role, nil)
+	if err != nil {
+		return nil, err
+	}
+	run, err := e.store.RoleRun(ctx, tx, worker, issue, role)
+	if err != nil {
+		return nil, err
+	}
+	var readmission *record.Readmission
+	for _, queued := range run.Queued {
+		if startActs(queued, 0, issue.Phase) && queued.Request.Readmission != nil {
+			readmission = queued.Request.Readmission
+		}
+	}
+	return readmission, nil
+}
+
 // holdPromotedStart is R9's guard on a phase worker's start at promotion or the first pass that
 // finds its re-admitted tree running. It returns true when the issue moves to awaiting_children
 // holding the resume task, without a launch, a new entry or a phase-ended message. Besides the
 // merged pull request and accepted-entry exemptions (childrenHoldingSamePhaseStart), carriedSlot
 // exempts the start: it is k12's exemption of "a root handed over from another tree carrying its
 // slot in `implementing` (`record.QueuedRoot`)".
-func (e *Engine) holdPromotedStart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task string, carriedSlot bool) (bool, error) {
+func (e *Engine) holdPromotedStart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task string, carriedSlot bool,
+	readmission *record.Readmission) (bool, error) {
 	if carriedSlot {
 		return false, nil
 	}
@@ -652,7 +735,7 @@ func (e *Engine) holdPromotedStart(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	e.logOnCommit(ctx, "workflow: a re-admitted tree's first run holds a member's phase for its open Dispatch children", "issue", issue.Key,
 		"tree", issue.Tree, "phase", issue.Phase, "role", role, "children", openChildNames(open))
 	return true, e.awaitChildren(ctx, tx, s, childrenHold{Start: issue.Phase, Task: task, Open: open,
-		Cause: fmt.Sprintf("the re-admitted tree's first run brought the %s's %s phase back", role, issue.Phase)})
+		Cause: fmt.Sprintf("the re-admitted tree's first run brought the %s's %s phase back", role, issue.Phase), Readmission: readmission})
 }
 
 // undeliveredStart says whether owed holds a start of the phase issue stands in that it owes role,
@@ -836,7 +919,8 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 		// The return's start tells the task its wait held as written, as a move back out of
 		// awaiting_children; where the step's agent does a step of another task, the step waits for
 		// it and keeps that task and that mark (Engine.start).
-		if err := e.start(ctx, tx, c.back, c.role, record.WaitedStart{StartTask: c.work, StepWaitFrom: phase.AwaitingChildren, StartMovedBack: true}); err != nil {
+		if err := e.start(ctx, tx, c.back, c.role, record.WaitedStart{StartTask: c.work, StepWaitFrom: phase.AwaitingChildren, StartMovedBack: true,
+			Readmission: c.held.Readmission}); err != nil {
 			return err
 		}
 	}
@@ -1062,7 +1146,7 @@ func (e *Engine) mergedChildren(ctx context.Context, tx pgx.Tx, parent string, c
 	var named []string
 	for _, key := range children {
 		if pr, ok := prs[key]; ok && record.IssueMerged(&pr) {
-			named = append(named, fmt.Sprintf("%s (pull request #%d)", key, pr.Number))
+			named = append(named, fmt.Sprintf("%s (pull request %s)", key, prName(pr.Repo, pr.Number)))
 		}
 	}
 	if len(named) == 0 {

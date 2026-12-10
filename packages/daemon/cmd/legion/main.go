@@ -284,7 +284,9 @@ func pluginsLine(cfg config.Config) string {
 // check at a merge, one naming its `default_steps` (defaultStepsLine), so an operator reads back
 // the steps an issue runs when its owner gives no plan, and, for a project whose
 // `watched_workflows` names entries, one naming each entry with the events it resolved to
-// (watchedWorkflowsLine); a project that names none prints no such line. Then one line per role
+// (watchedWorkflowsLine); a project that names none prints no such line. After them, where the
+// file sets `plan_guidance`, one line naming the path boot reads the owners' guidance from and who
+// carries it (planGuidanceLine); a file that sets none prints no such line. Then one line per role
 // the deployment defines in `roles`, in the file's order (roleLine): its type, its model, the
 // GitHub App it names and its prompt file, which the check reads as boot does
 // (config.ReadRolePrompt, through daemon.CheckStart). After them, one line per configured
@@ -357,6 +359,9 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, line)
 		}
 	}
+	if line, ok := planGuidanceLine(cfg); ok {
+		fmt.Fprintln(stdout, line)
+	}
 	for _, role := range cfg.Roles {
 		fmt.Fprintln(stdout, roleLine(role))
 	}
@@ -391,6 +396,17 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, pluginsLine(cfg))
 	}
 	return 0
+}
+
+// planGuidanceLine is the line `legion config check` prints for the owners' plan guidance:
+// the path boot reads it from, resolved against the file's directory, and that it reaches each
+// owner's system prompt and binds no plan. ok is false, and there is no line, while the file sets
+// no `plan_guidance`.
+func planGuidanceLine(cfg config.Config) (string, bool) {
+	if cfg.PlanGuidancePath == "" {
+		return "", false
+	}
+	return "plan_guidance: " + cfg.PlanGuidancePath + " — each owner's system prompt carries this guidance after its addressing; Legion requires none of it", true
 }
 
 // designGateSteps is the deployment's design-gate steps as the OK line names them: the step
@@ -639,9 +655,8 @@ func newStopCommand(stdout, stderr io.Writer) *cobra.Command {
 
 // stopLegion is `legion stop`: it stops the daemon registered for configPath's project.
 func stopLegion(configPath string, stdout, stderr io.Writer) int {
-	// The file names the team and nothing else here, so its App key commands do not run. A refusal
-	// is printed as `legion start`'s is (printRefusal), with URL userinfo cut from it.
-	cfg, err := config.LoadForValidation(configPath, nil)
+	// Stop only needs the project. Print refusals as `legion start` does, with URL userinfo cut.
+	cfg, err := config.LoadForLookup(configPath, nil)
 	if err != nil {
 		printRefusal(stderr, "legion stop", err)
 		return 1
@@ -687,7 +702,7 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 func newStateCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "state",
-		Short: "print the daemon's state: admission, the project's pause, issues, pending Dispatch status writes, claims nothing will wake, the live records' repositories GitHub did not read or a GitHub App is missing from, the durable consumers' lag, the intake's open give-ups (--json for all of it)",
+		Short: "print the daemon's state: admission, the project's pause, issues, pending Dispatch status writes, the claims nothing will wake, the live records' repositories GitHub did not read or a GitHub App is missing from, the durable consumers' lag, the intake's open give-ups (--json for all of it)",
 		Args:  configOnly,
 	}
 	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names; with it the claims nothing will wake name who suspended each", stdout, stderr)
@@ -742,6 +757,9 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	// (the P0 start's contract entry); a state served below that entry carries neither, and says nothing of them.
 	if line := p0AdmissionLine(state.Admission); line != "" {
 		fmt.Fprintln(stdout, line)
+	}
+	if state.Admission.Rank != nil {
+		fmt.Fprintln(stdout, admissionRankLine(*state.Admission.Rank))
 	}
 	// The project's pause: a paused line while it stands, a last-pause line while the project runs
 	// after one has ended, and neither before any pause, as the state carries one key at most.
@@ -850,12 +868,27 @@ func heldAdmissionSummary(held []api.HeldIssue) string {
 	return fmt.Sprintf("admission.held: %d %s — %s", len(held), noun, strings.Join(words, ", "))
 }
 
+// admissionRankLine reports an unread decision before any details of the last successful read.
+func admissionRankLine(rank api.AdmissionRankView) string {
+	if rank.ReadAt == nil {
+		if rank.Unread != nil {
+			return "rank: not read yet: " + rank.Unread.Reason
+		}
+		return "rank: not read yet"
+	}
+	if rank.Unread != nil {
+		return "rank: not read: " + rank.Unread.Reason
+	}
+	return fmt.Sprintf("rank: %s, read %s", strings.ReplaceAll(string(rank.Setting), "_", " "),
+		rank.ReadAt.UTC().Format(time.RFC3339Nano))
+}
+
 // waitingLineLines are the lines an operator reads for the issues waiting for an admission slot
 // (api.State.Admission.Waiting), under the counts the `admission:` line gives: a header with how
 // many wait, then one line per issue — its key, its place in the line, the part of the line it
 // waits in and the daemon's own rendered sentence for why it waits there
-// (api.WaitingLineView.Reason) — in the order `waiting` publishes them, which is the order
-// admission promotes them in.
+// (api.WaitingLineView.Reason) — in the order `waiting` publishes them. The reasons say when
+// the daemon has no current order and cannot start an issue from the line.
 //
 // It names waitingLineNamedCap issues and then how many more there are, the shape every capped
 // list of these commands prints (claims.go's issuesOrNone): the line on a live deployment runs to
@@ -1048,7 +1081,8 @@ func experimentLine(name string, counts map[armDraw]int) string {
 // what act it was answered.
 //
 // The second count reads the published line rather than judging the wait a second time. An
-// answered root stands in that line, within its priority, among the issues whose work came back, oldest first
+// answered root stands in that line, within its band of Dispatch's delivery rank, among the issues
+// whose work came back, oldest first
 // (record.Waiting carries every answered root there, whatever its design gate
 // says), until the pass that resumes it. Two answered roots are in no line this summary reads:
 // one of another Dispatch project, whose line this daemon does not build, and every one of them
@@ -1116,8 +1150,11 @@ type issueCheck struct {
 func openChecks(issues map[string]api.Issue) []issueCheck {
 	var checks []issueCheck
 	for key, issue := range issues {
-		if issue.Check != nil {
+		if len(issue.ProductionChecks) == 0 && issue.Check != nil {
 			checks = append(checks, issueCheck{issue: key, check: *issue.Check})
+		}
+		for _, check := range issue.ProductionChecks {
+			checks = append(checks, issueCheck{issue: key, check: check})
 		}
 	}
 	slices.SortFunc(checks, func(a, b issueCheck) int {
@@ -1153,11 +1190,14 @@ func checksSummary(checks []issueCheck) string {
 }
 
 // issueMergeWait is one review round's wait on GitHub (api.MergeWaitView) with the issue it
-// belongs to and that issue's pull request, which is where the number the line names comes from.
+// belongs to, the pull request the wait is on, which is where the number the line names comes
+// from, and the issue's own pull request (api.Issue.PullRequest), whose repository says whether
+// the line names the repository beside that number.
 type issueMergeWait struct {
 	issue string
 	wait  api.MergeWaitView
 	pull  *api.PullRequestView
+	own   *api.PullRequestView
 }
 
 // mergeWaits is every review round of the state's issues that waits on GitHub's merge state for
@@ -1165,11 +1205,21 @@ type issueMergeWait struct {
 // issue key, so the oldest is the one named whatever order the map came in. Oldest is the head
 // that has stood longest, the smallest `headUpdatedAt`, because the wait an operator must act on
 // is the one a head has sat through, not the one the daemon last read.
+//
+// Each wait is paired with the pull request of the issue's set (api.Issue.PullRequests) whose
+// head is the one the wait is on: the wait is the round of the newest open pull request of the
+// set, which may be in any repository, while `pullRequest` is the task's own. Where the set is
+// absent, as a daemon below the contract entry that added it serves it, or holds no pull request
+// at that head, the wait is paired with the issue's `pullRequest`.
 func mergeWaits(issues map[string]api.Issue) []issueMergeWait {
 	var waits []issueMergeWait
 	for key, issue := range issues {
 		if issue.MergeWait != nil {
-			waits = append(waits, issueMergeWait{issue: key, wait: *issue.MergeWait, pull: issue.PullRequest})
+			pull := issue.PullRequest
+			if i := slices.IndexFunc(issue.PullRequests, func(p api.SetPullRequestView) bool { return p.Head == issue.MergeWait.WaitsOn }); i >= 0 {
+				pull = &issue.PullRequests[i].PullRequestView
+			}
+			waits = append(waits, issueMergeWait{issue: key, wait: *issue.MergeWait, pull: pull, own: issue.PullRequest})
 		}
 	}
 	slices.SortFunc(waits, func(a, b issueMergeWait) int {
@@ -1216,11 +1266,14 @@ func olderHead(a, b *time.Time) int {
 // came. `no read recorded for this head` is a wait holding neither: no merge state and no read
 // time for the head the wait names, and `record.PullRequest.StateReadAt`'s doc says when that is.
 //
-// The pull request number is the issue's own view of it. An issue that carries a merge wait and
-// no pull request view cannot happen — the daemon builds the wait from the pull request record,
-// so there is a record to build the view from as well — but this prints a daemon's answer, which
-// an older or a newer contract may shape otherwise, and a line that panicked on it would take
-// the whole command down over one issue: such a round is named `#unrecorded` and is read like any
+// The pull request is the one mergeWaits pairs with the wait, named `#<number>` when it is in the
+// repository of the issue's own pull request, or the issue has none, and `<repo>#<number>` when it
+// is in another, so a number of another repository is never read as one of the issue's own.
+// Repositories compare without case, as GitHub names them. An issue that carries a merge wait and
+// no pull request view cannot happen — the daemon builds the wait from a pull request record, so
+// there is a record to build the view from as well — but this prints a daemon's answer, which an
+// older or a newer contract may shape otherwise, and a line that panicked on it would take the
+// whole command down over one issue: such a round is named `#unrecorded` and is read like any
 // other.
 func mergeWaitsSummary(waits []issueMergeWait) string {
 	if len(waits) == 0 {
@@ -1231,9 +1284,12 @@ func mergeWaitsSummary(waits []issueMergeWait) string {
 	if len(head) > 7 {
 		head = head[:7]
 	}
-	number := "unrecorded"
-	if oldest.pull != nil {
-		number = strconv.Itoa(oldest.pull.Number)
+	number := "#unrecorded"
+	if pull := oldest.pull; pull != nil {
+		number = "#" + strconv.Itoa(pull.Number)
+		if oldest.own != nil && !strings.EqualFold(pull.Repo, oldest.own.Repo) {
+			number = pull.Repo + number
+		}
 	}
 	var reading string
 	state, at := oldest.wait.MergeState, oldest.wait.StateReadAt
@@ -1247,7 +1303,7 @@ func mergeWaitsSummary(waits []issueMergeWait) string {
 	default:
 		reading = "no read recorded for this head"
 	}
-	return fmt.Sprintf("merge waits: %d; the oldest head, %s #%s, head %s, %s",
+	return fmt.Sprintf("merge waits: %d; the oldest head, %s %s, head %s, %s",
 		len(waits), oldest.issue, number, head, reading)
 }
 
@@ -1577,12 +1633,13 @@ func strandedSuspenders(ctx context.Context, op operator, stranded []api.Strande
 	}
 	timed, cancel := context.WithTimeout(ctx, programbound.Of(&requestTimeout))
 	defer cancel()
-	status, answer, err := op.do(timed, http.MethodGet, claimsRoute, nil)
-	if err != nil || status/100 != 2 {
-		return nil
-	}
-	var list api.OperatorClaims
-	if json.Unmarshal(answer, &list) != nil {
+	// The list is read page by page to its end (everyClaimPaged), as a daemon that pages it serves
+	// it; a daemon before pages answers every claim to the first request.
+	list, ok, err := everyClaimPaged(func(path string) ([]byte, bool) {
+		status, answer, err := op.do(timed, http.MethodGet, path, nil)
+		return answer, err == nil && status/100 == 2
+	}, json.Unmarshal)
+	if !ok || err != nil {
 		return nil
 	}
 	return api.SuspendersOfOperatorClaims(list.Claims)
@@ -1737,8 +1794,7 @@ func terminalText(text string) string {
 // the port. --port on its own reads a daemon on this box without a configuration to load, which
 // is how a proof script reads a legion whose file it did not write. A wildcard bind is dialled
 // the same way `legion status` dials it — one rule for both commands that read a configured
-// bind. The file is read by the validating loader: finding an address is no reason to run both
-// GitHub Apps' private_key_command, which config.Load does on every read.
+// bind. Looking up the address does not read prompt files or obtain GitHub App credentials.
 func stateAddress(configPath string, port int) (string, error) {
 	if configPath == "" && port != 0 {
 		return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil
@@ -1746,7 +1802,7 @@ func stateAddress(configPath string, port int) (string, error) {
 	if configPath == "" {
 		configPath = defaultConfigPath
 	}
-	cfg, err := config.LoadForValidation(configPath, nil)
+	cfg, err := config.LoadForLookup(configPath, nil)
 	if err != nil {
 		return "", err
 	}
