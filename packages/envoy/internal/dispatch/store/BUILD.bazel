@@ -160,6 +160,7 @@ go_test(
         "ownerlock_fleet_test.go",
         "parallel_rule_test.go",
         "pending_authors_migration_test.go",
+        "people_name_test.go",
         "people_test.go",
         "pool_seams_test.go",
         "pool_sizes_test.go",
