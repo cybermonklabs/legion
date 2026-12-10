@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -192,7 +193,7 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 	held := newHeldSearchEmbedder()
 	held.pass, held.vectors["astrolabe"] = "astrolabe", queryVector()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{embedder: held, store: database})
-	t.Cleanup(sync.OnceFunc(func() { close(held.release) }))
+	testcleanup.Add(t, sync.OnceFunc(func() { close(held.release) }))
 	startHeldSearches(t, handler, held, make(chan *httptest.ResponseRecorder, 5))
 	for _, row := range []struct {
 		target string
