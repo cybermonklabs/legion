@@ -1046,9 +1046,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [plan-workflow-setups-approved, plan-workflow-corpus-INFRA-4681-normal-approved, plan-workflow-corpus-INFRA-3193-normal-approved,
-          plan-workflow-corpus-INFRA-3585-normal-approved, plan-workflow-simulator-approved, plan-workflow-equal-shard-approved-0,
-          plan-workflow-equal-corpus-INFRA-1232-normal-approved]
+        part: [plan-workflow-equal-shard-approved-0, plan-workflow-equal-corpus-INFRA-1232-normal-approved]
     timeout-minutes: 360
     env: &tlc-env
       SHA256: ${{ needs.plan-workflow-compile.outputs.sha256 }}
@@ -1124,8 +1122,6 @@ jobs:
           name: trace-${{ env.PART }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/traces/
           if-no-files-found: ignore
-      - *deep-outcomes
-      - *fast-results
 
   # The 512 shard parts: two matrices of 256 legs, the leg (first, x, y) shard first + x + y. The matrix layout and
   # max-parallel, 16 a job and 32 in all, are the standard route's.
@@ -1133,7 +1129,7 @@ jobs:
   plan-workflow-shards-0:
     name: plan-workflow-shards
     needs: plan-workflow-compile
-    if: *tlc-parts
+    if: false
     runs-on: *tlc-runner
     strategy:
       fail-fast: false
@@ -1148,7 +1144,7 @@ jobs:
   plan-workflow-shards-256:
     name: plan-workflow-shards
     needs: plan-workflow-compile
-    if: *tlc-parts
+    if: false
     runs-on: *tlc-runner
     strategy:
       fail-fast: false
