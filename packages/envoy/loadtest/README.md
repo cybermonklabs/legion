@@ -163,6 +163,7 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
   source (each file checked against a pinned sha256) into the wheel's Postgres.
 - `jq`, `curl` and `flock` (util-linux), and `taskset` (util-linux) when a CPU list is set
   (Environment, below).
+- `find` from GNU findutils 4.9+ (for `-files0-from`), to identify processes holding a port.
 - `git` is optional. Without it, `meta.json` and `seed.meta.json` record the build commit as
   `unknown`.
 - Disk space under `LOADTEST_ROOT`. In the measured runs, each step directory held 20-25 MB, most
@@ -2861,9 +2862,11 @@ again 1 s after the socket ends. With it, each socket reconnects as the dashboar
 
 A subscription's `events_start` says `replay_complete` true only when Dispatch replayed every
 event after the resume it was sent. `internal/dispatch/api/live_events.go` (`maxLiveReplay`,
-`maxLiveReplayBytes`) replays at most 256 events and 1 MiB of frames; past either bound it
-replays nothing and says false, as it does for a subscription that named no resume and for a
-resume above the head of a log this one replaced.
+`maxLiveReplayBytes`) replays at most 3000 events whose encodings, display trees included, total
+at most 16 MiB; past either bound it replays nothing and says false, as it does for a
+subscription that named no resume and for a resume above the head of a log this one replaced.
+The bounds limit the memory and the work of one replay, not a span of time: how many events
+commit in a minute varies.
 
 `--live-resume` needs the live socket. A build that serves the SSE feed instead (The dashboard
 stream, above) is refused before the window: its streams are read without resuming.
