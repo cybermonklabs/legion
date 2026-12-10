@@ -1224,12 +1224,25 @@ func plantConsumerMissing(t *testing.T) {
 	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
 }
 
+// The lines A's relay writes when it hears a delete of its session's consumer: the pull that waited
+// on the consumer ends, and the restart that follows pauses where the consumer is gone
+// (sessionRelays.restartFailed).
+const (
+	causeRelayPullEnded = "session relay pull ended; restarting at the ack floor"
+	causeRelayPaused    = "session relay paused: the session has no consumer; its next registration creates one"
+)
+
 // reapOnSecond plays rig B's session reaper on s: B deletes s's entry and then its consumer, and a
 // registration of s on rig A lands between B's read of the deleted entry and B's delete of the
 // consumer, so B's repair after the delete runs (deleteConsumer). arm sets the fault of B's repair
 // once the delete is answered, and disarm clears it once the repair's fence has ended; either may
 // be nil. It returns once the rewrites of the entry B's repair asked for have ended, since those
-// are how B's delete and repair reach A.
+// are how B's delete and repair reach A, and once A's relay has heard the delete and ended the
+// restart it makes for it. The registration in the race restarts A's relay, whose new pull waits
+// on the consumer when B deletes it (holdBetweenPulls holds one request only), so A's relay hears
+// the delete and pauses, or pulls again from the consumer B's repair made, at a moment nothing else
+// orders: a pause that marked the session during the row's next full registration left that
+// registration unkept, and a restart's consumer read could land in the next heartbeat's window.
 func (c *causeCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm, disarm func()) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1240,11 +1253,14 @@ func (c *causeCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm
 		_, state := c.a.harness.sessions.Lookup(s.id)
 		return state == session.Gone
 	})
+	var heard, paused, beforeDelete int
 	b.hooks.beforeConsumerDelete.set(func(sessionID string) {
 		if sessionID == s.id {
 			c.register(t, s, "the registration that lands between the second listener's read of the deleted entry and its delete of the consumer", wantFullPath)
 			awaitPulled(t, c.a.consumers, []string{s.id})
 			c.register(t, s, "the heartbeat kept before the second listener deletes the consumer", wantUnchangedPath)
+			heard, paused = c.a.logCount(causeRelayPullEnded, s.id), c.a.logCount(causeRelayPaused, s.id)
+			beforeDelete = c.wire.sync(t)
 		}
 	})
 	b.hooks.beforeDeleteRepair.set(func(sessionID string) {
@@ -1266,6 +1282,16 @@ func (c *causeCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm
 		t.Fatalf("the second listener's delete of the consumer of %s did not reach its repair", s.id)
 	}
 	b.deps.consumers.rewrites.await(ctx)
+	testwait.Eventually(t, "A's relay to hear the second listener's delete of the consumer", func() bool {
+		return c.a.logCount(causeRelayPullEnded, s.id) > heard
+	})
+	pull := causePullSubject(s.consumer)
+	testwait.Eventually(t, "A's relay to end its restart after the delete: paused, or pulling from the consumer B's repair made", func() bool {
+		if c.a.logCount(causeRelayPaused, s.id) > paused {
+			return true
+		}
+		return slices.Contains(c.wire.log[beforeDelete:c.wire.sync(t)], pull)
+	})
 }
 
 // The consumer missing, met outside the relay: a second listener's repair after its delete whose
@@ -1425,6 +1451,9 @@ func plantConsumerDeletedAndCreated(t *testing.T) {
 	if err != nil || entry.ConsumerStart != info.Config.OptStartSeq {
 		t.Errorf("the full registration stored consumer_start %d, %v; want %d", entry.ConsumerStart, err, info.Config.OptStartSeq)
 	}
+	// The registration names the consumer B's repair made, so A's relay restarts onto it, and its
+	// restart's consumer read is not the heartbeat's (fullThenUnchangedAfterRestart).
+	c.wire.awaitPull(t, s.consumer, c.lastFrom)
 	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
 }
 
