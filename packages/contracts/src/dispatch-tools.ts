@@ -2052,7 +2052,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_comment",
-    example: { issue: "DSP-1", body: "Looks good." },
+    example: { issue: "DSP-1", body: "Step 3 never stops retrying when the list is empty." },
     description:
       "Add review feedback to an issue or project document quote, or reply to a question asked with dispatch ask. " +
       "Do not use it for an exact replacement; use " +
@@ -2093,11 +2093,17 @@ export const dispatchToolSpecs = [
       turn: z
         .enum(["agent", "human"])
         .describe(
-          "Only with reply_to_ask: who holds the turn after this reply. agent: a progress note - " +
-            "you keep the turn and the ask stays 'Waiting on agents' for the human; human (default): " +
-            "you need the human to act - the ask returns to 'Waiting on you'. human does not " +
-            "apply to an approval request a newer version moved: it stays with you until dispatch " +
-            "request-approval hands it back at the current version."
+          "Only with reply_to_ask, on an open ask: who holds the turn after this reply. agent: a " +
+            "progress note - you keep the turn and the ask stays 'Waiting on agents' for the human; " +
+            "human (default): you need the human to act - the ask returns to 'Waiting on you'. An " +
+            "answered or resolved ask has no turn: whatever turn says, a reply under it reaches the " +
+            "Inbox of each person who asked, answered or replied in its thread, so write one there " +
+            "only to answer what a person asked there, or with your own question, a disagreement, a " +
+            "correction, a fact a person needs to decide or act or a record line a skill fixes for a " +
+            "program to read, never an acknowledgement or a status update nobody asked for. Write " +
+            "to another agent by Envoy, not there; a record line keeps any mention its form names. " +
+            "human does not apply to an approval request a newer version moved: it stays with you " +
+            "until dispatch request-approval hands it back at the current version."
         )
         .optional(),
       mentions: z
@@ -2742,8 +2748,9 @@ export const dispatchToolSpecs = [
       "into the pull-request body unchanged: it is the one grammar every writer uses, and it " +
       "carries no link to Dispatch, no private host and no issue key: Dispatch keeps only words " +
       "of letters, digits and plain punctuation, and of those leaves out every word that holds " +
-      "`://`, a private or Dispatch host, or an issue key of one of its projects; the record keeps " +
-      "the whole reading. --dry-run prints the line the record would print, and records nothing. " +
+      "`://`, a private or Dispatch host, or an issue key of one of its projects. Each run of " +
+      "consecutive dropped words leaves one `…` in its place. The record keeps the whole reading. " +
+      "--dry-run prints the line the record would print, and records nothing. " +
       "Dispatch records the role that your session holds on the issue. The Legion daemon gives " +
       "each of its sessions that role. A session that holds no role records its result with no " +
       "role, and the command says so. The command sends no role. A call that names role is " +
