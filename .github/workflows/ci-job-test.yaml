@@ -81,7 +81,11 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
+      # scripts/dispatch/__tests__/moved-approval-production-check.test.ts and scripts/e2e/lib/dispatch-keyed-comment.test.ts
+      # import packages/envoy-client/test/route-answers.ts, which reads the assembled OpenAPI document as it loads.
+      - name: Generate Dispatch API types
+        run: bun packages/contracts/scripts/gen-api.ts
       - uses: ./.github/actions/install-changie
 
       # These three harnesses run on the step's shell before the pool starts any other work.
