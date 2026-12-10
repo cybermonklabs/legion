@@ -46,6 +46,11 @@ func TestCheckVersion(t *testing.T) {
 		{"word starting with the pin without a dash", jj, 0, "jj 0.46.0-sami.20261128-1209450\n", false},
 		{"fork tag then a bare trailing dash", jj, 0, "jj 0.46.0-sami.20261128-120945-\n", false},
 		{"fork tag then a dash and only build metadata", jj, 0, "jj 0.46.0-sami.20261128-120945-+meta\n", false},
+		{"fork tag then a dash and garbage", jj, 0, "jj 0.46.0-sami.20261128-120945-garbage\n", false},
+		{"fork tag then a dash and a prerelease", jj, 0, "jj 0.46.0-sami.20261128-120945-rc1\n", false},
+		{"fork tag then a dash and 39 hex characters", jj, 0, "jj 0.46.0-sami.20261128-120945-bafe29d7455ccc5594e3adb9f40f7fea9b4c365\n", false},
+		{"fork tag then a dash and 41 hex characters", jj, 0, "jj 0.46.0-sami.20261128-120945-bafe29d7455ccc5594e3adb9f40f7fea9b4c36510\n", false},
+		{"fork tag then a dash and 40 characters not all hex", jj, 0, "jj 0.46.0-sami.20261128-120945-gafe29d7455ccc5594e3adb9f40f7fea9b4c3651\n", false},
 		{"plain pin answered with a prerelease", "1.2.3", 0, "tool 1.2.3-rc1\n", false},
 		{"version only outside standard output", jj, 0, "", false},
 	} {
