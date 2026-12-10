@@ -59,7 +59,9 @@ const (
 	// holds, and it needs no EXPLAIN under the request role.
 	indexFormOwnerRead indexForm = "an owner read of ownerReadRules"
 	// indexFormSystem: the statement runs on the system store (the API's own work, a background
-	// loop, the docs package's store), never under a viewer; it needs no EXPLAIN.
+	// loop, the docs service's own work on its store), never under a viewer; it needs no EXPLAIN.
+	// A docs read inside a write an API request joins (docs.Service.Join) runs on that request's
+	// transaction, on the request store, instead.
 	indexFormSystem indexForm = "system work"
 )
 
@@ -656,7 +658,9 @@ var indexDisposition = map[string]indexUse{
 		explain: &indexExplain{fixture: groupAFixture(groupATextVersionRows), statement: groupASearchAtACut, arguments: groupASearchArguments, viewer: groupAViewer,
 			candidates: "dispatch_text_version_matches", candidateArguments: []any{groupAQuery, groupACut}}}}},
 	"asks_open_approval_documents": {group: "A", readers: []indexReader{
-		// The docs package's own read (docs/approval_ask.go) is on the system store.
+		// The docs package's own read (docs/approval_ask.go openApprovalAskAmong) runs on the
+		// transaction its caller passes: the system store's for the docs service's own work, and
+		// the request's for api/reviews.go's (docs.OpenApprovalAsk, docs.OpenApprovalAskForDocuments).
 		{at: "api/reviews.go const openApprovalAsksStatement", form: indexFormOwnerCandidates,
 			explain: &indexExplain{fixture: groupAFixture(append(slices.Clone(groupADocumentRows), groupAApprovalAskRows, groupAPendingListMoved("asks_open_approval_documents"))...),
 				statement: openApprovalAsksStatement, arguments: []any{[]string{groupADocument}}, viewer: groupAViewer,
@@ -980,8 +984,10 @@ var indexDisposition = map[string]indexUse{
 
 	// E: author and anchor expressions on content tables. The anchored_to arms of graph_edges and
 	// of the count read the asks and comments anchored to a document through an owner lookup keyed
-	// by that document (F2, migration 20261129152640); the docs package's own reads are on the
-	// system store.
+	// by that document (F2, migration 20261129152640). The docs package's own reads run on the docs
+	// service's store, the system store, where the service runs them itself; a docs read inside a
+	// write an API request joins (docs.Service.Join, which hands the docs package the request's
+	// transaction) runs on that transaction, on the request store.
 	"asks_anchor_artifact": {group: "E", readers: []indexReader{
 		{at: "the graph_edges view's anchored_to arm from an ask, read by refs/graph.go readEdgeRows", form: indexFormOwnerLookup,
 			explain: withLookup(groupDInDocument, "dispatch_document_anchored_asks", groupCArtifact)},
@@ -1148,15 +1154,16 @@ var indexDisposition = map[string]indexUse{
 			explain: groupHCoverageProbe(`(` + groupHWindowUnembedded + `)`)},
 	}},
 	// A document's block reference counts find the comments and asks anchored to its blocks
-	// through dispatch_document_block_anchors (F2); the docs package's own reads are on the system
-	// store.
+	// through dispatch_document_block_anchors (F2). The docs package's own reads run on the docs
+	// service's store, the system store, where the service runs them itself, and on the request
+	// store inside a write an API request joins (docs.Service.Join).
 	"asks_anchor_block_id_idx": {group: "H", readers: []indexReader{
 		{at: "api/artifacts.go const blockReferencesQuery (blockReferences)", form: indexFormOwnerLookup, explain: groupDBlockAnchors},
 		{at: "docs/ask_authors.go, docs/copied_asks.go", form: indexFormSystem},
 	}},
 	"comments_anchor_block_id_idx": {group: "H", readers: []indexReader{
 		{at: "api/artifacts.go const blockReferencesQuery (blockReferences)", form: indexFormOwnerLookup, explain: groupDBlockAnchors},
-		{at: "the docs package's anchor reads", form: indexFormSystem},
+		{at: "the docs package's anchor reads on the docs service's own store", form: indexFormSystem},
 	}},
 	"asks_block_id_unique":           {group: "H", systemOnly: "arbitrates the block asks the docs package's settlement writes on the system store"},
 	"doc_ask_block_authors_block":    {group: "H", systemOnly: "read and written by the docs package (docs/ask_authors.go) on the system store"},
@@ -1719,6 +1726,25 @@ var groupIYourOpenAsks = &indexExplain{viewer: groupCViewer, statement: yourOpen
 // groupDFixture, which holds an ask.edited of each fixture ask.
 var groupIAskRewrites = groupDStatement(askRewritesStatement, []string{groupCAsk}, intervalOf(askRewriteBound()))
 
+// groupIUserAgentStates is the EXPLAIN of loadUserAgentStates' read of a person's per-session
+// state (userAgentStatesQuery) for the person of groupCRead's number, over groupDFixture, which
+// holds a direct message from each fixture person to a session of its own number.
+var groupIUserAgentStates = groupDStatement(userAgentStatesQuery, unreadDirectRepliesArgs(groupDPerson, nil)...)
+
+// groupIPendingSubscriptionRemoval is the EXPLAIN of pendingSubscriptionRemoval's read of the
+// subscription removal the session of groupCRead's number has pending on the issue of that number,
+// the statement the read sends, over groupDFixture, in which that issue holds two of the
+// fixture's events and REFX-1 thousands.
+var groupIPendingSubscriptionRemoval = &indexExplain{fixture: groupDFixture, viewer: groupCViewer, holding: "subscription.remove_requested",
+	record: func(ctx context.Context, q store.Queryer) error {
+		batches, ok := q.(queryer)
+		if !ok {
+			return fmt.Errorf("the recorded transaction %T sends no batch", q)
+		}
+		_, err := (&server{}).pendingSubscriptionRemoval(ctx, batches, issueOwner(groupCTextEnd), groupDSession, nil)
+		return err
+	}}
+
 // groupISearchAtACut is the EXPLAIN of search's meaning statement at groupACut as the store sends
 // it (searchAsOfMeaningQuery, bound by asof.Bind) for groupAWord over every project, reading each
 // post kind whole, over groupISearchAtACutFixture. Its window tests (searchAsOfMeaningBody)
@@ -1815,6 +1841,18 @@ var groupISearchAtACutFixture = append(slices.Clone(groupCFixture[:6]),
 		from issues i where i.project_key = '%s'`, groupCProject),
 	`analyze projects, issues, artifacts, artifact_versions, asks, comments, messages, search_text_versions, graph_nodes, embeddings, events`)
 
+// groupISearchAtACutDeletedFixture is groupISearchAtACutFixture with each comment and message of
+// an even number marked deleted, groupCRows/2 of each table, so comments_deleted and
+// messages_deleted, which hold the deleted posts alone, hold as many rows. The anti-join of a
+// search at a cut that ranks first (searchAsOfBoundedPosts, CTE text_standing) can then probe such
+// an index by a matched post's key, where its condition compares the key with a plain column, for
+// less than reading the whole index, each row of it under the table's policy. Over an empty index
+// the planner may read it whole whatever the condition, which leaves the condition's form unseen.
+var groupISearchAtACutDeletedFixture = append(slices.Clone(groupISearchAtACutFixture),
+	`update comments set deleted_at = now() - interval '1 hour', deleted_by = '{"kind":"user","id":"alice"}' where right(id::text, 12)::int % 2 = 0`,
+	`update messages set deleted_at = now() - interval '1 hour', deleted_by = '{"kind":"user","id":"alice"}' where right(id::text, 12)::int % 2 = 0`,
+	`analyze comments, messages`)
+
 // plainIndexConditions is group I: every statement of the request
 // packages' SQL whose condition applies like, ilike, ~, @>, ?, ?|, ?&, ->>, a cast to text or a
 // concatenation of a column to a column a plain index of a table with a policy keys on, or compares
@@ -1849,17 +1887,22 @@ var groupISearchAtACutFixture = append(slices.Clone(groupCFixture[:6]),
 //
 // A key compared with any other expression of another relation's column that applies a leaky
 // function - ->> or a cast of its jsonb, store.CastableUUID or store.CanonicalUUID built by a Go
-// call next to the literal, a guarded cast in parentheses (expressionOfAnotherRelationsColumn,
-// builtComparison) - is held leaky the same way, inside a correlated or a lateral sub-select as in
-// a join. Each such read on the request store computes the expression apart from the compared
-// table's condition: in a column of a sub-select behind `offset 0`, joined on that column
-// (api/ask_rows.go askRowFrom, asof/shadows_asks.go AsksWordingUnknownStatement and the anchor
-// refresh's reads, docs/anchor_refresh.go, outside the request packages this search reads), or in
-// a scalar sub-select of its own, `(select <expr>)`, which PostgreSQL answers as a parameter of the
-// read (api/search_as_of.go searchAsOfShown's lateral probes of an ask hit and a comment hit, and
-// store/text_versions.go TextVersions.SQL's reads of a post's delete mark, in package store,
-// outside the request packages too). requireComputedKeysKeepTheirIndexes holds each to its key.
-// searchAsOfPosts' joins compare text_matched's uid, the cast that CTE computes.
+// call next to the literal, a guarded cast in parentheses, coalesce
+// (expressionOfAnotherRelationsColumn, builtComparison) - is held leaky the same way, inside a
+// correlated or a lateral sub-select as in a join, and so is each such expression written on the
+// left of the key (expressionOnTheLeft, builtComparisonOnTheLeft). Each such read on the request
+// store computes the expression apart from the compared table's condition: in a column of a
+// sub-select behind `offset 0`, joined on that column (api/ask_rows.go askRowFrom,
+// asof/shadows_asks.go AsksWordingUnknownStatement and the anchor refresh's reads,
+// docs/anchor_refresh.go), or in a scalar sub-select of its own, `(select <expr>)`, which
+// PostgreSQL answers as a parameter of the read (api/search_as_of.go searchAsOfShown's lateral
+// probes of an ask hit and a comment hit, and store/text_versions.go TextVersions.SQL's reads of a
+// post's delete mark, in package store, outside the request packages this search reads).
+// requireComputedKeysKeepTheirIndexes holds each to its key. searchAsOfPosts' joins compare
+// text_matched's uid, the cast that CTE computes. A statement on the request store whose such
+// comparison probes no table's key - a full join, which PostgreSQL runs as no probe of an index,
+// or an anti-join whose compared key is its own outer row's - keeps the plain index of its read
+// as it stands, with an EXPLAIN.
 var plainIndexConditions = map[string]plainIndexCondition{
 	"api/write_advice.go var yourOpenAsksStatement #1": {form: indexFormKept, explain: groupIYourOpenAsks,
 		why: "id::text = any($5) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
@@ -1888,6 +1931,48 @@ var plainIndexConditions = map[string]plainIndexCondition{
 		why: "the delivery sweep's read of the keyed sends with no attempt (owedKeyedSendsQuery), which server.resumeOwedDeliveries runs on the request store's pool under the context api/server.go's ResumeDeliveries marks as system work (store.WithSystemWork), so the pool runs it on the system pool; no request reads through it"},
 	"refs/comment_nodes.go const CommentStoreJoins #1": {form: indexFormSystem,
 		why: "the joins of the comments the store holds a node for, which refs.CommentsNamingNoNode reads for the block-index tick in a transaction of the docs service's system store (docs/block_index_roll.go readEventsAfterCursor, s.store.Pool), and graphcensus's backfill and census read on the system store; no request reads through it"},
+	"api/related_terms.go const searchTermItemsSQL #1": {form: indexFormSystem,
+		why: "the search term statistics' full count of a project (searchTermStatsRebuild, through refreshSearchTermStats), which only the leased refresh (RunSearchTermStatsRefresh, RefreshEverySearchTermStats) and the related-item check's background refresh (ensureSearchTermStats, on the server's lifetime context) run, each under store.WithSystemWork, so the request store runs it on the system pool; no request reads through it"},
+	"api/related_terms.go const searchTermQueuedItemSQL #1": {form: indexFormSystem,
+		why: "the search term statistics' step over a project's queued items (searchTermStatsStep, through refreshSearchTermStats), which only the leased refresh (RunSearchTermStatsRefresh, RefreshEverySearchTermStats) and the related-item check's background refresh (ensureSearchTermStats, on the server's lifetime context) run, each under store.WithSystemWork, so the request store runs it on the system pool; no request reads through it"},
+	"api/related_terms.go const searchTermStatsStep #1": {form: indexFormSystem,
+		why: "the search term statistics' step over a project's queued items, through refreshSearchTermStats, which only the leased refresh (RunSearchTermStatsRefresh, RefreshEverySearchTermStats) and the related-item check's background refresh (ensureSearchTermStats, on the server's lifetime context) run, each under store.WithSystemWork, so the request store runs it on the system pool; no request reads through it"},
+	"api/suggestion_outcomes.go const suggestionActedOnByDirectUpdate #1": {form: indexFormSystem, why: "the suggestion outcome sweep, a background loop cmd/dispatch marks as system work"},
+	"api/suggestion_outcomes.go const suggestionActedOnByDirectUpdate #2": {form: indexFormSystem, why: "the suggestion outcome sweep, a background loop cmd/dispatch marks as system work"},
+	"api/suggestion_outcomes.go const suggestionOverridden #1":            {form: indexFormSystem, why: "the suggestion outcome sweep, a background loop cmd/dispatch marks as system work"},
+	"api/suggestion_outcomes.go const suggestionOverridden #2":            {form: indexFormSystem, why: "the suggestion outcome sweep, a background loop cmd/dispatch marks as system work"},
+	"api/suggestion_outcomes.go const suggestionOverridden #3":            {form: indexFormSystem, why: "the suggestion outcome sweep, a background loop cmd/dispatch marks as system work"},
+	"api/suggestion_outcomes.go const suggestionOverridden #4":            {form: indexFormSystem, why: "the suggestion outcome sweep, a background loop cmd/dispatch marks as system work"},
+	"api/state.go const userAgentStatesQuery #1": {form: indexFormKept, explain: groupIUserAgentStates,
+		why: "pinned.session_id = coalesce(direct_marks.session_id, unread.session_id) is the condition of a full join of three of the statement's own relations, pinned, direct_marks and unread, which PostgreSQL runs as a hash or a merge join, never as a probe of an index by the other side's value, so the comparison keeps or loses no index; the plan keeps the indexes of the reads beneath the join"},
+	"api/subscribers.go server.pendingSubscriptionRemoval #1": {form: indexFormKept, explain: groupIPendingSubscriptionRemoval,
+		why: "(completed.payload ->> 'request_event_id')::bigint = e.id compares the pending subscription.remove_requested event e, which the statement reads first by its owner (e.issue_key or e.artifact_id = $1), with the subscription.removed events of its not exists: an anti-join, which keeps each row of e and so never probes events_pkey by e.id from the other side, and no index keys the expression; the plan keeps the owner read's index"},
+	"asks/invalid.go PlanInvalidReasons #1": {form: indexFormSystem,
+		why: "the settlement's plan of its asks' invalid reasons (docs/settlement_ask_facts.go, asks.PlanInvalidReasons on st.tx), its only caller, in the settlement's transaction, which docs.Service begins on its own store (settlement.go, s.store.Pool), the system store cmd/dispatch builds the document service on (newDocumentService's docs.Deps{Store: database}); no request reads through it"},
+	"delivery/window_reconcile.go const parkableLinkReads #1": {form: indexFormSystem,
+		why: "the merge window's reconcile (delivery.WindowReconcile.parkLinkReads, in a transaction it begins on r.pool), which reads on the pool cmd/dispatch builds it on, the system store's (delivery.NewWindowReconcile(database.Pool, ...) in startGitHubLoops); no request reads through it"},
+	"delivery/window_reconcile.go WindowReconcile.readLinkedHeads #1": {form: indexFormSystem,
+		why: "the merge window's reconcile of the pull requests an issue link changed, on r.pool, the pool cmd/dispatch builds delivery.WindowReconcile on, the system store's (delivery.NewWindowReconcile(database.Pool, ...) in startGitHubLoops); no request reads through it"},
+	"delivery/window_reconcile.go WindowReconcile.readLinkedHeads #2": {form: indexFormSystem,
+		why: "the merge window's reconcile of the pull requests an issue link changed, on r.pool, the pool cmd/dispatch builds delivery.WindowReconcile on, the system store's (delivery.NewWindowReconcile(database.Pool, ...) in startGitHubLoops); no request reads through it"},
+	"docs/conditional_edit_queue.go const conditionalEditQueueOthers #1": {form: indexFormSystem,
+		why: "a conditional edit's admission to the document's queue across processes (docs.Service.admitConditionalEdit), in a transaction it begins on the docs service's own store (s.store.Pool), the system store cmd/dispatch builds the document service on (newDocumentService's docs.Deps{Store: database}), apart from the request's transaction; no request reads through it"},
+	"docs/conditional_edit_queue.go const conditionalEditQueueOthers #2": {form: indexFormSystem,
+		why: "a conditional edit's admission to the document's queue across processes (docs.Service.admitConditionalEdit), in a transaction it begins on the docs service's own store (s.store.Pool), the system store cmd/dispatch builds the document service on (newDocumentService's docs.Deps{Store: database}), apart from the request's transaction; no request reads through it"},
+	"docs/decided_wording.go const decidedWordingEdits #1": {form: indexFormSystem,
+		why: "the restoration of decided asks' wordings (docs.Service.restoreWordings), which the boot runs in a transaction RestoreDecidedWordings begins on the docs service's own store (s.store.Pool) and a settlement runs in its own (reconcileAskBlocks, whose transaction settlement.go begins on s.store.Pool), each on the system store; no request reads through it"},
+	"docs/decided_wording.go const decidedWordingEdits #2": {form: indexFormSystem,
+		why: "the restoration of decided asks' wordings (docs.Service.restoreWordings), which the boot runs in a transaction RestoreDecidedWordings begins on the docs service's own store (s.store.Pool) and a settlement runs in its own (reconcileAskBlocks, whose transaction settlement.go begins on s.store.Pool), each on the system store; no request reads through it"},
+	"docs/decided_wording.go const decidedWordingEdits #3": {form: indexFormSystem,
+		why: "the restoration of decided asks' wordings (docs.Service.restoreWordings), which the boot runs in a transaction RestoreDecidedWordings begins on the docs service's own store (s.store.Pool) and a settlement runs in its own (reconcileAskBlocks, whose transaction settlement.go begins on s.store.Pool), each on the system store; no request reads through it"},
+	"docs/decision_convert.go issueRestore.sectionKeeps #1": {form: indexFormSystem,
+		why: "the decisions step's restore of an issue (docs.DecisionStep.restoreIssue), whose transaction it begins on the step's store (s.database.Pool), the system store cmd/dispatch builds the step on (docs.NewDecisionStep(database, ...)); no request reads through it"},
+	"docs/decision_convert.go issueRestore.sectionKeeps #2": {form: indexFormSystem,
+		why: "the decisions step's restore of an issue (docs.DecisionStep.restoreIssue), whose transaction it begins on the step's store (s.database.Pool), the system store cmd/dispatch builds the step on (docs.NewDecisionStep(database, ...)); no request reads through it"},
+	"docs/decision_step.go var decisionStepOwedMoved #1": {form: indexFormSystem,
+		why: "the decisions step's read of whether an event since its count can move it, which it runs on its store (s.database.Pool), the system store cmd/dispatch builds the step on (docs.NewDecisionStep(database, ...)), where requests read through startup.requests; no request reads through it"},
+	"docs/service.go Service.roomsOwingSettlement #1": {form: indexFormSystem,
+		why: "the shutdown's read of the rooms that still owe a settlement (docs.Service.Shutdown, reportShutdownSettlements), on the docs service's own store (s.store.Pool), the system store; no request reads through it"},
 }
 
 // The priorities read uses these plain indexes, which the sensitive-index catalog does not list.
@@ -1929,8 +2014,13 @@ func requirePriorityFieldsReadsKeepTheirIndexes(t *testing.T, database *store.St
 }
 
 // requestSQLPackages are the packages, under internal/dispatch, whose SQL a request runs on the
-// request store: the api package and the packages its handlers read through on s.deps.Store.
-var requestSQLPackages = []string{"api", "refs", "delivery", "legion", "sessionanswers", "asof", "graphstore", "access", "embedqueue", "decisionread"}
+// request store: the api package and the packages its handlers read through on s.deps.Store or
+// its transaction. docs is one: a write an API request joins (s.deps.Docs.Join, as the upload
+// does) runs the docs package's reads on the request's transaction. So are events (the request's
+// transaction appends through s.deps.Events.Append and reads thread logins through
+// events.ThreadLogins) and asks (api's ask followers read through asks.Followers on
+// s.deps.Store.Pool). itemblocks, which the handlers call too, holds no SQL.
+var requestSQLPackages = []string{"api", "refs", "delivery", "legion", "sessionanswers", "asof", "graphstore", "access", "embedqueue", "decisionread", "docs", "events", "asks"}
 
 // productionCollation is the collation of production's Dispatch database, which a pattern
 // condition's index use depends on: datcollate en_US.UTF8 under the libc provider, read from
@@ -2016,14 +2106,16 @@ type sensitiveIndex struct {
 // policy takes from the request role, since it holds no project_key, one holds the keyword legs
 // of a search at a cut to reading each matched post by its key, and that check to refusing a
 // control that compares each post's key with the guarded cast of its matched id
-// (requireSearchAtACutPostsKeyed), one holds each read that compares a table's key with an
-// expression of another relation's column computed apart to reading the table by that key, and
-// that check to refusing a control that compares the key with the expression itself
-// (requireComputedKeysKeepTheirIndexes), one holds the check of a read of a person's words under its
-// keys to refusing two plans that read them without their keys
-// (requirePersonWordsControlsFail), and one holds the check of the walk of a session write's
-// advice count under its keys to refusing that walk run without its lookup under row security
-// (requireSessionWritesControlsFail).
+// (requireSearchAtACutPostsKeyed), one holds the anti-join of a search at a cut that ranks first
+// to probing the deleted posts by their key, and that check to refusing a control that compares
+// their key with the guarded cast of the matched version's id (requireSearchAtACutDeletedPostsKeyed),
+// one holds each read that compares a table's key with an expression of another relation's column
+// computed apart to reading the table by that key, and that check to refusing a control that
+// compares the key with the expression itself (requireComputedKeysKeepTheirIndexes), one holds
+// the check of a read of a person's words under its keys to refusing two plans that read them
+// without their keys (requirePersonWordsControlsFail), and one holds the check of the walk of a
+// session write's advice count under its keys to refusing that walk run without its lookup under
+// row security (requireSessionWritesControlsFail).
 func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2118,6 +2210,9 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	})
 	t.Run("a_search_at_a_cut_reads_each_matched_post_by_its_key", func(t *testing.T) {
 		requireSearchAtACutPostsKeyed(t, database)
+	})
+	t.Run("a_search_at_a_cut_reads_each_deleted_post_by_its_key", func(t *testing.T) {
+		requireSearchAtACutDeletedPostsKeyed(t, database)
 	})
 	t.Run("a_key_compared_with_an_expression_computed_apart_keeps_its_index", func(t *testing.T) {
 		requireComputedKeysKeepTheirIndexes(t, database)
@@ -2442,7 +2537,9 @@ func requireSearchAtACutPostsKeyed(t *testing.T, database *store.Store) {
 //   - In CTE text_standing, whose anti-join leaves out the posts a delete has marked
 //     (searchAsOfBoundedPosts), a read of a post table is a scan of the table's index of the
 //     deleted posts (comments_deleted, messages_deleted), which holds those posts alone, with an
-//     Index Cond or without one, or a scan of its primary key with an Index Cond.
+//     Index Cond or without one, or a scan of its primary key with an Index Cond. This holds only
+//     that no Seq Scan reads a post table there: requireSearchAtACutDeletedPostsKeyed holds the
+//     anti-join to probing the deleted posts by their key.
 //
 // A Seq Scan of a post table in either reads every post of the table. A Bitmap Heap Scan is
 // judged by the Bitmap Index Scans under it, which name the index it reads.
@@ -2489,6 +2586,125 @@ func searchAtACutPostReadProblems(t *testing.T, catalog *planIndexCatalog, plan 
 	for _, table := range searchAtACutPostTables {
 		if !byKey[table] {
 			problems = append(problems, what+": CTE text_posts reads "+table+" by its primary key with an Index Cond nowhere")
+		}
+	}
+	return keyed, problems
+}
+
+// requireSearchAtACutDeletedPostsKeyed holds the anti-join of search's meaning statement at a cut
+// for a search that ranks each post kind first (groupISearchAtACutStatement(true); CTE
+// text_standing, searchAsOfBoundedPosts), which leaves out the matched versions of the comments
+// and messages a delete has marked, to probing each of the two tables by the matched post's key
+// (deletedPostReadProblems), under dispatch_app with groupCViewer, over
+// groupISearchAtACutDeletedFixture. The anti-join compares the deleted post's key with
+// text_matched's uid, a column that CTE computes, so under row security its condition is
+// leakproof and the planner can probe the post's primary key or its index of the deleted posts by
+// the key. searchAtACutPostReadProblems accepts any read of that index in CTE text_standing, with
+// an Index Cond or without one, so this is the check that holds the comparison's form.
+//
+// A control compares each deleted post's key with the guarded cast of the matched version's id
+// itself (store.CanonicalUUID of v.id), as the anti-join compared it before, and the check must
+// fail it: the cast's ~ and its cast to uuid are not leakproof, so under row security the
+// comparison waits behind the table's policy, and the plan reads the deleted posts with no Index
+// Cond on their key. Both plans are explained in one transaction of the request store under the
+// fixture's viewer, after one write of the fixture, and the transaction is rolled back.
+func requireSearchAtACutDeletedPostsKeyed(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := storetest.Request(t, database).Pool.Begin(store.WithViewer(ctx, groupISearchAtACut.viewer))
+	if err != nil {
+		t.Fatalf("begin the deleted post reads' transaction under their viewer: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	setLocalRole(t, tx, "none")
+	for _, statement := range groupISearchAtACutDeletedFixture {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("write the deleted post reads' fixture (%s): %v", statement, err)
+		}
+	}
+	setLocalRole(t, tx, store.RequestRole)
+	catalog := newPlanIndexCatalog(database)
+	what := "search's meaning statement at a cut (groupISearchAtACutStatement), ranks first true"
+	statement := groupISearchAtACutStatement(true)
+	control := statement
+	for _, table := range searchAtACutDeletedPostTables {
+		antiJoin := "public." + table + " d where d.id = "
+		if held := strings.Count(statement, antiJoin+"v.uid"); held != 1 {
+			t.Fatalf("%s holds %d of %q, want 1: the control plants on it", what, held, antiJoin+"v.uid")
+		}
+		control = strings.Replace(control, antiJoin+"v.uid", antiJoin+store.CanonicalUUID("v.id"), 1)
+	}
+	_, planJSON := explainedPlan(t, tx, statement, groupISearchAtACut.arguments, "")
+	plan := explaintest.OnePlan(t, []byte(planJSON))
+	keyed, problems := deletedPostReadProblems(t, catalog, plan, what)
+	if len(problems) > 0 {
+		t.Errorf("under dispatch_app the anti-join reads the deleted posts with no key on the post:\n  %s\n%s",
+			strings.Join(problems, "\n  "), explaintest.Outline(t, plan))
+	} else {
+		t.Logf("%s: the anti-join reads each deleted post by its key:\n  %s", what, strings.Join(keyed, "\n  "))
+	}
+	subject := what + ", with each deleted post's key compared with store.CanonicalUUID(v.id)"
+	_, controlJSON := explainedPlan(t, tx, control, groupISearchAtACut.arguments, "")
+	controlPlan := explaintest.OnePlan(t, []byte(controlJSON))
+	_, refused := deletedPostReadProblems(t, catalog, controlPlan, subject)
+	explaintest.RequireControlFails(t, subject, "the control", "a deleted post read by its key from a read of the deleted posts that no key serves",
+		controlPlan, func(tb testing.TB) {
+			for _, problem := range refused {
+				tb.Errorf("%s", problem)
+			}
+		})
+}
+
+// searchAtACutDeletedPostTables are the tables whose deleted posts the anti-join of a search at a
+// cut that ranks first leaves out (searchAsOfBoundedPosts): comments and messages, the two posts
+// a delete marks.
+var searchAtACutDeletedPostTables = []string{"comments", "messages"}
+
+// deletedPostReadProblems reads each read of a table of searchAtACutDeletedPostTables in CTE
+// text_standing of plan, a search statement at a cut that ranks first, and answers those that are
+// a scan of the table's primary key or of its index of the deleted posts (comments_deleted,
+// messages_deleted), each keyed on id alone, with an Index Cond, and a phrase naming what for each
+// other read - a Seq Scan, a scan of either index with no Index Cond, which reads every deleted
+// post, or a scan of another index - and for a table CTE text_standing reads so nowhere. A Bitmap
+// Heap Scan is judged by the Bitmap Index Scans under it, which name the index it reads.
+func deletedPostReadProblems(t *testing.T, catalog *planIndexCatalog, plan json.RawMessage, what string) (keyed, problems []string) {
+	t.Helper()
+	nodes := explaintest.Nodes(t, plan)
+	standing := false
+	byKey := map[string]bool{}
+	for at, cte := range nodes {
+		if cte.SubplanName != "CTE text_standing" {
+			continue
+		}
+		standing = true
+		for _, inside := range explaintest.Subtree(nodes, at) {
+			scan := nodes[inside]
+			indexed := slices.Contains(searchIndexScanTypes, scan.Type)
+			if scan.Type != "Seq Scan" && !indexed {
+				continue
+			}
+			table := scan.Relation
+			if indexed && table == "" {
+				table, _ = catalog.of(t, scan.Index)
+			}
+			if !slices.Contains(searchAtACutDeletedPostTables, table) {
+				continue
+			}
+			read := fmt.Sprintf("%s (Index Cond: %s) in %s", scan, scan.IndexCond, cte.SubplanName)
+			if !indexed || (scan.Index != table+"_pkey" && scan.Index != table+"_deleted") || scan.IndexCond == "" {
+				problems = append(problems, what+": "+read)
+				continue
+			}
+			byKey[table] = true
+			keyed = append(keyed, read)
+		}
+	}
+	if !standing {
+		return keyed, append(problems, what+": the plan holds no CTE text_standing, the anti-join of the deleted posts")
+	}
+	for _, table := range searchAtACutDeletedPostTables {
+		if !byKey[table] {
+			problems = append(problems, what+": CTE text_standing reads "+table+" by its primary key or its index of the deleted posts with an Index Cond nowhere")
 		}
 	}
 	return keyed, problems
@@ -2576,10 +2792,30 @@ func textVersionsDeletedAtRead(kind, table, alias, id string) computedKeyRead {
 		old:   alias + ".id = " + guarded}
 }
 
+// coalesceWitnessJoin is the coalesce witness's join of an ask's document, its own or its block's,
+// on coalesce of the ask's two columns computed in a column of its own behind `offset 0`.
+const coalesceWitnessJoin = "\n\tcross join lateral (select coalesce(k.artifact_id, k.block_artifact_id) as id offset 0) owning\n\tleft join artifacts a on a.id = owning.id"
+
+// coalesceWitness is the coalesce witness: a read no request makes, planted to measure under
+// dispatch_app how a key compared with coalesce of another relation's columns reads, the
+// comparison group I's search finds (expressionOfAnotherRelationsColumn, expressionOnTheLeft). It
+// reads the document of the ask of groupCAsk over groupCFixture, joining artifacts on coalesce
+// computed apart behind `offset 0`, which must read artifacts by artifacts_pkey with an Index
+// Cond; its control joins on coalesce itself, which must not: contain_leaked_vars_walker
+// (src/backend/optimizer/util/clauses.c) lists no CoalesceExpr among the nodes it passes, so its
+// default holds the comparison leaky, and under row security the comparison waits behind
+// artifacts' policy, as witnesses A and H measured a function and a case of another relation's
+// column wait.
+var coalesceWitness = computedKeyRead{at: "the coalesce witness, a planted read of an ask's document on coalesce(k.artifact_id, k.block_artifact_id)",
+	explain: groupCStatement("select k.id, a.ref_key from asks k"+coalesceWitnessJoin+"\n\twhere k.id = any($1::uuid[])", []string{groupCAsk}),
+	table:   "artifacts", index: "artifacts_pkey", aliases: []string{"a"},
+	fixed: coalesceWitnessJoin,
+	old:   "\n\tleft join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)"}
+
 // computedKeyReads are the request reads that compare a table's key with an expression of another
-// relation's column computed apart. askRowFrom's row explains a document's ask list
-// (listArtifactAsksQueryAll) of groupCArtifact, which no fixture ask is on, so the read is of few
-// asks and each join a probe of artifacts' 2,000 rows.
+// relation's column computed apart, and the coalesce witness. askRowFrom's row explains a
+// document's ask list (listArtifactAsksQueryAll) of groupCArtifact, which no fixture ask is on, so
+// the read is of few asks and each join a probe of artifacts' 2,000 rows.
 var computedKeyReads = []computedKeyRead{
 	{at: "api/ask_rows.go var askRowFrom, read by api/asks.go var listArtifactAsksQueryAll", explain: groupCStatement(listArtifactAsksQueryAll, groupCArtifact),
 		table: "artifacts", index: "artifacts_pkey", aliases: []string{"aa", "pa"}, fixed: askRowFrom, old: askRowFromJoiningTheExpressions},
@@ -2593,18 +2829,19 @@ var computedKeyReads = []computedKeyRead{
 	shownRead("api/search_as_of.go var searchAsOfShown, its lateral probe of a comment hit (shown_comment)", "comment", "comments", "c"),
 	textVersionsDeletedAtRead("comment", "comments", "c", groupCComment),
 	textVersionsDeletedAtRead("message", "messages", "m", groupCMessage),
+	coalesceWitness,
 }
 
 // requireComputedKeysKeepTheirIndexes holds each read of computedKeyReads to reading its table, as
 // each alias that compares the computed key, or in the statement's own plan for a read of topLevel,
 // by the key's index with an Index Cond (computedKeyReadProblems), under dispatch_app with the
 // read's viewer, over its fixture. A control of each puts the read's old comparison back (fixed
-// replaced by old), and the check must fail it: the expression's functions are not leakproof, so
-// under row security the key compared with them applied to another relation's column keeps no
-// index, in a correlated or a lateral sub-select as in a join (witness A of
+// replaced by old), and the check must fail it: the expression's functions, and coalesce, are not
+// leakproof, so under row security the key compared with them applied to another relation's
+// column keeps no index, in a correlated or a lateral sub-select as in a join (witness A of
 // TestTheGroupISearchFindsAKeyComparedWithAFunctionOfAnotherRelationsColumn, witness H of
-// TestTheGroupISearchFindsAKeyComparedWithACastOfAnotherRelationsColumn), and the plan reads the
-// table another way, with a Seq Scan where the planner is free to choose.
+// TestTheGroupISearchFindsAKeyComparedWithACastOfAnotherRelationsColumn, the coalesce witness),
+// and the plan reads the table another way, with a Seq Scan where the planner is free to choose.
 // Each read's plan and its control's are explained in one transaction of the request store under
 // the read's viewer, after one write of its fixture, and the transaction is rolled back.
 func requireComputedKeysKeepTheirIndexes(t *testing.T, database *store.Store) {
@@ -3246,7 +3483,18 @@ func plainIndexColumns(t *testing.T, database *store.Store) map[string]bool {
 // sub-select with, which keeps the key's index (uuidParam, windowItemKey), and the sub-select's own
 // comparisons are read where they stand. A comparison inside an `exists` matches as any other
 // does, since PostgreSQL pulls a simple `exists` up into a semi-join, where the outer relation's
-// column is a column of the join's condition.
+// column is a column of the join's condition. A call of coalesce that names another relation's
+// column is such an operand too: PostgreSQL's contain_leaked_vars_walker
+// (src/backend/optimizer/util/clauses.c) lists no CoalesceExpr among the nodes it passes, so its
+// default holds the comparison leaky whatever coalesce's arguments are (the coalesce witness of
+// computedKeyReads measures it). A coalesce that names no column of another relation - of the
+// compared column's own relation, or of parameters alone - does not match. And each shape of a
+// comparison's right side matches on its left too (expressionOnTheLeft, builtComparisonOnTheLeft):
+// a qualified column on the right of a comparison whose operand on the left, read back from the
+// comparison, is one a shape of the right side finds - `(a.approval->>'artifact_id')::uuid =
+// pa.id`, `coalesce(k.artifact_id, k.block_artifact_id) = a.id`, `split_part(x.id, '#', 1) =
+// a.ref_key`, or the SQL store.CastableUUID builds in the Go call before a literal that begins
+// with the comparison.
 //
 // A known limit: the search reads a Go call next to a literal only where the call itself stands in
 // the concatenation, store.CanonicalUUID or store.CastableUUID of a string literal
@@ -3270,11 +3518,31 @@ var (
 	// and comparisonAtTheEnd one that ends a string literal, whose operand the Go call after the
 	// literal builds, with the `(` or `(select ` that opens the operand in the literal, if any, as
 	// its group; comparedOperand is the operand at the start of a run of SQL: a parenthesised
-	// expression of up to three levels of parentheses, or a column's jsonb field, either one cast or
-	// not.
+	// expression of up to three levels of parentheses, a call of coalesce (coalesceCall), or a
+	// column's jsonb field, any one cast or not.
 	comparedColumn     = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\s*(?:=|<>|!=)\s*`)
 	comparisonAtTheEnd = regexp.MustCompile(`(?i)\b[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\s*(?:=|<>|!=)\s*(\(\s*(?:select\b\s*)?)?$`)
-	comparedOperand    = regexp.MustCompile(`(?i)^(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*(?:\s*->>?\s*'[^']*')+)(?:\s*::\s*[a-z_][a-z0-9_]*)?`)
+	comparedOperand    = regexp.MustCompile(`(?i)^(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|coalesce\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*(?:\s*->>?\s*'[^']*')+)(?:\s*::\s*[a-z_][a-z0-9_]*)?`)
+	coalesceCall       = regexp.MustCompile(`(?i)^coalesce\s*\(`)
+	// comparedOnTheRight is a qualified column on the right of a comparison (=, <>, !=), whose
+	// operand on the left leftOperand reads back from the comparison, and comparisonAtTheStart one
+	// that begins a string literal, whose operand on the left the Go call before the literal
+	// builds, with the `)` that closes that operand in the literal, if any, as its first group.
+	// operandGoesOn is what follows a column that an expression of the column goes on with - a
+	// cast, a jsonb field, a call, a subscript, `||` - so the column is no operand of its own;
+	// operandOpening is the `(` or `(select ` a literal ends with, opening the operand the Go call
+	// after it builds; caseOrEnd is a word that opens or closes a case expression.
+	comparedOnTheRight   = regexp.MustCompile(`(?i)(?:=|<>|!=)\s*\b([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\b`)
+	comparisonAtTheStart = regexp.MustCompile(`(?i)^\s*(\)\s*)?(?:=|<>|!=)\s*\b([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\b`)
+	operandGoesOn        = regexp.MustCompile(`^\s*(?:\.|\(|\[|::|->|\|\|)`)
+	operandOpening       = regexp.MustCompile(`(?i)\(\s*(?:select\b\s*)?$`)
+	caseOrEnd            = regexp.MustCompile(`(?i)\b(?:case|end)\b`)
+	// operandClauses are the words of a clause that a parenthesised operand may follow, which call
+	// nothing, as sqlCallKeywords' words call nothing.
+	operandClauses = map[string]bool{"where": true, "on": true, "having": true, "set": true, "by": true, "using": true, "values": true}
+	// sqlLiteralOrComment is a quoted literal, or a comment to the end of its line, whichever
+	// starts first: expressionOnTheLeft reads each as blanks of its length.
+	sqlLiteralOrComment = regexp.MustCompile(`'[^']*'|--[^\n]*`)
 	// leakyOperator is an operator PostgreSQL holds leaky over its operands: ->, ->>, a cast, a
 	// regex match, `||`. sqlCall is a word called as a function, which leaks too unless
 	// sqlCallKeywords names it, and subSelect a parenthesised expression's inside that is a
@@ -3403,7 +3671,7 @@ func expressionOfAnotherRelationsColumn(text string) [][]string {
 	var matches [][]string
 	for _, at := range comparedColumn.FindAllStringSubmatchIndex(text, -1) {
 		operand := comparedOperand.FindString(text[at[1]:])
-		if operand == "" || !leakyExpression(operand) {
+		if operand == "" || !leakyExpression(operand, text[at[2]:at[3]]) {
 			continue
 		}
 		matches = append(matches, []string{text[at[0]:at[1]] + operand, text[at[2]:at[3]], text[at[4]:at[5]], operand})
@@ -3411,13 +3679,24 @@ func expressionOfAnotherRelationsColumn(text string) [][]string {
 	return matches
 }
 
-// leakyExpression reports whether operand, a match of comparedOperand, applies a function
-// PostgreSQL holds leaky to a column of a relation: a column's jsonb field always does, and a
-// parenthesised expression does where its inside, quoted literals left out, names a column
+// leakyExpression reports whether operand, a match of comparedOperand compared with a column of
+// relation, applies a function PostgreSQL holds leaky to a column of a relation: a column's jsonb
+// field always does; a call of coalesce does where its inside, quoted literals left out, names a
+// column of a relation other than relation, since contain_leaked_vars_walker holds every
+// CoalesceExpr leaky; and a parenthesised expression does where its inside names a column
 // (qualifiedColumn) and applies a leaky operator (leakyOperator) or calls a function (sqlCall) to
 // it. A parenthesised column alone, cast or not, is castOfAnotherColumn's to read, and a
 // parenthesised sub-select is none.
-func leakyExpression(operand string) bool {
+func leakyExpression(operand, relation string) bool {
+	if coalesceCall.MatchString(operand) {
+		inside := sqlLiteral.ReplaceAllString(operand[strings.IndexByte(operand, '(')+1:strings.LastIndexByte(operand, ')')], "''")
+		for _, named := range qualifiedColumn.FindAllString(inside, -1) {
+			if !strings.EqualFold(named[:strings.IndexByte(named, '.')], relation) {
+				return true
+			}
+		}
+		return false
+	}
 	if operand[0] != '(' {
 		return true
 	}
@@ -3441,40 +3720,49 @@ func leakyExpression(operand string) bool {
 // leaky.
 var uuidBuilders = map[string]func(string) string{"CanonicalUUID": store.CanonicalUUID, "CastableUUID": store.CastableUUID}
 
-// builtComparison is the match of expressionOfAnotherRelationsColumn in the comparison text ends
-// with (comparisonAtTheEnd), read with the SQL that next builds as its operand, where next is a
-// call of a function of uuidBuilders whose one argument is a string literal: the SQL that function
-// builds over the literal, which the search builds with the same function. Where text opens the
-// operand, with `(` or `(select ` (comparisonAtTheEnd's group), the operand is that opening, the
-// built SQL and the parenthesis that closes it: a scalar sub-select of its own, which is no leaky
-// operand, or the built SQL in parentheses, which is. It is nil for any other next, and where the
-// operand is not leaky: one of a parameter alone names no column.
-func builtComparison(text string, next ast.Expr) []string {
-	call, ok := next.(*ast.CallExpr)
+// builtSQL is the SQL expr builds where expr is a call of a function of uuidBuilders whose one
+// argument is a string literal: that function over the literal, which the search builds with the
+// same function. Its second answer is false for any other expr.
+func builtSQL(expr ast.Expr) (string, bool) {
+	call, ok := expr.(*ast.CallExpr)
 	if !ok || len(call.Args) != 1 {
-		return nil
+		return "", false
 	}
 	function, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok {
-		return nil
+		return "", false
 	}
 	if pkg, ok := function.X.(*ast.Ident); !ok || pkg.Name != "store" {
-		return nil
+		return "", false
 	}
 	builder, ok := uuidBuilders[function.Sel.Name]
 	if !ok {
-		return nil
+		return "", false
 	}
 	argument, ok := call.Args[0].(*ast.BasicLit)
 	if !ok || argument.Kind != token.STRING {
-		return nil
+		return "", false
 	}
 	operand, err := strconv.Unquote(argument.Value)
+	if err != nil {
+		return "", false
+	}
+	return builder(operand), true
+}
+
+// builtComparison is the match of expressionOfAnotherRelationsColumn in the comparison text ends
+// with (comparisonAtTheEnd), read with the SQL that next builds (builtSQL) as its operand. Where
+// text opens the operand, with `(` or `(select ` (comparisonAtTheEnd's group), the operand is that
+// opening, the built SQL and the parenthesis that closes it: a scalar sub-select of its own, which
+// is no leaky operand, or the built SQL in parentheses, which is. It is nil for any other next,
+// and where the operand is not leaky: one of a parameter alone names no column.
+func builtComparison(text string, next ast.Expr) []string {
+	built, ok := builtSQL(next)
 	compared := comparisonAtTheEnd.FindStringSubmatch(text)
-	if err != nil || compared == nil {
+	if !ok || compared == nil {
 		return nil
 	}
-	comparison := compared[0] + builder(operand)
+	comparison := compared[0] + built
 	if compared[1] != "" {
 		comparison += ")"
 	}
@@ -3485,23 +3773,239 @@ func builtComparison(text string, next ast.Expr) []string {
 	return matches[0]
 }
 
+// builtComparisonOnTheLeft is builtComparison for a comparison whose operand on the left the Go
+// call after text builds: next is that call (builtSQL), and after, the string literal after it in
+// the concatenation, begins with the comparison (comparisonAtTheStart) of a qualified column on
+// its right. Where after closes the operand with `)` (comparisonAtTheStart's first group), text
+// must open it with `(` or `(select ` (operandOpening), and the operand is that opening, the
+// built SQL and the closing parenthesis. The operand is read as the right side reads it
+// (expressionOfAnotherRelationsColumn of `<column> = <operand>`), and the match holds the compared
+// column at index 2. It is nil for any other next or after, and where the operand is not leaky.
+func builtComparisonOnTheLeft(text string, next, after ast.Expr) []string {
+	built, ok := builtSQL(next)
+	literal, isLiteral := after.(*ast.BasicLit)
+	if !ok || !isLiteral || literal.Kind != token.STRING {
+		return nil
+	}
+	rest, err := strconv.Unquote(literal.Value)
+	if err != nil {
+		return nil
+	}
+	compared := comparisonAtTheStart.FindStringSubmatchIndex(rest)
+	if compared == nil || operandGoesOn.MatchString(rest[compared[1]:]) {
+		return nil
+	}
+	operand, from := built, compared[0]
+	if compared[2] >= 0 {
+		opening := operandOpening.FindString(text)
+		if opening == "" {
+			return nil
+		}
+		operand, from = opening+built+")", compared[3]
+	}
+	relation, column := rest[compared[4]:compared[5]], rest[compared[6]:compared[7]]
+	if len(expressionOfAnotherRelationsColumn(relation+"."+column+" = "+operand)) == 0 {
+		return nil
+	}
+	return []string{operand + " " + strings.TrimSpace(rest[from:compared[1]]), relation, column, operand}
+}
+
+// expressionOnTheLeft is each place in text where a qualified column on the right of a
+// comparison (comparedOnTheRight) is compared with an operand on its left (leftOperand) that a
+// shape of a comparison's right side finds there (rightSideFinds), as [comparison, relation,
+// column, operand], the compared column at index 2 as every other shape's match holds it. An =
+// that ends another operator (<=, >=, :=, ==) compares nothing, and a column that an expression
+// of its own goes on with (operandGoesOn) is no operand. The comparison is found, and its operand
+// read back, in text with each quoted literal and each comment read as blanks of their length
+// (sqlLiteralOrComment), so nothing inside one is read and an apostrophe of a comment pairs with
+// no literal's; the operand the right side's shapes read is text's own.
+func expressionOnTheLeft(text string) [][]string {
+	blank := sqlLiteralOrComment.ReplaceAllStringFunc(text, func(run string) string {
+		if run[0] == '\'' {
+			return "'" + strings.Repeat(" ", len(run)-2) + "'"
+		}
+		return strings.Repeat(" ", len(run))
+	})
+	var matches [][]string
+	for _, at := range comparedOnTheRight.FindAllStringSubmatchIndex(blank, -1) {
+		if blank[at[0]] == '=' && at[0] > 0 && strings.IndexByte("<>!:=", blank[at[0]-1]) >= 0 {
+			continue
+		}
+		if operandGoesOn.MatchString(blank[at[1]:]) {
+			continue
+		}
+		start, stop := leftOperand(blank, at[0])
+		if start < 0 {
+			continue
+		}
+		relation, column, operand := text[at[2]:at[3]], text[at[4]:at[5]], text[start:stop]
+		if rightSideFinds(relation + "." + column + " = " + operand) {
+			matches = append(matches, []string{text[start:at[1]], relation, column, operand})
+		}
+	}
+	return matches
+}
+
+// rightSideFinds reports whether a shape of a comparison's right side - a function, a cast or a
+// case of another relation's column, an expression of one - finds comparison, `<column> =
+// <operand>`, at its start; a comparison inside the operand is the literal's own to find.
+func rightSideFinds(comparison string) bool {
+	for _, match := range slices.Concat(functionOfAnotherRelationsColumn(comparison), castOfAnotherRelationsColumn(comparison),
+		expressionOfAnotherRelationsColumn(comparison)) {
+		if strings.HasPrefix(comparison, match[0]) {
+			return true
+		}
+	}
+	return false
+}
+
+// leftOperand is where the operand of a comparison that ends at end in blank starts and stops,
+// read back from end: a parenthesised expression, with the function it calls where a word before
+// the parenthesis names one (a word of neither sqlCallKeywords nor operandClauses); a case
+// expression, from its case to its end; a qualified column, or a qualified column's jsonb fields;
+// each with the casts after it. start is -1 where no such operand ends at end: a parameter or an
+// unqualified column names no other relation's column, which every shape of the right side reads.
+// blank is a run of SQL whose quoted literals and comments are blanks of their length
+// (expressionOnTheLeft), so no word or parenthesis inside one is read.
+func leftOperand(blank string, end int) (start, stop int) {
+	stop = spacesBefore(blank, end)
+	at := stop
+	for {
+		word := wordBefore(blank, at)
+		cast := spacesBefore(blank, word)
+		if word == at || cast < 2 || blank[cast-2:cast] != "::" {
+			break
+		}
+		at = spacesBefore(blank, cast-2)
+	}
+	if at == 0 {
+		return -1, stop
+	}
+	switch blank[at-1] {
+	case ')':
+		open := openingParenthesis(blank, at-1)
+		if open < 0 {
+			return -1, stop
+		}
+		function := spacesBefore(blank, open)
+		called := wordBefore(blank, function)
+		name := strings.ToLower(blank[called:function])
+		if called == function || sqlCallKeywords[name] || operandClauses[name] {
+			return open, stop
+		}
+		return called, stop
+	case '\'':
+		for at > 0 && blank[at-1] == '\'' {
+			open := strings.LastIndexByte(blank[:at-1], '\'')
+			if open < 0 {
+				return -1, stop
+			}
+			arrow := spacesBefore(blank, open)
+			switch {
+			case strings.HasSuffix(blank[:arrow], "->>"):
+				arrow -= 3
+			case strings.HasSuffix(blank[:arrow], "->"):
+				arrow -= 2
+			default:
+				return -1, stop
+			}
+			at = spacesBefore(blank, arrow)
+		}
+		return qualifiedColumnBefore(blank, at), stop
+	}
+	if word := wordBefore(blank, at); word < at && strings.EqualFold(blank[word:at], "end") {
+		return caseOf(blank, at), stop
+	}
+	return qualifiedColumnBefore(blank, at), stop
+}
+
+// caseOf is where the case expression whose end ends at at in blank starts: its case, matched to
+// that end past every case expression inside it, or -1.
+func caseOf(blank string, at int) int {
+	words := caseOrEnd.FindAllStringIndex(blank[:at], -1)
+	depth := 0
+	for i := len(words) - 1; i >= 0; i-- {
+		if strings.EqualFold(blank[words[i][0]:words[i][1]], "end") {
+			depth++
+		} else {
+			depth--
+		}
+		if depth == 0 {
+			return words[i][0]
+		}
+	}
+	return -1
+}
+
+// qualifiedColumnBefore is where the qualified column that ends at at in blank starts, at its
+// relation, or -1 where none ends there.
+func qualifiedColumnBefore(blank string, at int) int {
+	column := wordBefore(blank, at)
+	if column == at || column == 0 || blank[column-1] != '.' {
+		return -1
+	}
+	if relation := wordBefore(blank, column-1); relation < column-1 {
+		return relation
+	}
+	return -1
+}
+
+// wordBefore is where the run of word bytes (letters, digits, _) that ends at at in s starts.
+func wordBefore(s string, at int) int {
+	for at > 0 && (s[at-1] == '_' || '0' <= s[at-1] && s[at-1] <= '9' || 'a' <= s[at-1] && s[at-1] <= 'z' || 'A' <= s[at-1] && s[at-1] <= 'Z') {
+		at--
+	}
+	return at
+}
+
+// spacesBefore is where the run of spaces (\s) that ends at at in s starts.
+func spacesBefore(s string, at int) int {
+	for at > 0 && strings.IndexByte(" \t\n\f\r", s[at-1]) >= 0 {
+		at--
+	}
+	return at
+}
+
+// openingParenthesis is where the parenthesis that the one at closing in s closes opens, or -1.
+func openingParenthesis(s string, closing int) int {
+	depth := 0
+	for at := closing; at >= 0; at-- {
+		switch s[at] {
+		case ')':
+			depth++
+		case '(':
+			if depth--; depth == 0 {
+				return at
+			}
+		}
+	}
+	return -1
+}
+
 // TestTheGroupISearchFindsAKeyComparedWithAnExpressionOfAnotherRelationsColumn holds the search of
 // group I (groupIConditions, over a planted Go file whose one var holds a statement) to the shape
-// of expressionOfAnotherRelationsColumn and builtComparison. A key compared with a cast of another
-// relation's jsonb field, with store.CastableUUID or store.CanonicalUUID of another relation's
-// column built by a Go call next to the literal, whether the call ends the statement or another
-// literal follows it, with a guarded cast in parentheses, with a jsonb field, or with a cast inside
-// an `exists`, which PostgreSQL pulls up into a semi-join, is found, naming the key. So is a key
-// compared with store.CanonicalUUID or a guarded cast of the outer row's column in the condition
-// of a lateral sub-select, as searchAsOfShown's probes compared it (witnesses A and H measured that
-// form in a correlated sub-select with no Index Cond), and with the built SQL in parentheses the
-// literal opens. The same casts computed in their own columns behind `offset 0` (the forms of
-// askDocumentArtifactsQuery and AskEventsAtCut), casts of a parameter alone, written in the literal
-// or built by store.CanonicalUUID, and a case over null tests of plain columns, which calls no
-// function, are not; nor is the outer row's column cast, or read by store.CanonicalUUID or a
-// guarded cast, in a scalar sub-select of its own (the forms of searchPresentTexts,
+// of expressionOfAnotherRelationsColumn, builtComparison and their left sides. A key compared with
+// a cast of another relation's jsonb field, with store.CastableUUID or store.CanonicalUUID of
+// another relation's column built by a Go call next to the literal, whether the call ends the
+// statement or another literal follows it, with a guarded cast in parentheses, with a jsonb field,
+// or with a cast inside an `exists`, which PostgreSQL pulls up into a semi-join, is found, naming
+// the key. So is a key compared with store.CanonicalUUID or a guarded cast of the outer row's
+// column in the condition of a lateral sub-select, as searchAsOfShown's probes compared it
+// (witnesses A and H measured that form in a correlated sub-select with no Index Cond), and with
+// the built SQL in parentheses the literal opens. So is a key compared with coalesce of another
+// relation's columns, in a join or in a correlated sub-select (the coalesce witness of
+// computedKeyReads measures the join), and each of a cast of a jsonb field, a function, a case, a
+// cast and coalesce of another relation's column, and the SQL store.CastableUUID builds in a Go
+// call before the literal, bare or in parentheses the literal before the call opens, written on
+// the left of the key (expressionOnTheLeft, builtComparisonOnTheLeft). The same casts computed in
+// their own columns behind `offset 0` (the forms of askDocumentArtifactsQuery and
+// AskEventsAtCut), coalesce computed so, casts of a parameter alone, written in the literal or
+// built by store.CanonicalUUID, on the right of the key or on its left, a case over null tests of
+// plain columns, which calls no function, and coalesce of the compared column's own relation, a
+// filter of that row, are not; nor is the outer row's column cast, or read by store.CanonicalUUID
+// or a guarded cast, in a scalar sub-select of its own (the forms of searchPresentTexts,
 // searchAsOfShown and uuidParam), whether the literal holds the sub-select or opens it around the
-// Go call.
+// Go call, on the right of the key or on its left.
 func TestTheGroupISearchFindsAKeyComparedWithAnExpressionOfAnotherRelationsColumn(t *testing.T) {
 	t.Parallel()
 	for _, planted := range []struct {
@@ -3538,6 +4042,33 @@ func TestTheGroupISearchFindsAKeyComparedWithAnExpressionOfAnotherRelationsColum
 			`var read = "select shown.id from ranked_page r left join lateral (select c.id from comments c where r.kind = 'comment' and c.id = (select case when pg_input_is_valid(r.id, 'uuid') then r.id::uuid end) offset 0) shown on true"`, ""},
 		{"a cast of the outer row's column in a scalar sub-select of its own",
 			`var read = "select txt.text from ranked_page r left join lateral (select (select c.body from comments c where c.id = (select r.id::uuid)) as text) txt on true"`, ""},
+		{"coalesce of another relation's columns in a join",
+			`var read = "select a.ref_key from asks k left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)"`, "id"},
+		{"coalesce of the outer row's columns in a correlated sub-select",
+			`var read = "select (select a.ref_key from artifacts a where a.id = coalesce(k.artifact_id, k.block_artifact_id)) from asks k"`, "id"},
+		{"a cast of a jsonb field on the left of the key",
+			`var read = "select pa.id from asks a left join artifacts pa on (a.approval->>'artifact_id')::uuid = pa.id"`, "id"},
+		{"a function of another relation's column on the left of the key",
+			`var read = "select a.id from unnest($1::text[]) x(id) left join artifacts a on split_part(x.id, '#', 1) = a.ref_key"`, "ref_key"},
+		{"a case of another relation's column on the left of the key",
+			`var read = "select a.id from unnest($1::text[]) x(id) left join artifacts a on case when x.id ~ '^[0-9a-f-]{36}$' then x.id::uuid end = a.id"`, "id"},
+		{"a cast of another relation's column on the left of the key",
+			`var read = "select a.id from unnest($1::text[]) x(id) left join artifacts a on x.id::uuid = a.id"`, "id"},
+		{"coalesce of another relation's columns on the left of the key",
+			`var read = "select a.ref_key from asks k left join artifacts a on coalesce(k.artifact_id, k.block_artifact_id) = a.id"`, "id"},
+		{"store.CastableUUID of a jsonb field on the left of the key, a Go call before the literal",
+			`var read = "select aa.id from asks a left join artifacts aa on " + store.CastableUUID("a.anchor->>'artifact_id'") + " = aa.id"`, "id"},
+		{"store.CastableUUID of a jsonb field on the left of the key, in parentheses the literal before the Go call opens",
+			`var read = "select aa.id from asks a left join artifacts aa on (" + store.CastableUUID("a.anchor->>'artifact_id'") + ") = aa.id"`, "id"},
+		{"coalesce computed in its own column behind offset 0",
+			`var read = "select a.ref_key from asks k cross join lateral (select coalesce(k.artifact_id, k.block_artifact_id) as id offset 0) owning left join artifacts a on a.id = owning.id"`, ""},
+		{"coalesce of the compared column's own relation",
+			`var read = "select m.target from comment_mentions m where m.comment_id = $1 and m.target = coalesce($2, m.target)"`, ""},
+		{"a cast of a parameter alone on the left of the key", `var read = "select a.ref_key from artifacts a where $1::uuid = a.id"`, ""},
+		{"a cast of the outer row's column in a scalar sub-select of its own on the left of the key",
+			`var read = "select shown.id from ranked_page r left join lateral (select c.id from comments c where (select r.id::uuid) = c.id offset 0) shown on true"`, ""},
+		{"store.CanonicalUUID of the outer row's column in a scalar sub-select of its own on the left of the key, a Go call inside it",
+			`var read = "select shown.id from ranked_page r left join lateral (select k.id from asks k where (select " + store.CanonicalUUID("r.id") + ") = k.id offset 0) shown on true"`, ""},
 	} {
 		file, err := parser.ParseFile(token.NewFileSet(), "planted.go", "package planted\n\n"+planted.declaration+"\n", parser.SkipObjectResolution)
 		if err != nil {
@@ -3573,11 +4104,14 @@ type groupICondition struct {
 // group I applies, literal by literal in the order the walk meets them, and within a literal shape
 // by shape: an operator that is not leakproof applied to a column, a column cast to text on the
 // right, a concatenation on the left and on the right, a function, a cast or a case of another
-// relation's column, an expression of another relation's column, and last the comparison the
-// literal ends with where the operand after the literal in its concatenation (+) is a call that
-// builtComparison reads.
+// relation's column, an expression of another relation's column on the right of a key and one on
+// its left, and last the comparison the literal ends with where the operand after the literal in
+// its concatenation (+) is a call that builtComparison reads, and the comparison the literal after
+// that call begins with, whose operand on the left the call builds (builtComparisonOnTheLeft).
 func groupIConditions(root ast.Node) []groupICondition {
 	followedBy := map[*ast.BasicLit]ast.Expr{}
+	// thenBy is the operand after the one that follows a literal in its concatenation.
+	thenBy := map[*ast.BasicLit]ast.Expr{}
 	var found []groupICondition
 	ast.Inspect(root, func(node ast.Node) bool {
 		if sum, ok := node.(*ast.BinaryExpr); ok && sum.Op == token.ADD {
@@ -3585,6 +4119,9 @@ func groupIConditions(root ast.Node) []groupICondition {
 			for i := range len(operands) - 1 {
 				if literal, ok := operands[i].(*ast.BasicLit); ok && literal.Kind == token.STRING {
 					followedBy[literal] = operands[i+1]
+					if i+2 < len(operands) {
+						thenBy[literal] = operands[i+2]
+					}
 				}
 			}
 			return true
@@ -3607,7 +4144,11 @@ func groupIConditions(root ast.Node) []groupICondition {
 		matches = append(matches, functionOfAnotherRelationsColumn(text)...)
 		matches = append(matches, castOfAnotherRelationsColumn(text)...)
 		matches = append(matches, expressionOfAnotherRelationsColumn(text)...)
+		matches = append(matches, expressionOnTheLeft(text)...)
 		if built := builtComparison(text, followedBy[literal]); built != nil {
+			matches = append(matches, built)
+		}
+		if built := builtComparisonOnTheLeft(text, followedBy[literal], thenBy[literal]); built != nil {
 			matches = append(matches, built)
 		}
 		for _, match := range matches {
