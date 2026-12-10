@@ -851,7 +851,7 @@ These checkers honour the fact, and each one's header says which of its rules ru
 - the choice of `check` or `check --exact` for the lint job's step "Dispatch reaches Envoy through public packages", `.github/scripts/dispatch-modules-mode.sh`;
 - dispatch-ui's clone gate, `packages/dispatch/web/scripts/clone-gate.ts`;
 - the pmdoc differential, `packages/envoy/internal/dispatch/pmdoc/gen/differential.sh`;
-- the moves registry test, `TestRegistryMoves` in `tools/moves/registry/registry_test.go`.
+- the moves registry test, `tools/moves/registry/registry_test.go#TestRegistryMoves`.
 
 ## The commit main pointed at before the push the bypass check read
 
