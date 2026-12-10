@@ -123,17 +123,20 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 }
 
 // CompletionInputs keeps an implementing task's own work independent of later upstream
-// repairs. Its active steps read the input snapshot that started that work. A task that only
-// attests reads its inputs at the heads its last join read (JoinedInputs), as its report is of
-// the head it read (R24): a report of an input that another report returned since, or that passed
-// again at a new head, is taken at that read, where a pass covers that read alone (workflow's
-// attesterCovered reads it against the input's PassedHead) and the step reads again on what
-// changed (workflow's rejoinAttester). It reads them under the keys JoinInputs gives them: each
+// repairs. Its active steps read the input snapshot that started that work. A step of it that
+// stands between two of its implementation steps and runs in its place reads the head of the
+// implementation step before it (EarlierHead, over rows, the issue's phases rows as the caller read
+// them), and its report names that head (R24); every other step of it reads the task's PassedHead.
+// A task that only attests reads its inputs at the heads its last join read (JoinedInputs), as its
+// report is of the head it read (R24): a report of an input that another report returned since, or
+// that passed again at a new head, is taken at that read, where a pass covers that read alone
+// (workflow's attesterCovered reads it against the input's PassedHead) and the step reads again on
+// what changed (workflow's rejoinAttester). It reads them under the keys JoinInputs gives them: each
 // input's implementation head, and the work of a need (work:<id>) only where that work stood at
 // another head than the need's implementation, so a snapshot that names the work at the
 // implementation's own head reads as the one key JoinInputs gives there. Before its first join it
 // reads its inputs as they stand (JoinInputs).
-func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]string, bool) {
+func (p *StoredPlan) CompletionInputs(task string, position int, rows []PhaseRow) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
 		return nil, false
@@ -165,6 +168,15 @@ func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]str
 		if read := inputs[id]; joined && read != "" {
 			continue
 		}
+		if id == task {
+			if head, earlier := p.EarlierHead(task, position, rows); earlier {
+				if head == "" {
+					return nil, false
+				}
+				inputs[id] = head
+				continue
+			}
+		}
 		input, _ := p.TaskOf(id)
 		if input.PassedHead == "" || id != task && !p.PassedOwnSteps(input) {
 			return nil, false
@@ -172,6 +184,55 @@ func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]str
 		inputs[id] = input.PassedHead
 	}
 	return inputs, true
+}
+
+// EarlierImplementation is the last step of the type implementation before the step at position of
+// task, and true, where the step at position stands before the task's last step of that type
+// (StepOfPlace of the retro): a step between two implementation steps, such as the tester of
+// `implementer tester implementer`. A failure of such a step of the task itself returns the task to
+// that earlier step (R24, the workflow's Walk.returnTarget), and where it runs in its place it reads
+// the head that step passed at (EarlierHead). It is false for a step after the task's last
+// implementation step, for a step with no implementation step before it, and for a task with none.
+func (p *StoredPlan) EarlierImplementation(task string, position int) (PlanStep, bool) {
+	if p == nil {
+		return PlanStep{}, false
+	}
+	steps := p.Steps[task]
+	last, ok := StepOfPlace(steps, TaskPlace{Kind: PlaceRetro})
+	if !ok || position >= last.Position {
+		return PlanStep{}, false
+	}
+	for i := position - 2; i >= 0; i-- {
+		if steps[i].Type == plan.TypeImplementation {
+			return steps[i], true
+		}
+	}
+	return PlanStep{}, false
+}
+
+// EarlierHead is the head of the task's own work that the step at position of task reads, and true,
+// where that step stands between two of the task's implementation steps (EarlierImplementation) and
+// runs in its place: the commit the implementation step before it reported at its pass, which that
+// step's own row keeps (PhaseRow.HandoffCommit of StepRowOf over rows, the issue's phases rows) until
+// that step runs again and its entry clears it; "" where that row holds none, as for a step of the
+// type implementation that passes with no commit. The task's next implementation commit makes a pass
+// of that head stale (R24). It is false where the step reads the task's PassedHead, the head its last
+// implementation step passed at: a step after that last step, a step with no implementation step
+// before it, and a run again for a stale pass (PlanTask.RerunsStale), which starts only once the
+// task's last step passed.
+func (p *StoredPlan) EarlierHead(task string, position int, rows []PhaseRow) (string, bool) {
+	earlier, ok := p.EarlierImplementation(task, position)
+	if !ok {
+		return "", false
+	}
+	if row, _ := p.TaskOf(task); row.RerunsStale {
+		return "", false
+	}
+	reported, found := StepRowOf(rows, PlaceRole(PlaceStep, earlier), task, earlier.Position)
+	if found != RowOfTheStep {
+		return "", true
+	}
+	return reported.HandoffCommit, true
 }
 
 // Attestation is the independent evidence of one step about one implementation input. "read"

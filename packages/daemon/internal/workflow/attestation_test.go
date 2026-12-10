@@ -223,13 +223,13 @@ func TestAttestationCompletionFencesOldHeadsEntriesAttemptsAndSources(t *testing
 	})
 	row := taskRoleRow(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleTester)
 	valid := intake.HandoffComplete{Task: "c", Role: claim.RoleTester, Verdict: "pass", Commit: "joined-2", Entry: 4}
-	if _, refusal := completionAttestations(s, row, run, valid, true); refusal != nil {
+	if _, refusal := completionAttestations(s, row, nil, run, valid, true); refusal != nil {
 		t.Fatalf("a constructed joined read was refused: %+v", refusal)
 	}
 	verified := valid
 	verified.Commit = "a-new-descendant-read"
 	verified.AttestationRead = &intake.AttestationRead{Task: "c", Position: 1, Entry: 4, Attempt: 2, Head: verified.Commit, Inputs: map[string]string{"a": "fixed-a"}}
-	if _, refusal := completionAttestations(s, row, run, verified, true); refusal != nil {
+	if _, refusal := completionAttestations(s, row, nil, run, verified, true); refusal != nil {
 		t.Fatalf("a fenced route-time ancestry proof was refused: %+v", refusal)
 	}
 	for _, mutation := range []struct {
@@ -250,7 +250,7 @@ func TestAttestationCompletionFencesOldHeadsEntriesAttemptsAndSources(t *testing
 	} {
 		fact := valid
 		mutation.change(&fact)
-		if _, refusal := completionAttestations(s, row, run, fact, true); refusal == nil {
+		if _, refusal := completionAttestations(s, row, nil, run, fact, true); refusal == nil {
 			t.Fatalf("%s released attestation", mutation.name)
 		}
 	}

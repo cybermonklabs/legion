@@ -1507,11 +1507,14 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// Its refusal is left unspent, as the route's writes nothing under the completion's key, so a
 	// later call under that key is judged by the fence again. The row read here, on the walk of the
 	// completion's scope (completionScope), is the one pastCompletion reads below, and that scope is
-	// the one pastCompletion and returnToOf read, since nothing is written before them.
-	row, err := e.phaseRowOn(ctx, tx, *issue, s.walk, fact.Role)
+	// the one pastCompletion and returnToOf read, since nothing is written before them. The issue's
+	// rows it is read from are the ones the attestation read takes (completionAttestations), where a
+	// step between two implementation steps reads the head of the one before it.
+	rows, err := e.store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return intake.Result{}, err
 	}
+	row := phaseRowIn(rows, *issue, s.walk, fact.Role)
 	entry, err := e.entryRunOn(ctx, tx, *issue, s.walk, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
@@ -1608,7 +1611,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	}
 	lateAttestation := current && intake.LateAttestationReport(s.plan, s.walk.Task, s.walk.Place.Position, row, entry, fact.Commit)
 	correctedAttestation := current && intake.CorrectedAttestationReport(s.plan, s.walk.Task, s.walk.Place.Position, row, fact)
-	read, attestationRefusal := completionAttestations(s, row, entry, fact, current)
+	read, attestationRefusal := completionAttestations(s, row, rows, entry, fact, current)
 	if attestationRefusal != nil {
 		return intake.Result{Refusal: attestationRefusal, Unspent: true}, nil
 	}
@@ -4083,8 +4086,10 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// implementation (record.StepOfPlace of the retro, the step a failed attestation returns to).
 	// A step of that type before it, such as a deployment's coder before the implementer, passes
 	// with no commit and no pull request yet (api/handoff.go asks a commit of the implementer and
-	// the merger alone), so it records no head. Only a step's pass records one: a merge or a close
-	// into done, whose place is no step, rewrites neither head.
+	// the merger alone), so it records no head; an implementer before it, as in `implementer tester
+	// implementer`, records none here either, and the commit it reported stays on its own row, where
+	// a step between it and the last reads it (record.StoredPlan.EarlierHead). Only a step's pass
+	// records one: a merge or a close into done, whose place is no step, rewrites neither head.
 	if w.TaskAttestations && w.Place.Kind == record.PlaceStep && w.Wait != record.StepWaitAttestation && !returnsWork(trigger) && trigger != TriggerBackward {
 		last, implements := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
 		implemented := implements && last.Position == w.Place.Position

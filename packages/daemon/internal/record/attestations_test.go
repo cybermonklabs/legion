@@ -311,9 +311,54 @@ func TestAnAttestationOnlyTaskAttestsWhatItsAttestsSelectsAndJoinsEveryNeed(t *t
 	if want := map[string]string{"a": "a1", "b": "b1"}; !ready || !reflect.DeepEqual(joined, want) {
 		t.Errorf("e's join = %v, %t; want %v, the head of each task it needs", joined, ready, want)
 	}
-	completion, ready := p.CompletionInputs("e", 1)
+	completion, ready := p.CompletionInputs("e", 1, nil)
 	if want := map[string]string{"a": "a1", "b": "b1"}; !ready || !reflect.DeepEqual(completion, want) {
 		t.Errorf("the inputs e's completion reads = %v, %t; want %v", completion, ready, want)
+	}
+}
+
+// A step that attests its own task and stands between two of its implementation steps reads, where
+// it runs in its place, the head of the implementation step before it (root R24): in task a,
+// `implementer tester implementer reviewer`, the tester at step 2 reads h1, the commit step 1's row
+// keeps, both before a's last implementation step passed and after an earlier pass of it left
+// PassedHead at h0; its run again for a stale pass reads PassedHead; the reviewer after a's last
+// implementation step reads PassedHead, as every such step did; and where step 1's row holds no
+// commit, or a holds no row of step 1, the read is not ready. EarlierImplementation names step 1 for
+// step 2 alone. The control is CompletionInputs without its EarlierHead branch: step 2 then reads
+// PassedHead, and the first case fails with "the tester in its place before a's last implementation
+// step passed: a's completion at step 2 reads map[], false; want map[a:h1]".
+func TestAStepBetweenTwoImplementationStepsReadsTheHeadOfTheOneBeforeIt(t *testing.T) {
+	t.Parallel()
+	steps := []PlanStep{{Task: "a", Position: 1, Role: "implementer", Type: "implementation"}, {Task: "a", Position: 2, Role: "tester", Type: "testing"},
+		{Task: "a", Position: 3, Role: "implementer", Type: "implementation"}, {Task: "a", Position: 4, Role: "reviewer", Type: "review"}}
+	rows := []PhaseRow{{Role: claim.RoleImplementer, StepTask: "a", StepPlace: 1, HandoffCommit: "h1"},
+		{Role: claim.RoleImplementer, StepTask: "a", StepPlace: 3, HandoffCommit: "h2"}}
+	for _, tc := range []struct {
+		name     string
+		task     PlanTask
+		position int
+		rows     []PhaseRow
+		want     map[string]string
+	}{
+		{"the tester in its place before a's last implementation step passed", PlanTask{Task: "a"}, 2, rows, map[string]string{"a": "h1"}},
+		{"the tester in its place after an earlier pass of a's last implementation step", PlanTask{Task: "a", PassedHead: "h0"}, 2, rows, map[string]string{"a": "h1"}},
+		{"the tester's run again for a stale pass", PlanTask{Task: "a", PassedHead: "h2", RerunsStale: true}, 2, rows, map[string]string{"a": "h2"}},
+		{"the reviewer after a's last implementation step", PlanTask{Task: "a", PassedHead: "h2"}, 4, rows, map[string]string{"a": "h2"}},
+		{"step 1's row holding no commit", PlanTask{Task: "a", PassedHead: "h0"}, 2, []PhaseRow{{Role: claim.RoleImplementer, StepTask: "a", StepPlace: 1}}, nil},
+		{"no row of step 1", PlanTask{Task: "a", PassedHead: "h0"}, 2, rows[1:], nil},
+	} {
+		p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{tc.task}, Steps: map[string][]PlanStep{"a": steps}}
+		got, ready := p.CompletionInputs("a", tc.position, tc.rows)
+		if ready != (tc.want != nil) || tc.want != nil && !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: a's completion at step %d reads %v, %t; want %v", tc.name, tc.position, got, ready, tc.want)
+		}
+	}
+	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{{Task: "a"}}, Steps: map[string][]PlanStep{"a": steps}}
+	for position := 1; position <= len(steps); position++ {
+		earlier, ok := p.EarlierImplementation("a", position)
+		if want := position == 2; ok != want || ok && earlier.Position != 1 {
+			t.Errorf("the implementation step before a's step %d between two = %+v, %t; want step 1 for step 2 alone", position, earlier, ok)
+		}
 	}
 }
 

@@ -676,3 +676,234 @@ func TestAStepOfATaskThatImplementsNoneRunsAgainWhenALaterStepsCommitMadeItsPass
 		t.Fatalf("after c's tester ran again, c's reviewer has the starts %+v: want none, its pass stands", reviewers)
 	}
 }
+
+// betweenImplementations is LEGION-208's one task a, `implementer <middle> implementer` of the agents
+// implementer, middle and implementer-2, on a run that selects task attestation, standing at its
+// first step, whose start is queued: middle, the tester or the reviewer, stands between two
+// implementation steps of its own task. register_plan refuses such a plan on this release (plan's
+// roleTwice: a task names the role implementer at two steps), so no whole-daemon test can give it,
+// and these tests walk it through the engine's facts.
+func betweenImplementations(t *testing.T, middle string) *attestationFixture {
+	t.Helper()
+	return newAttestationFixture(t, planTask{id: "a", steps: []string{"implementer", middle, "implementer"},
+		agents: []claim.Agent{"implementer", claim.Agent(middle), "implementer-2"}, state: record.TaskRunning, place: stepPlace(1)})
+}
+
+// implementsAt is the pass of the implementation step task a of f stands at, by agent, at head: the
+// implementer's push moves a's pull request to head, and its completion names head and report. It
+// fails unless the completion is taken.
+func implementsAt(t *testing.T, f *attestationFixture, agent claim.Agent, head, report string) {
+	t.Helper()
+	pr := f.pulls["a"]
+	pr.HeadSHA = head
+	seedPR(t, f.pool, pr)
+	fact := completedBy(t, f.issue.Key, claim.RoleImplementer, agent, "a", "")
+	fact.Commit, fact.HandoffRecord = head, report
+	fact.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "a", claim.RoleImplementer).Entry.Entry
+	mustTake(t, "a's "+string(agent)+" passing "+head, applyFactsRaw(t, f.pool, f.engine)(report, fact))
+}
+
+// attestsAt is provedCompletion with the ancestry read the route makes of a step of task a that
+// reads a at source: the completion names head, which holds source.
+func attestsAt(f *attestationFixture, role claim.Role, agent claim.Agent, verdict, head, source, report string) intake.HandoffComplete {
+	f.t.Helper()
+	fact := provedCompletion(f, role, agent, verdict, head, report)
+	fact.AttestationRead.Inputs = map[string]string{"a": source}
+	return fact
+}
+
+// A tester between two implementation steps of its own task reads the head of the one before it,
+// its pass goes stale at the commit of the later one, and it runs again at the head the task's last
+// step passed at (root R24). Task a, `implementer tester implementer`: its first implementer passes
+// at h1-a, which records no implementation pass; its tester passes a at h1-a, its evidence naming
+// h1-a as the head it read a at; its second implementer passes at h2-a, a's last step, which records
+// h2-a. a does not merge: its tester runs again, in its own session, told it runs again from h1-a to
+// h2-a and that it pushes no commit, with no return counted. Its pass at h2-a names h2-a, takes a
+// back to its last step, whose pass stands, and a's merger starts once a's head is read.
+//
+// The faults it catches, each with its one-site control and the line the test fails at:
+//   - the tester refused for want of a passed head (record's CompletionInputs with its `if id ==
+//     task {` reading `if false {`): "a's tester passing a at h1-a, the head a's first implementer
+//     pushed = ... ATTESTATION_INPUT_RUNNING ..., want it taken";
+//   - its pass not stale once the later implementation step committed (staleStepPass's
+//     `(a.SourceHead == input.PassedHead || readsEarlierHead(stored, task.Task, id, step.Position))`
+//     reading `a.SourceHead == input.PassedHead`): "once a's second implementer passed at h2-a, a
+//     stands ...: want it running at its tester's step 2 again ...";
+//   - its run again reading the earlier head (record's EarlierHead without its
+//     `if row, _ := p.TaskOf(task); row.RerunsStale {` block): "a's tester passing a again at h2-a,
+//     the head a's last step passed at = ... ATTESTATION_STALE_READ ..., want it taken".
+func TestATesterBetweenTwoImplementationStepsReadsTheEarlierHeadAndRunsAgainAtThePassedHead(t *testing.T) {
+	t.Parallel()
+	f := betweenImplementations(t, "tester")
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleImplementer)
+	implementsAt(t, f, "implementer", "h1-a", "a-implemented")
+	if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.Place != stepPlace(2) || a.PassedHead != "" {
+		t.Fatalf("a's first implementer's pass of h1-a left a %+v: want it at its tester's step 2 with no implementation pass recorded", a)
+	}
+
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleTester)
+	mustTake(t, "a's tester passing a at h1-a, the head a's first implementer pushed",
+		apply("a-tested", attestsAt(f, claim.RoleTester, "tester", "pass", "h1-a", "h1-a", "a-tested")))
+	if tested, _ := evidenceOf(f.evidence(), "a", "a", 2); tested.Verdict != "pass" || tested.SourceHead != "h1-a" || tested.ReadHead != "h1-a" {
+		t.Fatalf("a's tester's evidence is %+v: want its pass of a at h1-a, read at h1-a", tested)
+	}
+	if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.Place != stepPlace(3) || a.RerunsStale {
+		t.Fatalf("a's tester's pass left a %+v: want it at its second implementer's step 3", a)
+	}
+
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleImplementer)
+	implementsAt(t, f, "implementer-2", "h2-a", "a-implemented-again")
+	a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+	if a.State != record.TaskRunning || a.Place != stepPlace(2) || a.StepWait != record.StepWaitNone || !a.RerunsStale ||
+		a.Counts.Pass != 0 || a.PassedHead != "h2-a" || a.JoinedHead != "h2-a" {
+		t.Fatalf("once a's second implementer passed at h2-a, a stands %+v: want it running at its tester's step 2 again, marked as a stale rerun, with no return counted and its passed and joined heads h2-a", a)
+	}
+	starts := startsOfTask(t, f.pool, f.issue.Key, claim.RoleTester, "a")
+	if len(starts) != 1 || starts[0].FreshSession || startClaim(t, f.issue.Key, starts[0]) != agentClaim(t, f.issue.Key, "tester") {
+		t.Fatalf("once a's last step passed at h2-a, a's tester has the starts %+v: want one, in the session of the tester that passed a at h1-a", starts)
+	}
+	for _, want := range []string{"Step 2 of task a runs again", "read what changed from h1-a to h2-a", "pushes no commit"} {
+		if !strings.Contains(starts[0].Task, want) {
+			t.Fatalf("the start of a's tester again is told %q: want it to carry %q", starts[0].Task, want)
+		}
+	}
+	if mergers := startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "a"); len(mergers) != 0 {
+		t.Fatalf("while a's tester runs again, a's merger has the starts %+v: want none", mergers)
+	}
+
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleTester)
+	mustTake(t, "a's tester passing a again at h2-a, the head a's last step passed at",
+		apply("a-retested", attestsAt(f, claim.RoleTester, "tester", "pass", "h2-a", "h2-a", "a-retested")))
+	a = tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+	if a.State != record.TaskRunning || a.Place != stepPlace(3) || a.StepWait != record.StepWaitAttestation || a.RerunsStale || a.Counts.Pass != 0 {
+		t.Fatalf("after the tester passed a again, a stands %+v: want it waiting at its last step's gate, no rerun marked, no return counted", a)
+	}
+	if tested, _ := evidenceOf(f.evidence(), "a", "a", 2); tested.Verdict != "pass" || tested.SourceHead != "h2-a" || tested.ReadHead != "h2-a" {
+		t.Fatalf("after the tester passed a again, its evidence is %+v: want its pass of a at h2-a, read at h2-a", tested)
+	}
+	if implementers := startsOfTask(t, f.pool, f.issue.Key, claim.RoleImplementer, "a"); len(implementers) != 0 {
+		t.Fatalf("after the tester passed a again, a's implementers have the starts %+v: want none, the last step's pass stands", implementers)
+	}
+	proveTaskHead(t, f.pool, f.engine, f.issue.Key, "a")
+	if mergers := startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "a"); len(mergers) != 1 {
+		t.Fatalf("once a's tester passed it again at h2-a and a's head was read, a's merger has the starts %+v: want one", mergers)
+	}
+}
+
+// A failure of a tester between two implementation steps of its own task returns the task to the
+// implementation step before it, and the tester then reads the head of that step's rework (root
+// R24, R7). Task a, `implementer tester implementer`: its first implementer passes at h1-a, and its
+// tester fails a there, its evidence naming h1-a. a returns to its first implementer, step 1, with
+// one return counted, and that implementer starts in its own session; no step of a's second
+// implementer starts. It passes its rework at h1b-a, and the tester, run in its place, passes a at
+// h1b-a, its evidence naming h1b-a, which takes a to its second implementer with no implementation
+// pass recorded.
+//
+// The faults it catches, each with its one-site control and the line the test fails at:
+//   - the failure refused for want of a passed head (record's CompletionInputs with its `if id ==
+//     task {` reading `if false {`): "a's tester failing a at h1-a = ... ATTESTATION_INPUT_RUNNING
+//     ..., want it taken";
+//   - the failure returning to no implementation step before the tester (line.go's returnTarget with
+//     `if w.Steps[i].Type == plan.TypeImplementation {` reading `if false {`), under which a stops:
+//     "a's tester's failure at h1-a left a ...: want it back at its first implementer's step 1 ...".
+func TestATestersFailureBetweenTwoImplementationStepsReturnsItsTaskToTheEarlierOne(t *testing.T) {
+	t.Parallel()
+	f := betweenImplementations(t, "tester")
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleImplementer)
+	implementsAt(t, f, "implementer", "h1-a", "a-implemented")
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleTester)
+	mustTake(t, "a's tester failing a at h1-a", apply("a-test-failed", attestsAt(f, claim.RoleTester, "tester", "fail", "h1-a", "h1-a", "a-test-failed")))
+	a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+	starts := startsOfTask(t, f.pool, f.issue.Key, claim.RoleImplementer, "a")
+	if a.State != record.TaskRunning || a.Place != stepPlace(1) || a.Counts.Pass != 1 || len(starts) != 1 ||
+		starts[0].FreshSession || startClaim(t, f.issue.Key, starts[0]) != agentClaim(t, f.issue.Key, "implementer") {
+		t.Fatalf("a's tester's failure at h1-a left a %+v with its implementers' starts %+v: want it back at its first implementer's step 1 with one return counted, and one start of that implementer in its own session",
+			a, starts)
+	}
+	if failed, _ := evidenceOf(f.evidence(), "a", "a", 2); failed.Verdict != "fail" || failed.SourceHead != "h1-a" || failed.ReadHead != "h1-a" {
+		t.Fatalf("a's tester's evidence is %+v: want its failure of a at h1-a, read at h1-a", failed)
+	}
+
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleImplementer)
+	implementsAt(t, f, "implementer", "h1b-a", "a-reworked")
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleTester)
+	mustTake(t, "a's tester passing a at h1b-a, the head of a's rework",
+		apply("a-tested", attestsAt(f, claim.RoleTester, "tester", "pass", "h1b-a", "h1b-a", "a-tested")))
+	if tested, _ := evidenceOf(f.evidence(), "a", "a", 2); tested.Verdict != "pass" || tested.SourceHead != "h1b-a" || tested.ReadHead != "h1b-a" {
+		t.Fatalf("after a's rework, its tester's evidence is %+v: want its pass of a at h1b-a, read at h1b-a", tested)
+	}
+	if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.Place != stepPlace(3) || a.PassedHead != "" || a.Counts.Pass != 1 {
+		t.Fatalf("after the tester passed a's rework, a stands %+v: want it at its second implementer's step 3, no implementation pass recorded, one return counted", a)
+	}
+}
+
+// A pass between two implementation steps of a task stands where the later one pushed nothing
+// above the head it read (root R24: a pass goes stale on a later commit of the task's work, and a
+// task is done once each step that attests it has a current pass at its head). Task a,
+// `implementer tester implementer`: its first implementer passes at h1-a; its tester pushes t1-a
+// and passes a there, its evidence naming h1-a, the head it read a at; its second implementer
+// pushes nothing and passes at t1-a, which records t1-a. The tester's pass read t1-a, the head a's
+// last step passed at, so it is not stale: the tester does not run again, a waits at its gate, and
+// a's merger starts once a's head is read. On the tasks rig an implementer always commits, so the
+// rig could not reach this case even with a plan register_plan takes.
+//
+// The fault it catches, with its one-site control and the line the test fails at: a pass between
+// two implementation steps read only against the task's PassedHead (attesterCovered's
+// `a.SourceHead != input.PassedHead && !readsEarlierHead(stored, task, id, step.Position) ||`
+// reading `a.SourceHead != input.PassedHead ||`), under which the pass neither covers a nor goes
+// stale: "once a's head was read, a's merger has the starts []: want one ...".
+func TestAPassBetweenTwoImplementationStepsStandsWhereTheLaterStepPushedNothing(t *testing.T) {
+	t.Parallel()
+	f := betweenImplementations(t, "tester")
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleImplementer)
+	implementsAt(t, f, "implementer", "h1-a", "a-implemented")
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleTester)
+	mustTake(t, "a's tester passing a at t1-a, a commit of its own above h1-a",
+		applyFactsRaw(t, f.pool, f.engine)("a-tested", attestsAt(f, claim.RoleTester, "tester", "pass", "t1-a", "h1-a", "a-tested")))
+	if tested, _ := evidenceOf(f.evidence(), "a", "a", 2); tested.Verdict != "pass" || tested.SourceHead != "h1-a" || tested.ReadHead != "t1-a" {
+		t.Fatalf("a's tester's evidence is %+v: want its pass of a at h1-a, read at t1-a", tested)
+	}
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleImplementer)
+	implementsAt(t, f, "implementer-2", "t1-a", "a-implemented-again")
+	a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+	if a.State != record.TaskRunning || a.Place != stepPlace(3) || a.StepWait != record.StepWaitAttestation || a.RerunsStale || a.PassedHead != "t1-a" {
+		t.Fatalf("once a's second implementer passed at t1-a, a stands %+v: want it waiting at its last step's gate with t1-a passed, no rerun marked", a)
+	}
+	if testers := startsOfTask(t, f.pool, f.issue.Key, claim.RoleTester, "a"); len(testers) != 0 {
+		t.Fatalf("once a's second implementer passed at t1-a, a's tester has the starts %+v: want none, its pass of t1-a stands", testers)
+	}
+	proveTaskHead(t, f.pool, f.engine, f.issue.Key, "a")
+	if mergers := startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "a"); len(mergers) != 1 {
+		t.Fatalf("once a's head was read, a's merger has the starts %+v: want one, a's tester's pass of t1-a covering a", mergers)
+	}
+}
+
+// A review between two implementation steps of its own task approves the head of the one before it
+// (root R24). Task a, `implementer reviewer implementer`: its first implementer passes at h1-a,
+// which records no implementation pass; its reviewer completes its read of h1-a, and its own
+// approval of h1-a passes its step: the approval's evidence names h1-a as the head it read a at,
+// and a moves to its second implementer's step.
+//
+// The fault it catches, with its one-site control and the line the test fails at: an approval read
+// against the task's PassedHead alone (sourceHead's `if !readsEarlierHead(s.plan, task.Task,
+// input.Task, task.Place.Position) {` reading `if true {`), under which the approval of a task with
+// no implementation pass recorded is never taken: "task a's reviewer's approval of h1-a moved
+// nothing, want it to pass the review step".
+func TestAReviewBetweenTwoImplementationStepsApprovesTheEarlierHead(t *testing.T) {
+	t.Parallel()
+	f := betweenImplementations(t, "reviewer")
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleImplementer)
+	implementsAt(t, f, "implementer", "h1-a", "a-implemented")
+	deliverStart(t, f.pool, f.issue.Key, "a", claim.RoleReviewer)
+	mustTake(t, "a's reviewer completing its read of h1-a",
+		applyFactsRaw(t, f.pool, f.engine)("a-reviewed", attestsAt(f, claim.RoleReviewer, "reviewer", "", "h1-a", "h1-a", "a-reviewed")))
+	approveTaskReview(t, f, "a", "h1-a")
+	if approved, _ := evidenceOf(f.evidence(), "a", "a", 2); approved.Verdict != "pass" || approved.SourceHead != "h1-a" || approved.ReadHead != "h1-a" {
+		t.Fatalf("a's reviewer's evidence is %+v: want its approval of a at h1-a, read at h1-a", approved)
+	}
+	if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.Place != stepPlace(3) || a.PassedHead != "" {
+		t.Fatalf("a's reviewer's approval left a %+v: want it at its second implementer's step 3 with no implementation pass recorded", a)
+	}
+}

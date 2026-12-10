@@ -36,8 +36,10 @@ func (r completionRead) passes() bool {
 // is produced by the route's GitHub read, and is fenced against this transaction's source heads,
 // step, entry and join attempt. An unchanged joined read needs no second network operation. The
 // fences hold for every input, a done one among them; only the evidence of an input that is not
-// done is written, and a done input the read failed is answered apart (completionRead).
-func completionAttestations(s TaskScope, row record.PhaseRow, run record.Run, fact intake.HandoffComplete, current bool) (completionRead, *intake.Refusal) {
+// done is written, and a done input the read failed is answered apart (completionRead). rows are
+// the issue's phases rows as handoff read them, where a step between two implementation steps of its
+// task reads the head of the one before it (record.StoredPlan.CompletionInputs).
+func completionAttestations(s TaskScope, row record.PhaseRow, rows []record.PhaseRow, run record.Run, fact intake.HandoffComplete, current bool) (completionRead, *intake.Refusal) {
 	if !current || s.plan == nil || !s.plan.TaskAttestations || s.walk.Place.Kind != record.PlaceStep {
 		if len(fact.FailedTasks) > 0 {
 			return completionRead{}, refused("FAILED_TASKS_UNEXPECTED", "this completion attests no current inputs; nothing was recorded").Refusal
@@ -68,7 +70,7 @@ func completionAttestations(s TaskScope, row record.PhaseRow, run record.Run, fa
 	if refusal := rerunPushRefusal(w, task, fact, fails); refusal != nil {
 		return completionRead{}, refusal
 	}
-	expected, ready := s.plan.CompletionInputs(w.Task, w.Place.Position)
+	expected, ready := s.plan.CompletionInputs(w.Task, w.Place.Position, rows)
 	if !ready {
 		return completionRead{}, refused("ATTESTATION_INPUT_RUNNING", "An implementation input has not passed at a recorded head. Nothing was recorded.").Refusal
 	}
@@ -154,7 +156,10 @@ func evidenceOf(evidence []record.Attestation, task, attester string, position i
 // (passStale): the task merges, or is done, and the input is done, only once that step passed
 // again (rerunStale). It reads an input's state: an input that passed its own steps while a step of
 // it runs again for a stale pass (record.StoredPlan.PassedOwnSteps), which the tasks that need it
-// start on, covers no task that attests it until it passed again.
+// start on, covers no task that attests it until it passed again. A pass covers the input's work as
+// its last implementation step passed it (PassedHead), and a pass of the task's own work by a step
+// between two of its implementation steps covers it where it read the head the task stands at
+// (readsEarlierHead).
 func attesterCovered(stored *record.StoredPlan, task string, evidence []record.Attestation) bool {
 	attester, _ := stored.TaskOf(task)
 	for _, step := range stored.Steps[task] {
@@ -162,12 +167,26 @@ func attesterCovered(stored *record.StoredPlan, task string, evidence []record.A
 			input, _ := stored.TaskOf(id)
 			a, ok := evidenceOf(evidence, id, task, step.Position)
 			if !ok || input.PassedHead == "" || id != task && !input.State.StepsPassed() ||
-				a.SourceHead != input.PassedHead || a.Verdict != "pass" || a.ReadHead == "" || passStale(attester, input, a) {
+				a.SourceHead != input.PassedHead && !readsEarlierHead(stored, task, id, step.Position) ||
+				a.Verdict != "pass" || a.ReadHead == "" || passStale(attester, input, a) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+// readsEarlierHead says whether the step at position of task, a step that attests input, stands
+// between two of task's implementation steps and attests task's own work
+// (record.StoredPlan.EarlierImplementation): where it runs in its place it reads the head of the
+// implementation step before it, and its pass names that head (record.StoredPlan.CompletionInputs),
+// not the PassedHead the task's last implementation step records later. Such a pass is judged by the
+// head it read alone (passStale): it stands at that head until a later commit of the task's work, and
+// the commit of the task's later implementation step makes it stale (R24), so the step runs again
+// once the task's last step passed (rerunStale), reading PassedHead.
+func readsEarlierHead(stored *record.StoredPlan, task, input string, position int) bool {
+	_, earlier := stored.EarlierImplementation(task, position)
+	return earlier && input == task
 }
 
 // passStale says whether a, the pass a step of attester gave input, went stale (R24): attester's
@@ -200,13 +219,16 @@ func cleanMainMerge(task record.PlanTask, from, to string) bool {
 // that went stale (passStale), and false where each such pass stands. Only a pass of an input's work
 // as its last implementation passed it counts: a pass of an earlier implementation read other work,
 // which no later step's commit changed, and attesterCovered refuses it as a pass of no work that
-// stands now.
+// stands now. A pass of the task's own work by a step between two of its implementation steps names
+// the head of the implementation step before it, and counts all the same (readsEarlierHead): the
+// commit of the later implementation step changed the work it read.
 func staleStepPass(stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) (record.Attestation, bool) {
 	for _, step := range stored.Steps[task.Task] {
 		for _, id := range stored.AttestedInputs(task.Task, step.Position) {
 			input, _ := stored.TaskOf(id)
 			a, ok := evidenceOf(evidence, id, task.Task, step.Position)
-			if ok && a.Verdict == "pass" && a.SourceHead == input.PassedHead && passStale(task, input, a) {
+			if ok && a.Verdict == "pass" && (a.SourceHead == input.PassedHead || readsEarlierHead(stored, task.Task, id, step.Position)) &&
+				passStale(task, input, a) {
 				return a, true
 			}
 		}
@@ -336,6 +358,7 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 // gate. A review of another head is not a read of the joined inputs, even if GitHub moves its
 // commit_id. A route-time comparison may prove a changed read, but only on this entry/attempt.
 // A done input keeps the evidence it was done with, so the approval neither needs nor writes it.
+// Each input is read at the head the step reads it at (sourceHead), which the approval names.
 func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow) (bool, error) {
 	inputs := s.plan.AttestedInputs(s.walk.Task, s.walk.Place.Position)
 	if len(inputs) == 0 {
@@ -362,18 +385,22 @@ func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope,
 			continue
 		}
 		input, _ := s.plan.TaskOf(id)
+		source, err := e.sourceHead(ctx, tx, s, task, input)
+		if err != nil {
+			return false, err
+		}
 		head := row.Decision.Head
 		a, read := evidenceOf(evidence, id, task.Task, task.Place.Position)
 		if read && a.Entry == run.Entry.Entry && a.Attempt == task.JoinAttempt && a.Verdict == "fail" {
 			return false, nil
 		}
-		read = read && a.Entry == run.Entry.Entry && a.Attempt == task.JoinAttempt && a.SourceHead == input.PassedHead && a.ReadHead == head && a.Verdict == "read"
-		constructed := head == input.PassedHead || task.JoinedHead == head && task.JoinedInputs[id] == input.PassedHead
-		if input.PassedHead == "" || id != task.Task && !s.plan.PassedOwnSteps(input) || !constructed && !read {
+		read = read && a.Entry == run.Entry.Entry && a.Attempt == task.JoinAttempt && a.SourceHead == source && a.ReadHead == head && a.Verdict == "read"
+		constructed := head == source || task.JoinedHead == head && task.JoinedInputs[id] == source
+		if source == "" || id != task.Task && !s.plan.PassedOwnSteps(input) || !constructed && !read {
 			return false, nil
 		}
 		approvals = append(approvals, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: id, Attester: task.Task,
-			Position: task.Place.Position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: "pass", Report: row.HandoffRecord})
+			Position: task.Place.Position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt, SourceHead: source, ReadHead: head, Verdict: "pass", Report: row.HandoffRecord})
 	}
 	for _, a := range approvals {
 		if err := e.store.PutAttestation(ctx, tx, a); err != nil {
@@ -381,6 +408,27 @@ func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope,
 		}
 	}
 	return true, nil
+}
+
+// sourceHead is the head of input's implementation that the step task stands at reads, as the
+// completion of that step reads it (record.StoredPlan.CompletionInputs): where the step stands
+// between two implementation steps of task and input is task's own work (readsEarlierHead), the
+// head the implementation step before it passed at, as that step's row keeps it
+// (record.StoredPlan.EarlierHead), the one case that reads the issue's phases rows; input's
+// PassedHead otherwise, and for a run again for a stale pass. A review's approval names that head,
+// as the step's completion does.
+func (e *Engine) sourceHead(ctx context.Context, tx pgx.Tx, s TaskScope, task, input record.PlanTask) (string, error) {
+	if !readsEarlierHead(s.plan, task.Task, input.Task, task.Place.Position) {
+		return input.PassedHead, nil
+	}
+	rows, err := e.store.Phases(ctx, tx, s.issue.Key)
+	if err != nil {
+		return "", err
+	}
+	if head, earlier := s.plan.EarlierHead(task.Task, task.Place.Position, rows); earlier {
+		return head, nil
+	}
+	return input.PassedHead, nil
 }
 
 func failedInputs(stored *record.StoredPlan, task record.PlanTask, entry int64, evidence []record.Attestation) []string {
