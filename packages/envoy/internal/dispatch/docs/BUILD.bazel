@@ -237,6 +237,7 @@ go_test(
         "decision_restore_test.go",
         "decision_retirement_probe_test.go",
         "decision_rollback_updates_test.go",
+        "decision_step_cadence_test.go",
         "decision_step_catch_up_test.go",
         "decision_step_lock_steps_test.go",
         "decision_step_test.go",

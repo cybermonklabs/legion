@@ -98,7 +98,8 @@ type DecisionStep struct {
 	// documents is the document service phase 3 writes the documents through (UseDocuments); nil
 	// until a caller gives it one, and phase 3 does not run while it is.
 	documents *Service
-	// interval is the wait between two ticks of Run: BlockIndexReconcileInterval.
+	// interval is the time from the start of one tick of Run to the start of the next, which starts
+	// at once where a tick runs longer (runEvery): BlockIndexReconcileInterval.
 	interval time.Duration
 	// catchUpOwed is whether phase 2 owes a pass on a tick that finds the fleet one build: true
 	// until the first such tick runs it, and again after any tick that finds another build live or
@@ -451,14 +452,29 @@ func (s *DecisionStep) UseDocuments(documents *Service) {
 // next tick catches up what it writes. A tick that fails is logged and tried again at the next one.
 // kept for one release: decisions-step
 func (s *DecisionStep) Run(ctx context.Context) {
-	for {
+	runEvery(ctx, s.interval, func(ctx context.Context) {
 		if err := s.Tick(ctx); err != nil && ctx.Err() == nil {
 			s.log().Warn("dispatch: decisions step tick; the next tick tries again", "error", err)
+		}
+	})
+}
+
+// runEvery calls tick at once and then starts each later call interval after the previous call
+// started, or at once where that call ran longer, until ctx ends, which it reads after each call.
+// The wait counts from a call's start rather than its end so that a row written during a tick,
+// after the tick read it, is read by the next tick, which starts within one interval of the write.
+// kept for one release: decisions-step
+func runEvery(ctx context.Context, interval time.Duration, tick func(context.Context)) {
+	for {
+		started := time.Now()
+		tick(ctx)
+		if ctx.Err() != nil {
+			return
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(s.interval):
+		case <-time.After(interval - time.Since(started)):
 		}
 	}
 }
