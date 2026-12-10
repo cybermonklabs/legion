@@ -26,6 +26,7 @@ func TestTheTextTreeSourcesMigrationCreatesBothTables(t *testing.T) {
 	}
 	database := openMigratedTestStore(t, migrationBefore(t, version))
 	through := migrationsThrough(t, version)
+
 	if err := database.migrate(ctx, through); err != nil {
 		t.Fatalf("apply the text tree sources migration: %v", err)
 	}
