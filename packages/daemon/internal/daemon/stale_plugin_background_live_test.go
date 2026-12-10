@@ -93,10 +93,13 @@ import (
 // and stalePassLine of stale_plugin_hold_test.go, and the kind driver's noInstallStaleRefused for
 // api's logStaleRefusal): literals, because the fixed side is the binary the script built, and a
 // line whose words change fails the check that reads it, naming the words it looked for. The two
-// below are what the host's request log reads of the grant the old bundle asks for.
+// below are what the host's request log reads of the grant the old bundle asks for, and
+// staleLaunchFailedLine is supervise's line for a launch try the runtime refused, which a check
+// that finds a claim past its relaunch's generation names (awaitRegistered).
 const (
-	staleRefusalCode = "STALE_PLUGIN_CONTRACT"
-	staleGrantRoute  = "/legion/v1/grants"
+	staleRefusalCode      = "STALE_PLUGIN_CONTRACT"
+	staleGrantRoute       = "/legion/v1/grants"
+	staleLaunchFailedLine = "supervise: launch failed"
 )
 
 // The inputs scripts/e2e/stale-plugin-background.sh hands the driver.
@@ -383,7 +386,7 @@ func newStaleBackgroundLive(t *testing.T, specs []staleWorkerSpec, fault bool) *
 	for _, w := range r.order {
 		switch {
 		case w.child != nil:
-			r.workers.callTool(turnHolding(w.marker), "bash", map[string]any{"command": w.child.command(), "async": true})
+			r.workers.callTool(turnHolding(w.marker), "bash", w.child.bashCall())
 		case w.name == "M":
 			w.served = r.workers.hold(turnHolding(w.marker))
 			w.served.let()
@@ -430,6 +433,16 @@ func (c *staleChild) command() string {
 	script := fmt.Sprintf(`echo $$ > %s; while [ ! -e %s ]; do sleep 0.2; done; date -u +%%Y-%%m-%%dT%%H:%%M:%%S.%%NZ > %s.part && mv %s.part %s; echo CHILD-%s-DONE`,
 		shellQuote(c.pidFile), shellQuote(c.flagFile), marker, marker, marker, c.name)
 	return "bash -c " + shellQuote(script)
+}
+
+// bashCall is the `bash` tool's input the stand-in answers a turn with to start the child: its
+// command, `async`, and `timeout: 0`, which the pinned Oh My Pi reads as no deadline at all. A call
+// that names no timeout runs under the tool's default of 300 s (tool-timeouts.ts of the pin), and
+// Oh My Pi then kills the job ("[Command timed out after 300 seconds]"): a child the old daemon
+// starts long before the swap would end before its flag, and a check would read that end as the
+// daemon's.
+func (c *staleChild) bashCall() map[string]any {
+	return map[string]any{"command": c.command(), "async": true, "timeout": 0}
 }
 
 // writeProfiles writes both profiles' models and settings: the two stand-in providers, one model
@@ -799,6 +812,12 @@ func (r *staleBackgroundLive) swapDaemons() {
 	if r.faultFile == "" {
 		if c := r.claim(r.controllerToken); c.State != string(supervise.StateWorking) {
 			t.Fatalf("the controller is %s before the swap; its turn is held, so it is to be working", c.State)
+		}
+	}
+	// A child that ended before the stop is no fact of the stop's: it is named apart.
+	for _, w := range r.order {
+		if w.child != nil && !r.childRunning(w.child) {
+			t.Fatalf("child %s ended before the old daemon's stop; model-requests.jsonl names the job's end Oh My Pi reported, if any", w.child.name)
 		}
 	}
 	r.stopOld()

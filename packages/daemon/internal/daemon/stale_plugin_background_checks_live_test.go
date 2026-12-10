@@ -143,7 +143,7 @@ func (r *staleBackgroundLive) pacedPark() {
 func (r *staleBackgroundLive) race() {
 	rw := r.byName["R"]
 	marker := "STALE-RACE-" + randomSuffix(r.t)
-	r.workers.callTool(turnHolding(marker), "bash", map[string]any{"command": r.raceChild.command(), "async": true})
+	r.workers.callTool(turnHolding(marker), "bash", r.raceChild.bashCall())
 	r.raceHeld = r.workers.hold(turnHolding(marker))
 	r.publishMessage(r.claim(rw.token).Session, "Run the race check in the background. "+marker)
 	r.raceHeld.await(&r.liveAgentProof, "the race turn's request after its bash call", time.Minute)
@@ -430,7 +430,7 @@ func (r *staleBackgroundLive) hostOldGeneration() {
 	gen := r.row(h.token).Generation
 	h3 := r.newChild("H3")
 	marker := "STALE-H3-" + randomSuffix(r.t)
-	r.workers.callTool(turnHolding(marker), "bash", map[string]any{"command": h3.command(), "async": true})
+	r.workers.callTool(turnHolding(marker), "bash", h3.bashCall())
 	r.awaitIdle(h.token, staleReportWithin)
 	sent := time.Now()
 	r.deliver(h.token, "Run the second background check. "+marker)

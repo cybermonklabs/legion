@@ -223,14 +223,22 @@ func (r *staleBackgroundLive) awaitIdle(token claim.Token, within time.Duration)
 }
 
 // awaitRegistered waits until the claim's process at generation gen has registered at the fixed
-// contract, and answers its row.
+// contract, and answers its row. A claim that moves past gen fails the check, naming the daemon's
+// last launch failure of the claim, which is what a second launch of one relaunch follows.
 func (r *staleBackgroundLive) awaitRegistered(token claim.Token, gen uint64) staleRow {
 	r.t.Helper()
 	var row staleRow
 	r.await(fmt.Sprintf("%s's generation %d to register at contract %d", token, gen, r.fixedContract), paneReady, func() bool {
 		row = r.row(token)
 		if row.Generation > gen {
-			r.fail("%s moved past generation %d to %d", token, gen, row.Generation)
+			failure := "none"
+			if line := r.lastLog(func(rec loggedRecord) bool {
+				return rec.Message == staleLaunchFailedLine && rec.Attrs["claim"] == string(token)
+			}); line != nil {
+				failure = fmt.Sprintf("generation %v: %v", line.Attrs["generation"], line.Attrs["error"])
+			}
+			r.fail("%s moved past generation %d to %d, with launch_failures %d; the daemon's last launch failure of it: %s",
+				token, gen, row.Generation, row.LaunchFailures, failure)
 		}
 		return row.Generation == gen && row.PluginContract == r.fixedContract && supervise.SaidReady(supervise.ClaimState(row.State))
 	})
