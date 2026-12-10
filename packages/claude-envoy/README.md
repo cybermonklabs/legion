@@ -1015,10 +1015,11 @@ If the delivery socket closes after the Stop snapshots the queue, the server fin
 A restored reservation that the Stop's snapshot held is left alone where a frame accepted after the snapshot still owns its handoff when the Stop records its withdrawals, and no answer to the Stop names its message.
 Where the bridge's answer, or the terminal's mod's, names the message, an attempt already reserved at the snapshot remains a candidate even if its returned frame now owns the handoff: that attempt may own the withdrawn line, so the Stop records its withdrawal before naming it, and the frame then hands nothing over.
 An attempt first reserved after the snapshot whose frame still owns its handoff is not such a candidate: its fresh Send had no line at the bridge before the press, so it goes on after the Stop.
-A closed relay reads the attempt's withdrawal under its owner before posting the moved Send's reply, and marks the attempt before the post begins.
-A Stop never withdraws an attempt with that mark, even while the reply is being posted and even where the bridge names the message: the reply promises the Send can still arrive, and a saved withdrawal would prevent it.
-The marked attempt's message counts as covered, so the bridge's withdrawal of its earlier line does not refuse the Stop.
-For an accept without write receipts, which retires the reservation, a later frame can still reach the bridge as a card carrying the Send's words.
+Where Dispatch answered a Send's accept without a write receipt, a closed relay reads the attempt's withdrawal under its owner before posting the moved Send's reply, and marks the attempt before the post begins.
+The mark stands only until a frame of another attempt of the message arrives.
+While it stands, a Stop never withdraws the marked attempt whose frame has not yet handed its line to the bridge, even while the reply is being posted and even where the bridge names the message: the reply promises the Send can still arrive, and a saved withdrawal would prevent it.
+While it stands, too, the marked attempt's message counts as covered, so the bridge's withdrawal of its earlier line does not refuse the Stop; once a retry's frame has come, the line the bridge withdrew may be the retry's, and where no attempt here accounts for it the Stop is refused with `cannot_stop`.
+Such an accept retires the reservation, so a later frame of the marked attempt can still reach the bridge as a card carrying the Send's words.
 A recovery pass's step that holds the attempt does not keep the Stop away: the record only adds the withdrawal, which the step reads.
 Stopped answers carry `withdrawn_attempts`, parallel to `withdrawn`, from the same recorded withdrawals.
 Each bridge-held, queued or restored attempt is a separate entry, even when several share a message id.

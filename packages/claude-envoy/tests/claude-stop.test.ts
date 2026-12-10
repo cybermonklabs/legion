@@ -1312,6 +1312,74 @@ test("a bridge-named Stop leaves an attempt alone while its moved Send reply is 
   }
 })
 
+// This session's Dispatch was built before write receipts, so each accept retires its attempt's
+// reservation. M/1's frame waits behind a card, and its closed relay posts the moved Send's reply.
+// Later the person's retry, M/2, is accepted the same way and hands the bridge its line, and the
+// inbox socket closes before the bridge answers: the frame fails, and the bridge keeps the line.
+// The bridge withdraws that line and answers a Stop naming M. M/2 holds no reservation and no
+// frame here, so nothing identifies its attempt, and M/1's moved reply cannot cover a line that
+// may be M/2's: the Stop is refused naming M, and records no withdrawal.
+test("a moved Send reply covers no bridge withdrawal of its message once a frame of a retry came: a Stop naming the message that no attempt here accounts for is refused", async () => {
+  const id = messageId(378)
+  const first = `${id}#1`
+  const rig = await bridge()
+  let open = true
+  let closeReply: (() => Promise<"done" | "nak">) | undefined
+  const lifetime = {
+    isOpen: () => open,
+    started: () => undefined,
+    replyOnClose: (reply: () => Promise<"done" | "nak">) => {
+      closeReply = reply
+    },
+  }
+  let card: Promise<unknown> = Promise.resolve()
+  let sent: Promise<unknown> = Promise.resolve()
+  let retried: Promise<unknown> = Promise.resolve()
+  try {
+    card = rig.delivery.enqueue(send(379, { kind: "session" }), openDelivery)
+    void card.catch(() => undefined)
+    const cardLine = await rig.next(0)
+    sent = rig.delivery.enqueue(send(378), lifetime)
+    void sent.catch(() => undefined)
+    await waitFor(
+      async () => frameOwnsHandoff(first) && closeReply !== undefined,
+      "M/1's accept without a write receipt",
+    )
+    expect(rig.state.canRecover(first)).toBe(false)
+    open = false
+    expect(await closeReply?.()).toBe("nak")
+    expect(rig.replies).toEqual([{ id, body: MOVED_ACCEPTED_SEND_REPLY }])
+    cardLine.answer({ ok: true })
+    expect(await card).toBe(true)
+    await expect(sent).rejects.toThrow()
+    retried = rig.delivery.enqueue(
+      send(378, { attempt: 2, eventId: "event-378-retry" }),
+      openDelivery,
+    )
+    void retried.catch(() => undefined)
+    const line = await rig.next(1)
+    expect(line.line.message).toBe(id)
+    line.disconnect()
+    await expect(retried).rejects.toThrow("closed before it answered")
+    expect(rig.state.receiptAttempts()).toEqual([])
+    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    const stop = await rig.next(2)
+    stop.answer({ ok: true, outcome: "stopped", withdrawn: [id] })
+    expect(await stopped).toEqual({
+      outcome: "cannot_stop",
+      reason: expect.stringContaining(id),
+    })
+    expect(rig.logs.some((log) => log.includes('"outcome":"cannot_stop"'))).toBe(true)
+    expect(rig.state.withdrawnAttempts()).toEqual([])
+    expect((await readUserTurnState(rig.stateFile)).withdrawn).toBeUndefined()
+  } finally {
+    rig.close()
+    await card.catch(() => undefined)
+    await sent.catch(() => undefined)
+    await retried.catch(() => undefined)
+  }
+})
+
 /** The turn state a pane's server restarts from where the process before it accepted attempt
  *  `attempt` of message `id`, handed its Send to the bridge and died before it recorded the
  *  bridge's write. */
