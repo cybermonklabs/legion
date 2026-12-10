@@ -41,8 +41,9 @@ import (
 // came back and whose store of it failed answers from that answer, and a read cancelled while it
 // held a commit's claim lets the claim go, so the next read asks GitHub at once. A linked
 // repository two results' rows spell in two cases is one repository: one read asks GitHub for it
-// once and for the discovery of their commit in it once, as it asks once in each of two
-// repositories for the discovery of a commit they share.
+// once, for the discovery of their commit in it once and for the comparison of one of its branches
+// with that commit once, as it asks once in each of two repositories for the discovery of a commit
+// they share, and each result answers as a read of its own spelling alone answers it.
 
 // The commits of the results whose pull requests a row's reads ask GitHub for: two of parityRepo
 // and one of parityLinkedRepo, each the head of no pull request Dispatch stores when it is
@@ -91,7 +92,11 @@ var (
 // once for a linked repository that two results' rows spell in two cases and once for the pull
 // requests of their commit in it, each result standing where a read of one spelling places it and
 // naming the repository as its row does, and once in each repository for the pull requests of a
-// commit the issue's own repository and a linked one share.
+// commit the issue's own repository and a linked one share. Two results of a branch check (k5, k4)
+// at one commit of a linked repository their rows spell in two cases ask GitHub once for the
+// repository and once for the comparison of its branch with the commit, whether GitHub answers
+// that comparison or answers it 404, each result answering as a read of its own spelling alone
+// answers it and naming the repository as its row does.
 func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 	// Not parallel: its row of checks CI proves writes a ci_repo under the next release's manifest (useTheNextReleasesManifest, pmdoc.UseManifestForTest), which swaps pmdoc's schema manifest for the whole process; that row runs alone, and the others run beside each other after it.
 	appKey := fixtureAppPEM(t)
@@ -996,35 +1001,22 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 		}
 	})
 
-	t.Run("control: an own and a linked result at one commit, with the linked repository's read answering, each stand at another commit and each check keeps its answer, in either walk order", func(t *testing.T) {
+	t.Run("control: an own and a linked result at one commit, with the linked repository's read answering, each stand at another commit and each check keeps its answer, and the read asks GitHub once for the commit's pull requests in each repository, in either walk order", func(t *testing.T) {
 		t.Parallel()
 		for _, order := range sharedCommitOrders {
 			t.Run(order.name, func(t *testing.T) {
 				t.Parallel()
 				forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 					rig, head := sharedCommitRig(t, order.ownFirst)
-					read, _ := rig.read(t, caller, "the read whose discoveries answer")
+					read, asked := rig.read(t, caller, "the read whose discoveries answer")
+					wantAsked(t, asked, pullsKey(parityRepo, sharedCommit), 1)
+					wantAsked(t, asked, pullsKey(parityLinkedRepo, sharedCommit), 1)
 					rig.wantStands(t, read, "k1", linkedAtShared, model.CommitOtherCommit+" of "+parityLinkedRepo)
 					rig.wantStands(t, read, "k1", ownAtShared, model.CommitOtherCommit)
 					rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
 					rig.wantStands(t, read, "k3", failAtHead, model.CommitAtBasis+" "+head)
 					wantPass(t, read, "k1", model.PassStandsYes, head+": yes")
 					wantPass(t, read, "k3", model.PassStandsNo, head+": no (fail)")
-				})
-			})
-		}
-	})
-
-	t.Run("control: an own and a linked result at one commit, every read answering: the read asks GitHub once for the commit's pull requests in each repository, in either walk order", func(t *testing.T) {
-		t.Parallel()
-		for _, order := range sharedCommitOrders {
-			t.Run(order.name, func(t *testing.T) {
-				t.Parallel()
-				forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-					rig, _ := sharedCommitRig(t, order.ownFirst)
-					_, asked := rig.read(t, caller, "the read whose discoveries answer")
-					wantAsked(t, asked, pullsKey(parityRepo, sharedCommit), 1)
-					wantAsked(t, asked, pullsKey(parityLinkedRepo, sharedCommit), 1)
 				})
 			})
 		}
@@ -1064,6 +1056,100 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 					rig.wantStands(t, read, "k3", failAtHead, model.CommitAtBasis+" "+head)
 					wantPass(t, read, "k1", model.PassStandsYes, head+": yes")
 					wantPass(t, read, "k3", model.PassStandsNo, head+": no (fail)")
+				})
+			})
+		}
+	})
+
+	// olderAtLinked and newerAtLinked are a branch check's two passes at linkedUnheadedCommit, the
+	// newer recorded last and so walked first (results_rows.go), and spelledPairs each pair of
+	// spellings their rows store the linked repository under: each spelling alone, the controls
+	// that say what a read of that spelling alone answers, and each spelling walked first beside
+	// the other.
+	const (
+		olderAtLinked = "the branch check's older pass at the commit of the linked repository"
+		newerAtLinked = "the branch check's newer pass at the commit of the linked repository"
+	)
+	spelledPairs := []struct {
+		name, older, newer string
+	}{
+		{"control: both rows spelled as the link spells the repository", parityLinkedRepo, parityLinkedRepo},
+		{"control: both rows spelled in capitals", capitalLinkedRepo, capitalLinkedRepo},
+		{"the older row spelled in capitals, the newer one walked first", capitalLinkedRepo, parityLinkedRepo},
+		{"the newer row, walked first, spelled in capitals", parityLinkedRepo, capitalLinkedRepo},
+	}
+	// spelledPairRig is an issue whose Verification document holds k1, k3, k4 and k5 and which holds
+	// pull request 41 open at headCommit, as the rig of the k5 row below is, with check's passes
+	// olderAtLinked and newerAtLinked recorded at linkedUnheadedCommit once links has set up the
+	// linked repository, and their rows then spelling that repository older and newer.
+	spelledPairRig := func(t *testing.T, check, older, newer string, links func(t *testing.T, rig *discoveryRig)) *discoveryRig {
+		t.Helper()
+		rig := newDiscoveryRig(t, appKey, "FDT")
+		rig.upload(t, siblingChecks+"\n"+afterMergeAndDefaultChecks)
+		storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+		links(t, rig)
+		rig.recordOfLinked(t, olderAtLinked, check, linkedUnheadedCommit)
+		rig.recordOfLinked(t, newerAtLinked, check, linkedUnheadedCommit)
+		rig.spellCommitRepo(t, olderAtLinked, older)
+		rig.spellCommitRepo(t, newerAtLinked, newer)
+		return rig
+	}
+
+	t.Run("two default_branch results at one commit of a linked repository whose default branch carries it, their rows spelling the repository in two cases: the read asks GitHub once for the repository and once for the comparison of its default branch with the commit, and each result stands at that branch named as its row names the repository, as a read of its spelling alone places it, whichever spelling is walked first", func(t *testing.T) {
+		t.Parallel()
+		for _, spelled := range spelledPairs {
+			t.Run(spelled.name, func(t *testing.T) {
+				t.Parallel()
+				forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+					rig := spelledPairRig(t, "k5", spelled.older, spelled.newer, func(t *testing.T, rig *discoveryRig) { rig.linksTools(t) })
+					// GitHub answers that main, the linked repository's default branch, carries the
+					// commit: the one comparison the read makes in that repository.
+					rig.github.answer(parityLinkedCall(parityCompare), discoveryAnswered(`{"status":"behind"}`))
+					read, asked := rig.read(t, caller, "the read of the two default_branch results")
+					wantAsked(t, asked, parityLinkedCall(parityRepository), 1)
+					wantAsked(t, asked, parityLinkedCall(parityCompare), 1)
+					wantComparedWith(t, read, "k5", "branch main")
+					rig.wantStands(t, read, "k5", olderAtLinked, model.CommitAtBasis+" branch main of "+spelled.older)
+					rig.wantStands(t, read, "k5", newerAtLinked, model.CommitAtBasis+" branch main of "+spelled.newer)
+					wantPass(t, read, "k5", model.PassStandsYes)
+				})
+			})
+		}
+	})
+
+	t.Run("two after_merge results at one commit of a linked repository where the issue's link merged into main, their rows spelling the repository in two cases, GitHub answering the comparison of main with the commit 404: the read asks GitHub once for the repository and once for that comparison, and each result reads unknown for read_failed naming the repository as its row does, as a read of its spelling alone answers it, whichever spelling is walked first", func(t *testing.T) {
+		t.Parallel()
+		// The linked repository's merge: pull request 10 of parityLinkedRepo, headed at
+		// linkedPullHead and merged into main as linkedPullMerge, which the check names main of
+		// that repository with.
+		const (
+			linkedPullHead  = "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8"
+			linkedPullMerge = "c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9"
+		)
+		mergesTools := func(t *testing.T, rig *discoveryRig) {
+			rig.stack.github.linksTo(parityLinked{
+				held:   []string{linkedUnheadedCommit, linkedPullHead, linkedPullMerge},
+				states: map[int]string{10: "merged"},
+			})
+			linkPullRequests(t, rig.stack.rig.handler, rig.issue, "https://github.com/"+parityLinkedRepo+"/pull/10")
+			writeKnownMergeOnBase(t, rig.stack.rig.database, parityLinkedRepo, 10, linkedPullHead, "", "main", linkedPullMerge)
+		}
+		for _, spelled := range spelledPairs {
+			t.Run(spelled.name, func(t *testing.T) {
+				t.Parallel()
+				forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+					rig := spelledPairRig(t, "k4", spelled.older, spelled.newer, mergesTools)
+					// GitHub answers the comparison of main with the commit 404, as it answers a
+					// comparison naming a commit it cannot find: the one comparison the read makes in
+					// that repository.
+					rig.github.answer(parityLinkedCall(parityCompare), discoveryAnswer{status: http.StatusNotFound, body: `{"message":"Not Found"}`})
+					read, asked := rig.read(t, caller, "the read of the two after_merge results")
+					wantAsked(t, asked, parityLinkedCall(parityRepository), 1)
+					wantAsked(t, asked, parityLinkedCall(parityCompare), 1)
+					wantComparedWith(t, read, "k4", "branch main", "branch main of "+parityLinkedRepo)
+					rig.wantStands(t, read, "k4", olderAtLinked, notKnownResult+" of "+spelled.older)
+					rig.wantStands(t, read, "k4", newerAtLinked, notKnownResult+" of "+spelled.newer)
+					wantPass(t, read, "k4", model.PassStandsUnknown+" (not_placed)")
 				})
 			})
 		}
