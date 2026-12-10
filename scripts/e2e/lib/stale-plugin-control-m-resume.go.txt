@@ -1,21 +1,21 @@
 // stale-plugin overlay of packages/daemon/internal/supervise/plugin.go
-// made from git blob bdff5082ab6e0bd22317d6f6973bb2b565b3c074
+// made from git blob 30e9875dff65d45080051bd1b0b91ba908de21de
 //
 // The control arm m-resume of scripts/e2e/stale-plugin-background-controls.sh: this file is that
-// path at the blob above with one change, made at the points marked "Control arm m-resume" and
-// the sync import heldOnce needs: no refresh owed after a hold is raised. The StalePlugin row drops
-// the activity raise of a settled report (A5, internal/api's RaiseStaleRefresh), and refreshPlugin
-// relaunches nothing for a claim whose machine once held its replacement (heldOnce, which
-// holdsReplacement fills), so neither the turn-end retry, the sweep nor the boot pass raises it
-// either. The holds themselves (A1, A2, A3) are kept. The arm must fail at paced-take: D, held at
-// the boot, is never relaunched after D0's marker.
+// path at the blob above with one change, made at the points marked "Control arm m-resume": no
+// refresh owed after a hold is raised. The StalePlugin row drops the activity raise of a settled
+// report (A5, internal/api's RaiseStaleRefresh), and refreshPlugin relaunches nothing for a claim
+// whose machine once held its replacement (heldOnce, which holdsReplacement fills), so neither the
+// turn-end retry, the sweep nor the boot pass raises it either. The holds themselves (A1, A2, A3)
+// are kept. The arm must fail at paced-take: D, held at the boot, is never relaunched after D0's
+// marker.
 
 package supervise
 
 import (
 	"context"
 	"fmt"
-	"sync"
+	"sync" // Control arm m-resume: heldOnce's sync.Map.
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -230,7 +230,7 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
 	return m.relaunchStale(ctx, WakePluginRefresh, trigger)
 }
 
-// heldOnce is the control arm m-resume's record of each machine that has held its replacement
+// Control arm m-resume: heldOnce is the record of each machine that has held its replacement
 // (holdsReplacement), which refreshPlugin then relaunches nothing for.
 var heldOnce sync.Map
 
@@ -628,15 +628,18 @@ func (m *Machine) staleRegistration(ctx context.Context, got int, reregistration
 // Kubernetes mode) every stale claim is served, since no relaunch is coming for any of them.
 // Refused there, such a worker would wait on a replacement process that is never started.
 //
-// Each caller adds the term that is its own, and neither may copy the other's. internal/api's
+// Each caller adds the term that is its own, and none may copy another's. internal/api's
 // staleClaim adds that the claim is in no turn, because a worker in a turn is served so that it
 // can push what that turn holds before the relaunch its end releases (holdStaleRelaunch);
-// staleRefusesClaim below adds nothing, because the one place it is asked has answered that
-// term already (sendPending). Holding the three shared terms here is what keeps the two from
-// drifting apart: drift one way and a task is held back for a claim the API serves, which waits
-// for a relaunch nothing is making; drift the other and a task reaches a claim whose every
-// `legion` call is refused, which buys a model turn the worker can do nothing in and puts the
-// claim in a turn, postponing the very relaunch it is waiting for.
+// internal/api's activity route adds no term: it hands a stale claim's report to the machine in a
+// turn or not, and raises the claim's refresh after a settled one in a turn or not, since the
+// machine holds a refresh raised in a turn for that turn's end; staleRefusesClaim below adds
+// nothing, because the one place it is asked has answered the turn term already (sendPending).
+// Holding the three shared terms here is what keeps the readers from drifting apart: drift one way
+// and a task is held back for a claim the API serves, which waits for a relaunch nothing is
+// making; drift the other and a task reaches a claim whose every `legion` call is refused, which
+// buys a model turn the worker can do nothing in and puts the claim in a turn, postponing the very
+// relaunch it is waiting for.
 func StaleRefusesCalls(c Claim, daemonContract int, pluginRelaunchable bool, noPluginInstall func(Claim) bool) bool {
 	if noPluginInstall != nil && noPluginInstall(c) {
 		return false
@@ -707,6 +710,31 @@ func ReplacementHold(c Claim, report ActivityReport, readErr error) RefreshHold 
 	if hold, decided := claimHold(c); decided {
 		return hold
 	}
+	return reportHold(c, report, readErr)
+}
+
+// claimHold is the steps of the replacement hold that read the claim alone, the first three of the
+// rule (ReplacementHold), in its order: a claim that records no process is never held, since no
+// launch over it lets a process go; the project controller is never held, since it keeps its
+// immediate relaunch and its plugin reports no activity; and a claim in a turn is held for that
+// turn. decided is whether one of them decided; where none did, the claim's report decides
+// (reportHold), so a reader reaches the store only then (holdsReplacement).
+func claimHold(c Claim) (hold RefreshHold, decided bool) {
+	switch {
+	case c.Locator == nil, claim.IsController(c.Role, c.Issue, c.Tree):
+		return HoldNone, true
+	case c.State == StateWorking:
+		return HoldTurn, true
+	}
+	return HoldNone, false
+}
+
+// reportHold is the steps of the replacement hold that read the claim's report, the rule's last
+// (ReplacementHold), for a claim the steps that read the claim alone leave to it (claimHold): a
+// read that failed holds; and the report is read against the claim's last turn's start
+// (claim.ReadSessionWork): no report, or one read before that start, holds as unreported, one that
+// names running work holds as background, and one that names none lets the replacement through.
+func reportHold(c Claim, report ActivityReport, readErr error) RefreshHold {
 	if readErr != nil {
 		return HoldReadFailed
 	}
@@ -720,22 +748,6 @@ func ReplacementHold(c Claim, report ActivityReport, readErr error) RefreshHold 
 	}
 }
 
-// claimHold is the steps of the replacement hold that read the claim alone, the first three of the
-// rule (ReplacementHold), in its order: a claim that records no process is never held, since no
-// launch over it lets a process go; the project controller is never held, since it keeps its
-// immediate relaunch and its plugin reports no activity; and a claim in a turn is held for that
-// turn. decided is whether one of them decided; where none did, the claim's report decides, so a
-// reader reaches the store only then (holdsReplacement).
-func claimHold(c Claim) (hold RefreshHold, decided bool) {
-	switch {
-	case c.Locator == nil, claim.IsController(c.Role, c.Issue, c.Tree):
-		return HoldNone, true
-	case c.State == StateWorking:
-		return HoldTurn, true
-	}
-	return HoldNone, false
-}
-
 // loggedHold is the hold a machine last named in its line (holdsReplacement), and the launch it
 // named it for.
 type loggedHold struct {
@@ -746,10 +758,10 @@ type loggedHold struct {
 // holdsReplacement reads the replacement hold over the machine's claim and acts on it, for the pass
 // or the request named by trigger, and answers whether the replacement is held. The steps that read
 // the claim alone come first and read no store (claimHold); where they leave the hold to the
-// report, the report the store holds for the launch the claim records now is read
-// (Deps.ClaimActivity), under the bound the decision's writes take (bounded), as launchActivity
-// reads it, but keeping the error: a failed read holds. A machine that wires no reader reads no
-// report, which holds as unreported: a missing reader is no proof that replacement is safe.
+// report (reportHold), the report the store holds for the launch the claim records now is read as
+// launchActivity reads it (readLaunchActivity), but keeping the error: a failed read holds. A
+// machine that wires no reader reads no report, which holds as unreported: a missing reader is no
+// proof that replacement is safe.
 //
 // A hold for a turn waits for that turn's end (holdStaleRelaunch). Every other hold writes one Info
 // line naming the hold, the launch, the report read (its time and its kinds), the claim's last
@@ -764,12 +776,8 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
 	var report ActivityReport
 	var readErr error
 	if !decided {
-		if m.deps.ClaimActivity != nil {
-			reading, cancel := m.bounded(ctx)
-			report, _, readErr = m.deps.ClaimActivity(reading, m.claim.Token, m.claim.Generation)
-			cancel()
-		}
-		hold = ReplacementHold(m.claim, report, readErr)
+		report, _, readErr = m.readLaunchActivity(ctx)
+		hold = reportHold(m.claim, report, readErr)
 	}
 	// Control arm m-resume: a machine that holds its replacement is remembered.
 	if hold != HoldNone {

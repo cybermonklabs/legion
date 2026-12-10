@@ -1,17 +1,16 @@
 // stale-plugin overlay of packages/daemon/internal/api/claims.go
-// made from git blob 2518bcdb180cff1ce8117899bd8d87569dcba910
+// made from git blob 38fa6e3b3ae3e285cfe7adf5c28b47ee35775d45
 //
 // The control arm d-generation of scripts/e2e/stale-plugin-background-controls.sh: this file is
 // that path at the blob above with one change, made at the points marked "Control arm
-// d-generation" and the sync import issuedSecrets needs: the activity route also takes a secret
-// that the claim was issued at an earlier launch, and writes that report onto the launch the claim
-// records now, as if it were that launch's. register keeps each secret's hash beside the
-// generation it was issued at (issuedSecrets, rememberSecret), in this daemon's memory, and
-// activity tries that record where the claim's own secret does not match (authenticatedEarlier).
-// A secret of the claim's current launch that a re-registration replaced is still refused, since
-// it was issued at that same launch. The arm must fail at host-old-generation: the old bundle's
-// zero-work report, sent with the secret issued at H's old launch, is answered 204, and H's row at
-// its new launch reads settled.
+// d-generation": the activity route also takes a secret that the claim was issued at an earlier
+// launch, and writes that report onto the launch the claim records now, as if it were that
+// launch's. register keeps each secret's hash beside the generation it was issued at
+// (issuedSecrets, rememberSecret), in this daemon's memory, and activity tries that record where
+// the claim's own secret does not match (authenticatedEarlier). A secret of the claim's current
+// launch that a re-registration replaced is still refused, since it was issued at that same launch.
+// The arm must fail at host-old-generation: the old bundle's zero-work report, sent with the secret
+// issued at H's old launch, is answered 204, and H's row at its new launch reads settled.
 
 package api
 
@@ -28,7 +27,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
-	"sync"
+	"sync" // Control arm d-generation: issuedSecrets' lock.
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
@@ -796,15 +795,15 @@ func (s *server) authenticated(token claim.Token, secret string) (*supervise.Mac
 	return m, held, true
 }
 
-// issuedSecrets is the control arm d-generation's record of each secret this daemon issued: for
+// Control arm d-generation: issuedSecrets is the record of each secret this daemon issued: for
 // each claim, the hash of each secret beside the generation of the launch it was issued at.
 var issuedSecrets = struct {
 	sync.Mutex
 	at map[claim.Token]map[string]uint64
 }{at: map[claim.Token]map[string]uint64{}}
 
-// rememberSecret records that the secret whose hash is hash was issued to token's launch
-// generation (issuedSecrets).
+// Control arm d-generation: rememberSecret records that the secret whose hash is hash was issued
+// to token's launch generation (issuedSecrets).
 func rememberSecret(token claim.Token, generation uint64, hash []byte) {
 	issuedSecrets.Lock()
 	defer issuedSecrets.Unlock()
@@ -814,9 +813,9 @@ func rememberSecret(token claim.Token, generation uint64, hash []byte) {
 	issuedSecrets.at[token][string(hash)] = generation
 }
 
-// authenticatedEarlier is the claim's machine, with the claim as it stands now, when secret is one
-// this daemon issued to an earlier launch of the claim than the one it records now
-// (issuedSecrets); authenticated answers it otherwise.
+// Control arm d-generation: authenticatedEarlier is the claim's machine, with the claim as it
+// stands now, when secret is one this daemon issued to an earlier launch of the claim than the one
+// it records now (issuedSecrets); authenticated answers it otherwise.
 func (s *server) authenticatedEarlier(token claim.Token, secret string) (*supervise.Machine, supervise.Claim, bool) {
 	m, ok := s.supervisor.Machine(token)
 	if !ok {
@@ -957,7 +956,7 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 // sweep would ever make it true. Only a new image moves such a worker's plugin, and the pod the
 // issue gets after its idle release is what brings one: a pod on an older image opens no update
 // round and keeps working (dispatch://INFRA-4754), so a refusal here would hold the worker's
-// grants, its handoff_complete and its ready for as long as its pod runs. The round term is
+// grants and its handoff_complete for as long as its pod runs. The round term is
 // there for the same reason read the other way: the round's whole point is that the worker
 // pushes its work before its process is replaced, and it cannot push without the daemon it
 // already speaks to, so while the round is open the daemon serves the claim on its previous
