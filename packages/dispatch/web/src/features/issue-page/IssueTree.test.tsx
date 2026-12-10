@@ -97,6 +97,7 @@ import { EDITOR_BOX_ATTRIBUTE, MAC_PLATFORM } from "./node-caret";
 import { lineOrKindWord } from "./node-line";
 import {
   framesByHand,
+  type HeldFrames,
   htmlBoxes,
   readComment,
   TWO_THREADS,
@@ -346,13 +347,15 @@ function EditedDocument({
 
 /** The tree alone, under the page's keymap and the focused node it sets. `reveal` is the chain
  *  down to the node an address names, which the tree is then to put the focus on
- *  (`slots/body.tsx`); `editor` stands in for the editor of the document a row is editing in,
- *  which the page draws on that row's stage; `emptyLine` is what the tree says where the issue
- *  holds nothing, none where it is not given; `isClosed` is whether the issue is closed;
- *  `readsHeld` is whether the reads the tree is built from hold their answers, until `holdReads`
- *  draws the same tree with them held; `redraw` draws the same tree again, as a read answering
- *  does, and `reread` draws it over another tree, as a read answering with other nodes does;
- *  `admit` answers for a document's room, as the page's row editor reports what that room
+ *  (`slots/body.tsx`), and `addressKey` the following it comes from, none unless given; `follow`
+ *  follows another address, or another history entry, by its chain and its following, as the
+ *  page does at a link, Back or Forward; `editor` stands in for the editor of the document a row
+ *  is editing in, which the page draws on that row's stage; `emptyLine` is what the tree says
+ *  where the issue holds nothing, none where it is not given; `isClosed` is whether the issue is
+ *  closed; `readsHeld` is whether the reads the tree is built from hold their answers, until
+ *  `holdReads` draws the same tree with them held; `redraw` draws the same tree again, as a read
+ *  answering does, and `reread` draws it over another tree, as a read answering with other nodes
+ *  does; `admit` answers for a document's room, as the page's row editor reports what that room
  *  admitted the page to (`document-admission.tsx`). `published` is what the page publishes of
  *  its batched names read, to the store and to the tree (`Publisher`): where it is not given,
  *  what the page publishes for the chips of the tree it draws (`publishedTree`), each time it
@@ -360,6 +363,7 @@ function EditedDocument({
 function renderTree(
   root: TreeNode,
   {
+    addressKey,
     artifacts = [],
     decisions,
     editor,
@@ -370,6 +374,7 @@ function renderTree(
     readsSettled = true,
     reveal,
   }: {
+    addressKey?: string;
     artifacts?: Artifact[];
     decisions?: IssueDecisions;
     editor?: StandInEditor;
@@ -392,6 +397,7 @@ function renderTree(
     published: published ?? publishedTree(root),
   };
   const tree = { root };
+  const address = { key: addressKey, reveal };
   const editedDocument: { set?: OnEditing } = {};
   const seen: { path?: string } = {};
   const focused: { node?: FocusedNode } = {};
@@ -410,11 +416,12 @@ function renderTree(
                   <AdmissionProbe held={admission} />
                   <Publisher published={names.published} />
                   <IssueTree
+                    addressKey={address.key}
                     artifacts={new Map(artifacts.map((artifact) => [artifact.slug, artifact]))}
                     context={new Set()}
                     emptyLine={emptyLine}
                     filtering={false}
-                    focusReveal={reveal !== undefined}
+                    focusReveal={address.reveal !== undefined || address.key !== undefined}
                     holdsEscape={false}
                     isClosed={isClosed}
                     onEditing={(artifactId, handlers) => {
@@ -424,7 +431,7 @@ function renderTree(
                     published={names.published}
                     readsHeld={reads.held}
                     readsSettled={reads.settled}
-                    reveal={reveal}
+                    reveal={address.reveal}
                     root={tree.root}
                     rootRow
                   />
@@ -449,6 +456,11 @@ function renderTree(
     focusedNode: () => focused.node,
     holdReads: () => {
       reads.held = true;
+      view.rerender(draw());
+    },
+    follow: (next: readonly TreeNode[] | undefined, key: string) => {
+      address.key = key;
+      address.reveal = next;
       view.rerender(draw());
     },
     redraw: () => view.rerender(draw()),
@@ -623,6 +635,18 @@ function addressedComment(id: string, text: string): TreeNode {
     reference: buildDispatchReference({ id, key: KEY, kind: "comment" }),
     text,
     type: "comment",
+  });
+}
+
+/** The issue's own node, holding `children`. */
+function issueOf(children: TreeNode[]): TreeNode {
+  return node({ children, id: KEY, type: "issue" });
+}
+
+/** Presses `key` where the focus is, inside `act`. */
+function pressOnFocus(key: string): Promise<void> {
+  return act(async () => {
+    document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key }));
   });
 }
 
@@ -12543,8 +12567,7 @@ test("a read that drops the focused row a write of the reader's landed on hands 
   const first = comment("comment-1", "The first words.");
   const edited = comment("comment-2", "The words the reader edits.");
   const last = comment("comment-3", "The last words.");
-  const issue = (children: TreeNode[]) => node({ children, id: KEY, type: "issue" });
-  const tree = renderPageTree(issue([first, edited, last]));
+  const tree = renderPageTree(issueOf([first, edited, last]));
   const { container } = tree.view;
   await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
   // The reader's last act before the write's landing: the Save of their edit.
@@ -12553,8 +12576,8 @@ test("a read that drops the focused row a write of the reader's landed on hands 
   await tree.land("comment-2", "self");
   await waitFor(() => expect(focusedRow(container)).toBe("comment-2"));
   // Another read draws the tree again before the write's own answers.
-  await act(async () => tree.redraw(issue([first, edited, last])));
-  await act(async () => tree.redraw(issue([first, last])));
+  await act(async () => tree.redraw(issueOf([first, edited, last])));
+  await act(async () => tree.redraw(issueOf([first, last])));
   expect(rowsFor(container, "comment-2"), "the read did not drop the edited comment").toEqual([]);
   expect(
     focusedRow(container),
@@ -14211,7 +14234,10 @@ function watchRowsAdded(each: (row: HTMLElement) => void): () => void {
 
 // An address landing draws its rows outward from the row the address names: that row first,
 // then the rows nearest it, one below before one above at the same distance. A load with no
-// named row draws them from the top, in their order.
+// named row draws them from the top, in their order. The clock is held, and with it the time a
+// task draws rows for (`row-paint.ts`), so one task draws every row: no batch comes between
+// them to ask for a row of its own, as the tree's tab stop asks for its first row once another
+// row holds the stop.
 test("an address landing draws the row it names first and the rows nearest it next, and a load with no named row draws from the top", async () => {
   setViewport(1440);
   const entries = ["one", "two", "three", "four", "five"].map((id) =>
@@ -14230,13 +14256,25 @@ test("an address landing draws the row it names first and the rows nearest it ne
   ] as const) {
     const drawn: string[] = [];
     const unwatch = watchRowsAdded((row) => drawn.push(row.dataset.nodeId ?? ""));
-    const view = renderTree(root, reveal === undefined ? {} : { reveal });
+    const frames = framesByHand();
+    jest.useFakeTimers();
+    let view: ReturnType<typeof renderTree> | undefined;
     try {
+      view = renderTree(root, reveal === undefined ? {} : { reveal });
+      await frames.run();
       await waitForRows(view.container);
       expect(drawn, `${what} drew its rows in another order`).toEqual([...order]);
     } finally {
-      unwatch();
-      view.unmount();
+      try {
+        view?.unmount();
+      } finally {
+        try {
+          realClock();
+        } finally {
+          frames.restore();
+          unwatch();
+        }
+      }
     }
   }
 });
@@ -14298,23 +14336,18 @@ test("End waits for an undrawn row, and a later reader act cancels that pending 
   const first = addressedComment("first", "The first entry.");
   const last = addressedComment("last", "The last entry.");
   const later = addressedComment("later", "The entry that arrived after that.");
-  const issue = (children: TreeNode[]) => node({ children, id: KEY, type: "issue" });
-  const view = renderTree(issue([first]));
+  const view = renderTree(issueOf([first]));
   await waitFor(() => expect(focusedRow(view.container)).toBe("first"));
   const frames = framesByHand();
   try {
-    view.reread(issue([first, last]));
+    view.reread(issueOf([first, last]));
     expect(rowsFor(view.container, "last")).toHaveLength(0);
-    await act(async () => {
-      document.activeElement?.dispatchEvent(
-        new KeyboardEvent("keydown", { bubbles: true, key: "End" })
-      );
-    });
+    await pressOnFocus("End");
     await waitForRows(view.container);
     await frames.run();
     expect(focusedRow(view.container)).toBe("last");
 
-    view.reread(issue([first, last, later]));
+    view.reread(issueOf([first, last, later]));
     await act(async () => {
       document.activeElement?.dispatchEvent(
         new KeyboardEvent("keydown", { bubbles: true, key: "End" })
@@ -14351,11 +14384,7 @@ test("End focuses a row drawn in a later batch before the draw ends", async () =
     await frames.run();
     expect(focusedRow(container), "the page did not open on its first row").toBe("first");
     tree.reread(node({ children: [first, last], id: KEY, type: "issue" }));
-    await act(async () => {
-      document.activeElement?.dispatchEvent(
-        new KeyboardEvent("keydown", { bubbles: true, key: "End" })
-      );
-    });
+    await pressOnFocus("End");
     expect(rowsFor(container, "last"), "End's row was drawn before its batch").toHaveLength(0);
     expect(focusedRow(container)).toBe("first");
     await jump(0);
@@ -14513,10 +14542,9 @@ test.each([false, true])(
 );
 
 // A row the page itself lands the focus on - the first row it opens on, the node an address
-// names - opens its body with that focus, a frame after the commit that draws it. Drawn without
-// its body and given it a frame later, it pushed every row drawn under it down while later
-// slices were still arriving. So it is drawn with its body from its first draw, and the focus
-// still lands in the frame after, and only then.
+// names - opens its body with that focus, a frame after the commit that draws it. It is drawn
+// with its body from its first draw, so it pushes no row drawn under it down while later slices
+// are still arriving, and the focus still lands in the frame after, and only then.
 test("a row the page lands on is drawn with its body from its first draw, and takes the focus in the frame after", async () => {
   setViewport(1440);
   const first = addressedComment("first", "The first entry.");
@@ -14556,8 +14584,7 @@ test("a row the page lands on is drawn with its body from its first draw, and ta
 });
 
 // A row still waiting to be drawn whose props change - a read that draws its words again - keeps
-// its place in the queue, and its turn draws it by its latest props. Given up and queued again
-// at each change, it went to the end of the queue, and the rows below it were drawn above it.
+// its place in the queue, and its turn draws it by its latest props.
 test("a row whose props change while it waits to be drawn keeps its place in the draw order, and is drawn by its new props", async () => {
   setViewport(1440);
   const two = addressedComment("two", "The two entry.");
@@ -14588,8 +14615,7 @@ test("a row whose props change while it waits to be drawn keeps its place in the
 
 // A read that draws every row still waiting to be drawn again gives each of them new props in
 // one commit. The draw goes on as it was: under the same pending line, in the task the frame
-// after the render gave it. Given up and queued again, every row left the queue at once, which
-// ended the draw, and the rows queued again waited for another frame.
+// after the render gave it.
 test("a commit that changes every row still waiting to be drawn keeps the pending line and the draw under way", async () => {
   setViewport(1440);
   const frames = framesByHand();
@@ -14639,5 +14665,276 @@ test("a commit that changes every row still waiting to be drawn keeps the pendin
         frames.restore();
       }
     }
+  }
+});
+
+// A landing's place lasts as long as its following. A following of another entry - one that
+// names no row, as Back to the issue's own address does, or one that names a row its branch
+// folds - leaves the page where the browser or that entry's own landing puts it: no later commit
+// or batch scrolls it by the earlier row's distance from where its landing left it. happy-dom
+// lays nothing out, so each row's box is given: stacked from 1,000 px down the page, 100 px tall
+// and the reply 68 px short of the window, less the page's scroll.
+test("a following of another entry ends the earlier landing's place: the page stays where the browser puts it, and a folded row it names stands where its own draw put it", async () => {
+  setViewport(1440);
+  const reply = addressedComment("reply", "The reply the second address names.");
+  const first = { ...addressedComment("first", "The entry the reply answers."), children: [reply] };
+  const landed = addressedComment("landed", "The entry the first address names.");
+  const root = node({ children: [first, landed], id: KEY, type: "issue" });
+  const rowHeight = (row: HTMLElement): number =>
+    row.dataset.nodeId === "reply" ? window.innerHeight - 68 : 100;
+  for (const [what, entry] of [
+    ["an entry that names no row", undefined],
+    ["an address that names a folded row", [root, first, reply]],
+  ] as const) {
+    let scrolledTo = 0;
+    const boxes = htmlBoxes(function (this: HTMLElement) {
+      if (!this.matches("[data-node-row]")) return new DOMRect();
+      const rows = [
+        ...(this.parentElement?.querySelectorAll<HTMLElement>("[data-node-row]") ?? []),
+      ];
+      const above = rows.slice(0, rows.indexOf(this));
+      const top = above.reduce((sum, row) => sum + rowHeight(row), 1000 - scrolledTo);
+      return new DOMRect(0, top, 800, rowHeight(this));
+    });
+    const scrolled = spyOn(window, "scrollBy").mockImplementation(((_x: number, y: number) => {
+      scrolledTo += y;
+    }) as typeof window.scrollBy);
+    const frames = framesByHand();
+    const view = renderTree(root, { addressKey: "first-entry", reveal: [root, landed] });
+    const top = (id: string) => rowsFor(view.container, id)[0]?.getBoundingClientRect().top;
+    try {
+      await waitForRows(view.container);
+      await frames.run();
+      expect(focusedRow(view.container), "the first address did not land on its row").toBe(
+        "landed"
+      );
+      view.follow(entry, "second-entry");
+      if (entry === undefined) {
+        // The browser puts the entry's page where it stood, at its top, and a read then draws
+        // the outline again.
+        scrolledTo = 0;
+        view.redraw();
+        await waitForRows(view.container);
+        expect(scrolledTo, `a commit after ${what} moved the page the browser put back`).toBe(0);
+      } else {
+        await waitForRows(view.container);
+        // Where the batch that drew the named row left it.
+        const drawn = top("reply") ?? -1;
+        expect(drawn, "the named row was drawn above the screen").toBeGreaterThanOrEqual(0);
+        await frames.run();
+        expect(focusedRow(view.container), `${what} did not land on its row`).toBe("reply");
+        expect(top("reply"), `the row ${what} stood elsewhere than its landing leaves it`).toBe(
+          drawn
+        );
+      }
+    } finally {
+      view.unmount();
+      frames.restore();
+      boxes.mockRestore();
+      scrolled.mockRestore();
+    }
+  }
+});
+
+// On an address that names no node, the page opens on the first question that waits on the
+// reader. Its row is drawn before the rows queued above it, so the opening lands on it while the
+// rest of the outline still draws.
+test("the page's opening on a waiting question draws the question's row before the rows above it", async () => {
+  setViewport(1440);
+  const question = node({
+    id: "ask-1",
+    question: true,
+    reference: buildDispatchReference({ id: "ask-1", key: KEY, kind: "ask" }),
+    text: "Do we ship it behind a flag?",
+    type: "ask",
+    waiting: true,
+  });
+  const entries = ["one", "two", "three"].map((id) => addressedComment(id, `The ${id} entry.`));
+  const drawn: string[] = [];
+  const unwatch = watchRowsAdded((row) => drawn.push(row.dataset.nodeId ?? ""));
+  const frames = framesByHand();
+  const view = renderTree(node({ children: [...entries, question], id: KEY, type: "issue" }));
+  try {
+    await waitForRows(view.container);
+    expect(drawn, "the question's row waited for the rows above it").toEqual([
+      "ask-1",
+      "one",
+      "two",
+      "three",
+    ]);
+    await frames.run();
+    expect(focusedRow(view.container), "the page did not open on the question").toBe("ask-1");
+  } finally {
+    unwatch();
+    view.unmount();
+    frames.restore();
+  }
+});
+
+// A key that moves to a row still to be drawn - End, onto the last of the rows a read brought -
+// draws that row before the rows queued above it, and the row takes the focus as it is drawn.
+test("a key's move to a row still to be drawn draws that row before the rows queued above it", async () => {
+  setViewport(1440);
+  const first = addressedComment("first", "The first entry.");
+  const brought = ["two", "three", "four"].map((id) => addressedComment(id, `The ${id} entry.`));
+  const last = addressedComment("last", "The last entry.");
+  const view = renderTree(issueOf([first]));
+  const drawn: string[] = [];
+  let unwatch: (() => void) | undefined;
+  let frames: HeldFrames | undefined;
+  try {
+    await waitFor(() => expect(focusedRow(view.container)).toBe("first"));
+    await waitForRows(view.container);
+    unwatch = watchRowsAdded((row) => drawn.push(row.dataset.nodeId ?? ""));
+    frames = framesByHand();
+    view.reread(issueOf([first, ...brought, last]));
+    await pressOnFocus("End");
+    await waitForRows(view.container);
+    expect(drawn, "End's row waited for the rows queued above it").toEqual([
+      "last",
+      "two",
+      "three",
+      "four",
+    ]);
+    expect(focusedRow(view.container), "End's row took no focus once drawn").toBe("last");
+  } finally {
+    unwatch?.();
+    view.unmount();
+    frames?.restore();
+  }
+});
+
+// The tree's one tab stop rests on the row the reader last stood on. A read that takes that row
+// out and brings it back after new rows draws the stop's row before them, so Tab from the page
+// enters the tree there while the rest still draw.
+test("the tab stop's row, still to be drawn, is drawn before the rows queued ahead of it", async () => {
+  setViewport(1440);
+  const a = addressedComment("a", "The first entry.");
+  const b = addressedComment("b", "The second entry.");
+  const c = addressedComment("c", "The entry the reader stood on.");
+  const d = addressedComment("d", "An entry a read brought.");
+  const e = addressedComment("e", "Another entry a read brought.");
+  const view = renderTree(issueOf([a, b, c]));
+  const drawn: string[] = [];
+  let unwatch: (() => void) | undefined;
+  try {
+    await waitFor(() => expect(focusedRow(view.container)).toBe("a"));
+    await pressOnFocus("End");
+    await waitFor(() => expect(focusedRow(view.container)).toBe("c"));
+    await waitForRows(view.container);
+    // A read takes the row the reader stood on out with the focus, which the page's body keeps.
+    view.reread(issueOf([a, b]));
+    expect(rowsFor(view.container, "c")).toHaveLength(0);
+    await waitForRows(view.container);
+    unwatch = watchRowsAdded((row) => drawn.push(row.dataset.nodeId ?? ""));
+    view.reread(issueOf([a, b, d, e, c]));
+    await waitForRows(view.container);
+    expect(drawn, "the tab stop's row waited for the rows queued ahead of it").toEqual([
+      "c",
+      "d",
+      "e",
+    ]);
+    expect(
+      [...view.container.querySelectorAll<HTMLElement>('[data-node-row][tabindex="0"]')].map(
+        (row) => row.dataset.nodeId
+      )
+    ).toEqual(["c"]);
+  } finally {
+    unwatch?.();
+    view.unmount();
+  }
+});
+
+// Below 1024 px the tree is read one node at a time, and a key that takes the reader to a node
+// the tree may not draw zooms to its parent and unfolds the path to it (`goToNode`). The next
+// row j moves to is one the fold draws already, deep on the path to an open question: while it
+// is still to be drawn, the key waits for its draw where it stands. The zoom and the branches
+// stay as they were, and the row takes the focus once it is drawn.
+test("below 1024 px, j onto a deep row still to be drawn zooms nowhere and unfolds nothing, and the row takes the focus once drawn", async () => {
+  setViewport(390);
+  const question = (open: boolean) =>
+    node({
+      id: "ask-1",
+      question: open,
+      reference: buildDispatchReference({ id: "ask-1", key: KEY, kind: "ask" }),
+      text: "Do we ship it behind a flag?",
+      type: "ask",
+    });
+  const reply = (open: boolean) => ({
+    ...addressedComment("reply", "The reply the question is asked under."),
+    children: [question(open)],
+  });
+  const head = (children: TreeNode[]) => ({
+    ...addressedComment("head", "The thread's head."),
+    children,
+  });
+  const other = addressedComment("other", "Another thread.");
+  const view = renderTree(issueOf([head([]), other]));
+  let frames: HeldFrames | undefined;
+  try {
+    await waitFor(() => expect(focusedRow(view.container)).toBe("head"));
+    await waitForRows(view.container);
+    frames = framesByHand();
+    // A read brings the thread's reply and the open question under it: the path to the
+    // question is drawn open at every depth, and its rows are still to be drawn.
+    view.reread(issueOf([head([reply(true)]), other]));
+    expect(rowsFor(view.container, "reply"), "the reply's row was drawn in the render").toEqual([]);
+    await pressOnFocus("j");
+    await waitForRows(view.container);
+    expect(focusedRow(view.container), "j's row took no focus once drawn").toBe("reply");
+    expect(view.container.querySelector("[data-crumb]"), "j zoomed the tree").toBeNull();
+    expect(drawnRowIds(view.container), "j changed the rows the tree draws").toEqual([
+      "head",
+      "reply",
+      "ask-1",
+      "other",
+    ]);
+    // The question answered, nothing holds the thread open but the reader's own folds.
+    view.reread(issueOf([head([reply(false)]), other]));
+    await waitForRows(view.container);
+    expect(drawnRowIds(view.container), "j left the thread's branches unfolded").toEqual([
+      "head",
+      "other",
+    ]);
+  } finally {
+    view.unmount();
+    frames?.restore();
+  }
+});
+
+// Keep open and Let close leave the focus where it is, so the row they pin need not be the
+// focused one. The pin is drawn in the press's own commit, while rows a read brought still wait
+// to be drawn, so the control's words say what its next press does.
+test("Keep open on a row that is not focused is drawn in the press's commit while other rows still wait to be drawn", async () => {
+  setViewport(1440);
+  const a = addressedComment("a", "The first entry.");
+  const b = addressedComment("b", "The second entry.");
+  const c = addressedComment("c", "An entry a read brought.");
+  const view = renderTree(issueOf([a, b]));
+  const control = (label: string) =>
+    [...(rowsFor(view.container, "b")[0]?.querySelectorAll("button") ?? [])].find(
+      (button) => button.textContent === label
+    );
+  let frames: HeldFrames | undefined;
+  try {
+    await waitFor(() => expect(focusedRow(view.container)).toBe("a"));
+    // The cycle's second state draws every body down to the second level, the unfocused row's
+    // among them.
+    await pressOnFocus("z");
+    await waitForRows(view.container);
+    expect(control(CONTROL_LABELS.keep_open), "the unfocused row drew no Keep open").toBeDefined();
+    frames = framesByHand();
+    view.reread(issueOf([a, b, c]));
+    await act(async () => control(CONTROL_LABELS.keep_open)?.click());
+    expect(rowsFor(view.container, "c"), "the read's row was drawn before the press").toEqual([]);
+    expect(
+      control(CONTROL_LABELS.let_close),
+      "the pin waited behind the rows still to be drawn"
+    ).toBeDefined();
+    expect(focusedRow(view.container), "the press moved the focus").toBe("a");
+    await waitForRows(view.container);
+  } finally {
+    view.unmount();
+    frames?.restore();
   }
 });

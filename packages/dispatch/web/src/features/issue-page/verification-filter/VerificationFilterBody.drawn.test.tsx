@@ -28,6 +28,7 @@ import { measureNearWords } from "../clamp-fixtures";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import type { IssueTreeReads, TreeNode } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
+import { layOut } from "../outline-fixtures";
 import { NO_FAILED_READS } from "../outline-reads";
 import {
   BLOCK_ATTRIBUTE_LABELS,
@@ -2500,26 +2501,6 @@ test("a check under two statements names the other by its words with no mark of 
     view.unmount();
   }
 });
-
-/** Lays every element out `height` px tall until the answer is called, as
- *  `NodeRow.drawn.test.tsx` lays a row out: no DOM of a unit test lays anything out, and a
- *  statement's cut reads the words' own boxes (`CutWords`, through `NodeRow.tsx`'s
- *  `measureClamp`). */
-function layOut(height: number): () => void {
-  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
-  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
-    configurable: true,
-    get: () => height,
-  });
-  const box = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 600, height)
-  );
-  return () => {
-    if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
-    else Object.defineProperty(HTMLElement.prototype, "scrollHeight", own);
-    box.mockRestore();
-  };
-}
 
 // The keyboard reaches each control of the view by Tab: each chip, the "more" control of a cut
 // statement, each check's words, each link in a check's words, each link in the words of a node

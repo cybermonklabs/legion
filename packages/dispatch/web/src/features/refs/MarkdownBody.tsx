@@ -3,9 +3,10 @@ import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import type { SliceYield } from "../../lib/paint-tasks";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
-import { nodeCount, type SliceYield } from "./reconcile-markdown";
+import { nodeCount } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
 import { RecordIssue } from "./role-holders";
 import { drawTaskCheckboxes } from "./task-checkboxes";

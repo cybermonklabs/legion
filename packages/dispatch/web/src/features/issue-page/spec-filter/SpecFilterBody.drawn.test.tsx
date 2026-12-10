@@ -57,7 +57,7 @@ import type { OutlineRequest } from "../IssueTree";
 import { presetPath } from "../issue-address";
 import { buildIssueTree, type TreeNode } from "../issue-tree";
 import { shortDay } from "../node-time";
-import { TWO_THREADS } from "../outline-fixtures";
+import { htmlBoxes, layOut, TWO_THREADS } from "../outline-fixtures";
 import { NO_FAILED_READS } from "../outline-reads";
 import { OutlineRequestProvider } from "../outline-request";
 import { AUTHOR_TEXT_ATTRIBUTE, KEY_REPORTS } from "../page-structure";
@@ -2068,26 +2068,6 @@ test("Retry over a failed read of the Verification document's blocks reads them 
   }
 });
 
-/** Lays every element out `height` px tall until the answer is called, as
- *  `NodeRow.drawn.test.tsx` does: no DOM of a unit test lays anything out, and a row's cut reads
- *  its words' own boxes (`measureClamp`), so a case that shows a statement or a cell drawn whole
- *  lays its words out taller than a cut at six lines would leave them. */
-function layOut(height: number): () => void {
-  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
-  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
-    configurable: true,
-    get: () => height,
-  });
-  const box = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 600, height)
-  );
-  return () => {
-    if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
-    else Object.defineProperty(HTMLElement.prototype, "scrollHeight", own);
-    box.mockRestore();
-  };
-}
-
 // Review 5928280634 on pull request 4234 (thread 4592007127): a press focuses what it lands on as
 // it goes down, so a statement that took the focus for a link inside it at once would draw itself
 // focused under the pointer while the statement that had the focus lost its look, and the press
@@ -2421,9 +2401,7 @@ test("a press on a decision's cell or away from it changes what the body draws o
 // a key moves the focus to is scrolled down below the heads, by the rule's 8 px.
 test("a statement or a cell a key moves the focus to is scrolled down from under the column heads", async () => {
   const user = userEvent.setup();
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
-  ) {
+  const boxes = htmlBoxes(function (this: HTMLElement) {
     if (this.hasAttribute("data-spec-head")) return new DOMRect(0, 0, 1000, 31);
     if (this.dataset.nodeId === "spec#b-r2") return new DOMRect(0, 27, 600, 48);
     if (this.parentElement?.hasAttribute("data-spec-cell") === true && this.tagName === "DIV") {
@@ -2466,9 +2444,7 @@ function layOutPage(
   scroll?: (delta: number) => void
 ) {
   const sizes = installResizeObserver();
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
-  ) {
+  const boxes = htmlBoxes(function (this: HTMLElement) {
     if (this.hasAttribute("data-spec-head")) return new DOMRect(0, 0, 1000, 31);
     return boxOf(this) ?? new DOMRect(0, 200, 600, 48);
   });

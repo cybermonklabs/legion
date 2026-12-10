@@ -231,8 +231,8 @@ export function useInboxOwnSend({
    *  (`useHeldThroughAnswer`), and its hand-off finds the row gone (`landAfterOwnSend`). The
    *  composer's press is kept from the answer on, not only once the
    *  read settles: a hold begun then would begin in that commit's passive effects, which can run
-   *  after the read's own hold has let the press end (`lib/paint-tasks.ts`'s `afterComponents`).
-   *  A mark that keeps nothing goes a commit later (`afterSelection`). */
+   *  after the read's own hold has let the press end (`after-components.ts`'s `afterComponents`). A
+   *  mark that keeps nothing goes a commit later (`afterSelection`). */
   const keepsSend = (id: string, mark: SendMark): boolean =>
     mark.settledAt === undefined ||
     !noNewerPress(mark.ask) ||

@@ -57,52 +57,22 @@ interface PlaceFrame {
   readonly rows: number;
   /** The page's scroll offset while this frame was drawn. */
   readonly scrollY: number;
-  /** The largest scroll offset this frame's layout permits, so the record shows a correction
-   *  clamped by rows still standing at their skipped height. */
-  readonly scrollMaximum: number;
   /** The box of the row the address names as the frame paints it, focused or not, or null
    *  where the outline has not drawn it. */
   readonly named: { readonly bottom: number; readonly top: number } | null;
   /** When the frame was sampled (`performance.now()`, from the navigation's start), on the clock
-   *  the layout shifts' and the long tasks' own `startTime` reads. */
+   *  the layout shifts' own `startTime` reads. */
   readonly time: number;
-  /** The rows next to the named row in the outline's order that this frame draws, on each side
-   *  up to the first row not drawn yet: the first and the last of them, by their index in the
-   *  outline, with the top of the first one's box and the foot of the last one's. Null where
-   *  the named row is not drawn. */
-  readonly run: {
-    readonly bottom: number;
-    readonly first: number;
-    readonly last: number;
-    readonly top: number;
-  } | null;
-  /** Whether the frame draws the page's view row (`[data-filter-row]`): R43 holds every
-   *  main-thread task after its first draw to 200 ms. */
-  readonly viewRow: boolean;
   /** Each node row on screen in this frame, with the top of its box as the frame paints it;
    *  read only before the first key, so empty in every later frame. */
   readonly visible: readonly { readonly id: string; readonly top: number }[];
 }
 
-/** One long task the browser reported (`longtask`: a task of more than 50 ms), on the clock the
- *  frames' `time` reads. */
-interface LongTask {
-  readonly duration: number;
-  readonly startTime: number;
-}
-
 /** What the address/key row's sampler keeps of one page load. */
 interface PlaceRecord {
   done: boolean;
-  /** When the task that drew the outline's first row ran its microtasks, on the frames' clock,
-   *  where the page also sets the User Timing mark `FIRST_ROWS_MARK`, by which a trace finds
-   *  that task. Null until a row is drawn. */
-  firstRowsAt: number | null;
   frames: PlaceFrame[];
-  /** Whether this browser reports long tasks at all; where it does not, `tasks` is empty. */
-  longTasks: boolean;
   shifts: Shift[];
-  tasks: LongTask[];
 }
 
 /** One layout shift the browser reported: Layout Instability's `LayoutShift`, which the DOM
@@ -156,7 +126,7 @@ test("the outline acknowledges its draw, fills across tasks without moving drawn
     // drawn since the last frame stands at the 36 px of `contain-intrinsic-block-size: auto 36px`
     // (`web/src/styles.css`), and every row after it as if it were that tall, which no frame
     // paints. The browser calls resize observers in the order they were made, and the page's own
-    // observers change what the frame paints: the pending line's (`IssueTree.tsx`'s
+    // observers change what the frame paints: the pending line's (`row-paint-layout.tsx`'s
     // `useDrawingRows`) moves the line in its callback. So each frame's sample is read by an
     // observer made in that frame's animation-frame callback (`arm`), which the browser calls after
     // every observer the page made before it: its first report, of the root's size, comes in that
@@ -174,20 +144,25 @@ test("the outline acknowledges its draw, fills across tasks without moving drawn
           sample.disconnect();
           const outline = document.querySelector('[data-issue-body] [role="tree"]');
           const items = outline === null ? [] : [...outline.children];
-          let low = 0;
-          let high = items.length - 1;
-          let first = items.length;
-          while (low <= high) {
-            const middle = (low + high) >> 1;
-            if ((items[middle]?.getBoundingClientRect().bottom ?? 0) > 0) {
-              first = middle;
-              high = middle - 1;
-            } else {
-              low = middle + 1;
+          // The first of the tree's children whose foot lies below `edge`, by a binary search
+          // over them, since they stand in order down the page; `items.length` where none does.
+          const firstBelow = (edge: number): number => {
+            let low = 0;
+            let high = items.length - 1;
+            let found = items.length;
+            while (low <= high) {
+              const middle = (low + high) >> 1;
+              if ((items[middle]?.getBoundingClientRect().bottom ?? 0) > edge) {
+                found = middle;
+                high = middle - 1;
+              } else {
+                low = middle + 1;
+              }
             }
-          }
+            return found;
+          };
           const visible: { id: string; top: number }[] = [];
-          for (let at = first; at < items.length; at += 1) {
+          for (let at = firstBelow(0); at < items.length; at += 1) {
             const item = items[at];
             if (item === undefined) break;
             const { top } = item.getBoundingClientRect();
@@ -205,23 +180,11 @@ test("the outline acknowledges its draw, fills across tasks without moving drawn
             box.top < innerHeight;
           const rows = items.filter((item) => item.hasAttribute("data-node-row")).length;
           // Every row whose box crosses the line's, by more than half a pixel each way, on or off
-          // the screen: the rows from the first whose foot lies below the line's top, found by a
-          // binary search, to the last whose top lies above the line's foot.
+          // the screen: the rows from the first whose foot lies below the line's top
+          // (`firstBelow`) to the last whose top lies above the line's foot.
           const covered: ({ id: string } & Box)[] = [];
           if (box !== undefined) {
-            let below = items.length;
-            let from = 0;
-            let to = items.length - 1;
-            while (from <= to) {
-              const middle = (from + to) >> 1;
-              if ((items[middle]?.getBoundingClientRect().bottom ?? 0) > box.top) {
-                below = middle;
-                to = middle - 1;
-              } else {
-                from = middle + 1;
-              }
-            }
-            for (let at = below; at < items.length; at += 1) {
+            for (let at = firstBelow(box.top); at < items.length; at += 1) {
               const item = items[at];
               if (item === undefined) break;
               const row = item.getBoundingClientRect();
@@ -429,68 +392,36 @@ const NAMED = 120;
 const MOVES = 8;
 /** How far, in px, a row placed on screen may stand from its place in a later frame. */
 const STILL = 2;
-/** The User Timing mark the sampler sets in the task that draws the outline's first row, by
- *  which a trace of the run finds that task. */
-const FIRST_ROWS_MARK = "outline-first-rows";
-/** How far, in ms, past either end of a long task's reported interval the first-row mark may
- *  stand and still be read as inside it. A `longtask` entry's `duration` is whole milliseconds
- *  short of the task (a traced task of 1,050.6 ms reported as 1,050), and its `startTime` and
- *  the mark are coarsened, so a mark set in the task's own microtasks has stood 0.1 and 0.5 ms
- *  past the end its entry reports. */
-const LONG_TASK_SLACK = 2;
 
 // SLOW(>=2s): stores 160 complete comments, opens the real page at the 120th one's address under
 // a throttled CPU, samples every frame while 24 keys move the focus, and reads each frame's place.
 test("a row an address or a key places on screen stays at its place while the rows around it are drawn @phone", async ({
   browser,
 }, testInfo) => {
-  let context: BrowserContext | undefined;
-  let surface: ThrottledPage | undefined;
-  let captured: PlaceRecord | null | undefined;
-  // What failed while the diagnostics were kept or the page closed: it fails a run that passed,
-  // and a run that failed keeps its own failure, with these only noted beside it.
-  const errors: unknown[] = [];
-  const readPlace = () => {
-    const sampled = window.__outlinePlace;
-    if (sampled === undefined) return null;
-    sampled.done = true;
-    return sampled;
-  };
+  const { key, rows } = await storeRows("LAND");
+  const at = NAMED - 1;
+  const named = rows[at];
+  if (named === undefined) throw new Error("the fixture has no named row");
+  const moves = [
+    ...rows
+      .slice(at - MOVES, at)
+      .reverse()
+      .map(({ id }) => ({ id, press: "k" })),
+    ...rows.slice(at - MOVES + 1, at + MOVES + 1).map(({ id }) => ({ id, press: "j" })),
+  ];
+  const context = await asUser(browser, "alice");
   try {
-    const { key, rows } = await storeRows("LAND");
-    const at = NAMED - 1;
-    const named = rows[at];
-    if (named === undefined) throw new Error("the fixture has no named row");
-    const moves = [
-      ...rows
-        .slice(at - MOVES, at)
-        .reverse()
-        .map(({ id }) => ({ id, press: "k" })),
-      ...rows.slice(at - MOVES + 1, at + MOVES + 1).map(({ id }) => ({ id, press: "j" })),
-    ];
-    context = await asUser(browser, "alice");
-    surface = await throttledPage(context, testInfo);
-    const { page, phone } = surface;
+    const { page, phone } = await throttledPage(context, testInfo);
     // Sample every frame from the load on, from the layout that frame paints, as the fill's row
     // above does: in a ResizeObserver callback on the root, observed afresh in each
     // animation-frame callback. Each sample reads the row that holds the focus and its box, the
-    // named row's box, the run of drawn rows around it in the outline's order and every row on
-    // screen. A layout-shift observer keeps every shift the browser reports, with what it moved,
-    // and a long-task observer every task of more than 50 ms. A mutation observer notes the task
-    // that draws the first row, with a User Timing mark. A key counts from its keydown on, heard
-    // on the window before any listener of the page's.
+    // named row's box and every row on screen. A layout-shift observer keeps every shift the
+    // browser reports, with what it moved. A key counts from its keydown on, heard on the window
+    // before any listener of the page's.
     await page.addInitScript(
-      ({ mark, namedId, order }: { mark: string; namedId: string; order: readonly string[] }) => {
+      ({ namedId }: { namedId: string }) => {
         if (window !== window.top) return;
-        const longTasks = PerformanceObserver.supportedEntryTypes.includes("longtask");
-        const place: PlaceRecord = {
-          done: false,
-          firstRowsAt: null,
-          frames: [],
-          longTasks,
-          shifts: [],
-          tasks: [],
-        };
+        const place: PlaceRecord = { done: false, frames: [], shifts: [] };
         window.__outlinePlace = place;
         const boxOf = (rect: DOMRectReadOnly) => ({
           bottom: rect.bottom,
@@ -530,22 +461,6 @@ test("a row an address or a key places on screen stays at its place while the ro
             });
           }
         }).observe({ buffered: true, type: "layout-shift" });
-        if (longTasks) {
-          new PerformanceObserver((list) => {
-            for (const { duration, startTime } of list.getEntries()) {
-              place.tasks.push({ duration, startTime });
-            }
-          }).observe({ buffered: true, type: "longtask" });
-        }
-        // A mutation observer's callback runs in the microtasks of the task that changed the
-        // document, so the first one that finds a row is in the task that drew it.
-        const firstRows = new MutationObserver(() => {
-          if (document.querySelector("[data-issue-body] [data-node-row]") === null) return;
-          firstRows.disconnect();
-          place.firstRowsAt = performance.now();
-          performance.mark(mark);
-        });
-        firstRows.observe(document, { childList: true, subtree: true });
         let presses = 0;
         window.addEventListener(
           "keydown",
@@ -554,7 +469,6 @@ test("a row an address or a key places on screen stays at its place while the ro
           },
           { capture: true }
         );
-        const namedAt = order.indexOf(namedId);
         const sample = new ResizeObserver(() => {
           sample.disconnect();
           const row = document.activeElement?.closest("[data-issue-body] [data-node-row]") ?? null;
@@ -565,18 +479,6 @@ test("a row an address or a key places on screen stays at its place while the ro
             if (id !== null) drawn.set(id, element);
           }
           const namedBox = drawn.get(namedId)?.getBoundingClientRect();
-          // The rows drawn around the named row in the outline's order: a row not drawn yet is
-          // not in the document, so the document's own order cannot tell where a run ends.
-          let run: PlaceFrame["run"] = null;
-          if (namedBox !== undefined) {
-            let first = namedAt;
-            while (first > 0 && drawn.has(order[first - 1] ?? "")) first -= 1;
-            let last = namedAt;
-            while (last < order.length - 1 && drawn.has(order[last + 1] ?? "")) last += 1;
-            const top = drawn.get(order[first] ?? "")?.getBoundingClientRect().top;
-            const bottom = drawn.get(order[last] ?? "")?.getBoundingClientRect().bottom;
-            if (top !== undefined && bottom !== undefined) run = { bottom, first, last, top };
-          }
           // The rows on screen, read until the first key: the keys move rows on purpose.
           const visible: { id: string; top: number }[] = [];
           for (const [id, element] of drawn) {
@@ -584,7 +486,6 @@ test("a row an address or a key places on screen stays at its place while the ro
             const { bottom, top } = element.getBoundingClientRect();
             if (bottom > 0 && top < innerHeight) visible.push({ id, top });
           }
-          const scroller = document.scrollingElement;
           place.frames.push({
             body: (row?.querySelector("[data-node-body]") ?? null) !== null,
             box: box === undefined ? null : { bottom: box.bottom, top: box.top },
@@ -592,12 +493,8 @@ test("a row an address or a key places on screen stays at its place while the ro
             named: namedBox === undefined ? null : { bottom: namedBox.bottom, top: namedBox.top },
             presses,
             rows: drawn.size,
-            run,
             scrollY,
-            scrollMaximum:
-              scroller === null ? 0 : Math.max(0, scroller.scrollHeight - scroller.clientHeight),
             time: performance.now(),
-            viewRow: document.querySelector("[data-filter-row]") !== null,
             visible,
           });
           if (!place.done && place.frames.length < 20_000) requestAnimationFrame(watch);
@@ -612,7 +509,7 @@ test("a row an address or a key places on screen stays at its place while the ro
         }
         requestAnimationFrame(watch);
       },
-      { mark: FIRST_ROWS_MARK, namedId: named.id, order: rows.map(({ id }) => id) }
+      { namedId: named.id }
     );
 
     await page.goto(`/issues/${key}/comments/${named.id}`);
@@ -625,7 +522,7 @@ test("a row an address or a key places on screen stays at its place while the ro
     // The row by its own attribute, a selector the browser matches natively. The shared
     // `nodeRow` filters every row by a nested `:scope` selector, which Playwright's injected
     // script ran in the page's thread as one task of 504 ms at 1440 px and 973 ms at 390 px on
-    // these 160 long rows, inside the window this row reads the page's tasks in.
+    // these 160 long rows, inside the frames this row samples.
     await expect(
       page.locator(`[data-issue-body] [data-node-row][data-node-id="${named.id}"]`)
     ).toBeInViewport();
@@ -636,9 +533,17 @@ test("a row an address or a key places on screen stays at its place while the ro
         .toBe(id);
       await framesPass(page);
     }
-    const place = await page.evaluate(readPlace);
-    captured = place;
+    const place = await page.evaluate(() => {
+      const sampled = window.__outlinePlace;
+      if (sampled === undefined) return null;
+      sampled.done = true;
+      return sampled;
+    });
     if (place === null) throw new Error("the page ran no sampler");
+    await testInfo.attach("outline-place-frames", {
+      body: JSON.stringify(place, null, 2),
+      contentType: "application/json",
+    });
     expect(place.frames.length, "the sampler recorded no frame").toBeGreaterThan(0);
 
     // The landing, in every frame from the first that draws any row, whether or not the named row
@@ -710,150 +615,7 @@ test("a row an address or a key places on screen stays at its place while the ro
       "the cumulative layout shift of the load and the keys must stay at most 0.1"
     ).toBeLessThanOrEqual(0.1);
   } finally {
-    const attach = async (name: string, record: unknown) => {
-      try {
-        await testInfo.attach(name, {
-          body: JSON.stringify(record, null, 2),
-          contentType: "application/json",
-        });
-      } catch (error) {
-        errors.push(error);
-      }
-    };
-    try {
-      // Keep the successful path's read above. If an earlier assertion failed, retain what the
-      // same sampler had recorded before the page is closed, without reading any new geometry.
-      let unavailable = "the page ran no sampler";
-      if (captured === undefined) {
-        if (surface === undefined) {
-          unavailable = "the throttled page was not available";
-        } else {
-          try {
-            captured = await surface.page.evaluate(readPlace);
-          } catch (error) {
-            unavailable = `the page sampler could not be read: ${String(error)}`;
-            errors.push(error);
-          }
-        }
-      }
-      const place = captured;
-      const missing = { unavailable };
-      await attach("outline-place-frames", place ?? missing);
-      await attach(
-        "outline-place-native-shifts",
-        place === null || place === undefined ? missing : place.shifts
-      );
-      if (place === null || place === undefined || surface === undefined) {
-        await attach("outline-place-summary", {
-          ...missing,
-          project: testInfo.project.name,
-          rate: surface?.rate ?? null,
-        });
-      } else {
-        const { phone, rate } = surface;
-        const { inView, landedTop, landing, shift, viewport } = landingOf(place, phone);
-        // Each run's own record, which a run repeated many times is read by: its largest shift with
-        // no input of the reader's, where the named row stood in the first frame that drew any row
-        // and where it landed, and how many frames drew rows before it first stood on screen. And
-        // R43's figures: how long the task that drew the first row ran (the long tasks within
-        // `LONG_TASK_SLACK` of its mark, below), the longest task from the view row's first draw on,
-        // and how many frames from the first that drew a row, and how long from the navigation's
-        // start, until the rows drawn around the named row first filled the screen and first held a
-        // screen on each side of it. A side drawn to the outline's end holds all it can.
-        let largest: Shift | undefined;
-        for (const one of place.shifts) {
-          if (!one.hadRecentInput && (largest === undefined || one.value > largest.value)) {
-            largest = one;
-          }
-        }
-        const firstInView = landing.findIndex((frame) => inView(frame.named));
-        const { firstRowsAt } = place;
-        const nearFirstRows =
-          firstRowsAt === null
-            ? []
-            : place.tasks.filter(
-                ({ duration, startTime }) =>
-                  startTime - LONG_TASK_SLACK <= firstRowsAt &&
-                  firstRowsAt <= startTime + duration + LONG_TASK_SLACK
-              );
-        const viewRowAt = place.frames.find((frame) => frame.viewRow)?.time ?? null;
-        const end = ROWS - 1;
-        const reached = (drawnFar: (frame: PlaceFrame) => boolean) => {
-          const frames = landing.findIndex(drawnFar);
-          const frame = landing[frames];
-          return frame === undefined ? null : { at: frame.time, frames };
-        };
-        await attach("outline-place-summary", {
-          cumulativeShift: shift,
-          firstDrawnTop: landing[0]?.named?.top ?? null,
-          firstRowsAt,
-          // The longest long task near the first row's mark, and how it was matched: `one`;
-          // `ambiguous`, several, the longest taken; `none`, no long task reported near it, so a
-          // task of at most 50 ms; or the browser reports no long task, or drew no row.
-          firstRowsTask:
-            nearFirstRows.length === 0
-              ? null
-              : Math.max(...nearFirstRows.map(({ duration }) => duration)),
-          firstRowsTaskCandidates: nearFirstRows,
-          firstRowsTaskMatch:
-            firstRowsAt === null
-              ? "no first row"
-              : !place.longTasks
-                ? "no long-task reports"
-                : nearFirstRows.length === 0
-                  ? "none"
-                  : nearFirstRows.length === 1
-                    ? "one"
-                    : "ambiguous",
-          framesBeforeInView: firstInView === -1 ? landing.length : firstInView,
-          landedTop: landedTop ?? null,
-          largestShift: largest ?? null,
-          longestTaskAfterViewRow:
-            viewRowAt === null || !place.longTasks
-              ? null
-              : Math.max(
-                  0,
-                  ...place.tasks
-                    .filter(({ duration, startTime }) => startTime + duration > viewRowAt)
-                    .map(({ duration }) => duration)
-                ),
-          project: testInfo.project.name,
-          rate,
-          screenEachSide: reached(
-            ({ named: box, run }) =>
-              box !== null &&
-              run !== null &&
-              (run.first === 0 || box.top - run.top >= viewport) &&
-              (run.last === end || run.bottom - box.bottom >= viewport)
-          ),
-          screenFilled: reached(
-            ({ run }) =>
-              run !== null &&
-              (run.first === 0 || run.top <= 0) &&
-              (run.last === end || run.bottom >= viewport)
-          ),
-          viewRowAt,
-        });
-      }
-    } catch (error) {
-      errors.push(error);
-    } finally {
-      try {
-        await context?.close();
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    if (errors.length > 0) {
-      testInfo.annotations.push({
-        description: errors.map(String).join("\n"),
-        type: "outline-place-diagnostics",
-      });
-    }
-  }
-  // Reached only once the run itself passed: its own failure goes on from the finally above.
-  if (errors.length > 0) {
-    throw new AggregateError(errors, "could not retain the outline's diagnostics");
+    await context.close();
   }
 });
 
@@ -895,25 +657,22 @@ async function storeRows(
   return { key: issue.key, rows };
 }
 
-/** The page and CPU rate used by a native outline row. */
+/** The page a native outline row reads, and whether it is the phone's. */
 interface ThrottledPage {
   readonly page: Page;
   readonly phone: boolean;
-  readonly rate: number;
 }
 
 /** Opens a page of the new issue page for `context` at the project's size, under its CPU rate:
- *  1440 by 900 px at 2 times slower on the desktop, 390 by 844 px at 4 times on the phone. The
- *  rate is returned too, so that a run's own record says which one it ran at. */
+ *  1440 by 900 px at 2 times slower on the desktop, 390 by 844 px at 4 times on the phone. */
 async function throttledPage(context: BrowserContext, testInfo: TestInfo): Promise<ThrottledPage> {
   await withIssuePage(context, "alice");
   const page = await context.newPage();
   const phone = testInfo.project.name === "iphone";
   await page.setViewportSize(phone ? PHONE : DESKTOP);
   const session = await context.newCDPSession(page);
-  const rate = phone ? 4 : 2;
-  await session.send("Emulation.setCPUThrottlingRate", { rate });
-  return { page, phone, rate };
+  await session.send("Emulation.setCPUThrottlingRate", { rate: phone ? 4 : 2 });
+  return { page, phone };
 }
 
 /** Lets six animation frames pass, in which the rows around a row just placed are drawn. */
@@ -941,9 +700,9 @@ function cumulativeShift(shifts: readonly Shift[]): number {
   return largest;
 }
 
-/** What the landing's checks and its record both read of a run: the viewport's height, the frames
- *  of the landing - every frame before the first key that drew any row - the named row's top in
- *  the last of them, whether a box stands on screen, and the run's cumulative layout shift. */
+/** What the landing's checks read of a run: the viewport's height, the frames of the landing -
+ *  every frame before the first key that drew any row - the named row's top in the last of them,
+ *  whether a box stands on screen, and the run's cumulative layout shift. */
 function landingOf(
   place: PlaceRecord,
   phone: boolean

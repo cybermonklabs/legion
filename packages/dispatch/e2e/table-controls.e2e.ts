@@ -5140,7 +5140,7 @@ declare global {
 // on the wall clock, as the row that Save delivery settings keeps the keyboard focus through a
 // save whose re-read the browser cannot send does. The page's own clock fakes
 // `requestAnimationFrame`, on which the bar's frame and an armed press's wait of a frame and a
-// task both rest (`afterComponents`, lib/paint-tasks.ts), and on it WebKit's landing does
+// task both rest (`afterComponents`, components/after-components.ts), and on it WebKit's landing does
 // not show: in builds Job infra-3135-dred-k5lxv at 3fce6150 this row on the page's clock passed
 // 3 of 3 in WebKit, and failed in Chromium and Firefox at 1440 on the frame alone. The row counts
 // the page's animation frames from the press on, as the measurements above did. Without that

@@ -10,9 +10,9 @@ import { ROW_PAINT_PENDING_ATTRIBUTE } from "./row-paint";
  * What the outline's unit tests share (`IssueTree.test.tsx`, `outline-reads.test.tsx`, and the
  * stage's tests): frames run by hand (`framesByHand`), the
  * comments the comments' read answers for the fixtures' issue (`issueDetails`), a wait inside
- * `act`, the boxes of a page happy-dom lays nothing out for (`htmlBoxes`), and the wait for the
- * outline's drawing queue (`waitForRows`), for a test that reads the outline's rows once all of
- * them are drawn.
+ * `act`, the boxes of a page happy-dom lays nothing out for (`htmlBoxes`, and `layOut` for a
+ * row's cut), and the wait for the outline's drawing queue (`waitForRows`), for a test that reads
+ * the outline's rows once all of them are drawn.
  */
 
 /** Lets `ms` pass inside `act`, after `first` where given, and React draw what changed by then. */
@@ -82,6 +82,25 @@ export function htmlBoxes(box: (this: HTMLElement) => DOMRect) {
   ) {
     return this instanceof HTMLElement ? box.call(this) : real.call(this);
   });
+}
+
+/** Lays every HTML element out `height` px tall and 600 px wide, with a `scrollHeight` of
+ *  `height`, until the answer is called, as `NodeRow.drawn.test.tsx` lays a row out: no DOM of a
+ *  unit test lays anything out, and a row's cut reads its words' own boxes (`NodeRow.tsx`'s
+ *  `measureClamp`), so a case that shows a statement or a cell drawn whole lays its words out
+ *  taller than a cut at six lines would leave them. */
+export function layOut(height: number): () => void {
+  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+    configurable: true,
+    get: () => height,
+  });
+  const box = htmlBoxes(() => new DOMRect(0, 0, 600, height));
+  return () => {
+    if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
+    else Object.defineProperty(HTMLElement.prototype, "scrollHeight", own);
+    box.mockRestore();
+  };
 }
 
 /** The frames a case holds and runs by hand (`framesByHand`). */

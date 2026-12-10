@@ -9,6 +9,9 @@ import { focusOnDocument } from "../shell/roving";
 /** The row of a slot's tree that holds its one tab stop (the WAI-ARIA tree pattern). */
 export const TAB_STOP_ROW = '[role="tree"] [role="treeitem"][tabindex="0"]';
 
+/** The mark of a row that stands for a node (`NodeRow.tsx`). */
+export const NODE_ROW = "[data-node-row]";
+
 /** The outline's row whose key is `rowKey` (`tree-keys.ts`'s `rowKeyOf`), as a selector. */
 export function rowSelectorOf(rowKey: string): string {
   return `[data-node-row][data-row-key="${CSS.escape(rowKey)}"]`;

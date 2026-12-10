@@ -64,22 +64,18 @@ export const CLEARANCE = 8;
  * Details' drawer (`margin/Margin.tsx`) is a layer over the page, the block included, with a
  * scroll box of its own: a target inside it is brought into that box, and the page under it,
  * which scrolling could not move the target by, stays where the reader had it.
- *
- * Answers the box it read where it left `element` where it stood, which nothing has moved since,
- * so a caller that places it further reads it from there; nothing where it moved a box, since
- * only a new reading says where the move left `element` (a page stops at its ends).
  */
-export function bringOnScreen(element: HTMLElement): DOMRect | undefined {
+export function bringOnScreen(element: HTMLElement): void {
   if (element.closest(`aside[${DETAILS_ATTRIBUTE}]`) !== null) {
     // The drawer is a fixed layer with a scroll box of its own: this brings a row of it into
     // that box, and moves no box the page's place-keeping watches.
     element.scrollIntoView({ block: "nearest" });
-    return undefined;
+    return;
   }
   const clear = publishedHeight(IDENTITY_HEIGHT_PROPERTY);
   const floor = window.innerHeight - publishedHeight(FOOT_HEIGHT_PROPERTY);
   const box = element.getBoundingClientRect();
-  if (box.top >= clear && box.bottom <= floor) return box;
+  if (box.top >= clear && box.bottom <= floor) return;
   // The page itself, through the module that records where the page's own moves leave it, so a
   // landing correction watching the page reads this as the page's move, not the reader's.
   moveTheBox(
@@ -88,7 +84,6 @@ export function bringOnScreen(element: HTMLElement): DOMRect | undefined {
       ? box.bottom - floor + CLEARANCE
       : box.top - clear - CLEARANCE
   );
-  return undefined;
 }
 
 /** The height published under `property` (`IDENTITY_HEIGHT_PROPERTY`, `FOOT_HEIGHT_PROPERTY`), in

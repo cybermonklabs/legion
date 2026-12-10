@@ -227,9 +227,10 @@ describe("every other message opens as on main", () => {
           "the outline drew no row of it"
         ).not.toBeNull()
       );
-      // The read mark of the thread's row reads the reader's unread set once the row is drawn
-      // (`outline-thread-read.tsx`), and the outline draws its rows in tasks after the render
-      // (`row-paint.ts`), so the case waits for that read's answer too.
+      // The outline starts its read of the reader's unread set in its own render, before any of
+      // its rows is drawn, for the read marks of its threads' rows (`IssueTree.tsx`'s read of
+      // `myRepliesOwnerQuery`, `outline-thread-read.tsx`): the case waits for that read to answer,
+      // so it ends with no read out.
       await waitFor(() =>
         expect(client.getQueryState(myRepliesOwnerQuery({ issue: KEY }).queryKey)?.status).toBe(
           "success"

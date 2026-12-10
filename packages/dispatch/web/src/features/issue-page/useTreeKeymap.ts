@@ -9,6 +9,7 @@ import type { TreeNode } from "./issue-tree";
 import { type OutlineWriter, replyItemOf, takesAnswer } from "./outline-writer";
 import { KEY_REPORTS } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
+import { NODE_ROW } from "./tree-focus";
 import { type DrawnRow, pathTo } from "./tree-fold";
 import { decisionBehind, nextQuestion, rowKeyOf } from "./tree-keys";
 
@@ -69,6 +70,11 @@ export interface TreeKeyboard {
   readonly onEditEnd: () => void;
   /** Opens or closes one branch. */
   readonly onFold: (id: string, open: boolean) => void;
+  /** Puts the focus on row `row` of node `id` once the row is drawn: a row the fold draws that the
+   *  browser does not hold yet, the outline's rows still arriving in slices (`TreeRows.tsx`). It
+   *  unfolds nothing and zooms nowhere, since the row already stands where the key moves to.
+   *  Left out by a tree that holds every row it draws. */
+  readonly onFocusWhenDrawn?: (id: string, row: string) => void;
   /** Draws a branch that sits below the drawn levels where it stands. */
   readonly onOpenDeeper: (id: string) => void;
   /** Keeps one row's body open, or lets it close. */
@@ -105,8 +111,6 @@ export interface TreeKeyboard {
 /** One row of the tree that stands for a node. The one row a deeper branch folds to stands for
  *  no node and takes no focus, so the keys step from the row above it to the row below. */
 type NodeRow = Extract<DrawnRow, { kind: "node" }>;
-
-const NODE_ROW = "[data-node-row]";
 
 /** How far a tree reaches when a key steps to its end. */
 const END = Number.MAX_SAFE_INTEGER;
@@ -294,7 +298,8 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
   /** Moves to the row `index`, clamped to the tree's ends (`moveToRow`), and clears whatever a
    *  key reported. Where that row is the one holding the focus itself, the key that asked for it
    *  stands at the tree's end and moved nowhere: it says `atTheEnd` at the row instead, and the
-   *  row is still brought on screen. */
+   *  row is still brought on screen. A row the browser does not hold yet (`drawn`) takes the
+   *  focus once it is drawn (`onFocusWhenDrawn`). */
   const moveTo = (index: number, atTheEnd?: string): void => {
     const { elements, rows } = drawn();
     if (elements.length === 0) return;
@@ -303,7 +308,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     tree.onReport(atTheEnd !== undefined && target === document.activeElement ? atTheEnd : "");
     if (target === undefined) {
       const row = rows[on];
-      if (row !== undefined) tree.onReveal(row.node.id);
+      if (row !== undefined) tree.onFocusWhenDrawn?.(row.node.id, rowKeyOf(row));
     } else moveToRow(target);
   };
   /** Takes the reader to `id`, unfolding whatever stands between them and it. */

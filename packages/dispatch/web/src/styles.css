@@ -73,7 +73,8 @@
 }
 
 /* Rows near either side of an address landing are laid out before its place is read
-   (`IssueTree.tsx`'s `LAID_OUT_ATTRIBUTE`), so its scroll room is not an intrinsic-size estimate. */
+   (`row-paint-layout.tsx`'s `LAID_OUT_ATTRIBUTE`), so its scroll room is not an intrinsic-size
+   estimate. */
 [data-row-paint-tree] > [data-row-laid-out] {
   content-visibility: visible;
 }

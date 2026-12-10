@@ -197,7 +197,9 @@ type RowDrawing = Omit<
 };
 
 /** Whether a drawn row's change is drawn in the commit that makes it rather than queued: the
- *  row's focus, its editor, its tab stop and what a key reported at it are the reader's place. */
+ *  row's focus, its editor, its tab stop and what a key reported at it are the reader's place,
+ *  and its pin is the answer to their press of Keep open or Let close on it, focused or not,
+ *  whose words say what the next press does. */
 function drawsAtOnce(next: RowDrawing, drawn: RowDrawing): boolean {
   return (
     next.focused ||
@@ -205,7 +207,8 @@ function drawsAtOnce(next: RowDrawing, drawn: RowDrawing): boolean {
     next.editing !== undefined ||
     drawn.editing !== undefined ||
     next.tabStop !== drawn.tabStop ||
-    next.report !== drawn.report
+    next.report !== drawn.report ||
+    next.pinned !== drawn.pinned
   );
 }
 

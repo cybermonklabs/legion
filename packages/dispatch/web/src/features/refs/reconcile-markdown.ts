@@ -1,10 +1,7 @@
+import type { SliceYield } from "../../lib/paint-tasks";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { TYPED_BLOCK_TYPE_ATTRIBUTE } from "../doc/typed-block-drawing";
 import { drawnSources } from "./drawn-sources";
-
-/** `"page"` ends the task so the browser can lay out the batch just written. `undefined`
- *  lets the scheduler decide when to yield based on the time spent in the task. */
-export type SliceYield = "page" | undefined;
 
 /** The small part of a paint the DOM cannot describe after a portal takes over. */
 export interface PaintOutlet {

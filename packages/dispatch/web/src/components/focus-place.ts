@@ -6,7 +6,7 @@ import { commitsOnBlur, PANEL_ATTRIBUTE, takesText } from "../features/shell/key
 import { focusOnDocument } from "../features/shell/roving";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { afterComponents } from "../lib/paint-tasks";
+import { afterComponents } from "./after-components";
 import { CONTROL } from "./control-names";
 import { ROW_SELECTOR } from "./row-marker";
 

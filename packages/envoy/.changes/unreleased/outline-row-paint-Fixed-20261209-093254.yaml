@@ -3,10 +3,12 @@ body: |-
   The shared issue outline acknowledges a draw before mounting its rows, then draws them across
   tasks with an elapsed-time budget. Later batches keep the rows already drawn, their controls
   and their editors. Ordinary batches update only their own rows without redrawing the surrounding
-  outline. A batch that draws a row needed by focus, opening, zoom or the tab stop wakes that
-  waiting action. Each batch places the landed row and the pending line before the browser paints
+  outline. A row needed by focus, the page's opening, a key, a zoom, a Contents request or the tab
+  stop is drawn before the other queued rows, and the batch that draws it wakes that waiting
+  action. Each batch places the landed row and the pending line before the browser paints
   it. Keyboard and address landings wait for a row that is still being drawn, unless the reader
-  has moved on.
+  has moved on; a key that moves to such a row only waits for it, and unfolds or zooms nothing.
+  Keep open and Let close redraw their row in the press's own commit, focused or not.
   The acknowledgment stands after the rows drawn so far, so it covers no row, and showing or
   removing it does not move rows. Its text follows that space by a transform rather than by
   changing its layout position while rows arrive. On the new issue page, the end-of-outline
@@ -26,7 +28,8 @@ body: |-
   its place is read, including the real scroll room below it. The range is measured in pixels,
   not in a count of rows at their skipped height. After each later batch the page is scrolled
   by the named row's distance from where the landing left it, so rows drawn above it do not
-  move it. A load with no named row draws from the top as before. The existing row components,
+  move it, until the reader acts or the page follows another address or history entry. A load
+  with no named row draws from the top as before. The existing row components,
   their order and their controls are unchanged.
 time: 2026-12-09T09:32:54Z
 custom:

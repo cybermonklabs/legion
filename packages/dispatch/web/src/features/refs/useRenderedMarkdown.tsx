@@ -11,7 +11,7 @@ import {
 import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
-import { paintAcrossTasks, paintSlice } from "../../lib/paint-tasks";
+import { paintAcrossTasks, paintSlice, type SliceYield } from "../../lib/paint-tasks";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import {
   type AskBlockHost,
@@ -43,12 +43,7 @@ import {
   type ReferenceLinking,
   RefLink,
 } from "./RefLink";
-import {
-  type PaintOutlet,
-  type PaintOutlets,
-  reconcileMarkdown,
-  type SliceYield,
-} from "./reconcile-markdown";
+import { type PaintOutlet, type PaintOutlets, reconcileMarkdown } from "./reconcile-markdown";
 import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./reference-host";
 import { buildDispatchReference } from "./routes";
 

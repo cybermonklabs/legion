@@ -11,8 +11,8 @@ export async function nextFrame(): Promise<void> {
 
 /** A frame and then two zero-delay turns of the event loop: past what a component defers to a
  *  frame and a task after a press or a loss, as a component's armed hand-off ends a frame and a
- *  task after the last thing that keeps it live (`lib/paint-tasks.ts`'s `afterComponents`). The
- *  turns order this after those, and wait for no time to pass. Outside `act`, for a row that
+ *  task after the last thing that keeps it live (`after-components.ts`'s `afterComponents`).
+ *  The turns order this after those, and wait for no time to pass. Outside `act`, for a row that
  *  reads the hand-off itself (`focus-place.test.ts`). */
 export async function frameAndTasks(): Promise<void> {
   await nextFrame();

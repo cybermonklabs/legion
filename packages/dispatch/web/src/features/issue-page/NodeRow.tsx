@@ -565,7 +565,8 @@ export function useRowOnScreen(
     const place = () => {
       if (!placing.current) return;
       if (pressed.current) return;
-      belowWhatStays(element, below, bringOnScreen(element));
+      bringOnScreen(element);
+      belowWhatStays(element, below);
     };
     place();
     if (typeof ResizeObserver === "undefined") return;
@@ -589,18 +590,14 @@ const BELOW_WHAT_STAYS = 8;
  * below, under a header that publishes no band, leaves the view row that stays over the row.
  * Where the page sets no padding (`auto`), there is nothing more to clear.
  *
- * `left` is the box `bringOnScreen` answers where it left the row where it stood, which nothing
- * has moved since, so the row's top is taken from it; where it moved the page, the row is read
- * again, where that move left it.
- *
  * A row in Details' drawer is brought into the drawer's own scroll box, which stands over the
  * page and nothing of the page's top covers, so it is left where `bringOnScreen` put it.
  */
-function belowWhatStays(element: HTMLElement, below: number, left: DOMRect | undefined): void {
+function belowWhatStays(element: HTMLElement, below: number): void {
   if (element.closest(`aside[${DETAILS_ATTRIBUTE}]`) !== null) return;
   const stays = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
   if (!Number.isFinite(stays)) return;
-  const top = (left ?? element.getBoundingClientRect()).top;
+  const top = element.getBoundingClientRect().top;
   if (top < stays) moveTheScroll(element, top - stays - below);
 }
 
