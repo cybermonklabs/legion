@@ -123,6 +123,10 @@ func newTooLargeRigWith(t *testing.T, sessionID string, afterBefore func(relayed
 // before a later marker, moving only retry deadlines the relay arms, at most four; and the
 // listener writes exactly one line for it. It asks nothing of the session's later messages, which
 // are the next row's.
+//
+// The done's settlement is read behind a fence: a message stored after the session's done to the
+// notice, which the stand-in answers done on the same connection, so requireSettledBefore reads
+// the consumer once that done is processed and a notice whose done settled nothing fails at once.
 func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 	t.Parallel()
 	// Answer received alone on the notice until after the marker check, so done cannot race a
@@ -207,7 +211,9 @@ func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 		"topic":      rig.agent,
 	})
 	rig.standIn.reply(notice, relayReplyDone)
-	awaitAcked(t, rig.consumers, rig.sessionID, rig.bandSeq)
+	fence, fenceSeq := rig.storeEvent(t, rig.agent)
+	requireFrames(t, rig.standIn.receive(t, 1), fence)
+	requireSettledBefore(t, rig.consumers, rig.sessionID, rig.bandSeq, fenceSeq)
 }
 
 // A stored message whose relay frame is past the server's max payload holds none of its session's
@@ -217,13 +223,16 @@ func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 //
 // The session answers each frame done and the relay's fake clock never moves, so nothing restarts
 // the relay: the notice comes once, then each later message, and nothing else.
+// The second message is the fence that reads the notice's settlement: the session answers it done
+// after the notice, on the same connection, so requireSettledBefore reads the consumer once that
+// done is processed.
 func TestTheSessionsLaterMessagesArriveBehindAFrameTooLargeToPublish(t *testing.T) {
 	t.Parallel()
 	rig, _ := newTooLargeRig(t, "ses_too_large_later")
 	first, _ := rig.storeEvent(t, rig.agent)
 	second, secondSeq := rig.storeEvent(t, rig.agent)
 	requireFrames(t, rig.standIn.receive(t, 3), noticeEventOf(t, rig.relayRig, rig.bandSeq), first, second)
-	awaitAcked(t, rig.consumers, rig.sessionID, secondSeq)
+	requireSettledBefore(t, rig.consumers, rig.sessionID, rig.bandSeq, secondSeq)
 }
 
 // A frame too large to publish is noticed once, however often the session's relay restarts after
@@ -302,12 +311,7 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 		}
 		standIn.reply(again, relayReplyReceived)
 		standIn.reply(again, relayReplyDone)
-		fence, fenceSeq := rig.storeEvent(t, agent)
-		fenceFrame := standIn.receive(t, 1)[0]
-		requireFrames(t, []relayedFrame{fenceFrame}, fence)
-		standIn.reply(fenceFrame, relayReplyReceived)
-		standIn.reply(fenceFrame, relayReplyDone)
-		requireSettledBefore(t, rig.consumers, sessionID, bandSeq, fenceSeq)
+		rig.requireSettledBeforeFence(t, standIn, sessionID, bandSeq)
 		rig.noneThroughMarker(t, standIn, sessionID)
 		requireTooLargeLines(t, rig, sessionID, banded, bandSeq, 2)
 	})
@@ -325,6 +329,8 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 // each send writes its own; the ack floor stays short of the message until the done and passes it
 // after. The second row answers progress, then done: nothing more before a later marker, one line,
 // and the floor short of the message until the done.
+// In both rows the floor's passing is read behind a fence, a later frame the session answers done
+// after its done to the notice (requireSettledBeforeFence).
 func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -362,7 +368,7 @@ func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 				t.Errorf("before the session's done the consumer has everything through %d acknowledged, want the message at %d unacknowledged", floor, bandSeq)
 			}
 			standIn.reply(sent, relayReplyDone)
-			awaitAcked(t, rig.consumers, row.sessionID, bandSeq)
+			rig.requireSettledBeforeFence(t, standIn, row.sessionID, bandSeq)
 			rig.noneThroughMarker(t, standIn, row.sessionID)
 			requireTooLargeLines(t, rig, row.sessionID, banded, bandSeq, row.sends)
 		})
@@ -463,6 +469,8 @@ func TestANoticeThatCannotBeSentLeavesTheMessageUnacknowledged(t *testing.T) {
 // relay starts, so the frame it sends first marks the gap, with the reason the relay names for the
 // stream's own gap (relayGapReasonNames), and the notice carries that mark as the message's frame
 // would have; the later messages follow it unmarked.
+// In both rows the last later message is the fence that reads the notice's settlement: the session
+// answers it done after the notice, on the same connection (requireSettledBefore).
 func TestATooLargeFrameOfAFollowedTopicOrAfterAGapBecomesItsNotice(t *testing.T) {
 	t.Parallel()
 	t.Run("a message on a topic the session follows", func(t *testing.T) {
@@ -483,7 +491,7 @@ func TestATooLargeFrameOfAFollowedTopicOrAfterAGapBecomesItsNotice(t *testing.T)
 		if subject := frames[0].msg.Header.Get(relayHeaderSubject); subject != topic {
 			t.Errorf("the notice's frame names %s %q, want the followed topic %s the message was stored on", relayHeaderSubject, subject, topic)
 		}
-		awaitAcked(t, rig.consumers, sessionID, lastSeq)
+		requireSettledBefore(t, rig.consumers, sessionID, bandSeq, lastSeq)
 	})
 
 	t.Run("a message that is the first frame after a gap", func(t *testing.T) {
@@ -534,7 +542,7 @@ func TestATooLargeFrameOfAFollowedTopicOrAfterAGapBecomesItsNotice(t *testing.T)
 				t.Errorf("the later message %s carries %s %q, want no mark: the notice carried the gap", later.item.EventID, relayHeaderGap, gap)
 			}
 		}
-		awaitAcked(t, rig.consumers, sessionID, lastSeq)
+		requireSettledBefore(t, rig.consumers, sessionID, bandSeq, lastSeq)
 	})
 }
 
@@ -580,6 +588,8 @@ func requireTooLargeLines(t *testing.T, rig *relayRig, sessionID string, banded 
 // and its topic whole, says which fields it cut, and that the later message arrives behind it. A
 // role mark is no part of it: a frame with one is read against the role's claim before the relay
 // publishes it (takeOverFrame), and the next row holds the notice's cut of one.
+// The later message is the fence that reads the notice's settlement: the session answers it done
+// after the notice, on the same connection (requireSettledBefore).
 func TestTheNoticeOfAFrameTooLargeToPublishFitsWhateverTheMessageHolds(t *testing.T) {
 	t.Parallel()
 	rig, _ := newRelayRigOnFakeClock(t)
@@ -602,7 +612,7 @@ func TestTheNoticeOfAFrameTooLargeToPublishFitsWhateverTheMessageHolds(t *testin
 	if err != nil {
 		t.Fatalf("store the worst-case message: %v", err)
 	}
-	after, _ := rig.storeEvent(t, agent)
+	after, afterSeq := rig.storeEvent(t, agent)
 
 	notice := requireEventuallyDelivered(t, standIn, noticeEventOf(t, rig, ack.Sequence), listenerWaitBound(t))
 	if size := bus.MessageBytes(notice.msg); size > maxPayload {
@@ -624,7 +634,7 @@ func TestTheNoticeOfAFrameTooLargeToPublishFitsWhateverTheMessageHolds(t *testin
 			len(payload.Repo), utf8.RuneCountInString(payload.EventID), relayNoticeFieldRunes)
 	}
 	requireEventuallyDelivered(t, standIn, after, listenerWaitBound(t))
-	awaitAcked(t, rig.consumers, sessionID, ack.Sequence)
+	requireSettledBefore(t, rig.consumers, sessionID, ack.Sequence, afterSeq)
 }
 
 // A notice names in its cut each text of the message it does not carry as the message holds it,

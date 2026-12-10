@@ -426,7 +426,8 @@ func TestAPublishPastTheMaxPayloadToAnUnheldRoleIs413WhateverItsKeep(t *testing.
 // its message makes a forward between the room the relay's header leaves and the room the
 // forward's own header leaves, so the forward is stored and only its frame is too large. The
 // holder receives the notice of it, naming the forward's stream sequence and size and the role's
-// topic, and once the holder answers done the consumer's ack floor passes the forward and nothing
+// topic, and once the holder answers done the consumer's ack floor passes the forward, read behind
+// a later frame the holder answers done after the notice (requireSettledBeforeFence), and nothing
 // of it comes again.
 func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *testing.T) {
 	t.Parallel()
@@ -508,7 +509,9 @@ func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *t
 	if floor := ackFloorOf(t, rig.consumers, bandHolder); floor >= notice.seq {
 		t.Errorf("before the holder answered the notice its consumer has everything through %d acknowledged, want the forward at %d unacknowledged", floor, notice.seq)
 	}
-	answer(band, notice, bandHolder)
+	band.reply(notice, relayReplyReceived)
+	band.reply(notice, relayReplyDone)
+	rig.requireSettledBeforeFence(t, band, bandHolder, notice.seq)
 	rig.noneThroughMarker(t, band, bandHolder)
 }
 

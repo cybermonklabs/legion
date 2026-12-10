@@ -672,6 +672,22 @@ func requireSettledBefore(t *testing.T, consumers *bus.SessionConsumers, session
 	awaitAcked(t, consumers, sessionID, fenceSeq)
 }
 
+// requireSettledBeforeFence requires standIn's answer to sessionID's frame of seq, given before the
+// call, to have settled its message, behind a fence of its own (requireSettledBefore): a message
+// stored on the session's agent subject, which every consumer of the session captures
+// (bus.SessionConsumerFilters), whose frame must be standIn's next and which it answers received
+// and done on standIn's connection, so after its answer to seq's frame. standIn answers no frame by
+// itself (a nil answer), so the fence awaits an acknowledgement until this done.
+func (rig *relayRig) requireSettledBeforeFence(t *testing.T, standIn *sessionStandIn, sessionID string, seq uint64) {
+	t.Helper()
+	fence, fenceSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	frame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, fence)
+	standIn.reply(frame, relayReplyReceived)
+	standIn.reply(frame, relayReplyDone)
+	requireSettledBefore(t, rig.consumers, sessionID, seq, fenceSeq)
+}
+
 // A frame the session holds unwritten (received and progress, no done, as a side question held
 // over a turn) does not delay the receipt of the frames after it, which are written and done. When
 // the session restarts mid-hold and registers with a new epoch, the relay restarts at the ack floor

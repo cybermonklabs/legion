@@ -2177,6 +2177,11 @@ func nextRelayed(t *testing.T, sub *natsgo.Subscription) *natsgo.Msg {
 //     message stays unacknowledged, the server delivers it again (shortenEdgeNakLadder), and the
 //     client's first frame is the relay's honest notice of its second delivery, whose done settles
 //     it.
+//
+// A row that requires a message settled reads it behind a fence: a later marker, which the client
+// answers done through the same socket after the message's frame was answered (requireMarkerNext),
+// so requireSettledBefore reads the consumer once that done is processed and an answer that settled
+// nothing fails at once.
 func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 	t.Parallel()
 	const privRole, otherRole = "legion-priv-priv-1-tester", "legion-other-other-1-tester"
@@ -2325,8 +2330,8 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					}
 					client.pub(frame.Reply, relayReplyReceived)
 					client.pub(frame.Reply, relayReplyDone)
-					awaitAcked(t, rig.owner.consumers, session, seq)
-					rig.requireMarkerNext(t, client, session)
+					markerSeq := rig.requireMarkerNext(t, client, session)
+					requireSettledBefore(t, rig.owner.consumers, session, seq, markerSeq)
 				})
 			}
 			// respelt writes spelling, an ordinary message's dedupe key, before the notice's own
@@ -2398,7 +2403,8 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					}
 					client.pub(frame.Reply, relayReplyReceived)
 					client.pub(frame.Reply, relayReplyDone)
-					awaitAcked(t, rig.owner.consumers, session, seq)
+					markerSeq := rig.requireMarkerNext(t, client, session)
+					requireSettledBefore(t, rig.owner.consumers, session, seq, markerSeq)
 				})
 			}
 		})

@@ -42,7 +42,9 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 		for _, reply := range answerDone(marker) {
 			standIn.reply(marker, reply)
 		}
-		awaitAcked(t, rig.consumers, sessionID, marker.seq)
+		// The marker is answered after the notice, on the stand-in's connection, so it is the fence
+		// that reads the notice's settlement.
+		requireSettledBefore(t, rig.consumers, sessionID, largeSeq, marker.seq)
 		func() {
 			rig.relays.framesMu.Lock()
 			defer rig.relays.framesMu.Unlock()
@@ -59,7 +61,6 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 		if n := len(edgeSessionLogLines(rig.harness.logs.String(), "INFO", relayPausedPrefix, sessionID)); n != 0 {
 			t.Errorf("the relay paused the session %d times; want none, the session having answered the notice as any frame:\n%s", n, rig.harness.logs.String())
 		}
-		awaitAcked(t, rig.consumers, sessionID, largeSeq)
 		requireTooLargePayload(t, first, large, agent, largeSeq, limit-64, int64(limit))
 	})
 
