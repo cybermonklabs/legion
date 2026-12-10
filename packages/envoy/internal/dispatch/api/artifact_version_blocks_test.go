@@ -167,8 +167,8 @@ func TestAVersionsBlocksIndexTheMarkdownItsAnswerCarries(t *testing.T) {
 // A plan document can define a role with a plan_role block, and a version read lists it beside the
 // plan's tasks: the role's name as the block's id, its type and model as its attributes, and a
 // byte range whose markdown holds its body, the role's prompt, headings and lists included. This
-// build, at block schema version 15, reads plan_role from version 13 and creates it only from
-// version 16 (pmdoc/schema/blocks.json), so the upload is first refused as this release refuses it:
+// build, at block schema version 16, reads plan_role from version 13 and creates it only from
+// version 17 (pmdoc/schema/blocks.json), so the upload is first refused as this release refuses it:
 // 400 INVALID_MARKDOWN, saying this build reads the block but cannot write it yet. The same server
 // then takes the upload once the process creates what its manifest stages for the next version
 // (pmdoc.CreateStagedForTest), as the release that creates plan_role would, and the read is proved
@@ -647,5 +647,25 @@ func requireVersionBlocksFixture(t *testing.T, name string, answer []byte, same 
 	}
 	if !same(fixture, answer) {
 		t.Fatalf("%s is not what this build answers. Write it again with -update.\nfixture: %s\nanswer:  %s", path, fixture, answer)
+	}
+}
+
+// A version read lists each metadata attribute in the route's canonical text
+// form; the document engine stores duration as whole minutes.
+func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createArtifactIssue(t, handler)
+	const markdown = ":::plan_task{#task size=\"1h30m\" skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;]\"}\nBody.\n:::\n"
+	plan := createIssueDocument(t, handler, issue.Key, "plan.md", markdown)
+	version := readVersionBlocks(t, handler, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true")
+	block := onlyBlock(t, version, "plan_task")
+	attributes := blockAttributes(block)
+	for name, want := range map[string]any{
+		"size": "90m", "skills": `["developing-ci"]`, "docs": `["README.md"]`,
+	} {
+		if !reflect.DeepEqual(attributes[name], want) {
+			t.Errorf("version 1 task %s = %#v, want %#v", name, attributes[name], want)
+		}
 	}
 }

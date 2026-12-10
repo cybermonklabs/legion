@@ -453,22 +453,22 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 
 // The plan_role block, which manifest version 13 adds (a role a plan defines: the block's id is the
 // role's name, its type and model attributes are the role's type and model, and its body, in
-// Markdown, is the role's prompt), is read from version 13, N, and created from version 16, a later
-// one: neither the raise to 14 nor the raise to 15 came from a change that writes plan_role, and a
+// Markdown, is read from version 13, N, and created from version 17, a later
+// one: the raises to 14, 15 and 16 do not write plan_role, and a
 // raise of the version to V by a change that is not an element's writer sets that element's
 // creatable_since to V+1 where it stands at V or below
 // (TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo). A build at each version from N
-// to 15 reads a stored plan_role, with the headings, lists and code a prompt holds, and writes one
+// to 16 reads a stored plan_role, with the headings, lists and code a prompt holds, and writes one
 // only into a document that already holds it, so no write of one of them puts one into a document
-// that holds none; a build at 16 writes one into a document that holds none; and a build at N-1,
+// that holds none; a build at 17 writes one into a document that holds none; and a build at N-1,
 // the release before, declares no plan_role, so it creates none and reads a stored document holding
 // one as an element it does not know (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT;
 // requireReadFromAndWrittenFrom), while it still reads a plan task carrying parent. Each build is
 // the embedded manifest as of its version (manifestAsOf), so each assertion holds whether this
-// build is 15 or later.
+// build is 16 or later.
 func TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at five versions.
-	const n, creates = 13, 16
+	const n, creates = 13, 17
 	const markdown = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	element := Element{Kind: TypedBlockElement, Name: "plan_role"}
 	stored := requireReadFromAndWrittenFrom(t, element, n, creates, markdown, "More.\n")
@@ -699,13 +699,13 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 	}
 }
 
-// This build, at version 15, creates the decision and reading blocks, every attribute of decision
+// This build, at version 16, creates the decision and reading blocks, every attribute of decision
 // and an ask's shaped, each read from version 12 and created from version 15, the release of the
 // typed-node pass that writes their nodes. It reads the plan_role block, read from version 13, and
-// check's ci_repo, read from version 14, and creates neither: each is created only from version 16.
+// check's ci_repo, read from version 14, and creates neither: each is created only from version 17.
 // A raise of the version by a change that is not an element's writer sets that element's
-// creatable_since to the new version plus one, so the raise to 15, which writes neither, moved both
-// from 15 to 16. This build reads a document that holds one of them and edits beside it; it writes
+// creatable_since to the new version plus one, so the raise to 16, which writes neither, moved both
+// from 16 to 17. This build reads a document that holds one of them and edits beside it; it writes
 // an element of the decision group into a document that holds none, and refuses a write that puts
 // plan_role or ci_repo into one, saying it cannot write it yet (api's
 // TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs the write routes under the manifest
@@ -721,8 +721,8 @@ func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T
 		{Kind: TypedBlockElement, Name: "decision"}:               decisionGroup,
 		{Kind: TypedBlockElement, Name: "reading"}:                decisionGroup,
 		{Kind: AttributeElement, Block: "ask", Name: "shaped"}:    decisionGroup,
-		{Kind: TypedBlockElement, Name: "plan_role"}:              {Since: 13, CreatableSince: 16},
-		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}: {Since: 14, CreatableSince: 16},
+		{Kind: TypedBlockElement, Name: "plan_role"}:              {Since: 13, CreatableSince: 17},
+		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}: {Since: 14, CreatableSince: 17},
 	}
 	for _, name := range []string{"uncertainty", "uncertainty_reason", "shaped", "from_ask", "replaced", "decided_by", "kept_by", "kept_text_sum"} {
 		want[Element{Kind: AttributeElement, Block: "decision", Name: name}] = decisionGroup
@@ -775,14 +775,14 @@ const (
 	checkWithCIRepo    = ":::check{#k ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"
 )
 
-// Version 14 reads check.ci_repo without creating it, and only version 16 creates it (this build,
-// at 15, does not: TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo): it reads a
+// Version 14 reads check.ci_repo without creating it, and only version 17 creates it (this build,
+// at 16, does not: TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo): it reads a
 // stored check that names a repository and edits a document that holds one, and refuses a write
 // that puts ci_repo into a document that holds none, saying it cannot write it yet. Version 13
 // reads and writes a check, but it cannot read or write one that holds ci_repo.
 func TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at two versions.
-	const reads, creates = 14, 16
+	const reads, creates = 14, 17
 	attribute := Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}
 	if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: reads, CreatableSince: creates}) {
 		t.Fatalf("attribute ci_repo of check = %+v, %t; want since %d and creatable_since %d", versions, declared, reads, creates)
@@ -1091,5 +1091,126 @@ func TestAnEnumAttributeWhoseChoicesANewerStoreAllAddsIsNotInstalled(t *testing.
 	}}}
 	if err := stored.Validate(); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), attribute) {
 		t.Errorf("reading a stored %s carrying %s = %v, want ErrUnknownElement naming it", block, attribute, err)
+	}
+}
+
+// Metadata is created by this release, not a later writer. A build of the
+// preceding manifest cannot read or write any of the three attributes.
+func TestPlanTaskSkillsAndDocsAreLists(t *testing.T) {
+	for _, row := range []struct {
+		name, value string
+	}{
+		{"size", "45m"},
+		{"skills", "[&#x22;developing-ci&#x22;]"},
+		{"docs", "[&#x22;README.md&#x22;,&#x22;docs/testing.md&#x22;]"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			element := Element{Kind: AttributeElement, Block: "plan_task", Name: row.name}
+			if versions, declared := element.Versions(); !declared || versions != (BlockElementVersions{Since: 16, CreatableSince: 16}) {
+				t.Fatalf("%s = %+v (%t), want read and created at 16", element, versions, declared)
+			}
+			markdown := ":::plan_task{#task " + row.name + "=\"" + row.value + "\"}\nBody.\n:::\n"
+			if _, err := ParseForWrite(markdown, nil); err != nil {
+				t.Fatalf("version 16 creating %s: %v", row.name, err)
+			}
+			restore, err := UseManifestForTest(manifestAsOf(t, 15))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(restore)
+			if _, err := Parse(markdown); !errors.Is(err, ErrUnknownElement) {
+				t.Errorf("version 15 reading %s = %v, want ErrUnknownElement", row.name, err)
+			}
+			if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrUnknownElement) {
+				t.Errorf("version 15 creating %s = %v, want ErrUnknownElement", row.name, err)
+			}
+		})
+	}
+}
+
+func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
+	t.Parallel()
+	if SchemaVersion() != 16 {
+		t.Fatalf("metadata release is version %d, want 16", SchemaVersion())
+	}
+	const lists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;,&#x22;docs/testing.md&#x22;]\""
+	for written, minutes := range map[string]float64{"45m": 45, "2h": 120, "1h30m": 90, "0m": 0} {
+		t.Run(written, func(t *testing.T) {
+			tree, err := Parse(":::plan_task{#task size=\"" + written + "\"" + lists + "}\nBody.\n:::\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			attrs := tree.Children[0].Attrs.Block
+			if attrs["size"] != minutes {
+				t.Errorf("size = %v (%T), want numeric minutes %v", attrs["size"], attrs["size"], minutes)
+			}
+			for name, want := range map[string][]string{
+				"skills": {"developing-ci"}, "docs": {"README.md", "docs/testing.md"},
+			} {
+				got, ok := attrs[name].([]string)
+				if !ok || !slices.Equal(got, want) {
+					t.Errorf("%s = %#v, want %v", name, attrs[name], want)
+				}
+			}
+			raw, err := tree.JSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			back, err := FromJSON(raw)
+			if err != nil || !tree.EqualWithBlockIDs(back) {
+				t.Fatalf("metadata JSON round trip: %v", err)
+			}
+			doc := crdt.New()
+			fragment := doc.GetXmlFragment("prosemirror")
+			if err := doc.TransactE(func(txn *crdt.Transaction) error {
+				return Update(txn, fragment, tree)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			read, err := Read(fragment)
+			if err != nil || !tree.EqualWithBlockIDs(read) {
+				t.Fatalf("metadata Yjs round trip: %v", err)
+			}
+			rendered, err := Render(read)
+			if err != nil {
+				t.Fatal(err)
+			}
+			back, err = Parse(rendered)
+			if err != nil || !tree.Equal(back) || back.Children[0].ID() != "task" {
+				t.Fatalf("metadata markdown round trip lost content, attributes or the task id: %v", err)
+			}
+		})
+	}
+	plain, err := Parse(":::plan_task{#task}\nBody.\n:::\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size := plain.Children[0].Attrs.Block["size"]; size != nil {
+		t.Errorf("omitted size = %#v, want absent", size)
+	}
+	rendered, err := Render(plain)
+	if err != nil || strings.Contains(rendered, "size=") {
+		t.Errorf("omitted size rendered as %q: %v", rendered, err)
+	}
+	for name, values := range map[string][]string{
+		"size":   minutesTestCorpus(t).Invalid,
+		"skills": {"not-json", "[1]", "{}", "[&#x22;skill&#x22;,false]"},
+		"docs":   {"not-json", "[1]", "{}"},
+	} {
+		for _, value := range values {
+			markdown := ":::plan_task{#task " + name + "=\"" + value + "\"}\nBody.\n:::\n"
+			if _, err := Parse(markdown); !errors.Is(err, ErrSchema) {
+				t.Errorf("reading %s=%q = %v, want ErrSchema", name, value, err)
+			}
+		}
+	}
+	empty, err := Parse(":::plan_task{#task skills=\"[]\" docs=\"[]\"}\nBody.\n:::\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"skills", "docs"} {
+		if values, ok := empty.Children[0].Attrs.Block[name].([]string); !ok || len(values) != 0 {
+			t.Errorf("empty %s = %#v, want an empty string list", name, empty.Children[0].Attrs.Block[name])
+		}
 	}
 }

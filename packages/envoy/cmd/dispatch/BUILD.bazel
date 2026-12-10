@@ -269,6 +269,7 @@ go_test(
         "restore_approvals_test.go",
         "reviewer_test.go",
         "schema_healthz_test.go",
+        "schema_versions_multiprocess_test.go",
         "served_addresses_e2e_test.go",
         "served_origins_test.go",
         "service_desc_test.go",

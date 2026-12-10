@@ -250,3 +250,69 @@ test("an HTML paste drops each element the editor cannot create yet and keeps it
     { blockSchema: laterManifest }
   );
 });
+
+test("task size, skills and docs are created at 16 and unknown to a version-15 editor", async () => {
+  expect(manifest.version).toBe(16);
+  const reader = await createHeadlessProof({ blockSchema: manifest });
+  for (const [written, minutes] of [
+    ["45m", 45],
+    ["2h", 120],
+    ["1h30m", 90],
+  ] as const) {
+    const doc = reader.parseMarkdown(
+      `:::plan_task{#task size="${written}" skills="[&#x22;developing-ci&#x22;]" docs="[&#x22;README.md&#x22;]"}\nBody.\n:::`
+    );
+    const attrs = blockOfType(doc, "plan_task").attrs;
+    expect(attrs.size).toBe(minutes);
+    expect(attrs.skills).toEqual(["developing-ci"]);
+    expect(attrs.docs).toEqual(["README.md"]);
+  }
+  const plain = reader.parseMarkdown(":::plan_task{#task}\nBody.\n:::");
+  expect(blockOfType(plain, "plan_task").attrs.size).toBeUndefined();
+  for (const size of ["-1m", "1.5h", "1d", "1h 30m"]) {
+    expect(() => reader.parseMarkdown(`:::plan_task{#task size="${size}"}\nBody.\n:::`)).toThrow();
+  }
+  const older: BlockSchema = {
+    ...manifest,
+    version: 15,
+    types: manifest.types.map((type) =>
+      type.name === "plan_task"
+        ? {
+            ...type,
+            attributes: Object.fromEntries(
+              Object.entries(type.attributes).filter(
+                ([name]) => !["size", "skills", "docs"].includes(name)
+              )
+            ),
+          }
+        : type
+    ),
+  };
+  await withMarksEditor(
+    ":::plan_task{#task}\nBody.\n:::",
+    ({ handle }) => {
+      for (const attributes of [
+        { size: 45 },
+        { skills: ["developing-ci"] },
+        { docs: ["README.md"] },
+      ]) {
+        expect(() => handle.setBlockAttributes("task", attributes)).toThrow();
+      }
+    },
+    { blockSchema: older }
+  );
+  await withMarksEditor(
+    ":::plan_task{#task}\nBody.\n:::",
+    ({ handle, view }) => {
+      expect(
+        handle.setBlockAttributes("task", {
+          size: 90,
+          skills: ["developing-ci"],
+          docs: ["README.md"],
+        })
+      ).toBe(true);
+      expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(90);
+    },
+    { blockSchema: manifest }
+  );
+});

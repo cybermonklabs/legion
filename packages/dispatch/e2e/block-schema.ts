@@ -221,8 +221,8 @@ async function writeStagedCreatableSince(version: number): Promise<void> {
 }
 
 /** Has the store create `plan_role` from this build's own version, where it ships creatable only
- *  from a later one. This models a store whose manifest creates plan_role at version 15, not a
- *  real version-16 build. A caller then waits for the server to serve it so
+ *  from a later one. This models a store whose manifest creates plan_role at version 16, not a
+ *  real version-17 build. A caller then waits for the server to serve it so
  *  (`servedStagedCreatableSince`), and puts it back with `restoreStagedType`. */
 export async function makeStagedTypeCreatable(): Promise<void> {
   await writeStagedCreatableSince(builtSchemaVersion);

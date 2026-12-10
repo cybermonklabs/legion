@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Block schema version 16 reads and creates three optional plan task values: `size`, a duration
+  written as `45m`, `2h` or `1h30m` and stored as whole minutes; `skills`, a list of
+  skill names; and `docs`, a list of repository paths. An omitted size stays absent.
+  Older document editors cannot write these attributes during a rolling deployment.
+  `plan_role` and `check.ci_repo` remain readable and cannot be created until 17.
+  Migration `20261210181500_graph_supertags_plan_task_size_skills_docs` adds the
+  attribute nodes and tuples, raises all eight block supertags to version 16 and
+  preserves their other fields, including `ask.waits_on_person`.
+time: 2026-12-10T18:15:00Z
+custom:
+    Issue: plan-task-metadata

@@ -1,5 +1,5 @@
 {
-  "version": 15,
+  "version": 16,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -152,6 +152,21 @@
           "choices": ["true", "false"],
           "since": 11,
           "creatable_since": 12
+        },
+        "size": {
+          "kind": "minutes",
+          "since": 16,
+          "creatable_since": 16
+        },
+        "skills": {
+          "kind": "string[]",
+          "since": 16,
+          "creatable_since": 16
+        },
+        "docs": {
+          "kind": "string[]",
+          "since": 16,
+          "creatable_since": 16
         }
       },
       "since": 3,
@@ -200,7 +215,7 @@
         "ci_repo": {
           "kind": "string",
           "since": 14,
-          "creatable_since": 16
+          "creatable_since": 17
         }
       },
       "since": 3,
@@ -287,7 +302,7 @@
         }
       },
       "since": 13,
-      "creatable_since": 16
+      "creatable_since": 17
     }
   ]
 }
