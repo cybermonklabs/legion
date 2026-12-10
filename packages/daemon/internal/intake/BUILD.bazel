@@ -105,6 +105,7 @@ go_test(
         "resolved_decode_test.go",
         "stage_timing_test.go",
         "status_change_test.go",
+        "status_changed_test.go",
         "unexpected_message_test.go",
         "version_refusal_test.go",
         "wake_project_test.go",
