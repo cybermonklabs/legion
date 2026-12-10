@@ -3,7 +3,6 @@ import { firstGrapheme } from "@legion/contracts/text-cut";
 import { Fragment, type ReactNode, useMemo } from "react";
 
 import type { Actor, AskResolution } from "../../api/types";
-import type { Kept } from "../../components/kept";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
 import { inlineWarningText, pageStateText } from "../../theme/classes";
 import { askResolutionBadge } from "./actor";
@@ -66,10 +65,6 @@ type AgentNameProps = AgentSubject &
     className?: string;
     /** Inside a sentence: the link keeps its line box (`.dispatch-inline-link`, `styles.css`). */
     inline?: boolean;
-    /** Keeps a session's drawing for a host that removes no node from the page, a reference
-     *  picker row (`SessionAgentName`'s `kept`, `components/kept.tsx`). A person's or Dispatch's
-     *  name takes no part in it. */
-    kept?: Kept<unknown>;
     /** The words the session's state mark says, where its host words them (`AgentStateWords`):
      *  the issue page's box, on its target line and in its picker's agent rows
      *  (`RefPickerWords.marks`). With none, the mark's own (`SessionName.tsx`'s `STATE_WORDS`). */
@@ -138,7 +133,6 @@ export function AgentName(props: AgentNameProps): ReactNode {
       <SessionAgentName
         className={props.className}
         inline={props.inline}
-        kept={props.kept}
         stateWords={props.stateWords}
         subject={{ sessionId: props.sessionId, storedTitle: props.storedTitle }}
         variant={props}
@@ -158,7 +152,6 @@ export function AgentName(props: AgentNameProps): ReactNode {
     <SessionAgentName
       className={props.className}
       inline={props.inline}
-      kept={props.kept}
       stateWords={props.stateWords}
       subject={{ actor }}
       variant={props}

@@ -7,7 +7,6 @@ import { type BarLook, type BarTone, badged, barButton } from "./bar-look";
 import { CONTROL, type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ARM_ON_PRESS, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
-import { type Kept, whileShown } from "./kept";
 
 /** The frame of a panel a trigger opens: a card over the page, at most 20rem tall and 16rem wide
  *  and never past the window's edges, that scrolls what it cannot hold. The row's `+N more` panel
@@ -59,11 +58,6 @@ export interface PanelTriggerProps {
    *  that opens its panel by itself, from a choice it stored, passes false for that open, so the
    *  focus starts where the page starts (the Board). Read as the panel opens. */
   readonly focusOnOpen?: boolean;
-  /** The trigger as its host keeps it (`components/kept.tsx`): mounted and hidden while the host
-   *  holds it with nothing behind it, as the bar's **More** once its last item goes. Hidden, it
-   *  says nothing - no `data-control`, name, title, description or popup - so no lookup by its
-   *  mark finds it and nothing names it. Unset, the trigger shows. */
-  readonly kept?: Kept<unknown>;
   readonly label: ReactNode;
   readonly onOpenChange: (open: boolean) => void;
   /** The host owns it, so a page keeps one panel open at a time rather than a row of them. */
@@ -133,7 +127,6 @@ export function PanelTrigger({
   count,
   describedBy,
   focusOnOpen,
-  kept,
   label,
   onOpenChange,
   open,
@@ -205,22 +198,17 @@ export function PanelTrigger({
       : appearance?.kind === "class"
         ? appearance.className
         : ownTrigger;
-  // What the trigger says only while it shows (`whileShown`).
-  const says = {
-    "aria-describedby": describedBy,
-    "aria-expanded": open,
-    "aria-haspopup": "dialog" as const,
-    "aria-label": name,
-    "data-control": control,
-    "data-dd-action-name": actionName,
-    title: tooltip ?? name,
-  };
   return (
     <>
       <button
+        aria-describedby={describedBy}
         aria-disabled={press["aria-disabled"]}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-label={name}
         className={className}
-        hidden={kept?.hidden}
+        data-control={control}
+        data-dd-action-name={actionName}
         onClick={open ? pressWhileOpen : press.onClick}
         onKeyDown={
           openOnArrow && !open
@@ -237,8 +225,8 @@ export function PanelTrigger({
         }
         ref={trigger}
         role={role}
+        title={tooltip ?? name}
         type="button"
-        {...whileShown(kept, says)}
       >
         {face}
       </button>

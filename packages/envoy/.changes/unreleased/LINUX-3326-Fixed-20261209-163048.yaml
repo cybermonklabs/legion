@@ -1,29 +1,12 @@
 kind: Fixed
 body: |-
-  In Chromium, one Ctrl+Z (Cmd+Z on a Mac) in a Dispatch writing box now takes back the whole run
-  of typed words, as a plain textarea does, where it took back one character. Picked references,
-  slash commands, delivery modes, focused attachment references and Quote reply each make one
-  native undo step. Quote reply still focuses its destination, and undo restores its saved draft.
-  During typing, removing a node from the page can end Chromium's current undo group:
-  React replaced each box's text node on every change, the live composer measured itself through
-  a hidden textarea, and refusal reasons under Request changes, Answer, Ask back, Reply,
-  Broadcast, the live Send and the issue page composer's Send left the page at the first key. A
-  patch of react-dom 19.2.8 keeps the text node, the live composer fits itself, and those reasons
-  stay, hidden.
-  Reference and slash lists keep their row slots and text nodes as their results change.
-  A written mention's target list does the same.
-  Reference pills, status marks and pictures also keep their nodes while their contents change.
-  `New` marks and unread counts that a read mark clears stay on the page, hidden, and so do the
-  replies a read folds, the rows and Dashboard items a read takes out of a list, and the Inbox's
-  More once Mark all read leaves it; while a box on the Agents page holds the focus, a row that a
-  read moves out of Needs you keeps its node where it stood until the box lets go.
-  Rich copies omit hidden retained parts.
-  A pick is written as the browser's own edit.
-  Where two boxes show one ask's unsent answer or reply, the box being typed in keeps its run
-  while the other box follows it live: a startup check turns this on only in a browser that
-  splits the run there, which is Chromium.
-  Firefox keeps native undo while floating controls take or release room beneath a box:
-  scrollers that need a spacer keep it mounted, and other scrollers use padding.
+  Each Dispatch writing box now keeps its own undo history, so one Ctrl+Z (Cmd+Z on a Mac) takes
+  back the whole run of typed words in Chromium, Firefox and WebKit alike, as a plain textarea
+  does, whatever the page updates while the box is typed in. In Chromium, such an update made one
+  Ctrl+Z take back a single character. Every edit the page makes in a box stays one undo step of
+  its own: a picked reference, a slash command or delivery mode picked in an agent's live
+  composer, an attachment's reference and a Quote reply. Two boxes that show one ask's unsent
+  answer or reply keep one history between them.
 time: 2026-12-09T16:30:48Z
 custom:
   Issue: LINUX-3326

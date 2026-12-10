@@ -5,7 +5,7 @@ import { Link, useLocation } from "react-router-dom";
 import { ApiError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
-import { DOCUMENT_SCROLL_ATTRIBUTE, SPACER_ATTRIBUTE } from "../../hooks/useFootInset";
+import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   linkHoverText,
@@ -116,7 +116,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
         <div
           className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-2.5 ${PAGE_INSET}`}
           data-testid="issue-column"
-          {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "", [SPACER_ATTRIBUTE]: "" }}
+          {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
         >
           <StageSlot {...props} />
           <FootSlot {...props} />

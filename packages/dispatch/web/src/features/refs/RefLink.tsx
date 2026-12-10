@@ -10,9 +10,7 @@ import {
 import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from "react";
 
 import { dispatchOrigins, hereHref } from "../../api/origins";
-import { type Kept, PositionalSlots, TextLeaf, useKept } from "../../components/kept";
 import { StatusGlyph } from "../../components/StatusGlyph";
-import { type StatusGlyphText, statusGlyph } from "../../components/status-glyph";
 import { borderDefault } from "../../theme/shell-classes";
 import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
@@ -82,35 +80,6 @@ export interface ReferenceAnchor {
  *  tab's thumbnail. `not-prose` keeps Markdown's figure margins off it. */
 export const pictureThumbnailClassName = `not-prose inline-block h-10 w-10 shrink-0 rounded border object-cover align-middle ${borderDefault}`;
 
-/** A picture's thumbnail (`pictureThumbnailClassName`) and the space after it, kept on the page
- *  (`components/kept.tsx`): `kept` holds the address it draws and whether it is hidden. The
- *  picture carries `hidden` itself as well as its span, so a rule that asks for a shown picture
- *  (`img:not([hidden])`, a node row's picture box) passes over a kept one. `children` follow the
- *  space: an inline picture's caption. */
-export function KeptThumbnail({
-  children,
-  kept,
-  onError,
-}: {
-  children?: ReactNode;
-  kept: Kept<string>;
-  onError: () => void;
-}): ReactNode {
-  return (
-    <span className="contents" hidden={kept.hidden}>
-      <img
-        alt=""
-        className={pictureThumbnailClassName}
-        hidden={kept.hidden}
-        loading="lazy"
-        onError={onError}
-        src={kept.value}
-      />{" "}
-      {children}
-    </span>
-  );
-}
-
 /** What a rendered body's text may be linked to: what is already known about the body
  * (`TextReferenceFacts`, the issue keys that exist, its document's question map and the items
  * its id prefixes resolved to) and the references its own source cites. A candidate the rendered
@@ -160,15 +129,7 @@ export interface ReferenceLinking {
  * version the server does not serve) is dropped, leaving the title alone, so a stale or
  * hand-written reference never shows a broken-image glyph. When its element (`anchor`) is a
  * link, its href follows `useReferenceHref`, which a pinned block of a spec resolves only once
- * its issue's summary is read.
- *
- * Each part it draws stays on the page once it is drawn, hidden or emptied while it shows nothing
- * (`components/kept.tsx`): the thumbnail, the mark of each of a status's three shapes and the
- * space after it (`MarkAndWords`), the span that holds a bare issue reference's mark and key on
- * one line, and each run of the words (`wordRuns`). So a target's answer, a status that changes, a
- * thumbnail the browser cannot draw, a target found missing and another reference at a draft's
- * pill (`conversation/draft-pills.tsx`) change what the parts show, for a box beside it whose
- * reader may be typing. */
+ * its issue's summary is read. */
 export function RefLink({
   address,
   anchor,
@@ -237,17 +198,16 @@ export function RefLink({
           label: reads === "words" ? undefined : issueReferenceName(issueKey, status, title),
           status,
         };
-  const name =
+  const named =
     reads === "words" || missing
       ? undefined
       : reads === "mention"
         ? mentionDrawn({ known, title: label.text }, shortForm(route))
         : issueKey !== undefined
           ? issue?.key
-          : label.text;
-  // A post's own name is the one that can be its deleted line, in that line's italic
-  // (`DeletedBody`), inside the anchor, so the link stays visible, hoverable and clickable.
-  const deleted = reads !== "mention" && issueKey === undefined && label.deleted;
+          : label.text === undefined
+            ? undefined
+            : drawnName(label.text, label.deleted);
   const issueLabel = issue?.label;
   useLayoutEffect(() => {
     if (anchor === undefined || issueLabel === undefined) {
@@ -256,36 +216,28 @@ export function RefLink({
     anchor.setAttribute("aria-label", issueLabel);
     return () => anchor.removeAttribute("aria-label");
   }, [anchor, issueLabel]);
-  const thumbnail = useKept(picture === failedPicture ? undefined : picture);
-  // A bare reference to an issue holds its mark and its key on one line, in a span of their own;
-  // a worded link's mark goes before its words, which break as words do. A draft's pill draws one
-  // reference after another, so it can come to need the other (`held` and `loose`).
-  const held = issueKey !== undefined && reads !== "words";
-  const heldSpan = useKept(held ? true : undefined);
-  const loose = useKept(held ? undefined : true);
-  const runs = wordsKept ? NO_RUNS : wordRuns(text, marked, name, deleted);
   return (
     <>
-      {thumbnail === undefined ? null : (
-        <KeptThumbnail kept={thumbnail} onError={() => setFailedPicture(thumbnail.value)} />
+      {picture === undefined || picture === failedPicture ? null : (
+        <>
+          <img
+            alt=""
+            className={pictureThumbnailClassName}
+            loading="lazy"
+            onError={() => setFailedPicture(picture)}
+            src={picture}
+          />{" "}
+        </>
       )}
-      {heldSpan === undefined ? null : (
-        <span
-          className={!heldSpan.hidden && issue !== undefined ? "whitespace-nowrap" : undefined}
-          hidden={heldSpan.hidden}
-        >
-          <MarkAndWords
-            runs={heldSpan.hidden ? NO_RUNS : runs}
-            status={heldSpan.hidden ? undefined : issue?.status}
-          />
-        </span>
-      )}
-      {loose === undefined ? null : (
-        <MarkAndWords
-          runs={loose.hidden ? NO_RUNS : runs}
-          status={loose.hidden ? undefined : issue?.status}
-        />
-      )}
+      <IssueMarked issue={issue}>
+        {wordsKept ? null : named === undefined ? (
+          markedWords(text, marked)
+        ) : marked.length > 0 ? (
+          <SearchMark>{named}</SearchMark>
+        ) : (
+          named
+        )}
+      </IssueMarked>
     </>
   );
 }
@@ -300,143 +252,78 @@ interface IssueMark {
   readonly status: string;
 }
 
-/** The three shapes of a status mark (`statusGlyph`), in the order `MarkAndWords` keeps them. */
-const STATUS_SHAPES: readonly StatusGlyphText[] = ["○", "◐", "✓"];
-
-/**
- * A reference's words, or the name drawn in their place (`runs`), after the status mark of the
- * issue whose status is `status`, where there is one. Each part stays once it is drawn: the mark
- * of each shape (`KeptStatusGlyph`), the space after the mark, and each run of the words
- * (`KeptWordRun`). So a status that comes, goes or takes another shape, and a name drawn in
- * place of the words, change what the parts show and take none of them out.
- */
-function MarkAndWords({
-  runs,
-  status,
+/** A reference's words or name (`children`), after the status mark of `issue` where there is
+ *  one: a bare reference's mark and key held on one line, and a worded link's mark before its
+ *  words, which break as words do. */
+function IssueMarked({
+  children,
+  issue,
 }: {
-  runs: readonly WordRun[];
-  status: string | undefined;
+  children: ReactNode;
+  issue: IssueMark | undefined;
 }): ReactNode {
-  const shape = status === undefined ? undefined : statusGlyph(status);
-  const spaced = useKept(status === undefined ? undefined : true);
-  return (
+  if (issue === undefined) {
+    return children;
+  }
+  const mark = <StatusGlyph status={issue.status} />;
+  return issue.label === undefined ? (
     <>
-      {/* The marks are drawn from the first status, as the space after them is. */}
-      {spaced === undefined
-        ? null
-        : STATUS_SHAPES.map((glyph) => (
-            <KeptStatusGlyph key={glyph} status={glyph === shape ? status : undefined} />
-          ))}
-      {spaced === undefined ? null : <TextLeaf text={spaced.hidden ? "" : " "} />}
-      <PositionalSlots
-        count={runs.length}
-        slot={(index) => {
-          const run: WordRun | undefined = runs[index];
-          return <KeptWordRun run={run} />;
-        }}
-      />
+      {mark} {children}
     </>
+  ) : (
+    <span className="whitespace-nowrap">
+      {mark} {children}
+    </span>
   );
 }
 
-/** The mark of one of a status's shapes: `status` while the issue's status takes that shape, else
- *  undefined. It is drawn with the first such status and stays, hidden while the status takes
- *  another shape or there is none, with the last status it drew: a mark's shapes are its shape's
- *  alone (`StatusGlyph`), so a status of the same shape changes only its name and its colour. */
-function KeptStatusGlyph({ status }: { status: string | undefined }): ReactNode {
-  const kept = useKept(status);
-  return kept === undefined ? null : <StatusGlyph hidden={kept.hidden} status={kept.value} />;
-}
-
-/** One run of a reference's words as `RefLink` draws them (`wordRuns`). */
-interface WordRun {
-  /** Whether the run holds a deleted post's line, drawn in that line's italic. */
-  readonly deleted: boolean;
-  /** Whether a search marked the run. */
-  readonly marked: boolean;
-  readonly text: string;
-}
-
-/** The runs of a reference that draws no words of its own (`wordsKept`), or that draws its words
- *  elsewhere. */
-const NO_RUNS: readonly WordRun[] = [];
-
-/**
- * The runs a reference's words are drawn in: `text` cut at each stretch a search `marked`, each
- * stretch a run marked whole. With a `name` drawn in place of the words, the runs keep their
- * places and their marks: the first marked run holds the whole name, since none of its
- * characters is one the server matched, or the one run where no search marked any, and every
- * other run is empty. So the answer that names the target, and a target found missing after it,
- * change only what the runs say.
- */
-function wordRuns(
-  text: string,
-  marked: readonly WordStretch[],
-  name: string | undefined,
-  deleted: boolean
-): readonly WordRun[] {
-  if (marked.length === 0) {
-    return [{ deleted: name !== undefined && deleted, marked: false, text: name ?? text }];
-  }
-  const runs: WordRun[] = [];
-  let from = 0;
-  for (const { end, start } of marked) {
-    if (from < start) {
-      runs.push({ deleted: false, marked: false, text: text.slice(from, start) });
-    }
-    runs.push({ deleted: false, marked: true, text: text.slice(start, end) });
-    from = end;
-  }
-  if (from < text.length) {
-    runs.push({ deleted: false, marked: false, text: text.slice(from) });
-  }
-  if (name === undefined) {
-    return runs;
-  }
-  const named = runs.findIndex((run) => run.marked);
-  return runs.map((run, index) => ({
-    deleted: index === named && deleted,
-    marked: run.marked,
-    text: index === named ? name : "",
-  }));
-}
-
-/**
- * One run of a reference's words (`wordRuns`) at its place among them (`PositionalSlots`): a
- * stretch a search marked, under a search mark, or one it did not, as its words' one Text node
- * (`TextLeaf`), in the deleted line's italic while it holds a deleted post's line. It is drawn the
- * first time its run holds words, and stays, empty, while it holds none.
- */
-function KeptWordRun({ run }: { run: WordRun | undefined }): ReactNode {
-  const text = run?.text ?? "";
-  const marked = useKept(text === "" ? undefined : run?.marked);
-  if (marked === undefined) {
-    return null;
-  }
-  const deleted = text !== "" && run?.deleted === true;
-  const words = (
-    <TextLeaf
-      className={deleted ? "italic" : undefined}
-      data-post-deleted={deleted ? "" : undefined}
-      text={text}
-    />
+/** The name a reference standing as its own words, other than an issue, draws in place of them
+ *  once its label resolved: a deleted post's line in the deleted line's italic (`DeletedBody`),
+ *  inside the anchor, so the link stays visible, hoverable and clickable; anything else as its
+ *  label. */
+function drawnName(label: string, deleted: boolean): ReactNode {
+  return deleted ? (
+    <span className="italic" data-post-deleted="">
+      {label}
+    </span>
+  ) : (
+    label
   );
-  return marked.value ? <SearchMark holds={text !== ""}>{words}</SearchMark> : words;
 }
 
 /** A search mark React draws: the element the serializer draws over a run the server marked
  *  (`SEARCH_HIGHLIGHT_SELECTOR`), with the class the surface styles its marks with
- *  (`SearchHighlightClassName`), while it `holds` words. One kept with none is no search mark. */
-function SearchMark({ children, holds }: { children: ReactNode; holds: boolean }): ReactNode {
+ *  (`SearchHighlightClassName`). */
+function SearchMark({ children }: { children: ReactNode }): ReactNode {
   const className = useContext(SearchHighlightClassName);
   return (
     <mark
-      {...(holds ? { [SEARCH_HIGHLIGHT_ATTRIBUTE]: "" } : {})}
-      className={holds && className !== "" ? className : undefined}
+      {...{ [SEARCH_HIGHLIGHT_ATTRIBUTE]: "" }}
+      className={className === "" ? undefined : className}
     >
       {children}
     </mark>
   );
+}
+
+/** `text` with each of the `marked` stretches under a search mark of its own. */
+function markedWords(text: string, marked: readonly WordStretch[]): ReactNode {
+  if (marked.length === 0) {
+    return text;
+  }
+  const drawn: ReactNode[] = [];
+  let from = 0;
+  for (const { end, start } of marked) {
+    if (from < start) {
+      drawn.push(text.slice(from, start));
+    }
+    drawn.push(<SearchMark key={start}>{text.slice(start, end)}</SearchMark>);
+    from = end;
+  }
+  if (from < text.length) {
+    drawn.push(text.slice(from));
+  }
+  return drawn;
 }
 
 /** What makes a reference element a link, or a link-styled span a reader and the hover card take

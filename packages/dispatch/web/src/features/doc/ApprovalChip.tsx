@@ -12,7 +12,6 @@ import {
 } from "../../api/client";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { heldPress } from "../../components/held-press";
-import { KeptLine } from "../../components/kept";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -374,13 +373,14 @@ function RequestChangesDialog({
                   : "Could not request changes. Try again."}
             </p>
           )}
-          {/* The refusal's line, kept from the first refusal and hidden while the reason is
-              written (`components/kept.tsx`). */}
-          <KeptLine
-            className={`text-xs ${page === null ? textMutedOnSurface : ON_PAGE.refusal}`}
-            id={refusalId}
-            text={refusal ?? undefined}
-          />
+          {refusal === null ? null : (
+            <p
+              className={`text-xs ${page === null ? textMutedOnSurface : ON_PAGE.refusal}`}
+              id={refusalId}
+            >
+              {refusal}
+            </p>
+          )}
           <div className="flex items-center justify-end gap-2">
             <button
               // Inside `NoTooltips`, while the write is out, this button reads Close and closes the

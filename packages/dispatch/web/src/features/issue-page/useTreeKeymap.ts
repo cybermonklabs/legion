@@ -271,8 +271,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
    *  (`NodeRow.tsx`), then each other control of the row that no key here presses
    *  (`pressedByAKey`). None of them is in the tab order, the tree being one tab stop, so this
    *  key is how a reader reaches one; Enter on a link the key left the focus on follows it, and
-   *  Enter or Space on a button presses it. A stop under a `hidden` element, one the page keeps
-   *  mounted out of sight (`components/kept.tsx`), is none of them. */
+   *  Enter or Space on a button presses it. */
   const rowStops = (): HTMLElement[] => {
     const row = rowElement();
     if (row === null) return [];
@@ -281,9 +280,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     const controls = [...row.querySelectorAll<HTMLButtonElement>("button")].filter(
       (control) => control.tabIndex < 0 && !control.disabled && !pressedByAKey(control)
     );
-    return [...chips, ...rest.filter((link) => !chips.includes(link)), ...controls].filter(
-      (stop) => stop.closest("[hidden]") === null
-    );
+    return [...chips, ...rest.filter((link) => !chips.includes(link)), ...controls];
   };
   /** Moves to the row `index`, clamped to the tree's ends (`moveToRow`), and clears whatever a
    *  key reported. Where that row is the one holding the focus itself, the key that asked for it

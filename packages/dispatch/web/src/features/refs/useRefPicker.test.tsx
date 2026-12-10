@@ -848,7 +848,6 @@ test("a kept active option scrolls again when a refreshed party list moves its p
     await user.keyboard("{ArrowDown}");
 
     const active = screen.getByRole("option", { selected: true });
-    const activeId = active.id;
     expect(active).toHaveTextContent("Worker");
     expect(screen.getAllByRole("option").indexOf(active)).toBe(1);
     placed.mockClear();
@@ -875,14 +874,10 @@ test("a kept active option scrolls again when a refreshed party list moves its p
       ])
     );
 
-    // Each row is drawn by the slot at its place (`PositionalSlots`), so the session kept
-    // selected is drawn by the third slot now, under the id it had.
-    const moved = screen.getByRole("option", { selected: true });
-    expect(moved.id).toBe(activeId);
-    expect(moved).toHaveTextContent("Worker");
-    expect(screen.getAllByRole("option").indexOf(moved)).toBe(2);
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(screen.getAllByRole("option").indexOf(active)).toBe(2);
     expect(placed).toHaveBeenCalledTimes(1);
-    expect(placed).toHaveBeenLastCalledWith(moved, { block: "nearest" });
+    expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
   } finally {
     placed.mockRestore();
   }
@@ -1234,7 +1229,7 @@ test("an agent whose conversation holds no file says so when its documents are o
   expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]);
 
   await user.keyboard("{ArrowLeft}");
-  await waitFor(() => expect(screen.queryByText(REF_PICKER_PARTS_WORDS.documents.none)).toBeNull());
+  await waitFor(() => expect(screen.queryByTestId("ref-picker-no-parts")).not.toBeInTheDocument());
   expect(comment.value).toBe("@plann");
 });
 
@@ -1300,8 +1295,8 @@ test("a picker holding only stopped roles does not say no agent matches", async 
   expect(screen.getByRole("option")).toHaveTextContent(
     "Reviewer · reviewer · not running, not told"
   );
-  expect(screen.queryByText(REF_PICKER_WORDS.empty)).toBeNull();
-  expect(screen.queryByText(REF_PICKER_PARTY_WORDS.unreachable)).toBeNull();
+  expect(screen.queryByTestId("ref-picker-empty")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("agent-list-unreachable")).not.toBeInTheDocument();
 });
 
 // A role is offered as not running only where a live list that answered names nobody holding
@@ -1349,8 +1344,8 @@ test("an agent list that failed is said by its own line alone, never as Dispatch
       REF_PICKER_PARTY_WORDS.unreachable
     )
   );
-  expect(screen.queryByText(REF_PICKER_WORDS.unreachable)).toBeNull();
-  expect(screen.queryByText(REF_PICKER_WORDS.empty)).toBeNull();
+  expect(screen.queryByTestId("ref-picker-unreachable")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("ref-picker-empty")).not.toBeInTheDocument();
 
   page.listUsers.mockRejectedValue(new Error("network error"));
   await act(async () => {
@@ -1386,7 +1381,7 @@ test("mention suggestions say the agent list is refilling instead of that no age
     expect(screen.getByTestId("agent-list-refilling").textContent).toBe(AGENT_LIST_REFILLING)
   );
   expect(drawnRows()).toContain("Agents: Planner");
-  expect(screen.queryByText(REF_PICKER_WORDS.empty)).toBeNull();
+  expect(screen.queryByTestId("ref-picker-empty")).not.toBeInTheDocument();
   // The row kept from the earlier read draws its agent's running state as unknown, never as not
   // running, while the list it would be judged by is refilling.
   const kept = screen.getByRole("option", { name: /^Planner/ });
@@ -1398,7 +1393,7 @@ test("mention suggestions say the agent list is refilling instead of that no age
   expect(page.search).not.toHaveBeenCalled();
   await waitFor(() => expect(screen.queryAllByRole("option")).toHaveLength(0));
   expect(screen.getByTestId("agent-list-refilling")).toBeInTheDocument();
-  expect(screen.queryByText(REF_PICKER_WORDS.empty)).toBeNull();
+  expect(screen.queryByTestId("ref-picker-empty")).not.toBeInTheDocument();
 });
 
 // A row is an option inside a listbox, which owns only options, so the agent in it is drawn with

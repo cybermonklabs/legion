@@ -29,7 +29,6 @@ import {
 import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
-import { KeptLine } from "./kept";
 import { useTooltips } from "./tooltips";
 
 /**
@@ -222,16 +221,11 @@ export function SplitButton({
       >
         {actionBusy ?? action}
       </button>
-      {/* The action's own reason, where no line of the host's says it: kept from the first
-          refusal and hidden while there is none, as `RefusableButton`'s own line is
-          (`components/kept.tsx`). */}
-      <KeptLine
-        as="span"
-        className="sr-only"
-        id={ownActionReasonId}
-        mark={wordsMark}
-        text={actionRefusalShownBy === undefined ? (actionRefusal ?? undefined) : undefined}
-      />
+      {!isRefused || actionRefusalShownBy !== undefined ? null : (
+        <span className="sr-only" id={ownActionReasonId} {...wordsMark}>
+          {actionRefusal}
+        </span>
+      )}
       <span aria-hidden="true" className={`w-px self-stretch ${ruleLook}`} />
       <button
         aria-expanded={menuOpen}

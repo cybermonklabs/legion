@@ -865,7 +865,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           anchorRef={triggerRef}
           className={`max-h-72 w-64 max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.panel}`}
           focusOnOpen={focusOnOpen}
-          footSpacer
           id={panelId}
           onDismiss={(how) => onOpenChange(false, how)}
           // A pointer tick in a multi-select scrolls nothing. Firefox otherwise follows the moved

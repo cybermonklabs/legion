@@ -86,37 +86,35 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers("ThreadItem | CommentThread | address prop | issueKey={issueKey}", issueAddress),
   ...answers("ThreadItem | CommentThread | address prop | row={row}", returns("comment")),
-  ...answers("ThreadItem | CommentThread | address prop | hidden={hidden}", returns("comment")),
   ...answers(
     'ThreadItem | MessageThread | conditional | switch (row.kind) case "message"',
     returns("message")
   ),
   ...answers("ThreadItem | MessageThread | address prop | issueKey={issueKey}", issueAddress),
   ...answers("ThreadItem | MessageThread | address prop | row={row}", returns("message")),
-  ...answers("ThreadItem | MessageThread | address prop | hidden={hidden}", returns("message")),
   ...answers(
     'ThreadItem | AskThreadItem | conditional | switch (row.kind) case "ask"',
     returns("ask")
   ),
   ...answers("ThreadItem | AskThreadItem | address prop | row={row}", returns("ask")),
-  ...answers("ThreadItem | AskThreadItem | address prop | hidden={hidden}", returns("ask")),
   ...answers('ItemBody | ThreadItem | conditional | switch (item.kind) case "thread"', allReturns),
   ...answers("ItemBody | ThreadItem | address prop | issueKey={issue.key}", issueAddress),
   ...answers("ItemBody | ThreadItem | address prop | row={item.row}", allReturns),
-  ...answers("ItemBody | ThreadItem | address prop | hidden={hidden}", allReturns),
 
-  ...answers("WaitingList | ItemBody | key | <li key={key}>", allPages, allReturns),
-  ...answers("WaitingList | ItemBody | conditional | <li hidden={kept.hidden}>", allReturns),
-  ...answers("WaitingList | ItemBody | conditional | drawn by rows.map(…)", allPages, allReturns),
-  ...answers("WaitingList | ItemBody | conditional | <ol hidden={list.hidden}>", allReturns),
-  ...answers("WaitingList | ItemBody | conditional | !(list === undefined) ? …", allReturns),
+  ...answers(
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the census key contains the JSX key's source text.
+    "WaitingList | ItemBody | key | <li key={`${item.kind}-${item.id}`}>",
+    allPages,
+    allReturns
+  ),
+  ...answers("WaitingList | ItemBody | conditional | drawn by shown.map(…)", allPages, allReturns),
+  ...answers("WaitingList | ItemBody | conditional | !(items.length === 0) ? …", allReturns),
   ...answers(
     "WaitingList | ItemBody | conditional | !(items === undefined || issue === undefined) ? …",
     allReturns
   ),
   ...answers("WaitingList | ItemBody | address prop | issue={issue}", issueAddress),
-  ...answers("WaitingList | ItemBody | address prop | item={kept.value}", allReturns),
-  ...answers("WaitingList | ItemBody | address prop | hidden={kept.hidden}", allReturns),
+  ...answers("WaitingList | ItemBody | address prop | item={item}", allReturns),
   ...answers("DashboardTab | WaitingList | address prop | drawn={drawn}", allPages),
   ...answers("DashboardTab | WaitingList | address prop | issue={issue.data}", issueAddress),
   ...answers(

@@ -13,7 +13,6 @@ import type {
   MessageWithTrees,
 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
-import { useKept } from "../../components/kept";
 import { PinButton } from "../../components/PinButton";
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -115,31 +114,18 @@ const CORNER_MARK = "absolute -top-2 right-2 z-[1]";
  *  `items-baseline` byline would push the pill down and grow the row by a pixel. So a byline
  *  holding the mark is already the height it will be once the read mark clears it a second later,
  *  and no card moves under a reader's finger. `corner` hangs it over the card's corner
- *  (`CORNER_MARK`).
- *
- *  Once drawn, the mark stays mounted for the card's life and is hidden while the conversation
- *  reads as read, which it also does while the boundary is read again after the read mark moved
- *  it (`components/kept.tsx`): the read mark clears every mark about a second after the tab is
- *  shown, under a reader who may be typing in one of its boxes. */
+ *  (`CORNER_MARK`). */
 export function UnreadMark({ at, corner = false }: { at: string; corner?: boolean }): ReactNode {
-  const kept = useKept(useUnread(at) ? true : undefined);
-  if (kept === undefined) return null;
-  // In the corner, the corner's box is what is hidden.
+  const unread = useUnread(at);
+  if (!unread) return null;
   const mark = (
     <span
       className={`inline-flex h-5 shrink-0 items-center self-center rounded-full px-2 text-xs leading-none font-semibold ${surfaceMutedBg} ${linkText}`}
-      hidden={!corner && kept.hidden}
     >
       New
     </span>
   );
-  return corner ? (
-    <div className={CORNER_MARK} hidden={kept.hidden}>
-      {mark}
-    </div>
-  ) : (
-    mark
-  );
+  return corner ? <div className={CORNER_MARK}>{mark}</div> : mark;
 }
 
 /** The delivery a reply into this thread inherits: the root's target, in the mode of the
@@ -679,7 +665,7 @@ export function CommentTurn({
    *  and a card that never draws one cannot move the thread's rows when it goes. The mark is
    *  written from that same card a second after it is on screen, and the `lastReadSeq` it moves
    *  is in the `unreadBoundary` read's key, so the read re-enters `isPending`, `unreadFrom` goes
-   *  undefined and every `New` is hidden - under whatever the reader is pressing in the thread. */
+   *  undefined and every `New` unmounts - under whatever the reader is pressing in the thread. */
   hideUnreadMark?: boolean;
   isClosed: boolean;
   isPhone?: boolean;

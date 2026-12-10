@@ -5,7 +5,6 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
-import { SHOWN_STATUS_MARK } from "../../__tests__/status-marks";
 import { ApiError, api } from "../../api/client";
 import type {
   Agent,
@@ -70,10 +69,9 @@ function words(element: HTMLElement): string {
 const CORE_1_NAME = "CORE-1, In progress, Fix the thing";
 
 /** Expects `element` to draw CORE-1 as its status mark then its key, on one line, and never its
- *  title: the mark names the status, and the key is the only text drawn. The mark is the one
- *  shown: one kept for another status is hidden by its inline style (`StatusGlyph`). */
+ *  title: the mark names the status, and the key is the only text drawn. */
 function expectMarkAndKey(element: Element | null): void {
-  const mark = element?.querySelector(SHOWN_STATUS_MARK);
+  const mark = element?.querySelector("svg[data-status-glyph]");
   expect(mark).toHaveAttribute("aria-label", "In progress");
   expect(mark).toHaveAttribute("data-status-glyph", "◐");
   expect(mark?.parentElement).toHaveClass("whitespace-nowrap");

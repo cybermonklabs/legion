@@ -17,7 +17,6 @@ import {
   useState,
 } from "react";
 
-import { PositionalSlots, useKept, useTextLeaf, whileShown } from "../../components/kept";
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
@@ -37,7 +36,6 @@ import { RefPickerList } from "../refs/RefPickerList";
 import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
-import { registerSharedDraftField, type SharedDraft } from "./shared-draft-guard";
 import { markHostEdit, replaceInTextarea } from "./textarea-edit";
 import { useTextareaHistory } from "./textarea-history";
 import { textareaListKey } from "./textarea-list-tab";
@@ -75,33 +73,12 @@ function fitLookLine(node: HTMLTextAreaElement, minimumHeight = 0): number {
   return minimum;
 }
 
-/**
- * One entry of the box's list of who its write is delivered to, kept at its place while the box
- * is mounted (`components/kept.tsx`): `target`'s address as code, or the name the host gives it
- * (`nameOf`), and hidden with no words while the list holds no target at this place.
- */
-function MentionTarget({
-  className,
-  nameOf,
-  target,
-}: {
-  className: string;
-  nameOf: ((target: string) => string) | undefined;
-  target: string | undefined;
-}): ReactNode {
-  const kept = useKept(target);
-  const words = target === undefined ? "" : nameOf === undefined ? target : nameOf(target);
-  // A host names its targets or does not for as long as the box is mounted, so the entry keeps
-  // one of the two leaves for good: the address in a `<code>`, or the name as the entry's own.
-  const address = useTextLeaf<HTMLElement>(nameOf === undefined ? words : "");
-  const name = useTextLeaf<HTMLLIElement>(nameOf === undefined ? "" : words);
-  // A slot is first drawn for a target (`PositionalSlots`), so it always keeps one.
-  if (kept === undefined) return null;
-  return (
-    <li className={className} hidden={kept.hidden} ref={nameOf === undefined ? undefined : name}>
-      {nameOf === undefined ? <code ref={address} /> : null}
-    </li>
-  );
+/** An ask's unsent draft that other mounted boxes may show too: its answer
+ *  (`inbox/answer-drafts.ts`) or its reply (`inbox/reply-drafts.ts`), by its store and its ask.
+ *  Every box that shows one keeps one undo history (`MentionField`'s `sharedDraft`). */
+export interface SharedDraft {
+  readonly askId: string;
+  readonly store: "answer" | "reply";
 }
 
 /** One edit of the field: the text now, and the edit the browser named, which a host following
@@ -258,10 +235,9 @@ export function MentionField({
   /** How tall the box starts, in lines. */
   readonly rows?: number;
   /** The ask draft the box shows where other mounted boxes may show it too: the ask's unsent
-   *  answer or reply, by its store and its ask. The box is registered with the shared-draft guard
-   *  under it while it shows it (`shared-draft-guard.ts`), and keeps one undo history with every
-   *  other box that shows it (`useTextareaHistory`'s `draft`). None for a box whose text is its
-   *  own, a recorded answer being changed included. */
+   *  answer or reply, by its store and its ask. The box keeps one undo history with every other
+   *  box that shows it (`useTextareaHistory`'s `draft`). None for a box whose text is its own, a
+   *  recorded answer being changed included. */
   readonly sharedDraft?: SharedDraft;
   /** How the list of who this box's write is delivered to names itself and each of them, where
    *  the host has words of its own (the issue page's box): its accessible name, and each target
@@ -313,11 +289,6 @@ export function MentionField({
    *  (`draftParties`): a box whose write delivers nothing names nobody, whatever it cites. */
   const parties = useMemo(() => (delivered ? draftParties(body).targets : []), [body, delivered]);
   const { open } = picker;
-  // The list of who the write is delivered to, from the draft's first party, and the picker's own
-  // row in a host's look, from its first opening, stay while the box does, hidden while empty or
-  // closed (`components/kept.tsx`).
-  const targetList = useKept(parties.length === 0 ? undefined : true);
-  const pickerRow = useKept(open ? true : undefined);
   // The key handler and the handle below read the picker as it stands rather than as the render
   // that bound them saw it, so neither is bound again on a keystroke.
   const pickerNow = useRef(picker);
@@ -350,11 +321,12 @@ export function MentionField({
     write: (text) => onChange({ body: text }),
   });
   /** A row taken: the picker says what to write and which stretch of the draft it replaces, and
-   *  the field writes it as an edit of the browser's own (`replaceInTextarea`), which one undo
-   *  takes back and which reaches the host as any edit does (`changed`). A party's pick writes the
-   *  link that names it, which is what the body is read for; nothing is recorded beside the words.
-   *  Where the browser makes no such edit, the field writes the text itself, noted as an edit of
-   *  the box's own (`markHostEdit`), which one undo takes back too. */
+   *  the field writes it as a native edit of the browser's (`replaceInTextarea`), which fires
+   *  `input`, so the box's own undo history records it as one step, and which reaches the host as
+   *  any edit does (`changed`). A party's pick writes the link that names it, which is what the
+   *  body is read for; nothing is recorded beside the words. Where the browser makes no such edit,
+   *  the field writes the text itself, noted as an edit of the box's own (`markHostEdit`), which
+   *  the history takes as one step too. */
   const takePick = (insertion: RefPickerInsertion) => {
     const node = element.current;
     if (
@@ -436,17 +408,6 @@ export function MentionField({
     [attachHistory]
   );
 
-  // The box is registered under its draft from its mount, or from the render that gives it the
-  // draft, until it unmounts or shows another draft, so every box mounted with a peer is in the
-  // guard's group whenever the draft changes.
-  const sharedStore = sharedDraft?.store;
-  const sharedAsk = sharedDraft?.askId;
-  useLayoutEffect(() => {
-    const node = element.current;
-    if (node === null || sharedStore === undefined || sharedAsk === undefined) return;
-    return registerSharedDraftField(node, { askId: sharedAsk, store: sharedStore });
-  }, [sharedAsk, sharedStore]);
-
   // A fit holds for the width it was measured at: on a phone the issue page's line gives the box
   // its whole width while it holds the focus and shares it with Send once the focus leaves, so a
   // draft fitted while focused takes more lines after. The box is fitted again whenever its width
@@ -468,6 +429,7 @@ export function MentionField({
 
   // A box in a host's look grows with what is typed and shrinks on deletion or a send, including
   // the host's own writes. A width or look change discards the previous minimum above.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the body is the trigger; the box is read as it stands
   useLayoutEffect(() => {
     const node = element.current;
     if (look === undefined || node === null) return;
@@ -540,33 +502,25 @@ export function MentionField({
           {...(askAnswer ? { "data-ask-answer": "", "data-asking-back": askingBack } : {})}
         />
       </label>
-      {targetList === undefined ? null : (
+      {parties.length === 0 ? null : (
         <ul
+          aria-label={targets?.label ?? "Mention targets"}
           className={
             look === undefined
               ? `flex flex-wrap gap-2 text-xs ${tooltips ? textPrimaryOnSurface : ""}`
               : "sr-only"
           }
-          hidden={targetList.hidden}
-          {...whileShown(targetList, { "aria-label": targets?.label ?? "Mention targets" })}
         >
-          <PositionalSlots
-            count={parties.length}
-            slot={(index) => {
-              const target: string | undefined = parties[index];
-              return (
-                <MentionTarget
-                  className={`rounded-full border px-2 py-1 ${tooltips ? "" : `max-w-full [overflow-wrap:anywhere] ${ON_PAGE.mentions}`}`}
-                  nameOf={targets?.nameOf}
-                  target={target}
-                />
-              );
-            }}
-          />
+          {parties.map((target) => (
+            <li
+              className={`rounded-full border px-2 py-1 ${tooltips ? "" : `max-w-full [overflow-wrap:anywhere] ${ON_PAGE.mentions}`}`}
+              key={target}
+            >
+              {targets === undefined ? <code>{target}</code> : targets.nameOf(target)}
+            </li>
+          ))}
         </ul>
       )}
-      {/* The list is drawn from its first opening, then stays mounted with the box and is hidden
-          while it is closed (`RefPickerList`). */}
       {look === undefined ? (
         // The list follows the field and its target chips in the page's flow, so a change of the
         // fitted height or of the chips moves it. Targets are addresses, which hold no space.
@@ -577,16 +531,15 @@ export function MentionField({
           picker={picker}
           words={pickerWords}
         />
-      ) : pickerRow === undefined ? null : (
+      ) : open ? (
         // The host's line is one row of its own controls, so the open list takes a row of its own
         // at the line's end, which the host's line wraps to. A flex item is no narrower than its
         // content's min-content width (`min-width: auto`), so the wrapper takes `min-w-0`: a picker
         // row's long label, cut to one line, would otherwise widen the page past a phone's screen.
-        // Closed, the wrapper is hidden, so it takes no row of the line.
-        <div className="order-last min-w-0 basis-full" hidden={pickerRow.hidden}>
+        <div className="order-last min-w-0 basis-full">
           <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
         </div>
-      )}
+      ) : null}
       {description === undefined ? null : (
         <p className="sr-only" id={descriptionId}>
           {description}

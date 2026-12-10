@@ -8,7 +8,6 @@ import {
   DOCUMENT_SCROLL_ATTRIBUTE,
   FOOT_LAYERS,
   MARK_ATTRIBUTE,
-  SPACER_ATTRIBUTE,
   useFootInset,
 } from "../../hooks/useFootInset";
 
@@ -131,22 +130,13 @@ test("a box sticky to the top lifts nothing, even where its bottom edge meets th
 
 /** The frame's column (`IssueOutlinePage.tsx`), a column flexbox whose content the document
  *  scrolls, holding the outline's last row and, while `box`, the box at the column's foot at
- *  `order` (`slots/foot.tsx`). Only a column declaring its permanent spacer can put room above it. */
-function FrameColumn({
-  box,
-  order,
-  spacer = true,
-}: {
-  box: boolean;
-  order: number;
-  spacer?: boolean;
-}): ReactNode {
+ *  `order` (`slots/foot.tsx`). */
+function FrameColumn({ box, order }: { box: boolean; order: number }): ReactNode {
   return (
     <div
       data-testid="column"
       style={{ display: "flex", flexDirection: "column" }}
       {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
-      {...(spacer ? { [SPACER_ATTRIBUTE]: "" } : {})}
     >
       <p data-testid="row">The outline's last row.</p>
       {box ? <FootBox gap={0} height={56} style={{ ...HELD, order }} /> : null}
@@ -201,29 +191,6 @@ test("the frame's column takes the room above a box sticky to its foot that its 
     expect(column()).not.toHaveAttribute(MARK_ATTRIBUTE);
     under.unmount();
   } finally {
-    Reflect.deleteProperty(document, "elementsFromPoint");
-  }
-});
-
-test("an undeclared document column takes no spacer room above its bottom-sticky box", async () => {
-  Object.defineProperty(document, "elementsFromPoint", {
-    configurable: true,
-    value: () => [screen.getByTestId("float"), screen.getByTestId("row")],
-  });
-  const view = render(
-    <>
-      <FrameColumn box order={1} spacer={false} />
-      <Float />
-    </>
-  );
-  try {
-    await nextFrame();
-    const column = screen.getByTestId("column");
-    expect(column).not.toHaveAttribute(MARK_ATTRIBUTE);
-    expect(column.style.getPropertyValue(CLEARANCE_PROPERTY)).toBe("");
-    expect(column.style.paddingBottom).toBe("");
-  } finally {
-    view.unmount();
     Reflect.deleteProperty(document, "elementsFromPoint");
   }
 });

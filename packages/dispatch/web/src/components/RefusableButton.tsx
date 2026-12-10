@@ -8,7 +8,6 @@ import {
   secondaryButton,
   secondaryButtonCompact,
 } from "../theme/shell-classes";
-import { KeptLine } from "./kept";
 import { useTooltips } from "./tooltips";
 
 /** Each look whole, refused or not: the `refused:` variant (`styles.css`) paints `disabled` and
@@ -123,15 +122,11 @@ export function RefusableButton({
       >
         {busy ?? children}
       </button>
-      {/* The button's own line, where no line on screen says the reason: kept from the first
-          refusal and hidden while there is none (`components/kept.tsx`), as a box whose
-          emptiness refuses the button ends its refusal at the first key typed into it. */}
-      <KeptLine
-        as="span"
-        className="sr-only"
-        id={ownReasonId}
-        text={refusalShownBy === undefined ? (refusal ?? undefined) : undefined}
-      />
+      {refusal === null || refusalShownBy !== undefined ? null : (
+        <span className="sr-only" id={ownReasonId}>
+          {refusal}
+        </span>
+      )}
     </>
   );
 }

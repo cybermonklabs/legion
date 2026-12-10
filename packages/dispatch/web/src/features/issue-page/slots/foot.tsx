@@ -24,9 +24,9 @@ import type { SlotProps } from "../slot-props";
  * (`useFootInset`), so the shell's floats - the update banner, the status corner - keep clear
  * of it while it has a box on the screen, riding above it.
  *
- * The mark and the wrapper are the column's last items, at `order: 1`, so the permanent spacer
- * declared on that gap-free column lands above both at `order: 0` (`styles.css`). Only its height
- * changes while a float lies over the outline: the column takes room above the box, not under it
+ * The mark and the wrapper are the column's last items, at `order: 1`, so the spacer that
+ * `styles.css` draws at `order: 0` in a column holding end room lands above both. While a float
+ * lies over the outline, the column takes that room for it above the box, not under it
  * (`FOOT_LAYERS`, "Why the room goes above an element sticky to the document's foot"): the box
  * stays at the foot, the floats above it stay where they are, and at the end of the scroll the
  * outline's last row ends 1rem above the highest of them.

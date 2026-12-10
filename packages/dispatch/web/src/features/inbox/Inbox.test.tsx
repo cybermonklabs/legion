@@ -7645,8 +7645,7 @@ test("the bar's Snooze, held while its write is out, keeps the focus and sends n
     await user.click(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     expect(trigger).toHaveFocus();
-    // A list kept on the page is hidden (`components/kept.tsx`), which the query passes over.
-    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
     expect(snoozeAsk).toHaveBeenCalledTimes(2);
 
     await act(async () => {

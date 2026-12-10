@@ -175,15 +175,14 @@ test("a card survives a held-button drag that leaves its reference and comes bac
   const turns = page.getByRole("list", { name: "Conversation turns" });
   const link = turns.getByRole("link", { name: "Hover target" });
   await expect(link).toBeVisible();
-  // The dwell's read mark hides the `New` mark and moves the reference 24 px up; settle it
+  // The dwell's read mark drops the `New` mark and moves the reference 24 px up; settle it
   // first. The dwell is a page timer (`DWELL_MS`), so the page's own clock spends it, and the
-  // jump repeats because the mark is written only once the observer has reported the turn. The
-  // hidden mark stays in the page, so the shown ones are counted.
+  // jump repeats because the mark is written only once the observer has reported the turn.
   await expect
     .poll(
       async () => {
         await page.clock.runFor(DWELL_MS);
-        return turns.getByText("New", { exact: true }).filter({ visible: true }).count();
+        return turns.getByText("New", { exact: true }).count();
       },
       { intervals: [50, 50, 100, 200, 500] }
     )
@@ -235,15 +234,14 @@ test("a card survives a held-button move from the card back onto its reference @
   const turns = page.getByRole("list", { name: "Conversation turns" });
   const link = turns.getByRole("link", { name: "Hover target" });
   await expect(link).toBeVisible();
-  // The dwell's read mark hides the `New` mark and moves the reference 24 px up; settle it
+  // The dwell's read mark drops the `New` mark and moves the reference 24 px up; settle it
   // first. The dwell is a page timer (`DWELL_MS`), so the page's own clock spends it, and the
-  // jump repeats because the mark is written only once the observer has reported the turn. The
-  // hidden mark stays in the page, so the shown ones are counted.
+  // jump repeats because the mark is written only once the observer has reported the turn.
   await expect
     .poll(
       async () => {
         await page.clock.runFor(DWELL_MS);
-        return turns.getByText("New", { exact: true }).filter({ visible: true }).count();
+        return turns.getByText("New", { exact: true }).count();
       },
       { intervals: [50, 50, 100, 200, 500] }
     )

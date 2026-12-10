@@ -8,7 +8,6 @@ import { holdReadThrough } from "../../api/read-bound";
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
-import { noGapAfterLastShown, useKept, whileShown } from "../../components/kept";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
@@ -35,7 +34,7 @@ import { type DocumentOwner, itemRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
-import { EarlierReplies, useFoldInPlace } from "../threads/EarlierReplies";
+import { EarlierReplies } from "../threads/EarlierReplies";
 import {
   type QuoteRef,
   useFieldTextarea,
@@ -68,39 +67,28 @@ import { clearReplyDraft, setReplyDraft, useReplyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
 import { UnsentText } from "./UnsentText";
 
-/** One reply of an ask's thread. A reply folded while it stood among the shown ones stays where
- *  it stands (`useFoldInPlace`), kept mounted and hidden (`components/kept.tsx`), with no mark of
- *  its own; the open fold draws it in its own list. */
 function AskReply({
   comment,
   current = false,
-  folded = false,
   markRef,
   owner,
   threadOn,
 }: {
   comment: CommentWithTrees;
   current?: boolean;
-  /** Whether the reply stands folded in the thread's list, hidden. */
-  folded?: boolean;
   markRef?: DwellRef;
   /** The project document that owns a reply with no issue, so the reply can name its own
    *  `dispatch://` reference (`itemRoute`). */
   owner?: DocumentOwner;
   threadOn?: OpenAskOwner | null;
 }): ReactNode {
-  const listed = useKept(folded ? undefined : true);
   const reference = itemRoute("comment", comment, owner);
-  if (listed === undefined) return null;
   return (
     <li
+      aria-current={current ? "true" : undefined}
       className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
-      hidden={listed.hidden}
+      data-reply=""
       ref={markRef}
-      {...whileShown(listed, {
-        "aria-current": current ? ("true" as const) : undefined,
-        "data-reply": "",
-      })}
     >
       <div className={textPrimaryOnSurfaceMuted}>
         <PostBody
@@ -613,14 +601,12 @@ export function AskThread({
 }: AskThreadProps): ReactNode {
   const replies = thread.data?.replies ?? [];
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
-  const layout = threadLayout({
+  const { composerFirst, folded, shown } = threadLayout({
     collapse: true,
     order,
     replies,
     unread,
   });
-  const { composerFirst, folded } = layout;
-  const fold = useFoldInPlace(replies, layout);
   const newestReply = replies.at(-1);
   // A link to a reply the fold holds seeds the control open, so the reply it names is on screen
   // rather than behind a control the reader must find. Seeding, not overriding: once the reader
@@ -628,13 +614,12 @@ export function AskThread({
   const showAll = showAllReplies ?? folded.some((comment) => comment.id === currentReplyId);
 
   const replyList =
-    fold.listed.length === 0 ? null : (
-      <ul className={`space-y-2 ${noGapAfterLastShown}`}>
-        {fold.listed.map((comment) => (
+    shown.length === 0 ? null : (
+      <ul className="space-y-2">
+        {shown.map((comment) => (
           <AskReply
             comment={comment}
             current={comment.id === currentReplyId}
-            folded={fold.folded.has(comment.id)}
             key={comment.id}
             markRef={comment === newestReply ? markNewest : undefined}
             owner={owner}
@@ -644,16 +629,11 @@ export function AskThread({
       </ul>
     );
   // The fold and what it holds are one block, drawn furthest from the newest message: under the
-  // question in Oldest first, at the foot of the thread in Newest first. Open, it draws every
-  // folded reply, a reply standing hidden in the list too; the press that opens it lets those go
-  // (`release`).
-  const foldControl = (
+  // question in Oldest first, at the foot of the thread in Newest first.
+  const fold = (
     <EarlierReplies
       count={folded.length}
-      onToggle={() => {
-        if (!showAll) fold.release();
-        setShowAllReplies(!showAll);
-      }}
+      onToggle={() => setShowAllReplies(!showAll)}
       open={showAll}
       replies={(id) => (
         <ul className="space-y-2" id={id}>
@@ -690,9 +670,9 @@ export function AskThread({
       {/* Three slots, so a change of order moves the ends and leaves the replies where they
           are: the box the reader writes in sits next to the newest message, the fold over the
           earlier replies furthest from it. */}
-      {composerFirst ? composer : foldControl}
+      {composerFirst ? composer : fold}
       {replyList}
-      {composerFirst ? foldControl : composer}
+      {composerFirst ? fold : composer}
     </section>
   );
 }

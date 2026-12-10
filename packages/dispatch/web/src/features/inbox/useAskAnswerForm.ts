@@ -40,8 +40,7 @@ import { TIMING_MARK } from "../../lib/timing-contract";
 import { appendToDraft, type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import type { AskAnswered } from "../ask-body/ask-writes";
-import type { MentionFieldHandle } from "../conversation/MentionField";
-import type { SharedDraft } from "../conversation/shared-draft-guard";
+import type { MentionFieldHandle, SharedDraft } from "../conversation/MentionField";
 import { appendUploadText } from "../conversation/textarea-edit";
 import {
   type FormRefusalPress,

@@ -31,7 +31,6 @@ import {
 } from "../../api/client";
 import type { Agent, AskUrgency } from "../../api/types";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
-import { noGapAfterLastShown } from "../../components/kept";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -2085,17 +2084,13 @@ function OutlineControls({
         </div>
       </div>
       {/* Why Send refuses, once the reader has pressed it (`pressedReason`), on a line Send names
-          as its description: off screen, and holding a space, until that press. The line keeps
-          its one Text node whatever it says, as `RefusableButton`'s own line does, so the first
-          key typed into the box, which ends the refusal the press drew, takes no node out of the
-          page (`components/kept.tsx`). It is never `hidden`: a status line stays in the
-          accessibility tree, so its words are announced as they come. */}
+          as its description: empty, and off screen, until that press. */}
       <p
         className={pressedReason === undefined ? "sr-only" : `text-sm ${quietTone}`}
         id={pressedReasonId}
         role="status"
       >
-        {pressedReason ?? " "}
+        {pressedReason}
       </p>
       {controls.keptOffers}
       <ComposerGoneStatementOffers
@@ -2192,7 +2187,7 @@ function renderComposerAskOptionRow(
   const { addAskOption, updateAskOption } = askFields;
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2" key={option.id}>
-      <div className={`space-y-2 ${noGapAfterLastShown}`}>
+      <div className="space-y-2">
         <MentionField
           body={option.label}
           fieldRef={(handle) => {

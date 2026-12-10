@@ -24,7 +24,6 @@ import {
   useContext,
   useEffect,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -32,7 +31,6 @@ import {
 } from "react";
 
 import { ChevronIcon } from "../../components/DisclosureToggle";
-import { PositionalSlots, useKept, useTextLeaf } from "../../components/kept";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -95,12 +93,7 @@ import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
-import {
-  type ReferenceKeys,
-  ReferenceTriggers,
-  SPARE_TRIGGER_ITEM,
-  writeTriggerPick,
-} from "./ReferenceTriggers";
+import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
@@ -423,10 +416,6 @@ const NO_COMMANDS: readonly AgentStreamCommand[] = [];
 /** The character that opens the slash list and starts the token a pick replaces or drops. */
 const SLASH = "/";
 
-/** A list of the composer's that shows: assistant-ui keeps each closed one mounted and hidden
- *  (`forceMount`), and a closed list takes no key. */
-const OPEN_LIST = '[role="listbox"]:not([hidden])';
-
 /** Where the `/name` token that starts at `offset` ends: at the first space after the slash,
  *  else at the end of the message. The span a command pick replaces (`slashAtCaret`) and a mode
  *  pick drops. */
@@ -515,13 +504,6 @@ function itemMode(item: Unstable_TriggerItem): MessageDeliveryMode | undefined {
   return typeof mode === "string" ? deliveryMode(mode) : undefined;
 }
 
-/** The muted note a row of the list carries: a delivery mode's, a command's that only the
- *  session's terminal runs, or none. */
-function itemNote(item: Unstable_TriggerItem): string | undefined {
-  if (itemMode(item) !== undefined) return "delivery mode";
-  return item.metadata?.terminalOnly === true ? "terminal only" : undefined;
-}
-
 /**
  * The delivery modes the list offers, in the order the "Send as" select has them and narrowed by
  * what the person typed after the slash. They lead the list: there are at most three of them, and
@@ -577,41 +559,22 @@ function matchingCommands(
     }));
 }
 
-/** One slot of the list (`PositionalSlots`, `components/kept.tsx`), for `item`, the list's item at
- *  the slot's place: a mode's label, or a command's name and its description, with a muted note
- *  where the row is a delivery mode or a command only the session's terminal runs. The
- *  highlighted row stays in view as the arrows move through a list taller than the popover. The
- *  note and the description are kept from the first item that has one, each hidden while the item
- *  has none, and while the list holds no item at the slot's place the slot is hidden, its item the
- *  last one it drew, spare (`SPARE_TRIGGER_ITEM`). */
-function CommandItem({
-  index,
-  item,
-}: {
-  index: number;
-  item: Unstable_TriggerItem | undefined;
-}): ReactNode {
-  const { highlightedIndex, items } = unstable_useTriggerPopoverScopeContext();
-  const kept = useKept(item);
-  const highlighted = item !== undefined && highlightedIndex === index;
-  const highlightedId = items[highlightedIndex]?.id;
+/** One row of the list: a mode's label, or a command's name and its description, with a muted
+ *  note where the row is a delivery mode or a command only the session's terminal runs. The
+ *  highlighted row stays in view as the arrows move through a list taller than the popover. */
+function CommandItem({ index, item }: { index: number; item: Unstable_TriggerItem }): ReactNode {
+  const highlighted = unstable_useTriggerPopoverScopeContext().highlightedIndex === index;
   const row = useRef<HTMLButtonElement>(null);
-  // It runs whenever this slot comes to draw the highlighted row, a row a rerank moved here
-  // included, and whenever the highlighted row this slot draws is another one.
   useEffect(() => {
     const highlightedRow = row.current;
-    if (highlighted && highlightedId !== undefined && highlightedRow !== null) {
-      placeInView(highlightedRow, { block: "nearest" });
-    }
-  }, [highlighted, highlightedId]);
-  const note = item === undefined ? undefined : itemNote(item);
-  const label = useTextLeaf<HTMLSpanElement>(item?.label ?? "");
-  const noted = useTextLeaf<HTMLSpanElement>(note ?? "");
-  const described = useTextLeaf<HTMLSpanElement>(item?.description ?? "");
-  const noteLine = useKept(note === undefined ? undefined : true);
-  const descriptionLine = useKept(item?.description === undefined ? undefined : true);
-  // A slot is first drawn for an item (`PositionalSlots`), so it always keeps one.
-  if (kept === undefined) return null;
+    if (highlighted && highlightedRow !== null) placeInView(highlightedRow, { block: "nearest" });
+  }, [highlighted]);
+  const note =
+    itemMode(item) !== undefined
+      ? "delivery mode"
+      : item.metadata?.terminalOnly === true
+        ? "terminal only"
+        : undefined;
   return (
     // Below 1280 px, where a pointer of the device is coarse, the touch rule in `styles.css`
     // makes the button `inline-flex` with centred items. The two lines stack explicitly and
@@ -620,45 +583,34 @@ function CommandItem({
       className={`flex min-h-11 w-full flex-col rounded-lg border px-3 py-2 text-left text-sm ${cardHoverBorder} ${
         highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
       }`}
-      hidden={kept.hidden}
       index={index}
-      item={kept.value}
+      item={item}
       // Keeps the caret in the message, so the person types on after picking.
       onMouseDown={(event) => event.preventDefault()}
       ref={row}
-      {...(kept.hidden ? SPARE_TRIGGER_ITEM : undefined)}
     >
       <span className="flex items-baseline gap-2 self-stretch">
-        <span className={`font-medium ${textPrimaryOnSurface}`} ref={label} />
-        {noteLine === undefined ? null : (
-          <span
-            className={`text-xs ${textOptionDescription}`}
-            hidden={noteLine.hidden}
-            ref={noted}
-          />
+        <span className={`font-medium ${textPrimaryOnSurface}`}>{item.label}</span>
+        {note === undefined ? null : (
+          <span className={`text-xs ${textOptionDescription}`}>{note}</span>
         )}
       </span>
-      {/* Whole, on as many lines as it takes (INFRA-812, R5): a row of this list is read to
-          learn what the command does, and an ellipsis there hides the half that says it. */}
-      {descriptionLine === undefined ? null : (
-        <span
-          className={`self-stretch text-xs ${textOptionDescription}`}
-          hidden={descriptionLine.hidden}
-          ref={described}
-        />
+      {item.description === undefined ? null : (
+        // Whole, on as many lines as it takes (INFRA-812, R5): a row of this list is read to
+        // learn what the command does, and an ellipsis there hides the half that says it.
+        <span className={`self-stretch text-xs ${textOptionDescription}`}>{item.description}</span>
       )}
     </ComposerPrimitive.Unstable_TriggerPopoverItem>
   );
 }
 
 /**
- * Writes `text` over `[start, end)` of the composer's box as an edit of the browser's own
- * (`replaceInTextarea`), which one undo takes back apart from what was typed before it:
- * assistant-ui's own write of the composer's text is no step the browser's undo sees. Only while
- * the box holds the focus, since the browser edits the box that holds it: a pick made while the
- * focus is on another element or on none moves no focus to the box, so this answers
- * "unavailable" and the pick keeps the composer's own write. A box that takes no typing refuses
- * the pick wherever the focus is.
+ * Writes `text` over `[start, end)` of the composer's box as a native edit of the browser's
+ * (`replaceInTextarea`), which fires `input`, so the box's own undo history records it as one
+ * step apart from what was typed before it. Only while the box holds the focus, since the
+ * browser edits the box that holds it: a pick made while the focus is on another element or on
+ * none moves no focus to the box, so this answers "unavailable" and the pick keeps the
+ * composer's own write. A box that takes no typing refuses the pick wherever the focus is.
  */
 function slashEdit(
   box: HTMLTextAreaElement | null,
@@ -672,7 +624,7 @@ function slashEdit(
 }
 
 /**
- * A pick from the list, made in the box as an edit of the browser's own where it can be
+ * A pick from the list, made in the box as a native edit of the browser's where it can be
  * (`slashEdit`). The popover takes one selection override, so this one serves both kinds of row,
  * over the open popover's own `/` token, wherever in the message that sits (`triggerOffset`,
  * written by the matcher). A box that takes no typing takes neither kind of pick.
@@ -687,7 +639,7 @@ function slashEdit(
  * so a mode row is this override's alone: it drops the `/name` the person typed and one space
  * after it, exactly as an action's `removeOnExecute` would, and leaves whatever they had written
  * around it. Where the browser makes no edit, the composer's text is written instead, noted as an
- * edit of the box's own (`markHostEdit`), which one undo takes back.
+ * edit of the box's own (`markHostEdit`), which the box's history takes as one step.
  */
 function SlashPicks({
   formatter,
@@ -750,10 +702,10 @@ function SlashPicks({
 /** The delivery modes the session takes and its own slash commands, offered for the `/` token
  *  the caret sits in. A mode pick sets "Send as" and writes nothing; a command pick writes the
  *  command at the start of a message and the bare name inside a sentence (`slashFormatter`),
- *  and sending it is the composer's ordinary Send. Each pick is one step of the browser's undo
- *  (`SlashPicks`). A typed `/btw ` or `/aside ` is sent as typed, not stripped as the mention
- *  composer strips it (`deliveryPlan`): the mode belongs to the delivery picker, so the message
- *  goes in the picked mode as written (`pickedDelivery`). */
+ *  and sending it is the composer's ordinary Send. Each pick is one step of the box's own undo
+ *  history (`SlashPicks`). A typed `/btw ` or `/aside ` is sent as typed, not stripped as the
+ *  mention composer strips it (`deliveryPlan`): the mode belongs to the delivery picker, so the
+ *  message goes in the picked mode as written (`pickedDelivery`). */
 function SlashCommands({
   commands,
   input,
@@ -785,9 +737,6 @@ function SlashCommands({
       aria-label="Slash commands"
       char={SLASH}
       className={`absolute right-0 bottom-full left-0 z-10 mb-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
-      // The list stays mounted, hidden, while it is closed, and its rows are slots, so a key that
-      // narrows or closes it removes no node from the page (`components/kept.tsx`).
-      forceMount
       matcher={matcher}
     >
       <ComposerPrimitive.Unstable_TriggerPopover.Directive formatter={formatter} />
@@ -797,16 +746,10 @@ function SlashCommands({
         onPickMode={onPickMode}
         triggerOffset={triggerOffset}
       />
-      <ComposerPrimitive.Unstable_TriggerPopoverItems className="contents" forceMount>
-        {(items) => (
-          <PositionalSlots
-            count={items.length}
-            slot={(index) => {
-              const item: Unstable_TriggerItem | undefined = items[index];
-              return <CommandItem index={index} item={item} />;
-            }}
-          />
-        )}
+      <ComposerPrimitive.Unstable_TriggerPopoverItems className="contents">
+        {(items) =>
+          items.map((item, index) => <CommandItem index={index} item={item} key={item.id} />)
+        }
       </ComposerPrimitive.Unstable_TriggerPopoverItems>
     </ComposerPrimitive.Unstable_TriggerPopover>
   );
@@ -894,74 +837,20 @@ function historyRowsKey(
   return rows.join("\n");
 }
 
-/** What lays a box's text out, read off the live composer's box onto the mirror it is measured
- *  by (`fitMessageBox`): the properties `react-textarea-autosize` read for the same measure. */
-const TEXT_LAYOUT = [
-  "borderBottomWidth",
-  "borderLeftWidth",
-  "borderRightWidth",
-  "borderTopWidth",
-  "boxSizing",
-  "fontFamily",
-  "fontSize",
-  "fontStyle",
-  "fontWeight",
-  "letterSpacing",
-  "lineHeight",
-  "paddingBottom",
-  "paddingLeft",
-  "paddingRight",
-  "paddingTop",
-  "tabSize",
-  "textIndent",
-  "textRendering",
-  "textTransform",
-  "width",
-  "wordBreak",
-  "wordSpacing",
-] as const;
-
 /**
- * Fits the live composer's box to what it holds: its draft, or, while it holds none, its
- * placeholder, which says what the session is doing and so is drawn whole. The box's own classes
- * cap it, and past the cap it scrolls inside itself. `mirror` lays the text out as the box does,
- * in the box's text layout and at its width, and its height is the box's. The box itself is not
- * measured: that would collapse it for a moment, and the transcript above would take the room and
- * scroll off its end.
- */
-function fitMessageBox(box: HTMLTextAreaElement, mirror: HTMLElement): void {
-  // A box the page does not lay out has no width to fit to.
-  if (box.offsetWidth === 0) return;
-  const layout = getComputedStyle(box);
-  for (const property of TEXT_LAYOUT) mirror.style[property] = layout[property];
-  // A line break the text ends with starts a line in the box, and a pseudo-element draws that
-  // line only with a character after it.
-  const text = `${box.value || box.placeholder}\u200b`;
-  if (mirror.dataset.text !== text) mirror.dataset.text = text;
-  const height = `${Math.ceil(mirror.getBoundingClientRect().height)}px`;
-  if (box.style.height !== height) box.style.height = height;
-}
-
-/**
- * The live composer's box: assistant-ui's input, drawn on a textarea of this view's own
- * (`asChild`) rather than on `react-textarea-autosize`'s. That one measured its box by writing the
- * text into a hidden textarea of its own on every change, which takes that textarea's text node
- * out of the page, and Chromium ends the run of typing that one undo takes back whenever a node
- * leaves the page: one undo took back one typed character. This box is fitted as that one was,
- * after every change of its draft or its placeholder and whenever its width or the page's fonts
- * change (`fitMessageBox`), by a mirror that holds no text node: it draws its text from an
- * attribute. The input's value, keys, composition, focus and ref are assistant-ui's, as before.
- * Its undo is the box's own (`useTextareaHistory`): written back through the input as typing is,
- * or through the composer's `setText` where the browser makes no native edit.
+ * The live composer's box: assistant-ui's input, with an undo history of its own
+ * (`useTextareaHistory`), which writes an undo back through the input as typing is written, or
+ * through the composer's `setText` where the browser makes no native edit. `box` is the composer's
+ * handle on the box, which its picks and attachments write into.
  */
 function LiveMessageBox({
-  placeholder,
+  box,
   ...input
-}: ComponentProps<typeof ComposerPrimitive.Input>): ReactNode {
+}: ComponentProps<typeof ComposerPrimitive.Input> & {
+  box: RefObject<HTMLTextAreaElement | null>;
+}): ReactNode {
   const aui = useAui();
   const text = useAuiState((state) => state.composer.text);
-  const box = useRef<HTMLTextAreaElement>(null);
-  const mirror = useRef<HTMLDivElement>(null);
   const attachHistory = useTextareaHistory({
     value: text,
     write: (next) => aui.composer.setText(next),
@@ -971,47 +860,9 @@ function LiveMessageBox({
       box.current = node;
       attachHistory(node);
     },
-    [attachHistory]
+    [attachHistory, box]
   );
-  useLayoutEffect(() => {
-    if (box.current !== null && mirror.current !== null) fitMessageBox(box.current, mirror.current);
-  }, [placeholder, text]);
-  // A fit holds for the width and the fonts it was measured in: a phone's keyboard control comes
-  // and goes beside the box, and a window's resize or a font's load moves its lines. The fit's own
-  // change of height leaves the width as it is, so it does not loop.
-  useLayoutEffect(() => {
-    const node = box.current;
-    const twin = mirror.current;
-    if (node === null || twin === null || typeof ResizeObserver === "undefined") return;
-    const fit = () => fitMessageBox(node, twin);
-    let width = node.clientWidth;
-    const widths = new ResizeObserver(() => {
-      if (node.clientWidth === width) return;
-      width = node.clientWidth;
-      fit();
-    });
-    widths.observe(node);
-    const fonts = "fonts" in document ? document.fonts : undefined;
-    fonts?.addEventListener("loadingdone", fit);
-    return () => {
-      widths.disconnect();
-      fonts?.removeEventListener("loadingdone", fit);
-    };
-  }, []);
-  return (
-    <>
-      <ComposerPrimitive.Input asChild placeholder={placeholder} {...input}>
-        <textarea ref={boxRef} />
-      </ComposerPrimitive.Input>
-      {/* At the composer's foot, so its height reaches up over the transcript, never under the
-          page's end, where it would lengthen what scrolls. */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none invisible absolute bottom-0 left-0 break-words whitespace-pre-wrap before:content-[attr(data-text)]"
-        ref={mirror}
-      />
-    </>
-  );
+  return <ComposerPrimitive.Input {...input} ref={boxRef} />;
 }
 
 export interface StopPresentation {
@@ -1395,6 +1246,7 @@ export function AgentThread({
                 keyboard up, the screen is the part above the keyboard, and the box stops at
                 96 px so the thread keeps its height. */}
             <LiveMessageBox
+              box={inputRef}
               className={`max-h-[40dvh] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
               // The one handle a browser row reaches this box by, since its accessible name is
               // the placeholder, which says what the session is doing (`DISPATCH_WRITING_BOXES`).
@@ -1404,14 +1256,12 @@ export function AgentThread({
               onKeyDownCapture={(event) => {
                 referenceKeys.current?.(event);
                 if (event.key !== "Tab" && !armsListTabExit(event)) return;
-                // assistant-ui takes Tab in an open reference or command list on its bubble
-                // handler. A closed list stays mounted, hidden (`forceMount`), and is no list here.
-                if (!event.currentTarget.closest("form")?.querySelector(OPEN_LIST)) {
+                // assistant-ui takes Tab in an open reference or command list on its bubble handler.
+                if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
                   textareaListKey(event, event.currentTarget);
                 }
               }}
               placeholder={placeholder}
-              ref={inputRef}
               rows={1}
               // Enter stays the send's key during an upload. The form refuses the send rather
               // than leaving a stray line break in the draft.
@@ -1510,9 +1360,7 @@ export function AgentThread({
             data-testid="agent-composer-hint"
             id={hintId}
           >
-            {/* A space while it reads nothing, so the first key typed after a refused press takes
-                no text node out of the page (`components/kept.tsx`). */}
-            {held ? placeholder : (shownRefusal ?? " ")}
+            {held ? placeholder : shownRefusal}
           </p>
           {stop?.outcome === undefined ? null : (
             <p

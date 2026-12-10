@@ -419,10 +419,6 @@ last two projects of the list run.
 It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
 The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root during the first read and an open Reply displaced to the next page.
 
-`e2e/textarea-undo.e2e.ts`'s row "ask answer shared with the margin: a typed run and a deletion to empty undo as in a plain textarea while the margin's box follows" carries no engine tag, so `chromium` alone runs it.
-Chromium ends a box's run of typing when a script writes another textarea of the page, which the startup probe of `web/src/features/conversation/shared-draft-guard.ts` finds, and the row holds Chromium to the guard that keeps the run where two boxes show one ask's draft.
-Firefox and WebKit keep the run, and their probe leaves the guard off.
-
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
 test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
 only where the phone can change what it asserts: its layout, touch (`e2e/touch.ts`), a surface
@@ -747,12 +743,6 @@ Intrinsic widths of capped paragraphs in auto table layout: `markdown-table-widt
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
 Scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
-Native textarea editing and undo: the tagged rows of `textarea-undo` compare against that engine's plain textarea, all but the two `attachment: … keeps focus and undo` rows, which check that an attachment landing while its box lacks the focus moves no focus and adds no undo step.
-They exercise typing-group boundaries, the selection restored by a native replacement or append, and undo when refusal or picker content changes.
-The quote rows also check whether undo restores the destination box's draft after focus moves there.
-The reference rows also cover a target answer, a status change and a picture-load failure between keys.
-A comment row also covers the Conversation's read mark clearing its `New` marks between keys.
-The read rows also cover a read that folds, hides or moves a node between keys, and the Agents rows Tab out of the box after a row's move.
 Where a caret lands beside a collaborator's own caret: `collab-cursor`'s three rows.
 A closed select's `change` dispatched inside the key's own task, which the live header
 pickers' keyboard-step rule rests on: all five rows of `keyboard-session-pickers`.
@@ -941,14 +931,6 @@ Intrinsic widths of capped paragraphs in auto table layout: `markdown-table-widt
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
 Scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
-Native textarea editing and undo: the tagged rows of `textarea-undo` compare against that engine's plain textarea, all but the two `attachment: … keeps focus and undo` rows, which check that an attachment landing while its box lacks the focus moves no focus and adds no undo step.
-They exercise typing-group boundaries, the selection restored by a native replacement or append, and undo when refusal or picker content changes.
-The quote rows also check whether undo restores the destination box's draft after focus moves there.
-The reference rows also cover a target answer, a status change and a picture-load failure between keys.
-A comment row also covers the Conversation's read mark clearing its `New` marks between keys.
-The read rows also cover a read that folds, hides or moves a node between keys, and the Agents rows Tab out of the box after a row's move.
-Firefox's layout reconstruction can discard textarea history when an ancestor's `::after` appears or disappears.
-`textarea-undo`'s Firefox foot-clearance rows cover room creation, release and resize while the box has native history.
 Native editing over what follows a block's last line break, which this engine mishandles:
 `code-line-replace`'s two rows.
 The engine's focus rule for a click on a link inside the editor, where Firefox focuses the

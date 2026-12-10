@@ -13,7 +13,6 @@ import { CONTROL, type ControlSize } from "./control-names";
 import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
 import { armHandOff } from "./focus-place";
 import { heldPress } from "./held-press";
-import type { Kept } from "./kept";
 import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 
 /** An item of **More**: a row the menu's width, at the touch target the display menu's choices
@@ -122,9 +121,6 @@ export interface MoreMenuProps {
    *  the bar is narrower than 640 px (the Inbox and its drawer, `ControlRow`). It opens its panel
    *  over the menu, which stays open under it, and keeps its own `data-control`. */
   readonly display?: DisplayMenuProps;
-  /** **More** as the bar keeps it (`ControlRow`, `components/kept.tsx`): hidden, with no
-   *  `data-control` and no name, while it holds no item. */
-  readonly kept?: Kept<unknown>;
   readonly size?: ControlSize;
 }
 
@@ -135,24 +131,16 @@ export interface MoreMenuProps {
  * is a quiet button, its glyph alone and named **More**, that opens a `menu` whose items are
  * buttons (`menuitem`), a check item where the action carries a checked state
  * (`menuitemcheckbox`), and a trigger of its own panel where the item opens one - an action's,
- * as **Save view**'s, or the display menu. The bar draws it from its first item on, and keeps it
- * mounted and hidden while it holds none (`kept`); a hidden **More** shuts its menu, which it
- * then draws no more than an unkept one that has gone.
+ * as **Save view**'s, or the display menu. The bar draws it only while it holds an item
+ * (`ControlRow`).
  */
-export function MoreMenu({
-  actions,
-  display,
-  kept,
-  size = "comfortable",
-}: MoreMenuProps): ReactNode {
+export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuProps): ReactNode {
   const [open, setOpen] = useState(false);
-  if (open && kept?.hidden === true) setOpen(false);
   return (
     <PanelTrigger
       align="right"
       appearance={{ kind: "bar", look: { icon: DOTS_GLYPH } }}
       control={CONTROL.moreMenu}
-      kept={kept}
       label="More"
       onOpenChange={setOpen}
       open={open}

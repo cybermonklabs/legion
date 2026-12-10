@@ -203,11 +203,10 @@ function controlledBy(control: HTMLElement): HTMLElement | null {
   return id === null ? null : document.getElementById(id);
 }
 
-/** The reply bodies a thread shows, in the order it shows them. A reply that folded while it was
- *  drawn stays mounted where it stood, hidden (`useFoldInPlace`), and is none of them. */
+/** The reply bodies a thread shows, in the order it shows them. */
 function shownReplyBodies(container: HTMLElement): (string | null | undefined)[] {
   return Array.from(
-    container.querySelectorAll("li:not([hidden])"),
+    container.querySelectorAll("li"),
     (item) => item.querySelector(".dispatch-markdown")?.textContent
   );
 }

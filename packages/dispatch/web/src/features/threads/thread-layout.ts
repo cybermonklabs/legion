@@ -14,9 +14,6 @@
  * first** draws the reply box under the root, then the replies newest first, then the fold
  * control. Either way the reply box - and an ask's options and answer box - sits at the end of
  * the chosen order, next to the newest message.
- * A reply that folds while the thread's list draws it - its read lands, or a newer reply comes -
- * stays where it stands, hidden, and the open fold draws it as it draws every folded reply
- * (`foldInPlace`).
  *
  * Which replies are unread is the other half of that rule, and `unreadWrites` below is the one
  * place it is written: both are pure, so neither reads anything of its own - a surface hands in
@@ -96,47 +93,6 @@ export function threadLayout<Reply extends { readonly id: string }>({
     composerFirst: newestFirst,
     folded: newestFirst ? [...folded].reverse() : folded,
     shown: newestFirst ? [...shown].reverse() : shown,
-  };
-}
-
-/** What a thread's own list draws once replies it drew have folded (`foldInPlace`). */
-export interface FoldInPlace<Reply> {
-  /** The replies the thread's own list draws, in the chosen order: every shown one, and each
-   *  folded one that stood in the list when a read or a new reply folded it. */
-  readonly listed: readonly Reply[];
-  /** The ids of the replies of `listed` that are folded: each stays where it stands, hidden. */
-  readonly folded: ReadonlySet<string>;
-  /** The id of the oldest reply `listed` holds, which the next layout is handed as
-   *  `standsFrom`; undefined for a thread with no reply. */
-  readonly from: string | undefined;
-}
-
-/**
- * Of the thread `layout` lays out, the replies its own list draws when `standsFrom`, the oldest
- * reply the list drew last, stood there: every shown reply, and the folded ones from `standsFrom`
- * on, which a read or a new reply's arrival folded while they stood in the list. Those stay where
- * they stand, hidden, so no reply's node leaves the page when it folds: a reader may be typing in
- * the thread's box as the thread's read mark lands or a reply comes (`components/kept.tsx`). The
- * fold's own list draws every folded reply while it is open, and its count is every folded
- * reply, both as with nothing standing, so the fold reads as it does unkept, open or closed, in
- * either order.
- *
- * A reply folds only from the old end, so the replies standing folded are the newest of the
- * folded ones. `replies` are the thread's, oldest first, as `threadLayout` was handed them.
- */
-export function foldInPlace<Reply extends { readonly id: string }>(
-  replies: readonly Reply[],
-  layout: ThreadLayout<Reply>,
-  standsFrom: string | undefined
-): FoldInPlace<Reply> {
-  const foldedCount = layout.folded.length;
-  const at = standsFrom === undefined ? -1 : replies.findIndex(({ id }) => id === standsFrom);
-  const from = at === -1 ? foldedCount : Math.min(at, foldedCount);
-  const listed = replies.slice(from);
-  return {
-    folded: new Set(replies.slice(from, foldedCount).map(({ id }) => id)),
-    from: replies[from]?.id,
-    listed: layout.composerFirst ? listed.reverse() : listed,
   };
 }
 

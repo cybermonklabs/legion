@@ -8614,11 +8614,7 @@ async function pressLinkToItself(
     await expect(link, "Referenced by draws no link to the issue in its excerpt").toHaveCount(1);
     let target = link;
     if (part === "key") {
-      // The span that holds the status mark and the key: the key's words are a span of their own
-      // inside it (`RefLink`'s `TextLeaf`), which holds the key but no mark.
-      target = link
-        .locator("span")
-        .filter({ has: page.locator("svg[data-status-glyph]"), hasText: key });
+      target = link.locator("span").filter({ hasText: key });
       await expect(target, "the link draws no key of its own").toHaveCount(1);
     }
     await page.evaluate(() => {

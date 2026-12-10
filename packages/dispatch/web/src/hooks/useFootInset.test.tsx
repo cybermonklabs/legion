@@ -1,14 +1,12 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { type RenderResult, render, screen } from "@testing-library/react";
-import { type CSSProperties, type ReactNode, useRef } from "react";
+import { type ReactNode, useRef } from "react";
 
 import { nextFrame } from "../__tests__/frames";
 import {
-  CLEARANCE_PROPERTY,
   DOCUMENT_SCROLL_ATTRIBUTE,
   footPassNow,
   MARK_ATTRIBUTE,
-  SPACER_ATTRIBUTE,
   useFootInset,
 } from "./useFootInset";
 
@@ -139,77 +137,6 @@ test("a float over a cell sticky only on the left, in the table's last row, give
   await afterAPass(<Table top="auto" />, () => {
     expect(screen.getByTestId("table-box")).toHaveAttribute(MARK_ATTRIBUTE);
   });
-});
-
-// happy-dom reads a pseudo-element's computed style from its element. `content` here supplies
-// the ::after content a browser would read: none, or the box's own generated content.
-for (const { name, padding, style } of [
-  { name: "block", padding: "80.5px", style: { content: "none", display: "block" } },
-  {
-    name: "column with a row gap",
-    padding: "88.5px",
-    style: { content: "none", display: "flex", flexDirection: "column", rowGap: "8px" },
-  },
-  { name: "block with its own after", padding: "80px", style: { content: '""', display: "block" } },
-] satisfies { name: string; padding: string; style: CSSProperties }[]) {
-  test(`an undeclared ${name} scroller keeps its total end room as padding`, async () => {
-    boxes = { scroller: { bottom: window.innerHeight, top: 100 } };
-    under = "scroller";
-    await afterAPass(
-      <div
-        data-testid="scroller"
-        ref={sized(600, 2000)}
-        style={{ ...style, overflowY: "auto", paddingBottom: "12.5px" }}
-      />,
-      () => {
-        const box = screen.getByTestId("scroller");
-        expect(box).toHaveAttribute(MARK_ATTRIBUTE, "padding");
-        expect(box.style.paddingBottom).toBe(padding);
-        expect(box.style.getPropertyValue(CLEARANCE_PROPERTY)).toBe("");
-      }
-    );
-  });
-}
-
-test("a declared scroller changes only its spacer height across marking, resizing and unmarking", async () => {
-  boxes = { scroller: { bottom: window.innerHeight, top: 100 } };
-  under = "scroller";
-  const page = (float: boolean) => (
-    <>
-      <div
-        data-testid="scroller"
-        ref={sized(600, 2000)}
-        style={{ overflowY: "auto", paddingBottom: "12.5px" }}
-        {...{ [SPACER_ATTRIBUTE]: "" }}
-      />
-      <Float active={float} />
-    </>
-  );
-  const view = render(page(false));
-  const box = screen.getByTestId("scroller");
-  const ownStyle = box.style.cssText;
-  const read = () => {
-    expect(box).toHaveAttribute(SPACER_ATTRIBUTE, "");
-    return {
-      clearance: box.style.getPropertyValue(CLEARANCE_PROPERTY),
-      mark: box.getAttribute(MARK_ATTRIBUTE),
-      ownStyle: box.style.cssText.replace(/--foot-clearance:\s*[^;]+;\s*/g, "").trim(),
-    };
-  };
-  try {
-    expect(read()).toEqual({ clearance: "", mark: null, ownStyle });
-    view.rerender(page(true));
-    await nextFrame();
-    expect(read()).toEqual({ clearance: "68px", mark: "after", ownStyle });
-    window.dispatchEvent(new Event("resize"));
-    await nextFrame();
-    expect(read()).toEqual({ clearance: "68px", mark: "after", ownStyle });
-    view.rerender(page(false));
-    await nextFrame();
-    expect(read()).toEqual({ clearance: "", mark: null, ownStyle });
-  } finally {
-    view.unmount();
-  }
 });
 
 test("a float over a cell stuck at the top gives no scroller further out the end room", async () => {

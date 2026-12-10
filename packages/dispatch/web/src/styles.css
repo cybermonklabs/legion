@@ -50,11 +50,10 @@
   initial-value: 0px;
 }
 
-/* A permanent spacer on each box that declares one. Firefox drops the native undo history of
-   every text box inside an element whose ::after appears or goes, so only the spacer's height
-   changes. A property registered as not inherited reaches the pseudo-element only by explicit
-   `inherit`: otherwise it reads the initial 0px, whatever room its scroller holds. */
-[data-foot-spacer]::after {
+/* The spacer at the end of the content of a scroller marked `after`. A pseudo-element inherits
+   from its own element, and a property registered as not inherited reaches it only by an explicit
+   `inherit`: without it the spacer reads the initial 0px, whatever room its scroller holds. */
+[data-foot-clearance="after"]::after {
   --foot-clearance: inherit;
   content: "";
   display: block;
@@ -1574,7 +1573,7 @@ html:has([data-issue-page])
 /* A picture in a node's words is 84 px tall, cut from its top, at least 110 px wide, with its
    caption on its foot, as the prototype's `.thumb` draws one; a press opens it whole
    (`DispatchPicture`'s lightbox). The caption is the one its reference carries (part G's R4). */
-[data-node-words] [data-dispatch-picture]:has(img:not([hidden])) {
+[data-node-words] [data-dispatch-picture]:has(img) {
   position: relative;
   display: inline-block;
   max-width: 100%;
@@ -1596,8 +1595,7 @@ html:has([data-issue-page])
   border-radius: 0;
 }
 
-[data-node-words]
-  [data-dispatch-picture]:has(img:not([hidden])):not([data-picture-caption=""])::after {
+[data-node-words] [data-dispatch-picture]:has(img):not([data-picture-caption=""])::after {
   content: attr(data-picture-caption);
   position: absolute;
   inset-inline: 0;

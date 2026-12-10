@@ -439,10 +439,8 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         `the check draws the schema's own token at ${width} px`
       ).not.toContain("before_merge");
 
-      // The screenshot the result recorded renders as a picture: the one a reader sees, since the
-      // reference it reads as in its place is kept beside it, hidden, with that reference's own
-      // thumbnail (`DispatchPicture`).
-      const shot = rowBody(opened).locator("img").filter({ visible: true }).first();
+      // The screenshot the result recorded renders as a picture.
+      const shot = rowBody(opened).locator("img").first();
       await expect(
         shot,
         `the seeded screenshot is drawn as no picture at ${width} px`

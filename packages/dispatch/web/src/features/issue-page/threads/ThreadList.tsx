@@ -18,7 +18,6 @@ import {
 import { isNotOfferedYet } from "../../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
-import { useKept, useKeptRows } from "../../../components/kept";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
@@ -510,46 +509,6 @@ const EMPTY_LINES: Readonly<Record<ThreadChoice, string>> = {
 };
 
 /**
- * The rows of the choice that is on, in its order. A row leaves when its record's thread is read
- * - by the opened record's own read mark, or by another of the reader's sessions - while the
- * reader may be typing in the record's box, so a row that leaves stays mounted and hidden where
- * it stood (`useKeptRows`), and the list stays, hidden, once it shows no row
- * (`components/kept.tsx`). The list's empty line and what is left are read from the rows. The
- * list is drawn afresh for each choice (`ThreadList`), whose turning on is the reader's press.
- */
-function ChoiceRows({
-  issueKey,
-  marks,
-  names,
-  rows,
-}: {
-  readonly issueKey: string;
-  readonly marks: MarkReads;
-  readonly names: RowNames;
-  readonly rows: readonly ThreadRecord[];
-}): ReactNode {
-  const drawn = useKeptRows(rows, (record) => record.id);
-  const list = useKept(rows.length === 0 ? undefined : true);
-  if (list === undefined) return null;
-  return (
-    <ol className="min-w-0" hidden={list.hidden}>
-      {drawn.map(({ key, kept }) => (
-        <ThreadRow
-          href={buildIssuePath({ key: issueKey, kind: "threads", record: kept.value.id })}
-          issueKey={issueKey}
-          key={key}
-          listed={kept}
-          // A row kept hidden counts nothing a person meets (`components/kept.tsx`).
-          mark={kept.hidden ? undefined : recordMark(kept.value, marks)}
-          record={kept.value}
-          text={threadRow(kept.value, names)}
-        />
-      ))}
-    </ol>
-  );
-}
-
-/**
  * The list column (dispatch://INFRA-5704/spec#b-r-view, R2): the four choices, then the rows of
  * the choice that is on, then the control that shows the next 20 while rows are left, then New
  * thread. A failed read draws the page's failed-read line with its Retry above the rows, an
@@ -587,21 +546,25 @@ export function ThreadList({
           {ANSWER_LINES.threads_older_build}
         </p>
       ) : null}
-      {view.rows === undefined || marks === undefined ? null : (
-        <>
-          <ChoiceRows
-            issueKey={issue.key}
-            key={choice}
-            marks={marks}
-            names={names}
-            rows={view.rows}
-          />
-          {view.rows.length === 0 && view.failed.length === 0 ? (
-            <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
-              {EMPTY_LINES[choice]}
-            </p>
-          ) : null}
-        </>
+      {view.rows === undefined || marks === undefined ? null : view.rows.length === 0 ? (
+        view.failed.length === 0 ? (
+          <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
+            {EMPTY_LINES[choice]}
+          </p>
+        ) : null
+      ) : (
+        <ol className="min-w-0">
+          {view.rows.map((record) => (
+            <ThreadRow
+              href={buildIssuePath({ key: issue.key, kind: "threads", record: record.id })}
+              issueKey={issue.key}
+              key={record.id}
+              mark={recordMark(record, marks)}
+              record={record}
+              text={threadRow(record, names)}
+            />
+          ))}
+        </ol>
       )}
       <ShowNext busy={view.busy} left={view.left} onShow={showNext} />
       <button

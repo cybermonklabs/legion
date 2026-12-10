@@ -694,9 +694,7 @@ test("Conversation marks unread conversations, sends with Ctrl+Enter, and jumps 
     await expect(jump).toHaveText("Jump to latest · 1 new");
     await createMessage(issue.key, { body: "Another tail arrives" }, bob);
     await expect(jump).toHaveText("Jump to latest · 2 new");
-    await expect(
-      turn(page, "Tail arrives").getByText("New", { exact: true }).filter({ visible: true })
-    ).toHaveCount(1);
+    await expect(turn(page, "Tail arrives").getByText("New", { exact: true })).toHaveCount(1);
     await expect.poll(async () => (await firstTurn.boundingBox())?.y).toBe(before);
     await jump.click();
     const tail = turn(page, "Tail arrives");
@@ -1385,8 +1383,7 @@ test("clearing a conversation's New mark moves no card @phone", async ({ browser
     await page.goto(`/issues/${issue.key}/conversation`);
 
     const turns = page.getByRole("list", { name: "Conversation turns" });
-    // A mark the read clears stays in the page, hidden, so the row counts the shown ones.
-    const marks = turns.getByText("New", { exact: true }).filter({ visible: true });
+    const marks = turns.getByText("New", { exact: true });
     await expect(marks).toHaveCount(3);
     // Each card's box inside the list, which no scroll of the page moves.
     const boxes = () =>

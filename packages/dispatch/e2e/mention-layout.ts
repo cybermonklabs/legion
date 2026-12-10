@@ -22,9 +22,8 @@ declare global {
 }
 
 /** Counts placement attempts at their first geometry read: an active option's `getClientRects`
- *  in any list with this field's controlled id, including a list shown again, whichever box
- *  inside it holds its options. Every native read and write reaches the browser unchanged. The
- *  probe neither supplies geometry nor scrolls a row. */
+ *  in any list with this field's controlled id, including a remounted list. Every native read and
+ *  write reaches the browser unchanged. The probe neither supplies geometry nor scrolls a row. */
 export async function measureMentionLayout(field: Locator) {
   await field.evaluate((element) => {
     if (!(element instanceof HTMLTextAreaElement)) throw new Error("Comment is not a textarea");
@@ -46,9 +45,9 @@ export async function measureMentionLayout(field: Locator) {
     };
     Element.prototype.getClientRects = function () {
       if (
+        this.parentElement?.id === listId &&
         this.getAttribute("role") === "option" &&
-        this.getAttribute("aria-selected") === "true" &&
-        this.closest('[role="listbox"]')?.id === listId
+        this.getAttribute("aria-selected") === "true"
       ) {
         counts.optionLayouts++;
       }

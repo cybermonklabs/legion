@@ -16,7 +16,6 @@ import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
 import { userAgentStateQuery } from "../../api/queries";
-import { useKept, whileShown } from "../../components/kept";
 import {
   backdrop50,
   focusVisibleRing,
@@ -112,10 +111,7 @@ function OpenAgentDragOverlay(): ReactNode {
   );
 }
 
-/** Groups: agent and unread count, controls, then view state and pane on a second line. The
- *  unread count, once drawn, stays mounted and is hidden, with no title, at 0
- *  (`components/kept.tsx`): the read mark that clears it lands while the reader may be typing in
- *  the live view's composer. */
+/** Groups: agent and unread count, controls, then view state and pane on a second line. */
 function OpenAgentRow({
   compact,
   onClose,
@@ -134,7 +130,6 @@ function OpenAgentRow({
   workspace: AgentWorkspace;
 }): ReactNode {
   const name = useAgentText().sessionText(sessionId, undefined);
-  const badge = useKept(unread > 0 ? true : undefined);
   const state = useLiveViewState(sessionId);
   const pane = workspace.paneOf(sessionId);
   const active = workspace.activeSession === sessionId;
@@ -183,15 +178,14 @@ function OpenAgentRow({
               storedTitle={undefined}
             />
           </span>
-          {badge === undefined ? null : (
+          {unread > 0 ? (
             <span
               className={`shrink-0 rounded-full px-1.5 text-xs ${railBadgeBg} ${railBadgeText}`}
-              hidden={badge.hidden}
-              {...whileShown(badge, { title: unreadRepliesLabel(unread) })}
+              title={unreadRepliesLabel(unread)}
             >
               {unread}
             </span>
-          )}
+          ) : null}
         </div>
         <div className="ml-auto flex shrink-0 items-center">
           <button

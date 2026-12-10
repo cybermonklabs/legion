@@ -174,13 +174,13 @@ import { type RefObject, useLayoutEffect } from "react";
  * is stuck, or the page fills the screen - its last line stays under a float until then. And a
  * box as tall as its content reads taller where something below its children is not read: a
  * bottom margin that collapses out of a child's own last child, or an `::after` of the box's
- * own other than the hook's spacer; such a box would take end room it grows by. No box under a
- * float on any page today is either, so no row reads one. The rows that read what the reader sees
- * at the end of each scroller the floats lie over are in `e2e/issues-table.e2e.ts`: the Review
- * margin's column, the live view's transcript and the Inbox reading pane each scroll their last
- * content clear, the table's last row scrolls clear, and an issue page scrolled to its end keeps
- * the shell's Navigation on the screen; and `e2e/foot-sweep.e2e.ts` reads every reviewed route
- * and eight pages, the frame's among them, at every combination of the floats.
+ * own; such a box would take end room it grows by. No box under a float on any page today is
+ * either, so no row reads one. The rows that read what the reader sees at the end of each
+ * scroller the floats lie over are in `e2e/issues-table.e2e.ts`: the Review margin's column, the
+ * live view's transcript and the Inbox reading pane each scroll their last content clear, the
+ * table's last row scrolls clear, and an issue page scrolled to its end keeps the shell's
+ * Navigation on the screen; and `e2e/foot-sweep.e2e.ts` reads every reviewed route and eight
+ * pages, the frame's among them, at every combination of the floats.
  *
  * A scroller's foot is the lower edge of its box, clipped to the screen, as an offset up from the
  * screen's bottom edge, or 0 where the document scrolls its content. Its clearance is how far
@@ -203,45 +203,45 @@ import { type RefObject, useLayoutEffect } from "react";
  * - Why the room goes above an element sticky to the document's foot. The new issue page's box
  *   is the last item of the frame's column and sticky to its foot, so it stands at the foot of
  *   the screen at the end of the document's scroll as during it, and the floats ride above it,
- *   over the outline's last rows. Room below the box would lift it and the floats with it.
- *   The column therefore declares a permanent spacer (`data-foot-spacer`). Where a document
- *   scroller declares that spacer, is a column flexbox, and holds a page element sticky to the
- *   foot at an `order` above the spacer's 0, it takes room above that element (`footHeldAbove`).
- *   The clearance is measured up from the element's top rather than from the scroller's foot.
- *   The box and the floats keep their places, and the room holds. Without a declared spacer,
- *   or where it would land under the element, the element caps the clearance as before.
- * - Why only declared boxes take a spacer. Firefox drops the native undo history of every text
- *   box inside an element whose `::after` appears or goes. Changing an existing spacer's height,
- *   or changing the element's padding, keeps that history. A box that needs a spacer therefore
- *   carries `data-foot-spacer` for its whole life: one rule in `styles.css` always draws its
- *   `::after`, with height 0 while it holds no room. The hook marks a scroller whose clearance is
- *   more than 0 (`data-foot-clearance`), but no CSS depends on that mark.
- *   A declared non-document scroller takes `after`: the hook writes the clearance less its
- *   current own bottom padding, never below 0 and rounded up, as `--foot-clearance`, unset at 0.
- *   Its padding stays its own, including padding a selection bar's property changes without a
- *   resize. A spacer also leaves a bottom-sticky child's place alone; padding would lift it.
- *   A declared box must be a block or a gap-free column flexbox with no `::after` of its own,
- *   so the idle spacer moves nothing. `flex: none` keeps the spacer whole in a flexbox.
- *   Every other scroller takes inline bottom padding, with its own padding read on marking and
- *   again after a window resize, once the inline value is removed. In a block or column flexbox
- *   with no `::after` of its own, the padding replaces the spacer's total: its own padding, plus
- *   the clearance less its own padding (never below 0 and rounded up), plus a column flexbox's
- *   row gap. A spacer would add that extra gap, so the padding keeps the same end room.
- *   In a grid, row flexbox or box with its own `::after`, the padding is the larger of its own
- *   and the rounded-up clearance. The document's scroller, the element carrying
- *   `data-document-scroll`, takes that padding too, except for the room `footHeldAbove` places
- *   above a sticky element. A page sized to the window reads main's bottom padding as the room
- *   at its foot: the issues table's box is the window less that padding
- *   (`components/table-layout.ts`). A spacer there would lengthen the document under the box
- *   instead. The document's box grows with its room, or the page it holds gives way to it, and
- *   either way its foot stays 0.
+ *   over the outline's last rows. As a page element the column holds, it caps the column, so no
+ *   float counted and the column took no room: at 360x640 the box's band was 0-56px, Pending
+ *   changes stood at 158-224px, and the outline's last rows ended under it. Room below such an
+ *   element lifts it, and the floats with it, by as much, so the room goes above it. Where the
+ *   document's scroller is a column flexbox and a page element among its items is sticky to the
+ *   foot at an `order` above 0, the spacer's, the spacer lands above that element
+ *   (`footHeldAbove`), and the scroller takes the spacer, never padding, for the clearance
+ *   measured up from that element's top rather than from the scroller's foot: 184px there. The
+ *   element keeps its place, so the floats keep theirs, and the room holds. A sticky element the
+ *   spacer would land under - the Agents page's broadcast composer, in `main` - caps as before.
+ * - Why a spacer rather than each scroller's own padding. The hook marks a scroller whose
+ *   clearance is more than 0 (`data-foot-clearance`) and writes its end room, the clearance less
+ *   its own bottom padding and never below 0, as `--foot-clearance` on its own inline style, unset
+ *   while it holds 0. One rule in `styles.css` draws a spacer that tall after the content of every
+ *   scroller marked `after`, so no scroller's classes need to know the floats, and a new scroller
+ *   needs nothing at all. Its padding and the spacer together make the clearance, so its last
+ *   content scrolls clear of those floats, and with no float over it its padding is its own. The
+ *   spacer lands at the end of the content only in a block container or a column flexbox, where
+ *   `flex: none` keeps it whole; a column flexbox's `gap` adds one more gap above it, which is
+ *   extra room and covers nothing. In a grid it takes the next cell, in a row flexbox it lands
+ *   beside the content, and on a scroller with an `::after` of its own the shared rule would
+ *   overwrite that. So the hook reads a scroller's `display`, its `flex-direction` and its own
+ *   `::after` as it marks it, and marks any other scroller `padding`: it takes the room as its
+ *   inline bottom padding, the larger of its own and the clearance. Its own is read as it is
+ *   marked, and again after a window resize, once the inline value is removed. The document's
+ *   scroller, the element that carries `data-document-scroll`, always takes the room that way, as
+ *   padding: a page sized to the window reads main's bottom padding as the room it keeps at the
+ *   foot - the issues table's box is the window less that padding (`components/table-layout.ts`) - so
+ *   a spacer there would lengthen the document under the box instead, and each scroll to the end
+ *   and the measure after it would grow the box by that scroll. Its box grows with the room, or
+ *   the page it holds gives way to it, and either way its foot stays 0.
+ *   The document's scroller that holds an element sticky to its foot the spacer lands above
+ *   (above) takes the spacer instead, and keeps it until the hook unmarks it.
  *
- * A declared spacer lengthens a scroller's scroll without growing its box. Padding does too,
- * unless it exceeds the height a flex item was allotted: padding is a lower bound on that box's
- * size. The hit test reads boxes. A point over a spacer hits the scroller itself, since a
- * pseudo-element is not an element. The document's padding can move what the floats lie over -
- * the issues table's box gives way to it - but only off the floats, which then lie over that
- * padding, and a point there hits that element itself,
+ * Marking a scroller the walk finds changes its scroll height, never its box, and the hit test
+ * reads boxes. A point over the spacer hits the scroller itself, since a pseudo-element is not an
+ * element. So such a mark never changes which scroller the next pass finds. The document's
+ * padding can move what the floats lie over - the issues table's box gives way to it - but only
+ * off the floats, which then lie over that padding, and a point there hits that element itself,
  * so the mark holds. Each pass finds every scroller under a float, unmarks every scroller marked
  * before that it no longer finds - its attribute, its property and any inline padding - unless
  * the reader stands in its room (below), and writes a mark, a property or a padding only where
@@ -262,8 +262,8 @@ import { type RefObject, useLayoutEffect } from "react";
  *   then nothing clamps. A scroller whose reader is out of its room loses it at once, at the pass
  *   that no longer needs it, and a window resize, which moves the content anyway, reads every
  *   mark afresh and keeps none.
- * - Why the document's room is kept for a box it holds too. When that room is padding, a page
- *   that gives way to it rather than lengthening passes the clamp on: the issues table
+ * - Why the document's room is kept for a box it holds too. The document's room is padding, and
+ *   a page that gives way to it rather than lengthening passes the clamp on: the issues table
  *   sizes its box to the window less that padding, so taking the padding grows the box by it and
  *   shortens the box's own scroll by as much. At 1600x1000 the page fits the window, the
  *   document's own scroll is at its start and clamps nothing, and the table's last row still
@@ -375,9 +375,6 @@ export const FOOT_TOP_EVENT = "foot-top-change";
  *  frame's column, that the document scrolls that element's content (`FOOT_LAYERS` says why the
  *  hook cannot tell, and why the frame's room goes in its column). */
 export const DOCUMENT_SCROLL_ATTRIBUTE = "data-document-scroll";
-
-/** A box's static declaration that its end room uses a permanent spacer (`FOOT_LAYERS`). */
-export const SPACER_ATTRIBUTE = "data-foot-spacer";
 
 /** The bound of a frame that fixes a composer at the foot of the screen: a phone thread's and a
  *  phone reply's in the Conversation, and a phone margin thread's. The frame leaves 6rem of the
@@ -525,7 +522,6 @@ function footClearance(lo: number, ceiling: number, floats: readonly Band[], gap
  * is.
  */
 function footHeldAbove(scroller: HTMLElement): PageBand | undefined {
-  if (!scroller.hasAttribute(SPACER_ATTRIBUTE)) return undefined;
   const { display, flexDirection } = getComputedStyle(scroller);
   if (SPACER_BOXES[display] !== "flexbox" || flexDirection !== "column") return undefined;
   for (const [element, band] of pageBands) {
@@ -677,37 +673,36 @@ function unmark(scroller: HTMLElement): void {
 }
 
 /**
- * The mark `scroller` takes for `clearance` pixels (`FOOT_LAYERS` says which way and why).
- * A declared non-document scroller takes its permanent spacer, and a document scroller keeps
- * the spacer `footHeldAbove` gave it. Other scrollers take inline padding: the spacer's total
- * where one would land after the content, otherwise the larger of their own and the clearance.
- * Own padding is held until unmarking; a spacer reads it afresh, since CSS can change it.
+ * The mark `scroller` takes for end room of `clearance` pixels, the one way it takes it
+ * (`FOOT_LAYERS` says which and why), read from its styles as it is marked and from the mark it
+ * holds after: the spacer, `clearance` less its own bottom padding, or its inline bottom padding,
+ * the larger of its own and `clearance`. The document's scroller (`byDocument`) always takes the
+ * padding. Each is rounded up to a whole pixel, which the inline style keeps as written.
+ * A document's scroller that holds the spacer `footHeldAbove` gave it keeps that way.
  */
 function markFor(scroller: HTMLElement, clearance: number, byDocument: boolean): Mark {
-  const computed = getComputedStyle(scroller);
-  const held =
-    marks.get(scroller) ??
-    (!byDocument && scroller.hasAttribute(SPACER_ATTRIBUTE)
-      ? { room: 0, way: "after" as const }
-      : { own: Number.parseFloat(computed.paddingBottom) || 0, room: 0, way: "padding" as const });
+  let held = marks.get(scroller);
+  if (held === undefined) {
+    const computed = getComputedStyle(scroller);
+    const after = getComputedStyle(scroller, "::after").content;
+    const box = SPACER_BOXES[computed.display];
+    const spacer =
+      !byDocument &&
+      (after === "none" || after === "normal") &&
+      (box === "block" || (box === "flexbox" && computed.flexDirection === "column"));
+    held = spacer
+      ? { room: 0, way: "after" }
+      : { own: Number.parseFloat(computed.paddingBottom) || 0, room: 0, way: "padding" };
+  }
   if (held.way === "after") {
-    const own = Number.parseFloat(computed.paddingBottom) || 0;
+    const own = Number.parseFloat(getComputedStyle(scroller).paddingBottom) || 0;
     return { room: Math.max(0, Math.ceil(clearance - own)), way: "after" };
   }
-  let room = Math.max(held.own, Math.ceil(clearance)) - held.own;
-  if (!byDocument) {
-    const box = SPACER_BOXES[computed.display];
-    const column = box === "flexbox" && computed.flexDirection === "column";
-    if (box === "block" || column) {
-      const after = getComputedStyle(scroller, "::after").content;
-      if (after === "none" || after === "normal") {
-        room =
-          (column ? Number.parseFloat(computed.rowGap) || 0 : 0) +
-          Math.max(0, Math.ceil(clearance - held.own));
-      }
-    }
-  }
-  return { own: held.own, room, way: "padding" };
+  return {
+    own: held.own,
+    room: Math.max(held.own, Math.ceil(clearance)) - held.own,
+    way: "padding",
+  };
 }
 
 /** Marks `scroller` with `next` (`markFor`) and gives it the end room that holds: its property,
@@ -729,7 +724,7 @@ function mark(scroller: HTMLElement, next: Mark): void {
 /**
  * Whether taking `room` from the document's scroller `scroller` would clamp a box it holds: a
  * box whose own scroll has moved off its start and has less than `room` left to its end. The
- * document's room can be padding, and the page it holds can give way to it rather than lengthen
+ * document's room is padding, and the page it holds can give way to it rather than lengthen
  * (`FOOT_LAYERS`): the issues table sizes its box to the window less that padding, so taking the
  * padding grows the box by it, the box's own scroll shortens by as much, and a reader at its end
  * is clamped - at 1600x1000 the table's last row went down 58px as Pending changes was

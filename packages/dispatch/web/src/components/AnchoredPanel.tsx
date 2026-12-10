@@ -16,7 +16,6 @@ import { hearPresses } from "../features/issue-page/focus-keeper";
 import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { SPACER_ATTRIBUTE } from "../hooks/useFootInset";
 import { CLIPPING_OVERFLOW, firstFocusableIn, focusableIn } from "./focus-place";
 import { closeUnderDialogs, EnclosingPanel, type HoldPanel } from "./panel-nesting";
 
@@ -274,7 +273,6 @@ export function AnchoredPanel({
   children,
   className,
   focusOnOpen = true,
-  footSpacer,
   id,
   label,
   onDismiss,
@@ -288,8 +286,6 @@ export function AnchoredPanel({
   className: string;
   /** Whether opening moves the focus into the panel. Read once, as the panel opens. */
   focusOnOpen?: boolean;
-  /** Declares a permanent end spacer on a block or gap-free column panel. Fixed for its lifetime. */
-  footSpacer?: true;
   /** The panel element's id, for an anchor that names what it opened (`aria-controls`). */
   id?: string;
   /** The panel's accessible name, for a panel that names itself. */
@@ -591,7 +587,6 @@ export function AnchoredPanel({
         tabIndex={-1}
         {...named}
         {...PANEL_MARK}
-        {...(footSpacer ? { [SPACER_ATTRIBUTE]: "" } : {})}
       >
         <EnclosingPanel.Provider value={hold}>{children}</EnclosingPanel.Provider>
       </div>

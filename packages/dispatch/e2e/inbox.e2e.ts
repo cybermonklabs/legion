@@ -174,10 +174,7 @@ test("an ask thread shows its newest two replies, expands the earlier ones, and 
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
     const thread = card.getByRole("region", { name: "Replies" });
-    // The replies a reader sees: a reply a newer one folds while the list draws it stays where it
-    // stood, hidden (`useFoldInPlace`), and is no reply a reader meets.
-    const replyBodies = () =>
-      thread.locator("li > div > .dispatch-markdown").filter({ visible: true }).allTextContents();
+    const replyBodies = () => thread.locator("li > div > .dispatch-markdown").allTextContents();
 
     // The thread reads in the reader's own order, which starts at **Oldest first** (INFRA-450):
     // the newest two replies are shown, oldest of the two first, with the rest behind the fold.

@@ -11,7 +11,6 @@ import type {
   BroadcastCreated,
   CreateBroadcastInput,
   IssueCollaborators,
-  Message,
   TmuxPlace,
 } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
@@ -98,21 +97,13 @@ export function listedSession(sessionID: string, title: string): FakeSession {
 }
 
 /** One unread reply of the session `sessionID` to the reader, which is what keeps a row for a
- *  session that has since left the registry. Answers the reply, whose `created_at` a read of it
- *  names (`putAgentState`'s `read_through`). */
-export async function seedUnreadReply(
-  sessionID: string,
-  body = "Done and gone."
-): Promise<Message> {
+ *  session that has since left the registry. */
+export async function seedUnreadReply(sessionID: string, body = "Done and gone."): Promise<void> {
   const asked = await createAgentMessage(sessionID, {
     body: "How far along?",
     delivery: "aside",
   });
-  return (await replyToMessageDelivery(
-    asked.id,
-    { attempt: 1, body },
-    { id: sessionID, kind: "session" }
-  )) as Message;
+  await replyToMessageDelivery(asked.id, { attempt: 1, body }, { id: sessionID, kind: "session" });
 }
 
 /** How the fake listener answers a send to a seeded session until a reseed: `200` takes it. `404`

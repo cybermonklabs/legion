@@ -18,7 +18,7 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type Ref, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import { agentMessagesQuery, issueQuery } from "../../api/queries";
@@ -33,7 +33,6 @@ import type {
   MyReplyThreadRow,
   OpenAskOwner,
 } from "../../api/types";
-import { type Kept, noGapAfterLastShown, useKept, whileShown } from "../../components/kept";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -73,7 +72,7 @@ import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type DwellRef, useDwell } from "../shell/useDwell";
-import { EarlierReplies, useFoldInPlace } from "../threads/EarlierReplies";
+import { EarlierReplies } from "../threads/EarlierReplies";
 import { quoteInto } from "../threads/quote-reply";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import { threadLayout, unreadWrites } from "../threads/thread-layout";
@@ -126,34 +125,25 @@ function ThreadQuote({ thread }: { thread: MyReplyRow }): ReactNode {
   );
 }
 
-/** One message of a thread. Its `New` badge, once drawn, stays mounted and is hidden once the
- *  message is read (`components/kept.tsx`): the thread's read mark lands while the reader may be
- *  typing in the thread's box. Its marks are drawn while its list shows it (`listed`). */
 function ThreadTurnView({
   first,
-  listed,
   threadOn,
   turn,
   unread,
 }: {
   /** Whether this is the first unread message of the thread, which the pane opens scrolled to. */
   first?: boolean;
-  /** The message as its list keeps it (`ListedTurn`). */
-  listed: Kept<unknown>;
   /** What the thread is on, named in the head between the author and the time (`ThreadOn`). */
   threadOn: OpenAskOwner | null;
   turn: ThreadTurn;
   unread: boolean;
 }): ReactNode {
-  const mark = useKept(unread ? true : undefined);
   return (
     <div
       className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
-      {...whileShown(listed, {
-        "data-inbox-thread-first-unread": first === true ? "" : undefined,
-        "data-inbox-thread-turn": turn.id,
-        "data-inbox-thread-unread": unread ? "" : undefined,
-      })}
+      data-inbox-thread-first-unread={first === true ? "" : undefined}
+      data-inbox-thread-turn={turn.id}
+      data-inbox-thread-unread={unread ? "" : undefined}
     >
       <p className={`mb-1 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`}>
         <span>
@@ -161,14 +151,13 @@ function ThreadTurnView({
           <ThreadOn owner={threadOn} /> · <Timestamp at={turn.created_at} />
           <EditedMark at={turn.edited} deleted={turn.deleted} />
         </span>
-        {mark === undefined ? null : (
+        {unread ? (
           <span
             className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase ${badgePrimary.bg} ${badgePrimary.text}`}
-            hidden={mark.hidden}
           >
             New
           </span>
-        )}
+        ) : null}
       </p>
       <div className={textPrimaryOnSurfaceMuted}>
         <PostBody
@@ -184,51 +173,10 @@ function ThreadTurnView({
   );
 }
 
-/** One message as the thread lists it, in an element of its own. A reply folded while it stood
- *  among the shown ones stays where it stands (`useFoldInPlace`), kept mounted and hidden
- *  (`components/kept.tsx`); the open fold draws it in its own list. */
-function ListedTurn({
-  first,
-  firstUnread,
-  folded,
-  markNewest,
-  threadOn,
-  turn,
-  unread,
-}: {
-  first: boolean;
-  /** The pane's scroll target, on the thread's first unread message. */
-  firstUnread?: Ref<HTMLDivElement>;
-  /** Whether the message stands folded in the thread's list, hidden. */
-  folded: boolean;
-  /** The read mark's watch, on the thread's newest message. */
-  markNewest?: DwellRef;
-  threadOn: OpenAskOwner | null;
-  turn: ThreadTurn;
-  unread: boolean;
-}): ReactNode {
-  const listed = useKept(folded ? undefined : true);
-  if (listed === undefined) return null;
-  return (
-    <div hidden={listed.hidden} ref={firstUnread}>
-      <div ref={markNewest}>
-        <ThreadTurnView
-          first={first}
-          listed={listed}
-          threadOn={threadOn}
-          turn={turn}
-          unread={unread}
-        />
-      </div>
-    </div>
-  );
-}
-
 /**
  * The thread as it is drawn: the root, the replies in the reader's order with the oldest read
  * ones folded behind **Show N earlier replies**, and the composer at the end of that order, next
- * to the newest message. `threadLayout` is the only rule here; this draws what it answers, with a
- * reply that folds as it is drawn kept where it stands (`useFoldInPlace`).
+ * to the newest message. `threadLayout` is the only rule here; this draws what it answers.
  */
 function ThreadTurns({
   composer,
@@ -260,14 +208,12 @@ function ThreadTurns({
   const [order] = useThreadOrder();
   const [showEarlier, setShowEarlier] = useState(false);
   const firstUnread = useRef<HTMLDivElement>(null);
-  const layout = threadLayout({
+  const { composerFirst, folded, shown } = threadLayout({
     collapse: true,
     order,
     replies,
     unread,
   });
-  const { composerFirst, folded, shown } = layout;
-  const fold = useFoldInPlace(replies, layout);
   // The thread opens where the reader left off: under Oldest first its first unread message is
   // at the top of the column, since everything above it has been read. Newest first already puts
   // the newest message first, so it opens where it stands. The order the thread opened in
@@ -288,33 +234,28 @@ function ThreadTurns({
   // The thread's newest message, whatever order it is drawn in: the one the read mark watches.
   // Every message is drawn and an unread one is never folded away, so it is always on the page.
   const newestId = (replies.at(-1) ?? root)?.id;
-  const turnView = (turn: ThreadTurn, isFolded = false): ReactNode => (
-    <ListedTurn
-      first={turn.id === firstUnreadId}
-      firstUnread={turn.id === firstUnreadId ? firstUnread : undefined}
-      folded={isFolded}
-      key={turn.id}
-      markNewest={turn.id === newestId ? markNewest : undefined}
-      threadOn={threadOn}
-      turn={turn}
-      unread={unread.has(turn.id)}
-    />
+  const turnView = (turn: ThreadTurn): ReactNode => (
+    <div key={turn.id} ref={turn.id === firstUnreadId ? firstUnread : undefined}>
+      <div ref={turn.id === newestId ? markNewest : undefined}>
+        <ThreadTurnView
+          first={turn.id === firstUnreadId}
+          threadOn={threadOn}
+          turn={turn}
+          unread={unread.has(turn.id)}
+        />
+      </div>
+    </div>
   );
   // The fold and what it holds are one block, drawn furthest from the newest message: under the
-  // root in Oldest first, at the foot of the thread in Newest first (`thread-layout.ts`). Open, it
-  // draws every folded reply, a reply standing hidden in the list too; the press that opens it
-  // lets those go (`release`).
-  const foldControl = (
+  // root in Oldest first, at the foot of the thread in Newest first (`thread-layout.ts`).
+  const fold = (
     <EarlierReplies
       count={folded.length}
-      onToggle={() => {
-        if (!showEarlier) fold.release();
-        setShowEarlier(!showEarlier);
-      }}
+      onToggle={() => setShowEarlier(!showEarlier)}
       open={showEarlier}
       replies={(id) => (
         <div className="space-y-2" id={id}>
-          {folded.map((turn) => turnView(turn))}
+          {folded.map(turnView)}
         </div>
       )}
     />
@@ -322,13 +263,9 @@ function ThreadTurns({
   return (
     <div className="mt-2 space-y-2" data-inbox-thread={threadId}>
       {root === undefined ? null : turnView(root)}
-      {composerFirst ? composer : foldControl}
-      {fold.listed.length === 0 ? null : (
-        <div className={`space-y-2 ${noGapAfterLastShown}`}>
-          {fold.listed.map((turn) => turnView(turn, fold.folded.has(turn.id)))}
-        </div>
-      )}
-      {composerFirst ? foldControl : composer}
+      {composerFirst ? composer : fold}
+      {shown.length === 0 ? null : <div className="space-y-2">{shown.map(turnView)}</div>}
+      {composerFirst ? fold : composer}
     </div>
   );
 }

@@ -2,7 +2,8 @@ import { appendToDraft } from "../artifacts/ArtifactUpload";
 
 /** How a `replaceInTextarea` went. */
 export type TextareaEdit =
-  /** The browser made the edit as one of its own, which its undo takes back in one step. */
+  /** The browser made the edit as a native edit of its own, which fires `input`, so the box's own
+   *  undo history records it as one step. */
   | "made"
   /** The box takes no typing now - disabled, read-only, or held under `aria-disabled` - so it
    *  takes this edit no more than it takes a key. */
@@ -20,9 +21,9 @@ export function refusesTyping(field: HTMLTextAreaElement): boolean {
 /** How many of the app's own native edits are running now (`insertTextCommand`). */
 let nativeEdits = 0;
 
-/** Whether one of the app's own native edits is running now: a write the edit's `input` makes
- *  is part of that command, and no other command may start inside it, which Chromium refuses
- *  with a warning (`shared-draft-guard.ts`). */
+/** Whether one of the app's own native edits is running now: the box's undo history takes the
+ *  `input` such an edit fires as an edit of the app's own, a step of its own
+ *  (`textarea-history.ts`). */
 export function nativeEditInProgress(): boolean {
   return nativeEdits > 0;
 }
@@ -72,12 +73,11 @@ export function takeHostEdits(field: HTMLTextAreaElement, text: string): string 
 }
 
 /**
- * Replaces `[start, end)` of `field`'s text with `text` as an edit of the browser's own
- * (`insertText`), so the browser's undo takes it back in one step, as it takes back a paste: a
- * host's write of `field.value` is no step of that undo, which then cannot take the text back.
- * The range is selected first, which ends the run of typing before it, so the two are two steps.
- * The caret lands after `text`, and the browser fires `input`. WebKit also fires `beforeinput`;
- * Chromium and Firefox do not fire it for this command.
+ * Replaces `[start, end)` of `field`'s text with `text` as a native edit of the browser's
+ * (`insertText`), as the browser makes a paste: it fires `input`, and the box's own undo history
+ * records it as one step, apart from the typing before it and after it (`textarea-history.ts`).
+ * The caret lands after `text`. WebKit also fires `beforeinput`; Chromium and Firefox do not fire
+ * it for this command.
  *
  * `insertText` holds what it writes to the box's `maxLength` and cuts the rest, where the host's
  * own write is held to no bound: a pick can take a decline note past it, and the dialog refuses
@@ -107,23 +107,19 @@ export function replaceInTextarea(
   } finally {
     if (bound !== null) field.setAttribute("maxlength", bound);
   }
-  if (made) {
-    // End this command's typing group too, so subsequent typing cannot merge with the pick.
-    field.setSelectionRange(field.selectionStart, field.selectionEnd, field.selectionDirection);
-    return "made";
-  }
+  if (made) return "made";
   field.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
   return "unavailable";
 }
 
 /**
- * Replaces `[start, end)` of `field`'s text with `text` as an edit of the browser's own
+ * Replaces `[start, end)` of `field`'s text with `text` as a native edit of the browser's
  * (`replaceInTextarea`) whose text the box's owner records through `commit`, as it records a
  * write of its own, rather than through the box's own handlers, which take it for the reader's
  * typing: a host's write - a file's reference, a Quote reply - must not dismiss a prompt that
  * typing dismisses, or move the followed blocks as a typed edit moves them. The box then holds
- * what the owner recorded, so the owner's next render writes nothing into it and the browser's
- * undo keeps the edit.
+ * what the owner recorded, so the owner's next render writes nothing into it, and the box's own
+ * undo history keeps the edit as the one step its `input` made.
  *
  * Where the edit is not `"made"`, the box's text is as it was, and the caller makes its own write.
  */
@@ -149,7 +145,8 @@ export function replaceInTextareaByOwner(
     if (edit !== "made") return edit;
     if (!committed) commit();
     // React's public value setter must see the native value too. Otherwise its next onChange
-    // can miss an undo back to the value it still tracks. A same-value write keeps native undo.
+    // can miss an undo back to the value it still tracks. A write of the same value leaves the
+    // box's text and selection as they are.
     const value = field.value;
     field.value = value;
     return "made";
@@ -228,11 +225,10 @@ export function appendUploadText(
 /**
  * Appends `next`'s suffix to the focused box as one native edit whose `input` reaches the box's
  * own change handler, as a typed key's does, for a box whose handler makes the write the caller
- * would make. The edit then goes as typing goes, which keeps the browser's undo of it in every
- * engine. assistant-ui's composer input needs this: it commits each change to its own store
- * before React renders, and a second store written beside the edit would reach React first, so
- * React would write the old text back and then the new, which ends the browser's undo of the edit.
- * The caller checks the draft's identity first.
+ * would make. The edit then goes as typing goes, and the box's own undo history records it as one
+ * step. assistant-ui's composer input needs this: it commits each change to its own store before
+ * React renders, and a second store written beside the edit would reach React first, so React
+ * would write the old text back and then the new. The caller checks the draft's identity first.
  *
  * `false` means the box was left alone (`takesFocusedAppend`), and the caller uses its existing
  * state write.

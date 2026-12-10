@@ -461,8 +461,8 @@ test("an inline conversation reply keeps the active picker option visible as its
       await expectPickerSelection(field, list, id, 0);
       expect(growth.optionLayouts).toBeGreaterThan(0);
 
-      // Closing hides the list and reopening shows it again under the same controlled id. Its
-      // placement must still reach the probe, as the first opening's did.
+      // Closing and reopening mounts another list under the same controlled id. Its placement
+      // must still reach the probe, rather than being lost with the original list element.
       await field.press("Escape");
       await expect(list).toHaveCount(0);
       await probe.reset();

@@ -1,7 +1,6 @@
 import { type ComponentProps, type ReactNode, useId, useState } from "react";
 
 import type { ArtifactOwner } from "../../api/client";
-import { KeptLine } from "../../components/kept";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
@@ -174,19 +173,19 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
         rows: 2,
       })}
       <DraftUploadStatus upload={upload} />
-      {/* Each button's reason on its line under the field: kept from the first time it shows,
-          and hidden while it shows none (`KeptLine`). It carries its id only while it shows, so
-          no button is described by a hidden line, and while it shows none the button's own
-          hidden reason alone holds the words. */}
-      {names.map((name) => (
-        <KeptLine
-          className={`text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.reason}`}
-          id={reasonId[name]}
-          key={name}
-          mark={reasonMark}
-          text={shown.has(name) ? (refusals[name] ?? undefined) : undefined}
-        />
-      ))}
+      {names.map((name) => {
+        const reason = refusals[name];
+        return reason === null || !shown.has(name) ? null : (
+          <p
+            className={`text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.reason}`}
+            id={reasonId[name]}
+            key={name}
+            {...reasonMark}
+          >
+            {reason}
+          </p>
+        );
+      })}
       {actions({ reasonId, refusedPress })}
     </div>
   );

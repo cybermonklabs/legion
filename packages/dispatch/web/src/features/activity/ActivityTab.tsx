@@ -5,7 +5,6 @@ import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import type { UserState } from "../../api/types";
 import { heldPress } from "../../components/held-press";
-import { useKept, whileShown } from "../../components/kept";
 import { PinButton } from "../../components/PinButton";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -22,7 +21,7 @@ import { AgentName, useAgentText } from "../refs/AgentName";
 import { Timestamp } from "../refs/Timestamp";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { ActivityLine } from "./ActivityLine";
-import { buildActivityItems, dateKey, dividesEvents } from "./activity-model";
+import { buildActivityItems, dateKey } from "./activity-model";
 
 interface ActivityTabProps {
   issueKey: string;
@@ -34,11 +33,6 @@ interface ActivityTabProps {
  * reader's unread watermark. It writes no read mark - the Conversation is `last_read_seq`'s only
  * writer, so the watermark this draws has exactly one author - and it offers no composer and no
  * filters: this is the record, not a place to write.
- *
- * The issue page keeps this tab mounted, hidden, beside the Conversation once the reader has
- * opened it, and the Conversation's read mark moves the watermark while the reader may be typing
- * in one of its boxes. So the unread divider, once drawn, stays where the watermark last put it,
- * hidden while the watermark divides no events (`components/kept.tsx`).
  */
 export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   const queryClient = useQueryClient();
@@ -70,15 +64,14 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   // label; the model itself is rebuilt only when one of its inputs changes, since building it
   // copies, sorts, describes and re-walks the whole history.
   const today = dateKey(new Date().toISOString());
-  const lastReadSeq = issueState.last_read_seq;
-  const divides = useMemo(() => dividesEvents(events, lastReadSeq), [events, lastReadSeq]);
-  // The watermark the divider is placed by: the reader's own while it divides the events, else
-  // the last one that did, under which the divider is drawn hidden.
-  const divided = useKept(divides ? lastReadSeq : undefined);
-  const dividedAt = divided?.value ?? lastReadSeq;
   const items = useMemo(
-    () => buildActivityItems({ events, lastReadSeq: dividedAt, today }),
-    [dividedAt, events, today]
+    () =>
+      buildActivityItems({
+        events,
+        lastReadSeq: issueState.last_read_seq,
+        today,
+      }),
+    [events, issueState.last_read_seq, today]
   );
 
   const togglePin = (eventId: number) =>
@@ -106,27 +99,23 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
     >
       <ol aria-label="Issue activity" className="flex flex-col gap-1">
         {items.map((item) => {
-          if (item.kind === "day-divider") {
+          if (item.kind === "day-divider" || item.kind === "unread-divider") {
+            const label = item.kind === "day-divider" ? item.label : "New since you last read";
             return (
+              // A labelled list item, not a `role="separator"`: the role took the item out of
+              // the list while it stayed a child of the `<ol>`, which is a list element with a
+              // child that is no list item (axe's `list`, serious). The label is what a reader
+              // hears, and `e2e/activity.e2e.ts` finds the dividers by it.
               <li
-                aria-label={item.label}
-                className={`${DIVIDER} ${textMutedOnCanvas}`}
+                aria-label={label}
+                className={`my-2 flex items-center gap-3 text-xs font-semibold tracking-wide uppercase ${
+                  item.kind === "unread-divider" ? linkText : textMutedOnCanvas
+                }`}
                 key={item.id}
               >
-                <DividerWords label={item.label} />
-              </li>
-            );
-          }
-          if (item.kind === "unread-divider") {
-            // Only a watermark `divided` keeps places this divider, so it is there.
-            return divided === undefined ? null : (
-              <li
-                className={`${DIVIDER} ${linkText}`}
-                hidden={divided.hidden}
-                key={item.id}
-                {...whileShown(divided, { "aria-label": UNREAD_DIVIDER })}
-              >
-                <DividerWords label={UNREAD_DIVIDER} />
+                <span className={`h-px flex-1 ${newDividerLine}`} />
+                {label}
+                <span className={`h-px flex-1 ${newDividerLine}`} />
               </li>
             );
           }
@@ -182,25 +171,5 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
         </div>
       ) : null}
     </ViewportAnchor>
-  );
-}
-
-/** A divider's look. A divider is a labelled list item, not a `role="separator"`: the role took the
- *  item out of the list while it stayed a child of the `<ol>`, which is a list element with a child
- *  that is no list item (axe's `list`, serious). The label is what a reader hears, and
- *  `e2e/activity.e2e.ts` finds the dividers by it. */
-const DIVIDER = "my-2 flex items-center gap-3 text-xs font-semibold tracking-wide uppercase";
-
-/** What the unread divider says. */
-const UNREAD_DIVIDER = "New since you last read";
-
-/** A divider's words between its two rules. */
-function DividerWords({ label }: { label: string }): ReactNode {
-  return (
-    <>
-      <span className={`h-px flex-1 ${newDividerLine}`} />
-      {label}
-      <span className={`h-px flex-1 ${newDividerLine}`} />
-    </>
   );
 }

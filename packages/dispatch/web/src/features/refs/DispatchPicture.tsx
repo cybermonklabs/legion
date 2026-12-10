@@ -1,10 +1,9 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { artifactVersionPath } from "../../api/client";
-import { useKept } from "../../components/kept";
 import { borderDefault } from "../../theme/shell-classes";
 import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
-import { KeptThumbnail, RefLink } from "./RefLink";
+import { pictureThumbnailClassName, RefLink } from "./RefLink";
 import { useReferenceTarget } from "./reference-target";
 import { type DispatchReferenceRoute, parseNodeReference, referencedArtifact } from "./routes";
 
@@ -52,23 +51,20 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
  *  element's own, so it runs before anything listening above the placeholder link (the browser's
  *  navigation, the body's link handling) and keeps the click from them. A modified click is the
  *  link's, which opens the artifact's page. The layer it opened closes when the picture leaves
- *  the page (a body re-rendered or gone, another page) or is `hidden`, its picture no longer
- *  shown (`DispatchPicture`). */
+ *  the page (a body re-rendered or gone, another page). */
 function BlockPicture({
   caption,
-  hidden,
   onError,
   src,
 }: {
   caption: string;
-  hidden: boolean;
   onError: () => void;
   src: string;
 }): ReactNode {
   const picture = useRef<HTMLImageElement>(null);
   useEffect(() => {
     const element = picture.current;
-    if (element === null || hidden) return;
+    if (element === null) return;
     let lightbox: HTMLDialogElement | undefined;
     const open = (event: MouseEvent) => {
       if (!isPlainClick(event)) return;
@@ -81,12 +77,11 @@ function BlockPicture({
       element.removeEventListener("click", open);
       lightbox?.close();
     };
-  }, [caption, hidden, src]);
+  }, [caption, src]);
   return (
     <img
       alt={caption}
       className={pictureClassName}
-      hidden={hidden}
       loading="lazy"
       onError={onError}
       ref={picture}
@@ -106,11 +101,6 @@ function BlockPicture({
  * picture the browser can draw - a document or another file referenced with the picture syntax,
  * a version whose bytes fail - it reads as a plain reference to it, its `RefLink`. A failed load
  * is that version's: a newer latest version draws again.
- *
- * The picture and the reference it reads as in its place each stay on the page once drawn,
- * hidden while the other shows (`components/kept.tsx`), for a box beside it whose reader may be
- * typing: the summary that names the latest version, and bytes that fail, change which of the two
- * shows. The picture keeps the last version it drew while its reference shows.
  */
 export function DispatchPicture({
   caption,
@@ -134,32 +124,25 @@ export function DispatchPicture({
       : pinned === undefined
         ? latest
         : artifactVersionPath(named.owner, named.slug, pinned);
-  const picture = useKept(src === undefined || src === failedSrc ? undefined : src);
-  const reference = useKept(picture === undefined || picture.hidden ? true : undefined);
-  return (
+  if (src === undefined || src === failedSrc) {
+    // A picture names its artifact and nothing else - its caption is the alt text, not words
+    // standing in for the artifact - so what is left when no picture can be drawn reads as the
+    // artifact's own name, with the caption standing until that name resolves. A picture names
+    // its artifact by its address.
+    return <RefLink address reads="name" route={route} text={caption} />;
+  }
+  return variant === "inline" ? (
     <>
-      {reference === undefined ? null : (
-        // A picture names its artifact and nothing else - its caption is the alt text, not words
-        // standing in for the artifact - so what is left when no picture can be drawn reads as
-        // the artifact's own name, with the caption standing until that name resolves. A picture
-        // names its artifact by its address. While the picture shows, the reference kept beside
-        // it draws no words (`wordsKept`), so no selection or text of the body reads them.
-        <span className="contents" hidden={reference.hidden}>
-          <RefLink address reads="name" route={route} text={caption} wordsKept={reference.hidden} />
-        </span>
-      )}
-      {picture === undefined ? null : variant === "inline" ? (
-        <KeptThumbnail kept={picture} onError={() => setFailedSrc(picture.value)}>
-          {caption}
-        </KeptThumbnail>
-      ) : (
-        <BlockPicture
-          caption={caption}
-          hidden={picture.hidden}
-          onError={() => setFailedSrc(picture.value)}
-          src={picture.value}
-        />
-      )}
+      <img
+        alt=""
+        className={pictureThumbnailClassName}
+        loading="lazy"
+        onError={() => setFailedSrc(src)}
+        src={src}
+      />{" "}
+      {caption}
     </>
+  ) : (
+    <BlockPicture caption={caption} onError={() => setFailedSrc(src)} src={src} />
   );
 }

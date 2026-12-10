@@ -378,15 +378,6 @@ export interface ActivityInput {
   today: string;
 }
 
-/** Whether the unread divider falls among `events`: they hold both an event the reader has read
- *  (at or before `lastReadSeq`) and one they have not. */
-export function dividesEvents(events: readonly DispatchEvent[], lastReadSeq: number): boolean {
-  return (
-    events.some((event) => event.seq <= lastReadSeq) &&
-    events.some((event) => event.seq > lastReadSeq)
-  );
-}
-
 /**
  * Every event of the issue, newest first, one line each: no grouping into turns and no hiding,
  * which is what separates this list from the Conversation's. A line's description is read in
@@ -417,7 +408,9 @@ export function buildActivityItems({ events, lastReadSeq, today }: ActivityInput
 
   // The divider sits between the newest read line and the oldest unread one, so it is drawn only
   // when the loaded pages hold both.
-  let unreadPlaced = !dividesEvents(events, lastReadSeq);
+  let unreadPlaced = !(
+    lines.some((line) => line.seq <= lastReadSeq) && lines.some((line) => line.seq > lastReadSeq)
+  );
   const items: ActivityItem[] = [];
   let currentDay: string | undefined;
 

@@ -12,7 +12,6 @@ import {
 import type { AuthenticatedUser } from "../../api/types";
 import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
 import { ChevronIcon } from "../../components/DisclosureToggle";
-import { useKept, whileShown } from "../../components/kept";
 import { PinButton } from "../../components/PinButton";
 import {
   railAccentText,
@@ -52,8 +51,6 @@ const PINNED_AGENTS_ID = "rail-pinned-agents";
 /**
  * One pinned agent in the rail: its running mark, name, unread replies and unpin control.
  * The name links to the workspace. Opening another agent there replaces the workspace address.
- * The unread count, once drawn, stays mounted and is hidden at 0, with no title, as the Agents
- * link's is (`components/kept.tsx`).
  */
 function PinnedAgentRow({
   onNavigate,
@@ -71,7 +68,6 @@ function PinnedAgentRow({
   unread: number;
 }): ReactNode {
   const name = useAgentText().sessionText(sessionId, undefined);
-  const badge = useKept(unread === 0 ? undefined : true);
   return (
     <li
       aria-current={selected ? "page" : undefined}
@@ -84,11 +80,10 @@ function PinnedAgentRow({
         sessionId={sessionId}
         storedTitle={undefined}
       />
-      {badge === undefined ? null : (
+      {unread === 0 ? null : (
         <span
           className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs ${railBadgeBg} ${railBadgeText}`}
-          hidden={badge.hidden}
-          {...whileShown(badge, { title: unreadRepliesLabel(unread) })}
+          title={unreadRepliesLabel(unread)}
         >
           {unread}
         </span>
@@ -227,9 +222,6 @@ export function Sidebar({
       : prioritySummary.work_under_no_priority.count + prioritySummary.priority_work_parked.count;
   const agentState = useQuery(userAgentStateQuery()).data;
   const unreadReplies = totalUnreadReplies(agentState);
-  // An unread-replies badge, once drawn, stays mounted and is hidden at 0 (`components/kept.tsx`):
-  // the read mark that clears it lands while the reader may be typing in a box of the page.
-  const repliesBadge = useKept(unreadReplies === 0 ? undefined : true);
   const pinnedAgents = usePinnedAgents();
   const writePin = useAgentPinWrite();
   const [agentsOpen, setAgentsOpen] = useState(true);
@@ -313,10 +305,9 @@ export function Sidebar({
               to="/agents"
             >
               <span>Agents</span>
-              {repliesBadge === undefined ? null : (
+              {unreadReplies === 0 ? null : (
                 <span
                   className={`rounded-full px-1.5 py-0.5 text-xs ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
-                  hidden={repliesBadge.hidden}
                 >
                   {unreadRepliesLabel(unreadReplies)}
                 </span>

@@ -17,7 +17,6 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
-import { expectSidebarInboxCount } from "./inbox-threads";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { expect, type Locator, test, type WebSocket } from "./test";
 import { asUser } from "./users";
@@ -144,7 +143,7 @@ test("live: answering an ask updates the Inbox and project badges immediately", 
   // The answer happened on a different tab (inboxPage) than the one displaying the
   // sidebar (issuePage), so both badges changing proves the update came from the
   // stream rather than from the mutation's optimistic cache update.
-  await expectSidebarInboxCount(issuePage, 0);
+  await expect(navigation.getByRole("link", { name: "Inbox" })).toHaveText("Inbox");
   await expect(navigation.locator('a[href="/projects/CORE"]')).not.toContainText("1");
   expect(issuePage.url()).toContain(readingIssue.key);
 

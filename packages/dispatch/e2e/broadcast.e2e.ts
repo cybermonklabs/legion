@@ -614,12 +614,11 @@ test("opening a broadcast reads the answers it shows, on the badge, every agent'
     for (const session of [tester.session_id, observer.session_id, planner.session_id]) {
       await expect(view.getByText(`${session} reporting.`)).toBeVisible();
     }
-    // A badge the read mark cleared stays in the page, hidden, so the shown ones are counted.
-    await expect(page.getByText(/^New repl/).filter({ visible: true })).toHaveCount(0);
+    await expect(page.getByText(/^New repl/)).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("broadcast-read.png"), fullPage: true });
 
     // The other tab hears of each read through `user_agent_state.updated`, with no reload.
-    await expect(agents.getByText(/^New repl/).filter({ visible: true })).toHaveCount(0);
+    await expect(agents.getByText(/^New repl/)).toHaveCount(0);
     for (const title of ["Tester", "Observer", "Planner"]) {
       await expect(agentRow(agents, title)).toBeVisible();
     }

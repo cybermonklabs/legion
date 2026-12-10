@@ -1186,8 +1186,7 @@ function SessionLinks(): ReactNode {
   );
 }
 
-/** The navigation's Agents entry, which wears the unread badge. A badge the read mark cleared
- *  stays in the entry, hidden, so what it says is its accessible name, not its text. */
+/** The navigation's Agents entry, which wears the unread badge. */
 function agentsLink(): HTMLElement {
   return screen.getByRole("link", { name: /^Agents/ });
 }
@@ -1240,7 +1239,7 @@ test("the live view shows the session's Dispatch replies to direct messages and 
       keyedAttempt
     )
   );
-  await waitFor(() => expect(agentsLink()).toHaveAccessibleName("Agents"));
+  await waitFor(() => expect(agentsLink().textContent).toBe("Agents"));
 });
 
 // A read mark that fails short of Dispatch's verdict is tried again under its key, so one dropped
@@ -1260,7 +1259,7 @@ test("the live view retries a read mark that failed to save", async () => {
   });
 
   await waitFor(() => expect(agentsLink()).toHaveTextContent("New replies 2"));
-  await waitFor(() => expect(agentsLink()).toHaveAccessibleName("Agents"));
+  await waitFor(() => expect(agentsLink().textContent).toBe("Agents"));
 });
 
 // A session's stored conversation holds every message sent to it: the viewer's direct messages,
@@ -4811,18 +4810,9 @@ function composer(): HTMLElement {
 }
 
 /** What the one line under the message box reads: the Send control's own words about the next
- *  press, and nothing at rest (INFRA-812, R6). A line that reads nothing holds a space, which keeps
- *  its text node on the page (`AgentThread`), and a reader reads no word in it. */
+ *  press, and nothing at rest (INFRA-812, R6). */
 function composerHint(): string {
-  return within(composer()).getByTestId("agent-composer-hint").textContent?.trim() ?? "";
-}
-
-/** The composer's elements a person meets that say `words`: a line kept on the page and hidden
- *  (`components/kept.tsx`) says nothing to anyone. */
-function shownInComposer(words: string): HTMLElement[] {
-  return within(composer())
-    .queryAllByText(words)
-    .filter((element) => element.closest("[hidden]") === null);
+  return within(composer()).getByTestId("agent-composer-hint").textContent ?? "";
 }
 
 function composerInput(): HTMLTextAreaElement {
@@ -5002,7 +4992,7 @@ test("with an empty box Send is refused, says why on screen, and sends nothing",
   await waitFor(() => expect(sendButton()).not.toHaveAttribute("aria-disabled"));
   expect(sendButton()).not.toHaveAttribute("aria-describedby");
   expect(composerHint()).toBe("");
-  expect(shownInComposer("Type a message first.")).toEqual([]);
+  expect(within(composer()).queryByText("Type a message first.")).not.toBeInTheDocument();
 });
 
 // A picture still uploading is not in the draft yet, so a message sent then would go without it
@@ -5314,7 +5304,7 @@ test("a pending switch holds its own session's Send, and a send out on another h
     .map((id) => document.getElementById(id)?.textContent ?? "")
     .join(" ");
   expect(describedBy).toBe(wait);
-  expect(shownInComposer("Type a message first.")).toEqual([]);
+  expect(within(composer()).queryByText("Type a message first.")).not.toBeInTheDocument();
   await type(user, composerInput(), "and then run the tests");
   expect(sendHeld()).toBe(true);
   expect(within(composer()).getByText(wait)).toBeTruthy();

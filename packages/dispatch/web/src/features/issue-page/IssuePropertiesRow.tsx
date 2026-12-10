@@ -2,7 +2,6 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
-import { useKept, whileShown } from "../../components/kept";
 import { approvalPillClassName } from "../../components/Pill";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { statusGlyph, statusTone } from "../../components/status-glyph";
@@ -86,10 +85,6 @@ export function IssuePropertiesRow({
   // events that name its key, never by its age (`EVENT_FRESH`), and none is the issue's whole
   // comments list: a Change is matched to its decision by its anchor, with no blocks read.
   const waiting = useWaitingItems(issue.key).items;
-  // The count, once drawn, stays mounted and is hidden, with no test id, while nothing waits on the
-  // reader, and whose turn it is is drawn beside it then (`components/kept.tsx`): a thread's read
-  // mark can take the count to 0 while the reader may be typing in a box of the page.
-  const waitChip = useKept(waiting.length > 0 ? true : undefined);
   // The document each approval request that waits on the reader is on (`requestedDocument`). A
   // stale approval is no request and moves no control.
   const requested = waiting.flatMap((item) =>
@@ -157,14 +152,13 @@ export function IssuePropertiesRow({
       />
       <PullRequestLink pullRequest={issue.pull_request} />
       <ChildrenProgress childIssues={issue.children ?? []} />
-      {waitChip === undefined ? null : (
+      {waiting.length > 0 ? (
         // The prototype's `.waitchip`: a control, because the reader acts on what it counts.
         <button
           className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs leading-[22px] font-semibold ${pageWaitingChip} ${focusVisibleRing}`}
-          hidden={waitChip.hidden}
+          data-testid="issue-whose-turn"
           onClick={pressCount}
           type="button"
-          {...whileShown(waitChip, { "data-testid": "issue-whose-turn" })}
           {...pageChrome}
         >
           <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${pageWaitingBg}`} />
@@ -175,8 +169,7 @@ export function IssuePropertiesRow({
             {PROPERTY_LABELS.waiting_on_you} (<span {...authorText}>{waiting.length}</span>)
           </span>
         </button>
-      )}
-      {waiting.length === 0 && agentsTurn > 0 && knowsWhoseTurn ? (
+      ) : agentsTurn > 0 && knowsWhoseTurn ? (
         <span
           className={`inline-flex shrink-0 items-center text-xs leading-[22px] font-semibold ${pageQuietText}`}
           data-testid="issue-whose-turn"

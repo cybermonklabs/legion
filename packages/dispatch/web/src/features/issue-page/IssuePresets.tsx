@@ -1,7 +1,6 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { DisplayMenu } from "../../components/DisplayMenu";
-import { type Kept, useKept, whileShown } from "../../components/kept";
 import {
   pageDecisionText,
   pageFailedText,
@@ -117,15 +116,9 @@ export function IssuePresets({
   const toggleId = (preset: Preset) => `${ids}-toggle-${preset}`;
   // What `preset`'s control draws after its name: a filter its signal, in the room it holds from
   // its first draw; Threads its count where it has one; Dashboard and Conversation nothing.
-  // Threads' count, once drawn, stays mounted with the last count it drew and is hidden while it
-  // has none (`Signal`'s `kept`, `components/kept.tsx`): a thread's read mark takes it to 0 while
-  // the reader may be typing in a box of the page.
-  const threadsKept = useKept(threads);
   const drawnSignal = (preset: Preset): DrawnSignal | undefined => {
     if (isFilter(preset)) return { preset, signal: signals?.[preset] };
-    return preset === "threads" && threadsKept !== undefined
-      ? { kept: threadsKept, preset, signal: threads }
-      : undefined;
+    return preset === "threads" && threads !== undefined ? { preset, signal: threads } : undefined;
   };
   const activeSignal = drawnSignal(active);
 
@@ -223,7 +216,7 @@ export function IssuePresets({
                   return {
                     detail:
                       drawn === undefined ? undefined : (
-                        <Signal kept={drawn.kept} preset={drawn.preset} signal={drawn.signal} />
+                        <Signal preset={drawn.preset} signal={drawn.signal} />
                       ),
                     label: PRESET_NAMES[preset],
                     value: preset,
@@ -239,11 +232,7 @@ export function IssuePresets({
                     {PRESET_NAMES[active]}
                   </span>
                   {activeSignal === undefined ? null : (
-                    <Signal
-                      kept={activeSignal.kept}
-                      preset={activeSignal.preset}
-                      signal={activeSignal.signal}
-                    />
+                    <Signal preset={activeSignal.preset} signal={activeSignal.signal} />
                   )}
                 </span>
                 <MenuMark />
@@ -328,12 +317,7 @@ export function IssuePresets({
                 onMouseDown={(event) => event.preventDefault()}
               >
                 {drawn === undefined ? null : (
-                  <Signal
-                    id={signalId(preset)}
-                    kept={drawn.kept}
-                    preset={drawn.preset}
-                    signal={signal}
-                  />
+                  <Signal id={signalId(preset)} preset={drawn.preset} signal={signal} />
                 )}
               </label>
             </span>
@@ -411,9 +395,8 @@ const SIGNAL_ROOM: Readonly<Record<Filter, string>> = {
 
 /** The signal a control draws after its name (`IssuePresets`'s `drawnSignal`): a filter's, which
  *  is undefined until the counts are read, or Threads' count, which is drawn only where it has
- *  one, and kept, hidden, once it has none (`kept`, with the count it drew last). */
+ *  one. */
 interface DrawnSignal {
-  readonly kept?: Kept<PresetSignal>;
   readonly preset: Filter | "threads";
   readonly signal: PresetSignal | undefined;
 }
@@ -427,50 +410,42 @@ interface DrawnSignal {
  * (`SIGNAL_ROOM`): until the signal is known the room is drawn empty and hidden from assistive
  * technology, so it holds the control's width and no screen reader hears it or find-in-page
  * matches in it. The room carries `data-preset-signal` either way. Threads' signal holds no room,
- * and is drawn only once it is known (`IssuePresets`'s `threads`). A `kept` signal, Threads'
- * count, draws the count it drew last, hidden, with no id and no `data-preset-count`, while it has
- * none, so it takes no room and no check or screen reader reads it (`components/kept.tsx`).
+ * and is drawn only once it is known (`IssuePresets`'s `threads`).
  */
 function Signal({
   id,
-  kept,
   preset,
   signal,
 }: {
   id?: string;
-  kept?: Kept<PresetSignal>;
   preset: DrawnSignal["preset"];
   signal: PresetSignal | undefined;
 }): ReactNode {
   const room = preset === "threads" ? "" : ` ${SIGNAL_ROOM[preset]}`;
-  const drawn = kept === undefined ? signal : kept.value;
-  // A filter's signal is never kept, so it holds its id and its count's mark whatever it says.
-  const named = { count: { "data-preset-count": preset }, id };
-  const shown = whileShown(kept, named);
   return (
     <span
       aria-hidden={signal === undefined ? true : undefined}
       className={`inline-block${room} text-xs leading-4 font-medium ${pageQuietText}`}
       data-preset-signal={preset}
-      hidden={kept?.hidden}
-      id={shown?.id}
+      id={id}
     >
-      {drawn === undefined ? null : (
+      {signal === undefined ? null : (
         <>
-          <span {...shown?.count} {...authorText}>
-            {drawn.count}
+          <span data-preset-count={preset} {...authorText}>
+            {signal.count}
           </span>
-          {drawn.unit === undefined ? null : (
-            <span {...pageChrome}> {FILTER_SIGNAL_WORDS[drawn.unit]}</span>
+          {signal.unit === undefined ? null : (
+            <span {...pageChrome}> {FILTER_SIGNAL_WORDS[signal.unit]}</span>
           )}
-          {drawn.flag === undefined ? null : (
+          {signal.flag === undefined ? null : (
             <span
-              className={drawn.flag.word === "failing" ? pageFailedText : pageDecisionText}
-              data-preset-flag={drawn.flag.word}
+              className={signal.flag.word === "failing" ? pageFailedText : pageDecisionText}
+              data-preset-flag={signal.flag.word}
               {...pageChrome}
             >
               {" · "}
-              <span {...authorText}>{drawn.flag.count}</span> {FILTER_SIGNAL_WORDS[drawn.flag.word]}
+              <span {...authorText}>{signal.flag.count}</span>{" "}
+              {FILTER_SIGNAL_WORDS[signal.flag.word]}
             </span>
           )}
         </>

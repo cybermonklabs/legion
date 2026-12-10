@@ -227,7 +227,7 @@ test("the caret inside a written mention opens no list, and Enter is the host's"
     // Back through the address and into the words: `[@Plan|ner](…)`.
     await user.keyboard("{ArrowLeft}".repeat(mention.length - "[@Plan".length));
     expect(field.selectionStart).toBe("[@Plan".length);
-    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.queryByTestId("ref-picker")).not.toBeInTheDocument();
 
     keys.fromField.length = 0;
     await user.keyboard("{Enter}");
@@ -333,7 +333,7 @@ test("a same-height paste that adds or removes a party link re-places the active
     expect(screen.getByRole("option", { selected: true })).toBe(active);
     expect(placed).not.toHaveBeenCalled();
 
-    // Removing the only link hides the chip row, which moves the list back up.
+    // Removing the only link takes the chip row away, which moves the list back up.
     field.setSelectionRange(0, field.value.length);
     await user.paste("@plan");
     expect(screen.queryByRole("list", { name: "Mention targets" })).toBeNull();

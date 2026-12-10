@@ -29,7 +29,6 @@ import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
-import { useKept } from "./components/kept";
 import {
   type AgentWorkspace,
   hasPaneFocus,
@@ -728,10 +727,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // every page: it stays in the shell, whatever else reads the number.
   const inboxCount = useInboxCount();
   const unreadReplies = totalUnreadReplies(useQuery(userAgentStateQuery()).data);
-  // The compact bar's unread replies, once drawn, stay mounted and are hidden at 0
-  // (`components/kept.tsx`): the read mark that clears them lands while the reader may be typing
-  // in a box of the page.
-  const replies = useKept(unreadReplies === 0 ? undefined : true);
 
   const mainRef = useRef<HTMLElement | null>(null);
   useKeyboardFit(mainRef, fillsViewport);
@@ -1099,10 +1094,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                     <CompactInboxBadge onInboxPage={false} />
                   </>
                 )}
-                {replies === undefined ? null : (
+                {unreadReplies === 0 ? null : (
                   <Link
                     className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
-                    hidden={replies.hidden}
                     to="/agents"
                   >
                     {unreadRepliesLabel(unreadReplies)}

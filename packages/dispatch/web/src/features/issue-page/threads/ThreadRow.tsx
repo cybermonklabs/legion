@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { type Kept, useKept, whileShown } from "../../../components/kept";
 import { pageHairBorder, pageRowHoverBg, pageWaitingChip } from "../../../theme/classes";
 import {
   focusVisibleRing,
@@ -68,17 +67,10 @@ function FirstLine({
  *
  * Every word of the row is the page's (`THREADS_WORDS`), and every value - the agent a message
  * targets, the first line, a name, the count - stands inside `data-author-text`.
- *
- * The mark, once drawn, stays mounted with the last count it drew, hidden and with no
- * `data-thread-mark`, while the row counts no write (`components/kept.tsx`): the opened record's
- * read mark clears it while the reader may be typing in the record's box. The row itself is kept
- * so by its list once its record leaves the list's rows (`listed`), hidden and with no
- * `data-thread-row`.
  */
 export function ThreadRow({
   href,
   issueKey,
-  listed,
   mark,
   record,
   text,
@@ -87,21 +79,14 @@ export function ThreadRow({
   readonly href: string;
   /** The issue the record is on, which its first line reads a reference by. */
   readonly issueKey: string;
-  /** The row as its list keeps it (`useKeptRows`); a row drawn on its own shows. */
-  readonly listed?: Kept<unknown>;
   /** The count of new writes (`recordMark`), or undefined for a row with no counted write. */
   readonly mark: string | undefined;
   readonly record: ThreadRecord;
   /** What the row says of its record (`threadRow`). */
   readonly text: RowText;
 }): ReactNode {
-  const kept = useKept(mark);
   return (
-    <li
-      className={`border-b ${pageHairBorder}`}
-      hidden={listed?.hidden}
-      {...whileShown(listed, { "data-thread-row": record.id })}
-    >
+    <li className={`border-b ${pageHairBorder}`} data-thread-row={record.id}>
       {/* The link holds one flex item, so its lines stack whether the link is a block or, below
           1280 px, the flex box the floor makes every link (`styles.css`). */}
       <Link
@@ -119,14 +104,13 @@ export function ThreadRow({
             <span className={pageQuietText} data-thread-activity="">
               <Timestamp at={text.activity} />
             </span>
-            {kept === undefined ? null : (
+            {mark === undefined ? null : (
               <span
                 className={`rounded-full border px-1.5 font-semibold tabular-nums ${pageWaitingChip}`}
-                hidden={kept.hidden}
-                {...whileShown(kept, { "data-thread-mark": "" })}
+                data-thread-mark=""
                 {...authorText}
               >
-                {kept.value}
+                {mark}
               </span>
             )}
           </span>

@@ -27,7 +27,6 @@ import {
 import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
 import { type FilterChip, filterChips } from "./filter-chips";
 import { ARM_ON_PRESS, landWhole, useFocusPlace } from "./focus-place";
-import { useKept } from "./kept";
 import { MoreMenu } from "./MoreMenu";
 import { PANEL_FRAME, PanelTrigger } from "./PanelTrigger";
 import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "./SearchBox";
@@ -48,15 +47,12 @@ const SLACK_PX = 0.5;
 
 /** One slot of the bar: its own single line, which cannot wrap, so whatever it holds grows
  *  sideways and never downward. `data-row-slot` marks it as the container a focused control in
- *  it is counted in, for the bar's focus hand-off. A slot whose every control is kept hidden is
- *  hidden too, so the line gives it no gap. */
+ *  it is counted in, for the bar's focus hand-off. */
 function Slot({
   children,
-  hidden = false,
   stacked = false,
 }: {
   children: ReactNode;
-  hidden?: boolean;
   stacked?: boolean;
 }): ReactNode {
   if (children === undefined || children === null) return null;
@@ -64,7 +60,6 @@ function Slot({
     <div
       className={`flex shrink-0 gap-2 ${stacked ? "flex-col items-start" : "flex-nowrap items-center"}`}
       data-row-slot=""
-      hidden={hidden}
     >
       {children}
     </div>
@@ -571,20 +566,6 @@ export function ControlRow<TData = unknown>({
   // The display menu, below 640 px, as **More**'s first item where the page sets the bar's narrow
   // display rule.
   const displayInMore = narrowControls && narrowDisplayInMore && display !== undefined;
-  // **More** as it is kept (drawn below): mounted from its first item on, hidden while it holds
-  // none. Whether its trigger holds the focus is read from the row's own focus and blur events
-  // (`onFocus`, `onBlur`): emptied with the focus on it - the reader's press of its **Mark all
-  // read** - it goes as it would unkept, until it holds an item again.
-  const moreHolds = inMore.length > 0 || displayInMore;
-  const more = useKept(moreHolds ? true : undefined);
-  const [moreFocused, setMoreFocused] = useState(false);
-  const [moreGone, setMoreGone] = useState(false);
-  if (moreHolds && moreGone) setMoreGone(false);
-  if (!moreHolds && moreFocused && !moreGone) {
-    setMoreGone(true);
-    setMoreFocused(false);
-  }
-  const moreDrawn = more !== undefined && (moreHolds || !moreGone);
   // The display menu as this render draws it, which the effect below reads as the layout changes.
   const displayNow = useRef(display);
   displayNow.current = display;
@@ -683,15 +664,6 @@ export function ControlRow<TData = unknown>({
     const target = event.target;
     focusedAction.current =
       target instanceof Element && target.closest("[data-bar-actions]") !== null ? target : null;
-    // Whether **More**'s trigger holds the focus, written only when that changes, so a focus
-    // elsewhere in the row starts no render. It also clears a stale `true` left where React took
-    // the focused trigger out of the page itself, which fires no blur (`onBlur`).
-    const onMore = target.getAttribute("data-control") === CONTROL.moreMenu;
-    if (onMore !== moreFocused) setMoreFocused(onMore);
-  };
-  // **More**'s trigger losing the focus, to anything inside the row or out of it.
-  const onBlur = (event: FocusEvent<HTMLDivElement>) => {
-    if (event.target.getAttribute("data-control") === CONTROL.moreMenu) setMoreFocused(false);
   };
 
   // The chips, in the bar's empty space: the box takes the room the rest of the line leaves,
@@ -871,18 +843,11 @@ export function ControlRow<TData = unknown>({
       />
     );
   }
-  // **More**, once drawn, stays mounted and is hidden while it holds no item
-  // (`components/kept.tsx`): its last action can go with no press of the reader's, as the Inbox's
-  // **Mark all read** does once the last unread thread's read mark lands while the reader may be
-  // typing in the thread's box. Where **More** holds the focus as it empties - the reader's own
-  // press of **Mark all read** in it - it goes as it would unkept, a press's doing, so the bar
-  // hands the focus on (`useFocusPlace`, which answers a control that has left the page).
-  if (moreDrawn && more !== undefined) {
+  if (inMore.length > 0 || displayInMore) {
     end.push(
       <MoreMenu
         actions={inMore}
         display={displayInMore ? display : undefined}
-        kept={more}
         key="more"
         size={size}
       />
@@ -894,8 +859,6 @@ export function ControlRow<TData = unknown>({
     );
   if (mainAction !== null && !inPhone) end.push(mainAction);
   const endControls = end.length === 0 ? null : end;
-  // The slot holds a hidden **More** and nothing else: it is hidden with it.
-  const endHidden = end.length === 1 && moreDrawn && more?.hidden === true;
 
   const switchSlot =
     segments === undefined ? null : (
@@ -924,12 +887,11 @@ export function ControlRow<TData = unknown>({
     : "flex min-w-0 flex-nowrap items-center gap-2";
 
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handlers only note which control of a slot took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and whether **More** holds it, and the capture handlers only arm that hand-off at a press inside the bar (`armOnPress`), so the bar needs no role of its own.
+    // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of a slot took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the bar (`armOnPress`), so the bar needs no role of its own.
     <div
       className={className === undefined ? own : `${own} ${className}`}
       data-control={CONTROL.controlRow}
       {...ARM_ON_PRESS}
-      onBlur={onBlur}
       onFocus={onFocus}
       ref={rowRef}
     >
@@ -946,7 +908,7 @@ export function ControlRow<TData = unknown>({
           )}
           {triggerSlot}
           {chipsBox}
-          <Slot hidden={endHidden}>{endControls}</Slot>
+          <Slot>{endControls}</Slot>
         </>
       ) : (
         phoneBar
@@ -968,9 +930,7 @@ export function ControlRow<TData = unknown>({
           <div className="flex flex-col items-start gap-2" ref={lineRef}>
             {switchSlot}
             {triggerSlot}
-            <Slot hidden={endHidden} stacked>
-              {endControls}
-            </Slot>
+            <Slot stacked>{endControls}</Slot>
           </div>
         </AnchoredPanel>
       ) : null}

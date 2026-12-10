@@ -7,7 +7,6 @@ import {
 import type { MouseEventHandler, ReactNode } from "react";
 
 import type { Actor } from "../../api/types";
-import { type Kept, TextLeaf, whileShown } from "../../components/kept";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
 import {
   focusVisibleRing,
@@ -198,13 +197,10 @@ const STATE_WORDS: AgentStateWords = { labels: STATE_LABEL, notes: STATE_NOTE, s
 
 function AgentStateMark({
   lastSeen,
-  spare = false,
   state,
   words = STATE_WORDS,
 }: {
   lastSeen: number | undefined;
-  /** A kept drawing's mark while it is hidden (`SessionAgentName`'s `kept`), which says nothing. */
-  spare?: boolean;
   state: AgentState;
   words?: AgentStateWords;
 }): ReactNode {
@@ -220,10 +216,10 @@ function AgentStateMark({
   // the state to everyone either way.
   return (
     <span
-      aria-label={spare ? undefined : tooltips ? words.labels[state] : reading}
+      aria-label={tooltips ? words.labels[state] : reading}
       className={(tooltips ? STATE_MARK_CLASS : PAGE_STATE_MARK_CLASS)[state]}
       role="img"
-      title={tooltips && !spare ? reading : undefined}
+      title={tooltips ? reading : undefined}
     />
   );
 }
@@ -231,19 +227,12 @@ function AgentStateMark({
 export function SessionAgentName({
   className,
   inline,
-  kept,
   stateWords,
   subject,
   variant,
 }: {
   className: string | undefined;
   inline: boolean | undefined;
-  /** Keeps the drawing for a host that removes no node from the page (`components/kept.tsx`), a
-   *  reference picker row: its name always one element whose words are one Text node it keeps, so
-   *  a registry title that comes or goes changes words and attributes alone, and while `kept` is
-   *  hidden its elements stay, hidden, with no words and no session marks. Absent, the session is
-   *  drawn as everywhere else. */
-  kept?: Kept<unknown>;
   stateWords?: AgentStateWords;
   subject: SessionRef;
   variant: AgentVariant;
@@ -259,25 +248,7 @@ export function SessionAgentName({
   // The page's word for an agent nothing names is the page's own, so inside `NoTooltips` it
   // carries that mark and stands outside the mark of a name somebody was given.
   const fallbackMark = unnamed ? page?.pageChrome : undefined;
-  const spare = kept?.hidden === true;
-  const shownName =
-    kept !== undefined ? (
-      <TextLeaf {...fallbackMark} text={spare ? "" : name} />
-    ) : fallbackMark === undefined ? (
-      name
-    ) : (
-      <span {...fallbackMark}>{name}</span>
-    );
-  const attributionMark =
-    fallbackMark === undefined || attribution === "" ? undefined : page?.authorText;
-  const shownAttribution =
-    kept !== undefined ? (
-      <TextLeaf {...attributionMark} text={spare ? "" : attribution} />
-    ) : attributionMark === undefined ? (
-      attribution
-    ) : (
-      <span {...attributionMark}>{attribution}</span>
-    );
+  const shownName = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
   const state = registry.state(sessionId);
   const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
   const to = buildAgentLivePath({ left: sessionId, right: null });
@@ -322,28 +293,22 @@ export function SessionAgentName({
   // share it), so an agent named by it carries its full id as its tooltip. Inside `NoTooltips`
   // the name, and the person it acted for, are the names they were given, not words the new
   // issue page declares, so the span carries that mark; where the page's word stands for an
-  // agent nothing names, only what follows it carries the mark. A spare kept drawing is hidden and
-  // says nothing of the session it last drew.
-  const marks = {
-    "data-agent-name": sessionId,
-    "data-agent-state": state,
-    title: tooltips && name === shortSessionId(sessionId) ? sessionId : undefined,
-    ...(fallbackMark === undefined ? page?.authorText : undefined),
-  };
+  // agent nothing names, only what follows it carries the mark.
   return (
     <span
       className={className === undefined ? AGENT_SPAN_CLASS : `${AGENT_SPAN_CLASS} ${className}`}
-      hidden={kept?.hidden}
-      {...whileShown(kept, marks)}
+      data-agent-name={sessionId}
+      data-agent-state={state}
+      title={tooltips && name === shortSessionId(sessionId) ? sessionId : undefined}
+      {...(fallbackMark === undefined ? page?.authorText : undefined)}
     >
-      <AgentStateMark
-        lastSeen={registry.lastSeen(sessionId)}
-        spare={spare}
-        state={state}
-        words={stateWords}
-      />
+      <AgentStateMark lastSeen={registry.lastSeen(sessionId)} state={state} words={stateWords} />
       {named}
-      {shownAttribution}
+      {fallbackMark === undefined || attribution === "" ? (
+        attribution
+      ) : (
+        <span {...page?.authorText}>{attribution}</span>
+      )}
       {liveLink}
     </span>
   );

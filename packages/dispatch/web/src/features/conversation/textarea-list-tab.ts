@@ -5,7 +5,6 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { moveTheBox } from "../doc/readers-place";
-import { insertTextCommand, refusesTyping } from "./textarea-edit";
 
 boundBlockNesting();
 
@@ -271,7 +270,14 @@ export function textareaListKey(
 ): boolean {
   const tab = event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey;
   const exit = armsListTabExit(event);
-  if ((!tab && !exit) || event.defaultPrevented || inputMethodKey(event) || refusesTyping(field))
+  if (
+    (!tab && !exit) ||
+    event.defaultPrevented ||
+    inputMethodKey(event) ||
+    field.disabled ||
+    field.readOnly ||
+    field.closest('[aria-disabled="true"]') !== null
+  )
     return false;
   if (exit) {
     armListTabExit(field);
@@ -296,7 +302,7 @@ export function textareaListKey(
   }
   // Selecting a range separates consecutive native commands into individual undo steps.
   field.setSelectionRange(edit.start, edit.end);
-  const inserted = insertTextCommand(field.ownerDocument, edit.replacement);
+  const inserted = field.ownerDocument.execCommand("insertText", false, edit.replacement);
   if (inserted) {
     field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd), selectionDirection);
     moveTheBox(field, scrollTop - field.scrollTop);

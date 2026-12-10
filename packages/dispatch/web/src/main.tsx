@@ -9,7 +9,6 @@ import { BrowserRouter } from "react-router-dom";
 
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
 import { App } from "./app";
-import { probeSharedDraftGuard } from "./features/conversation/shared-draft-guard";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
 import {
   DeploymentResilience,
@@ -29,10 +28,6 @@ const root = document.getElementById("root");
 if (root === null) {
   throw new Error("Dispatch could not find its root element.");
 }
-
-// Before any box is drawn: whether this browser ends a box's run of typing at a write of another
-// box, which decides whether boxes showing one ask's draft run the guard (`shared-draft-guard.ts`).
-probeSharedDraftGuard();
 
 installChunkFailureRecovery();
 

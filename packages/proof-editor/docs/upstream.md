@@ -48,28 +48,9 @@ So Bun and Vite run the fork's sources, and no consumer restates a path to them.
 No TypeScript program may open the fork's sources, which do not type-check, and none does: tsc takes the `types` condition.
 `scripts/build-upstream-tarball.ts` generates those declarations from the pinned sources when it packs the tarball, and nobody edits them.
 
-## Dispatch textarea patch
-
-The root `react-dom@19.2.8` patch changes Dispatch's controlled textarea inputs, not the document editor or its parsers.
-It updates an existing textarea text node instead of replacing it while the default value follows the current value.
-Replacing that node ends Chromium's native typing group.
-The patch covers the development and production client and profiling builds.
-`packages/dispatch/e2e/textarea-undo.e2e.ts` checks text and selection through real browser undo, including the rows `comment: a typed run is one undo step, as in a plain textarea` and `comment: a typed run that replaces a written mention is one undo step`, whose comment box is a controlled textarea the patch's `updateTextarea` hunk keeps.
-
-## Dispatch picker patch
-
-The root `@assistant-ui/react@0.15.22` patch's `TriggerPopover` and `TriggerPopoverItems` hunks add opt-in `forceMount` to the trigger popover and its item group.
-A closed popover stays mounted and hidden, with no active descendant, and its group renders no current items.
-Dispatch keeps the reference and slash lists' row slots and text nodes while their owning composer is mounted (`packages/dispatch/web/src/components/kept.tsx`).
-Filtering, reranking, emptying or closing a list then changes attributes and text data instead of removing nodes, which would end Chromium's current typing group.
-Spare slots have no option role, id or pick action.
-The default rendering of an upstream popover without `forceMount` is unchanged.
-`packages/dispatch/e2e/textarea-undo.e2e.ts` compares text and selection with a plain textarea while the live composer's reference lists empty, close and reopen, and its slash list narrows and closes.
-
 ## Editor and parser patches
 
-Eight of the root `package.json`'s `patchedDependencies` change the editor or its markdown parsers.
-The other five (`nats`, `playwright`, `@assistant-ui/react`, `@biomejs/biome`, `react-dom`) change neither.
+Eight of the root `package.json`'s `patchedDependencies` change the editor or its markdown parsers; the other four (`nats`, `playwright`, `@assistant-ui/react`, `@biomejs/biome`) change neither.
 Each row of the table below names a patch's key, the hunks it holds, and the test rows that fail without it.
 A row of `tests/heavy-bodies.test.ts` is named for its engine and its shape, `the read-only engine parses <shape> at a cost proportional to its length` and `the default mode parses <shape> at a cost proportional to its length` (`refuses` for the typed fence), so the table names the shapes.
 
