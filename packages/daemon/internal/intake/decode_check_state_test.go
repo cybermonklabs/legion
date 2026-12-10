@@ -117,7 +117,7 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 		t.Run(tc.form, func(t *testing.T) {
 			event := checkStateEvent(t, fixture, tc.key, tc.seq, tc.payload)
 			subject := "notifications.dispatch.issue.ACME." + tc.key + "." + fixture.Type
-			live, err := decodeMessage(subject, "ACME", nil, envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)), nil)
+			live, err := decodeMessage(subject, "ACME", nil, nil, envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)), nil)
 			if err != nil || !reflect.DeepEqual(live.Fact, tc.want) || len(live.Unread) != 0 {
 				t.Fatalf("the live consumer decoded %s to %#v, unread %q, %v; want %#v and nothing unread", tc.form, live.Fact, live.Unread, err, tc.want)
 			}
@@ -125,7 +125,7 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(caught, tc.want) || len(unread) != 0 {
 				t.Fatalf("DecodeDispatchEvent decoded %s to %#v, unread %q, %v; want %#v and nothing unread", tc.form, caught, unread, err, tc.want)
 			}
-			other, err := decodeMessage(subject, "LEGION", nil, envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)), nil)
+			other, err := decodeMessage(subject, "LEGION", nil, nil, envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)), nil)
 			if err != nil || other.Fact != nil {
 				t.Fatalf("a LEGION daemon's consumer decoded ACME's %s to %#v, %v; want no fact", tc.form, other.Fact, err)
 			}
@@ -154,7 +154,7 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 	} {
 		t.Run(poison.shape, func(t *testing.T) {
 			event := checkStateEvent(t, fixture, "ACME-1", 43, poison.payload)
-			live, err := decodeMessage("notifications.dispatch.issue.ACME.ACME-1."+fixture.Type, "ACME", nil,
+			live, err := decodeMessage("notifications.dispatch.issue.ACME.ACME-1."+fixture.Type, "ACME", nil, nil,
 				envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)), nil)
 			if err == nil || live.Fact != nil || !strings.Contains(err.Error(), poison.names) {
 				t.Fatalf("the live consumer decoded %s to %#v, %v; want an error naming %s", poison.shape, live.Fact, err, poison.names)

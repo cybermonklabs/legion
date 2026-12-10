@@ -16,6 +16,15 @@
   The Envoy listener and GitHub are stand-ins that know no session and no installation.
   No test request reaches a cluster or a deployed instance of the broker, Dispatch or GitHub.
 
+[`require_loopback_env`](./lib/loopback-dsn.md#libloopback-dsnsh) reads `LEGION_TEST_PG_DSN` by its variable name.
+The test child receives `BROKER_TEST_DATABASE_URL` and inherits `LEGION_TEST_PG_DSN` in its environment.
+Both variables hold the DSN.
+
+No process argument contains the DSN.
+The export function disables xtrace only for the export.
+The rest of the script keeps the caller's tracing setting.
+`bash -x` prints no DSN credentials.
+
 ## Marked writes and request addresses
 
 `TestARoleWritesEveryKindWithItsOwnToken` runs `daemonScript` with the daemon's project P token, then with the project Q control token.
