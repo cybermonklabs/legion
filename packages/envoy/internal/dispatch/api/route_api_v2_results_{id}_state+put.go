@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -22,7 +22,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.putResultStateV2,
 		Resource: "state", Kind: kindState,
 		Body:  requestBody{Kind: bodyStateUnion, Arms: map[string]any{"retracted": retractResultStateInput{}}},
-		Shape: routeShape{Status: http.StatusOK, Response: model.CheckResult{}},
+		Shape: routeShape{Status: http.StatusOK, Response: displaymodel.CheckResult{}},
 		Scope: scopeProject, ProjectOf: projectPathResult,
 		IDs: &idRoute{Reason: "a check result id"},
 		Refusals: []apicode.Refusal{
