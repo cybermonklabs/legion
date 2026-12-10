@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Add a repository as an architecture source of a project, or change the branch of the source it is, a bearer naming its session in actor, after proving the GitHub App can read it and that branch is the name of a branch it has; a missing branch, a commit SHA, a relative ref (main~1, HEAD) or a refs/ path is 409 SOURCE_ACCESS naming the value and the repository, as a credential problem is, and nothing is written. A blank branch and a repository that is not owner/name are 400 SOURCE_INPUT. A save resets the source's sync bookkeeping, keeps its components and appends settings.architecture_source.updated. A source records no setter, so a save of the branch an enabled source already has, by any caller, answers the source as it stands and writes nothing, the access check and the reset included. Answers 200 the source: components how many components the project holds from it. 404 PROJECT_NOT_FOUND for a project that does not exist. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+    "description": "Add a repository as an architecture source of a project, or change the branch of the source it is, a bearer naming its session in actor, after proving the GitHub App can read it and that branch is the name of a branch it has; a missing branch, a commit SHA, a relative ref (main~1, HEAD) or a refs/ path is 409 SOURCE_ACCESS naming the value and the repository, as a credential problem is, and nothing is written. A blank branch and a repository that is not owner/name are 400 SOURCE_INPUT. A save resets the source's sync bookkeeping, keeps its components and appends settings.architecture_source.updated. A source records no setter, so a save of the branch an enabled source already has, by any caller, answers the source as it stands and writes nothing, the access check and the reset included. Answers 200 the source: components how many components the project holds from it. 404 PROJECT_NOT_FOUND for a project that does not exist.",
     "operationId": "putApiV2ProjectsByKeyArchitectureSourcesByOwnerByRepo",
     "parameters": [
       {
@@ -62,7 +62,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/ArchitectureSourceWithRecipients"
+              "$ref": "#/components/schemas/ArchitectureSource"
             }
           }
         }
@@ -130,7 +130,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Remove one architecture source of a project and the components it projected, a bearer naming its session in actor; the other sources' components stay. Appends settings.architecture_source.updated with deleted true. 204. A repository that is not owner/name is 400 SOURCE_INPUT, one the project has no source from 404 SOURCE_NOT_FOUND; 404 PROJECT_NOT_FOUND for a project that does not exist. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+    "description": "Remove one architecture source of a project and the components it projected, a bearer naming its session in actor; the other sources' components stay. Appends settings.architecture_source.updated with deleted true. 204. A repository that is not owner/name is 400 SOURCE_INPUT, one the project has no source from 404 SOURCE_NOT_FOUND; 404 PROJECT_NOT_FOUND for a project that does not exist.",
     "operationId": "deleteApiV2ProjectsByKeyArchitectureSourcesByOwnerByRepo",
     "parameters": [
       {

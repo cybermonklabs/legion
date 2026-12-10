@@ -1,5 +1,7 @@
 package processes
 
+//ci:reads packages/envoy/scripts/excerpt-writes.sh TestExcerptWritesRegistrationCheckScript runs bash ../../../scripts/excerpt-writes.sh --registration-check against fresh head, both upgraded-from-main (8684184e, 8e961beb), pre-owed and original-owed-migration test databases
+
 import (
 	"context"
 	"errors"
@@ -131,7 +133,7 @@ func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Dur
 }
 
 // registryRows reports in one read whether the process and both registration tables hold id.
-func registryRows(t *testing.T, q RowQuerier, id string) (process, excerpt, keyword bool) {
+func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword bool) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
 		select exists (select from server_processes where instance = $1),
@@ -270,7 +272,7 @@ func TestRegistrationRollbackKeepsAllThreeRowsAndCommitWritesOrDeletesAll(t *tes
 			if sc.upgraded {
 				processestest.DeregisterMainProcess(t, database)
 			}
-			requireRows := func(q RowQuerier, id, what string, want bool) {
+			requireRows := func(q store.Queryer, id, what string, want bool) {
 				t.Helper()
 				process, excerpt, keyword := registryRows(t, q, id)
 				if process != want || excerpt != want || keyword != want {

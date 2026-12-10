@@ -84,8 +84,6 @@ declare module "@oh-my-pi/pi-coding-agent" {
 declare module "@oh-my-pi/pi-coding-agent/config/settings" {
   /** The host's live settings object; the `cfg*` accessors read it. */
   export class Settings {
-    /** Native session-only settings override. Unlike a global write it persists no file. */
-    writeValue(setting: unknown, value: unknown, layer: "override"): void;
     /** The configured selector of a model role (`modelRoles.<role>`), or undefined when it is unset. */
     getModelRole(role: string): string | undefined;
     /**
@@ -202,6 +200,61 @@ declare module "@oh-my-pi/pi-coding-agent/session/session-context" {
   ): { readonly messages: readonly unknown[] };
 }
 
+/**
+ * The host's parser of an internal URL (`internal-urls/parse.ts`), whose result a scheme's
+ * handler reads. The host declares `InternalUrl` in `internal-urls/types.ts`; it is a type alone,
+ * opaque here, declared beside its one reader.
+ */
+declare module "@oh-my-pi/pi-coding-agent/internal-urls/parse" {
+  export interface InternalUrl {
+    readonly href: string;
+  }
+  export function parseInternalUrl(input: string): InternalUrl;
+}
+
+/**
+ * The host's process-wide router of internal URL schemes (`internal-urls/router.ts`). Only what
+ * AskGate asks of it is declared: a scheme's own handler, how that handler declares the scheme's
+ * resources exist, and its `locate`, with the resolve context's fields an extension's context
+ * gives.
+ */
+declare module "@oh-my-pi/pi-coding-agent/internal-urls/router" {
+  import type { InternalUrl } from "@oh-my-pi/pi-coding-agent/internal-urls/parse";
+  export class InternalUrlRouter {
+    /** The process-global router, its built-in handlers registered. */
+    static instance(): InternalUrlRouter;
+    /** The handler registered for `scheme`, in any case. */
+    getHandler(scheme: string):
+      | {
+          /**
+           * The scheme's declared contract (`SchemeSpec` in `internal-urls/types.ts`): its
+           * `backing` (`SchemeBacking`) is `file` where a resource is the file `locate` returns,
+           * the one backing whose URL the bash tool's shell filesystem gives an external command
+           * as a host path (`#backingPath` in `internal-urls/url-filesystem.ts`).
+           */
+          readonly spec: { readonly backing: "file" | "virtual" | "remote" | "device" };
+          /** The file behind `url`, or null where none backs it (`ProtocolHandler.locate`). */
+          locate?(
+            url: InternalUrl,
+            context?: {
+              readonly cwd?: string;
+              readonly sessionFile?: string;
+              readonly sessionId?: string;
+              /** The calling session's `local://` root mapping (`LocalProtocolOptions` in
+               * `internal-urls/local-protocol.ts`). */
+              readonly localProtocolOptions?: {
+                readonly getArtifactsDir?: () => string | null;
+                readonly getSessionId?: () => string | null;
+              };
+              readonly signal?: AbortSignal;
+            },
+            options?: { readonly directory?: boolean; readonly create?: boolean }
+          ): Promise<string | null>;
+        }
+      | undefined;
+  }
+}
+
 /** The host's model client: one-shot completions, as an extension calls a model of its own. */
 declare module "@oh-my-pi/pi-ai" {
   export type Api = string;
@@ -281,7 +334,7 @@ declare module "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader" {
   /** Every extension loaded for `cwd`, each found once: the native modules, the hooks and the
    * installed plugins' modules, then the explicit paths, less the disabled
    * (`extensibility/extensions/loader.ts:804-883` at v18.18.6-sami.20261130-161159). Each is an
-   * entry; v18.18.6-sami.20261123-024918 returned the bare paths. */
+   * entry; v18.18.6-sami.20261123-024918 returns the bare paths. */
   export function discoverExtensionPaths(
     explicit: readonly string[],
     cwd: string,
@@ -302,7 +355,7 @@ declare module "@oh-my-pi/pi-coding-agent/task/settings" {
   export const cfgTaskDisabledAgents: { get(settings: Settings): string[] };
 }
 
-/** Our fork's typed-input module (can1357/oh-my-pi#14323); a host without it fails the import. */
+/** Our fork's typed-input module; a host without it fails the import. */
 declare module "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler" {
   export interface UserInputBuiltinCommand {
     readonly name: string;

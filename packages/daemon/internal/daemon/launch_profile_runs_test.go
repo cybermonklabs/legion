@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/capabilities/capabilitiestest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -230,7 +229,7 @@ func newProfileRig(t *testing.T, backends map[claim.Role]runtime.Backend) *stepR
 		environ = append(os.Environ(), toolEnv("claude")+"="+executable(t, tools, "claude"), toolEnv("bun")+"="+executable(t, tools, "bun"),
 			claudePluginDirEnv+"="+capabilitiestest.ClaudeRoot(t, strconv.Itoa(api.DaemonAPIVersion())))
 	}
-	return newStepRecordsRigOn(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, environ)
+	return newStepRecordsRigOn(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, environ)
 }
 
 // asLegacyTranscript leaves a stopped daemon's claim and launch as an earlier legacy release

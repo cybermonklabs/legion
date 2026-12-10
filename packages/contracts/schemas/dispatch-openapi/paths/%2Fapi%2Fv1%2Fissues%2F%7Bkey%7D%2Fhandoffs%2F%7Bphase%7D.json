@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Record a session's handoff for one phase of an issue {actor, body}: the session names itself in actor (400 ACTOR_KIND otherwise; a cookie caller is 403 HANDOFF_FORBIDDEN), phase is a lowercase slug (^[a-z][a-z0-9-]{0,31}$, 400 HANDOFF_INPUT otherwise), and body is one JSON object as a string (400 HANDOFF_INPUT otherwise) of at most 262144 bytes (413 CAP_EXCEEDED), stored exactly as sent. The record is the phase's next version, from 1; a closed issue is 409 ISSUE_CLOSED. Answers 201 {id, issue_key, phase, version, author, created_at} and appends handoff.recorded {handoff_id, phase, version}, which never carries the body. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+    "description": "Record a session's handoff for one phase of an issue {actor, body}: the session names itself in actor (400 ACTOR_KIND otherwise; a cookie caller is 403 HANDOFF_FORBIDDEN), phase is a lowercase slug (^[a-z][a-z0-9-]{0,31}$, 400 HANDOFF_INPUT otherwise), and body is one JSON object as a string (400 HANDOFF_INPUT otherwise) of at most 262144 bytes (413 CAP_EXCEEDED), stored exactly as sent. The record is the phase's next version, from 1; a closed issue is 409 ISSUE_CLOSED. Answers 201 {id, issue_key, phase, version, author, created_at} and appends handoff.recorded {handoff_id, phase, version}, which never carries the body.",
     "operationId": "postApiV1IssuesByKeyHandoffsByPhase",
     "parameters": [
       {
@@ -54,7 +54,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/HandoffSummaryWithRecipients"
+              "$ref": "#/components/schemas/HandoffSummary"
             }
           }
         }

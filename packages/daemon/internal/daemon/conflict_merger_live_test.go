@@ -18,8 +18,10 @@
 // issue: the project runs no production check and the issue has no check to wait for. Throughout,
 // the issue never enters implementing: every move the daemon logs for it goes from accepting to
 // retro to merging to verifying to done, no read of GET /legion/v1/state shows implementing, and
-// the daemon writes no in_progress status to Dispatch. scripts/e2e/conflict-merger.sh builds this
-// driver with `-tags e2e`, starts its broker, and uses PostgreSQL at LEGION_TEST_PG_DSN.
+// the daemon writes no in_progress status to Dispatch.
+// scripts/e2e/conflict-merger.sh builds this driver with
+// `-tags e2e`, owns the nats-server it runs against, and takes the PostgreSQL from
+// LEGION_TEST_PG_DSN, which it starts none of.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, booted as this package's
 // other whole-daemon proofs boot it (startDaemonLogging, through conflictLive's bootLogged), so the
@@ -27,8 +29,9 @@
 // the real claim supervision and its worker stream, the real openWorkflow, the real JetStream
 // consumers, the real merge-state reads and the real outbox lanes — the lane that runs the second
 // read (record.ConflictConfirm), the one that publishes the merge forward's messages
-// (record.MergeForwardMessage) and the one that publishes CI settlements (record.RoleMessage)
-// among them. Facts enter as in production: GitHub envelopes on the
+// (record.MergeForwardMessage) and the one that publishes a CI settlement's role messages
+// (record.RoleMessage) among them — and the real prompt bundle, composed at boot, which the
+// merger's launch carries. Facts enter only as production's do: GitHub envelopes on the
 // ENVOY_NOTIFICATIONS stream for the push onto the base, the merger's push and its synchronize,
 // CI's settlement and the merge; the daemon's own HTTP routes for each role's registration,
 // readiness, grants, the architect's sign-off and the implementer's completion of retro; and the
@@ -426,7 +429,7 @@ func (r *conflictMergerLive) redCheckReachesTheMerger() {
 	r.publishSettlementOf(r.number, mergerMergeHead, 1, nil, []string{conflictRequiredCheck})
 	r.note("drove CI's settlement of #%d at %s: %s failed", r.number, mergerMergeHead, conflictRequiredCheck)
 	bound := testwait.Bounded(t, time.Minute, time.Second)
-	prefix := fmt.Sprintf("Pull request #%d: ", r.number)
+	prefix := fmt.Sprintf("Pull request %s#%d: ", liveRepo, r.number)
 	for _, role := range []claim.Role{claim.RoleMerger, claim.RoleArchitect} {
 		told := r.awaitHeard(role, 1, bound)
 		if !strings.HasPrefix(told[0].Message, prefix) || !strings.Contains(told[0].Message, strconv.Quote(conflictRequiredCheck)) {

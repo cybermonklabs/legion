@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -116,7 +117,7 @@ func newRewriteListener(t *testing.T, capabilities ...string) (string, *rewriteL
 			forward.ServeHTTP(w, r)
 		}
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return server.URL, listener
 }
 
@@ -561,7 +562,7 @@ func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
 	// Not parallel: it sets the package's sideQuestionWait, which every run of the package reads.
 	kept := sideQuestionWait
 	// Registered before the server, so it runs after the server's cleanup has waited out every run.
-	t.Cleanup(func() { sideQuestionWait = kept })
+	testcleanup.Add(t, func() { sideQuestionWait = kept })
 	sideQuestionWait = 5 * time.Second
 	rig := newRewriteRig(t, []string{"btw", "steer"})
 	const (
@@ -1422,24 +1423,22 @@ func TestASideQuestionNotSentKeepsAnAnswerThatLanded(t *testing.T) {
 	}, "agent-token"); reply.Code != http.StatusAccepted {
 		t.Fatalf("the writer's answer: %d %s, want 202", reply.Code, reply.Body.String())
 	}
+	// Each Define's own send succeeded against the rig's listener and settled its mark, after
+	// which a failure records nothing. Each side question is marked owed again, as a send whose
+	// receipt never came leaves it, so the failure recorded below is that send's: the unanswered
+	// one's clears its question, and the answered one's, owed as an answer the release before
+	// this one took leaves it, keeps its question for the answer.
 	for _, id := range []string{answeredFirst.ID, unanswered.ID} {
+		rig.oweSideQuestion(id)
 		if err := rig.served.recordSideQuestionNotSent(id); err != nil {
 			t.Fatalf("record definition %s's side question as not sent: %v", id, err)
 		}
 	}
-	read := func(id string) definitionAgent {
-		t.Helper()
-		response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/definitions/"+id, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("alice's read of definition %s: %d %s", id, response.Code, response.Body.String())
-		}
-		return decodeBody[definitionRead](t, response).Agent
-	}
-	if agent := read(answeredFirst.ID); agent.State != definitionAgentAnswered || agent.Answer != agentAnswer ||
+	if agent := rig.agentOf(answeredFirst.ID); agent.State != definitionAgentAnswered || agent.Answer != agentAnswer ||
 		agent.Question == "" || agent.Session != askWriter {
 		t.Fatalf("the answered definition's agent = %+v, want the answer with its question", agent)
 	}
-	if agent := read(unanswered.ID); agent.State != definitionAgentNone || agent.Question != "" || agent.Session != "" {
+	if agent := rig.agentOf(unanswered.ID); agent.State != definitionAgentNone || agent.Question != "" || agent.Session != "" {
 		t.Fatalf("the unanswered definition's agent = %+v, want no side question", agent)
 	}
 }

@@ -17,7 +17,7 @@
 # - tests/build-inputs.test.ts, which runs the build and fails when a file the bundles or the
 #   Legion plugin read is not matched: each bundle's sources, the manifest, tsconfig and license
 #   files of each workspace package they reach, the lockfile, root manifest and patches that decide
-#   what bun install puts in node_modules, and the skills and agents buildLegionPlugins reads. The
+#   what bun install puts in node_modules, and the skills and agents buildLegionPlugin reads. The
 #   rest is listed by hand and no test checks it: .bun-version, bunfig.toml, the
 #   .gitattributes files, scripts/third-party-notices.ts (and any other module build.ts imports
 #   from outside the packages below) and the two .github paths at the end. A change that makes

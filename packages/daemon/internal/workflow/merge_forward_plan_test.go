@@ -326,7 +326,7 @@ func TestAnApprovalOfAConflictingHeadLeavesTheMergeToTheMerger(t *testing.T) {
 				t.Fatalf("after retro's completion the issue is in %s, want merging", got)
 			}
 			want := []record.MergeForwardMessage{{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: conflictHead,
-				Base: "main", Phase: phase.Merging, PullRequest: 42, Why: record.ConflictMergeNext}}
+				Base: "main", Phase: phase.Merging, Repo: "sjawhar/legion", PullRequest: 42, Why: record.ConflictMergeNext}}
 			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 				t.Fatalf("merge-forward messages %+v after the move into merging, want %+v", got, want)
 			}
@@ -345,7 +345,7 @@ func completesImplementingAt(t *testing.T, pool *pgxpool.Pool) {
 // implementerAsked is the implementer's ask of the merge forward of conflictHead in at, for why.
 func implementerAsked(at phase.Phase, why record.ConflictWhy) record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: conflictHead, Base: "main",
-		Phase: at, PullRequest: 42, Why: why}
+		Phase: at, Repo: "sjawhar/legion", PullRequest: 42, Why: why}
 }
 
 // sentAgain is ask as askAgain queues it at launch: it carries launch
@@ -465,8 +465,8 @@ func TestAPlannerAfterTheImplementerIsReadForAConflictAndAskedTheMerge(t *testin
 		left  bool
 		want  []string
 	}{
-		{name: "a planner after the implementer", steps: []string{"implementer", "planner", "reviewer"}, want: []string{"LEGION-208"}},
-		{name: "a planner before the implementer with an open pull request", steps: []string{"planner", "implementer", "reviewer"}, want: []string{"LEGION-208"}},
+		{name: "a planner after the implementer", steps: []string{"implementer", "planner", "reviewer"}, want: []string{"sjawhar/legion#42"}},
+		{name: "a planner before the implementer with an open pull request", steps: []string{"planner", "implementer", "reviewer"}, want: []string{"sjawhar/legion#42"}},
 		{name: "control: an issue outside the workflow", steps: []string{"implementer", "planner", "reviewer"}, left: true, want: []string{}},
 	} {
 		seed := func(t *testing.T) *pgxpool.Pool {
@@ -523,7 +523,7 @@ func TestAnAskOfImplementingIsWithdrawnBeforeTestingOrTheMerge(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	ask := func(role claim.Role, step record.MergeForwardStep, at phase.Phase, why record.ConflictWhy) record.MergeForwardMessage {
-		return record.MergeForwardMessage{Role: role, Step: step, Head: conflictHead, Base: "main", Phase: at, PullRequest: 42, Why: why}
+		return record.MergeForwardMessage{Role: role, Step: step, Head: conflictHead, Base: "main", Phase: at, Repo: "sjawhar/legion", PullRequest: 42, Why: why}
 	}
 	inImplementing := withChecks(ask(claim.RoleImplementer, record.MergeForwardAsk, phase.Implementing, record.ConflictCheckNotGreen), "ci")
 	// completes is LEGION-208 on the plan steps, asked in implementing to merge the base forward

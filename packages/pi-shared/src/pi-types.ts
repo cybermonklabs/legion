@@ -269,7 +269,7 @@ export interface AsyncJobDelivery {
  * Read out of Oh My Pi 18.16.0-sami.20261105-032528 (the fork's build of 2026-11-05), which builds
  * the extension context with `getContextUsage: () => this.#d()` over a session method answering
  * `{tokens: usedTokens, contextWindow, percent: usedTokens / contextWindow * 100}`. The pinned
- * build (18.18.6-sami.20261206-172929, `.omp-pin`) returns undefined before the runner binds
+ * build (18.18.6-sami.20261209-063202, `.omp-pin`) returns undefined before the runner binds
  * the host's context actions. After binding, `SessionStats.getContextUsage` returns
  * `contextWindow: 0` if there is no model or its window is not positive and finite.
  * `percent` is nullable because the older build's status-line startup wiring answered
@@ -357,7 +357,7 @@ export interface AgentEndMessage {
   readonly errorMessage?: string;
   /** The HTTP status of the provider request an `error` stop failed on, where the provider gave
    * one (`AssistantMessage.errorStatus`, `packages/ai/src/types.ts:1580-1581` of
-   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261206-172929`). The host copies it
+   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261209-063202`). The host copies it
    * to `prompt_result.error.httpStatus` (`rpc-prompt-results.ts`'s `promptError` at that tag).
    * The outcome of a refused turn carries it if valid (`packages/pi-legion/src/turn-outcome.ts`). */
   readonly errorStatus?: number;
@@ -372,7 +372,7 @@ export interface AgentEndMessage {
  * included, before it reaches the agent's context, the transcript or `message_end`
  * (`AssistantMessageRewriteEvent`, `extensibility/extensions/types.ts:1341-1360` at the pinned
  * tag). The agent loop awaits every handler while the run that produced the reply still runs
- * (`packages/agent/src/agent-loop.ts:3298-3336`, `sdk.ts:5460-5474`,
+ * (`packages/agent/src/agent-loop.ts:3330-3368`, `sdk.ts:5460-5474`,
  * `extensibility/extensions/runner.ts:2299-2340` at that tag), and a run keeps one route from its
  * start to its end (`agent-loop.ts:1671-1675`), so `ctx.models.current()` in such a handler is the
  * route that produced the reply. `message` is a copy; a handler may return replacement text, which
@@ -450,6 +450,11 @@ export interface MessageStartEvent {
  * v18.18.6-sami.20261130-161159). Only the members this package reads are typed. */
 export interface SessionStopEvent {
   readonly last_assistant_message?: unknown;
+  /** The host sets this true once a `session_stop` answer has already continued this run (Oh My
+   * Pi's `#sessionStopHookActive`, `session/agent-session.ts:7489,7517` at
+   * v18.18.6-sami.20261201-121057; Claude Code and Codex name the same field in their `Stop` hook
+   * input), so a handler that continues a turn reads it to never continue its own continuation. */
+  readonly stop_hook_active?: boolean;
   /** Aborted when the settle pass is (a user interrupt, a shutdown). */
   readonly signal: AbortSignal;
 }
@@ -502,7 +507,7 @@ export interface ToolCallEventResult {
  * (`src/stall-watchdog.ts`). The payload names the call and its tool, and carries the call's
  * arguments under `args`, where `tool_call` and `tool_result` carry them under `input`
  * (`extensibility/extensions/lifecycle-mirror.ts:154-162` of Oh My Pi at the pinned tag
- * `v18.18.6-sami.20261206-172929`). The host types them `unknown`. The watch reads a call's
+ * `v18.18.6-sami.20261209-063202`). The host types them `unknown`. The watch reads a call's
  * arguments from `tool_call` rather than from here, because that is the one event the host fires
  * before the call can run at all; a start whose `tool_call` it never saw opens the call from these.
  *
@@ -799,7 +804,7 @@ export interface PiApi {
    * Sends one custom message into the session. Oh My Pi returns a promise that resolves once the
    * message is delivered and, for a turn this call starts, once that turn ends, and rejects when
    * the send fails, which the host also reports itself (`extensibility/extensions/types.ts:2271-2290`
-   * and `extensions/loader.ts:408-415` of Oh My Pi at `v18.18.6-sami.20261206-172929`). So a caller
+   * and `extensions/loader.ts:408-415` of Oh My Pi at `v18.18.6-sami.20261209-063202`). So a caller
    * that awaits it waits for the whole turn; one that only sends does not await it. A host or a
    * test stand-in that delivers at once returns nothing.
    */

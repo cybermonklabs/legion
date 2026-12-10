@@ -16,7 +16,6 @@ go_test(
         "claims_doc_test.go",
         "container_runtime_test.go",
         "environment_reads_test.go",
-        "file_copy_test.go",
         "host_picks_test.go",
         "lock_wait_reads_test.go",
         "parallel_rule_test.go",

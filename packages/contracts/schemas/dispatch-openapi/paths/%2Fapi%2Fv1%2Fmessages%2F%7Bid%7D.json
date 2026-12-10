@@ -52,7 +52,7 @@
     "x-auth": "any"
   },
   "delete": {
-    "description": "Delete an issue message: its author alone (403 NOT_AUTHOR). A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing. The message keeps its row and its place in its thread, and every read of it gives deleted_at and deleted_by and no body; the body it held is kept, and GET /api/v1/messages/{id}/history reads the mark in its place. Each block is removed with its excerpt cleared, and every send still pending is failed, 'ended by the post's delete', which says nothing of whether its frame had already reached the session. A send its own sender moves while the delete is being written is 409 DELETE_CONTENDED with Retry-After: 1 and nothing written: send the same delete again. A message of a closed issue is deleted too. A message of a conversation with no issue is 409 NOT_AN_ISSUE_MESSAGE, and a second delete is 409 POST_DELETED. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+    "description": "Delete an issue message: its author alone (403 NOT_AUTHOR). A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing. The message keeps its row and its place in its thread, and every read of it gives deleted_at and deleted_by and no body; the body it held is kept, and GET /api/v1/messages/{id}/history reads the mark in its place. Each block is removed with its excerpt cleared, and every send still pending is failed, 'ended by the post's delete', which says nothing of whether its frame had already reached the session. A send its own sender moves while the delete is being written is 409 DELETE_CONTENDED with Retry-After: 1 and nothing written: send the same delete again. A message of a closed issue is deleted too. A message of a conversation with no issue is 409 NOT_AN_ISSUE_MESSAGE, and a second delete is 409 POST_DELETED.",
     "operationId": "deleteApiV1MessagesById",
     "parameters": [
       {
@@ -97,7 +97,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/MessageWithRecipients"
+              "$ref": "#/components/schemas/Message"
             }
           }
         }
@@ -107,7 +107,7 @@
     "x-write-scope": "project"
   },
   "patch": {
-    "description": "Edit an issue message's body: its author alone (403 NOT_AUTHOR). A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing, as the comment edit reads it. The body it replaces is kept and GET /api/v1/messages/{id}/history reads it; the block ids follow the text, since no editor carries them through the edit. A message of a closed issue is edited too. A message of a conversation with no issue is 409 NOT_AN_ISSUE_MESSAGE, and a deleted message 409 POST_DELETED. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+    "description": "Edit an issue message's body: its author alone (403 NOT_AUTHOR). A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing, as the comment edit reads it. The body it replaces is kept and GET /api/v1/messages/{id}/history reads it; the block ids follow the text, since no editor carries them through the edit. A message of a closed issue is edited too. A message of a conversation with no issue is 409 NOT_AN_ISSUE_MESSAGE, and a deleted message 409 POST_DELETED.",
     "operationId": "patchApiV1MessagesById",
     "parameters": [
       {
@@ -153,7 +153,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/MessageWithRecipients"
+              "$ref": "#/components/schemas/Message"
             }
           }
         }

@@ -16,9 +16,9 @@ const releaseHoldsVersion = 20261205174728
 
 // runTheReleaseHoldsWayBack runs this migration's way back, which deletes its version row alone,
 // on conn: a test that walks the ways back of every migration above an older one down to that one
-// runs it after the launch profile's, the published controller notices' and the sign-off wake's
-// ways back, where the store holds them, then the three of runTheClaimTokenWaysBack, whose
-// releases reached main later, then
+// runs it after the launch profile's, the published controller notices', the step commits'
+// (20261208143936_step_commits) and the sign-off wake's ways back, where the store holds them,
+// then the three of runTheClaimTokenWaysBack, whose releases reached main later, then
 // 20261207001429_production_check_of_each_merge and 20261205212853_claim_launch_failure_times,
 // before the way back of 20261205154717_claim_starting_since and the older ones, since a rollback
 // runs the ways back newest release first.
@@ -116,7 +116,7 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 		}; !reflect.DeepEqual(got, wantRows) {
 			t.Fatalf("run %d: the claims (token, state, failure, failure_cause, pending_cause, held_for, session) = %v, want %v", run+1, got, wantRows)
 		}
-		read, err := store.Claims(ctx)
+		read, err := everyStoredClaim(ctx, store)
 		if err != nil {
 			t.Fatalf("run %d: read the claims: %v", run+1, err)
 		}

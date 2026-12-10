@@ -24,13 +24,6 @@ const WorkflowRunFailed = "workflow-run-failed"
 // timeout, as it ends one a newer run replaced, and watchedRunAlert tells the two apart.
 var failedConclusions = []string{"failure", "timed_out", "startup_failure", "cancelled"}
 
-// FailedWorkflowConclusions lists the conclusions that produce alerts for failed watched runs.
-// Without an alert topic, they are logged as undelivered and reach no controller.
-// A replaced cancellation can still be filtered out.
-func FailedWorkflowConclusions() string {
-	return strings.Join(failedConclusions, ", ")
-}
-
 // replacedReadBound bounds the read of whether a newer run replaced a cancelled one
 // (ConsumerSpec.WatchedRunReplaced), so a GitHub that does not answer delays the alert no longer.
 const replacedReadBound = 20 * time.Second
@@ -175,10 +168,13 @@ func (w watchedRuns) failedRun(subject string, data []byte) (WatchedRun, bool) {
 // event gives no number of, by its envelope.
 func (r WatchedRun) alert(project, note string) alertline.Alert {
 	repository := r.Workflow.Repository.String()
-	text := fmt.Sprintf("%s/%s: a %s run on the repository's default branch ended %s", repository, r.Workflow.File, r.Event, r.Conclusion)
+	detail := repository + "/" + r.Workflow.File
+	text := fmt.Sprintf("%s: a %s run on the repository's default branch ended %s", detail, r.Event, r.Conclusion)
 	key := "event/" + r.EventID
+	var runURL string
 	if r.RunID > 0 {
-		text += ": https://github.com/" + repository + "/actions/runs/" + strconv.Itoa(r.RunID)
+		runURL = "https://github.com/" + repository + "/actions/runs/" + strconv.Itoa(r.RunID)
+		text += ": " + runURL
 		key = "run/" + repository + "/" + strconv.Itoa(r.RunID) + "/" + strconv.Itoa(r.Attempt)
 	} else {
 		text += "; the event gives no run number"
@@ -186,7 +182,7 @@ func (r WatchedRun) alert(project, note string) alertline.Alert {
 	if note != "" {
 		text += "; " + note
 	}
-	return alertline.Alert{Project: project, Kind: WorkflowRunFailed, Issue: project, Key: key, Text: text}
+	return alertline.Alert{Project: project, Kind: WorkflowRunFailed, Issue: project, Detail: detail, URL: runURL, Key: key, Text: text}
 }
 
 // watchedRunAlert is the alert run is, and whether it alerts at all. A cancelled run is quiet when

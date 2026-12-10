@@ -116,7 +116,7 @@
     }
   },
   "post": {
-    "description": "Approve or request changes on a document, state: approved or changes_requested (the person and approve scopes); changes_requested needs a reason (400 REASON_REQUIRED), and any other state, or a version that is an integer below 1, is 400 INVALID_REVIEW (a version that is no integer 400 INVALID_JSON). The review records the document's latest settled version, or, with an approval ask open, the version that ask names for it, and then answers that ask, preserving its thread, and reviews every document it named, each at the version it names. version is the version the caller read, a guard: a review that would record another is 409 REVIEW_VERSION_MOVED, naming the version it would record, with nothing written. Answers 201 the review of this document. An approval is 409 SPEC_FORM when a text of a covered document that it reviews breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and its rule, changes_reason the text that a request for changes sends to the author; the form check does not refuse a request for changes. 409 NO_VERSION, 409 ISSUE_CLOSED, 400 NOT_DOCUMENT, 400 CAP_EXCEEDED for a reason past the bound, 404 ARTIFACT_NOT_FOUND. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+    "description": "Approve or request changes on a document, state: approved or changes_requested (the person and approve scopes); changes_requested needs a reason (400 REASON_REQUIRED), and any other state, or a version that is an integer below 1, is 400 INVALID_REVIEW (a version that is no integer 400 INVALID_JSON). The review records the document's latest settled version, or, with an approval ask open, the version that ask names for it, and then answers that ask, preserving its thread, and reviews every document it named, each at the version it names. version is the version the caller read, a guard: a review that would record another is 409 REVIEW_VERSION_MOVED, naming the version it would record, with nothing written. Answers 201 the review of this document. An approval is 409 SPEC_FORM when a text of a covered document that it reviews breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and its rule, changes_reason the text that a request for changes sends to the author; the form check does not refuse a request for changes. 409 NO_VERSION, 409 ISSUE_CLOSED, 400 NOT_DOCUMENT, 400 CAP_EXCEEDED for a reason past the bound, 404 ARTIFACT_NOT_FOUND.",
     "operationId": "postApiV2ArtifactsByIdReviews",
     "parameters": [
       {
@@ -162,7 +162,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/ArtifactReviewWithRecipients"
+              "$ref": "#/components/schemas/ArtifactReview"
             }
           }
         }

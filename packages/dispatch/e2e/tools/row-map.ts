@@ -4,9 +4,8 @@
  *
  *  dispatch://INFRA-1407's k2 asks, for every row the change moved, what it asserted before and
  *  what it asserts after, and for every row it did not move, the server behaviour its assertion
- *  depends on. At 994 declared rows the second half is hundreds of lines, and GitHub refuses a
- *  pull-request body over 65,536 characters, so the map is not in the body. A reader generates
- *  it.
+ *  depends on. At 994 declared rows the second half is hundreds of lines, so the map is not
+ *  in the pull-request body. A reader generates it.
  *
  *  The map is generated, and git does not keep it. A map that git kept would change on each
  *  pull request that adds a row, and two such pull requests would conflict in it.

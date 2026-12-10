@@ -1,11 +1,12 @@
 kind: Added
 body: |
   Dispatch write answers name receiving people, sessions and addressed roles in an optional `write_recipients` member.
+  OpenAPI keeps existing response schema names, adds the optional field in place and states the recipient rule once on WriteRecipients; read answers remain unchanged.
   The answer uses the publisher's non-publishing destination selection through an API-owned resolver.
   It uses actual event subscriptions and recorded delivery attempts, and distinguishes an unknown audience from nobody.
   Write-recipient lookup keeps role-holder resolution aligned with publishing without sharing the publisher's dedicated database pool.
   Keyed replays refresh the audience without recording the write again, and answer every other byte of the stored answer as it was stored; a status change answered from its recovery point names the audience of its stored first answer, and one that finishes an earlier attempt's steps calls its audience unknown.
   A replay of an answer that called its audience unknown calls it unknown too.
-  A new deploy, a Rewrite that starts a run and a definition that sends a side question call their audience unknown, since each reaches people or sessions through events appended after the answer or through a frame with no event.
+  A new deploy, a Rewrite that starts a run, a definition that sends a side question and a stop of a session's turn call their audience unknown, since each reaches people or sessions through events appended after the answer or through a frame with no event.
   A computation that stores nothing (a markdown or file round trip, a related-item check, a result's dry run, a machine-login lookup, the delivery rank) answers no `write_recipients`.
   Existing broadcast recipient arrays and unnegotiated array or bodiless answers keep their original shapes.

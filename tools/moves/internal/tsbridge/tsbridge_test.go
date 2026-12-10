@@ -1,5 +1,7 @@
 package tsbridge_test
 
+//ci:reads bun.lock TestTypeScriptPinIsTheRootLockfiles reads the root lockfile's typescript entry under ../../../..
+
 import (
 	"context"
 	"encoding/json"

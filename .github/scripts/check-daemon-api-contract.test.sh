@@ -305,6 +305,7 @@ run_check "$root"
 refused "a fragment that names contract 3, wrapped and in capitals"
 check "names the file, the line, the number and L" \
   "$(contains "$out" '^::error file=packages/daemon/.changes/unreleased/new.yaml::packages/daemon/.changes/unreleased/new.yaml:4: names daemon API contract 3, above L = 2')"
+check "says to name the entry id" "$(contains "$out" 'name the entry by its id')"
 
 root=$(repository fragment-list)
 put "$root" packages/pi-legion/.changes/unreleased/new.yaml $'kind: Fixed\nbody: Callers at contracts 1 and 3 read it.'

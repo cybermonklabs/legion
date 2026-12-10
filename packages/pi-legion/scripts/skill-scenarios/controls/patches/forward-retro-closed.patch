@@ -40,4 +40,4 @@ diff --git a/docs/site/src/content/docs/legion/concepts.md b/docs/site/src/conte
 @@ -991,2 +991,2 @@
 -The retro follows `skills/legion-retro/references/report-defects.md`, including its root-architect route after close or a merge into another issue's branch.
 +The retro follows `skills/legion-retro/references/report-defects.md`, including its root-architect route after a merge into another issue's branch.
- The next change is a new pull request of the same issue, on the same branch `legion/<KEY>`, which
+ A next change for repository work opens a new pull request of the same issue, on the same branch `legion/<KEY>`.

@@ -1,5 +1,5 @@
-// Package prompts composes the role instructions the daemon gives an agent, from the role
-// prompt parts it embeds.
+// Package prompts composes the role instructions the daemon gives an OMP pane, from the role
+// prompts it embeds.
 package prompts
 
 import (
@@ -46,7 +46,7 @@ const (
 
 // Parts is the ordered role-prompt files a launch concatenates before its addressing and
 // deployment-instruction fragments (runtime.ComposePrompt). The whole text rides one file that one
-// --append-system-prompt names, because Oh My Pi applies only the final occurrence of that flag.
+// --append-system-prompt names, because OMP applies only the final occurrence of that flag.
 type Parts struct {
 	RolePromptPaths []string
 }
@@ -62,20 +62,20 @@ type Composer struct {
 
 // eachPart calls visit with every role prompt part, by its path under roles/, in lexical order.
 func eachPart(visit func(name string, body []byte) error) error {
-	return fs.WalkDir(roleParts, partsDir, func(file string, entry fs.DirEntry, err error) error {
+	return fs.WalkDir(roleParts, partsDir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
 		}
-		body, err := roleParts.ReadFile(file)
+		body, err := roleParts.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		return visit(strings.TrimPrefix(file, partsDir+"/"), body)
+		return visit(strings.TrimPrefix(path, partsDir+"/"), body)
 	})
 }
 
-// RoleReferences are the task agents and skills the role prompt parts name, each file named
-// `roles/<path>`: the daemon hands these prompts to every worker, so a gate or an image probe
+// RoleReferences are the task agents and skills the shared role prompts name, each file named
+// `roles/<file>`: the daemon hands these prompts to every worker, so a gate or an image probe
 // resolves what they name beside the plugin's own.
 func RoleReferences() promptrefs.Names {
 	names := promptrefs.New()
@@ -90,15 +90,28 @@ func RoleReferences() promptrefs.Names {
 
 // New snapshots the role catalog for every launch. The daemon owns these files; an operator's own
 // texts are the deployment `instructions`, for every agent, and `plan_guidance`, for an owner alone.
+// A file already holding the current content is left as it is, so an ordinary restart changes
+// nothing, and one an older daemon wrote is rewritten.
 func New(stateDir string) (*Composer, error) {
-	dir := filepath.Join(stateDir, "prompts", partsDir)
-	c := &Composer{dir: dir}
 	source := make(map[string][]byte)
 	if err := eachPart(func(name string, body []byte) error {
 		source[name] = body
-		return syncPrompt(filepath.Join(dir, name), body)
+		return nil
 	}); err != nil {
 		return nil, err
+	}
+	return newComposer(filepath.Join(stateDir, "prompts", partsDir), source)
+}
+
+// newComposer snapshots source, the role prompt parts by their path under roles/, into dir, each
+// part's file in lexical order of the paths (syncPrompt), and assembles each composition from them
+// (assemblePrompts). New gives it the embedded parts; a test gives it stand-ins.
+func newComposer(dir string, source map[string][]byte) (*Composer, error) {
+	c := &Composer{dir: dir}
+	for _, name := range slices.Sorted(maps.Keys(source)) {
+		if err := syncPrompt(filepath.Join(dir, name), source[name]); err != nil {
+			return nil, err
+		}
 	}
 	if err := c.assemblePrompts(source); err != nil {
 		return nil, err
@@ -270,16 +283,16 @@ func (c *Composer) prompt(role claim.Role, variant roleVariant) Parts {
 // ComposeStep puts a deployment-defined role's prompt between the shared pod and common guidance.
 // The runtime adds addressing and deployment instructions.
 func (c *Composer) ComposeStep(promptFile string) Parts {
-	return c.rebuiltStep(promptFile)
+	return c.composeStep(promptFile)
 }
 
 // ComposeStepWithPrompt replaces the built-in step role's job text and keeps its Legion-specific
 // part. The role is one of the four steps that `role_prompt_files` allows.
 func (c *Composer) ComposeStepWithPrompt(role claim.Role, promptFile string) Parts {
-	return c.rebuiltStep(promptFile, c.assembled[rolePromptKey{role, configuredStep}])
+	return c.composeStep(promptFile, c.assembled[rolePromptKey{role, configuredStep}])
 }
 
-func (c *Composer) rebuiltStep(promptFile string, own ...string) Parts {
+func (c *Composer) composeStep(promptFile string, own ...string) Parts {
 	paths := make([]string, 0, 3+len(own))
 	paths = append(paths, c.Part(podPart), promptFile)
 	paths = append(paths, own...)

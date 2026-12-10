@@ -42,7 +42,7 @@ let tarball = ""
 let skillNames: string[] = []
 
 /** A copy of this package at <scratch>/<name>/repository/packages/claude-envoy: the committed
- *  package.json and prepack, the links as the checkout holds them, and a skills/ of the
+ *  package.json and prepack, the eight links as the checkout holds them, and a skills/ of the
  *  repository's own, so a pack over it is the release's.
  *
  *  A pack runs in a copy, never in the checkout: the prepack writes into skills/, and jj records

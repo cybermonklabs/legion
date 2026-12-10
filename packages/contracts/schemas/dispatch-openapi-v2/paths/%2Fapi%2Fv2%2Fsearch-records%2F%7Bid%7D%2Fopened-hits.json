@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Record a hit the caller opened from one of its own searches, the search whose answer carried search_id {id}: kind and id name the hit as the answer named it, and rank is its 1-based place in the answer's results plus the answer's offset, not its place on screen. Answers 201 the stored hit, one row for each request it takes; the command bar sends one for each result a person opens. 404 SEARCH_RECORD_NOT_FOUND for an id no search record has, which the id of a search whose record is not stored yet gets too: a search stores its record once it has answered, so a hit opened at once may be sent again a moment later, under a new Idempotency-Key. 403 SEARCH_RECORD_NOT_YOURS for a search another caller made, and 409 OPENED_HIT_NOT_AT_RANK for a hit the search's record does not hold at that rank; each refusal stores nothing. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+    "description": "Record a hit the caller opened from one of its own searches, the search whose answer carried search_id {id}: kind and id name the hit as the answer named it, and rank is its 1-based place in the answer's results plus the answer's offset, not its place on screen. Answers 201 the stored hit, one row for each request it takes; the command bar sends one for each result a person opens. 404 SEARCH_RECORD_NOT_FOUND for an id no search record has, which the id of a search whose record is not stored yet gets too: a search stores its record once it has answered, so a hit opened at once may be sent again a moment later, under a new Idempotency-Key. 403 SEARCH_RECORD_NOT_YOURS for a search another caller made, and 409 OPENED_HIT_NOT_AT_RANK for a hit the search's record does not hold at that rank; each refusal stores nothing.",
     "operationId": "postApiV2SearchRecordsByIdOpenedHits",
     "parameters": [
       {
@@ -46,7 +46,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/SearchOpenedHitWithRecipients"
+              "$ref": "#/components/schemas/SearchOpenedHit"
             }
           }
         }

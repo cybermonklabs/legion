@@ -84,6 +84,7 @@ jobs:
       - name: Run the reached dispatch-ui targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-ui
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-ui
@@ -172,6 +173,7 @@ jobs:
       - name: Run the reached dispatch-ui-harness targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-ui
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-ui-harness

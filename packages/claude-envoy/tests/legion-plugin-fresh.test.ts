@@ -3,7 +3,7 @@ import { exists, lstat, mkdtemp, readdir, readFile, rm, stat, writeFile } from "
 import { tmpdir } from "node:os"
 import { join, relative, resolve } from "node:path"
 import { ROLE_SKILL_ROWS, roleSkills, SKILL_SOURCES } from "@legion/pi-shared/role-skills"
-import { buildLegionPlugins, claudeAgent } from "../scripts/build"
+import { buildLegionPlugin, claudeAgent } from "../scripts/build"
 
 // The daemon's boot requires legion/roles/<role>/<plugin>/.claude-plugin/plugin.json under
 // LEGION_CLAUDE_PLUGIN_DIR (packages/daemon/internal/daemon/launchers.go), and a Claude Code pane
@@ -14,7 +14,7 @@ let scratch = ""
 
 beforeAll(async () => {
   scratch = await mkdtemp(join(tmpdir(), "claude-envoy-legion-"))
-  await buildLegionPlugins(scratch)
+  await buildLegionPlugin(scratch)
 }, 120_000)
 
 // Every role's plugins hold their own copy of their skills, some thousands of files in all, so the

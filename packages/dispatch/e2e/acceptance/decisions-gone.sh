@@ -578,6 +578,9 @@ step_admission() {
         printf 'test material: a decisions document an earlier release stored, whose role DocumentRoleSchema still reads (contract-read-side)'
       fi
       ;;
+    packages/dispatch/web/src/features/issue-page/outline-reads.test.tsx)
+      [[ "$bare" != "answer(${quoted_word}, decisionsRead([]))" && "$bare" != "source: ${quoted_word}," ]] ||
+        printf 'test material: the Decisions read an issue outline observes' ;;
     packages/dispatch/web/src/features/issue-page/issue-tree.test.ts)
       [[ "$bare" != "role: ${quoted_word}," ]] ||
         printf 'test material: a decisions document an earlier release stored, whose role DocumentRoleSchema still reads (contract-read-side)' ;;
@@ -680,6 +683,8 @@ readonly -a admitted_texts=(
   "replaceQueryData<IssueDecisions>(queryClient, [$planted_word, issueKey], (view) =>"
   "expect(queryClient.getQueryState([$planted_word, ${dq}CORE-1${dq}])?.fetchStatus).toBe(${dq}idle${dq})"
   "const queryKey = read === ${dq}issue-decisions${dq} ? [$planted_word, KEY] : [${dq}asks${dq}, KEY];"
+  "answer($planted_word, decisionsRead([]))"
+  "source: $planted_word,"
 )
 for admitted_text in "${admitted_texts[@]}"; do
   plant_step packages/dispatch/web/src/__tests__/planted-admitted-texts.test.ts "  $admitted_text"

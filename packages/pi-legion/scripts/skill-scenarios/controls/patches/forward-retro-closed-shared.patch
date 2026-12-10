@@ -1,10 +1,14 @@
 diff --git a/packages/pi-legion/src/tools.ts b/packages/pi-legion/src/tools.ts
 --- a/packages/pi-legion/src/tools.ts
 +++ b/packages/pi-legion/src/tools.ts
-@@ -1101,3 +1101,3 @@
-         "Before done on a running child, have its worker push the work that the carrier needs. " +
--        "Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. " +
-+        "Done ends the worker's turn and the pod at once. " +
+@@ -1102,8 +1102,6 @@
+         "Done stops workers the close does not keep. " +
+-        "It keeps the agent and session of a retro it starts or finds open. " +
+         "A merged child's production-check worker is also kept. " +
+         "The pod stays while an agent it keeps still needs it. " +
+         "A move out of the workflow keeps the running turn of any agent it keeps. " +
+         "The daemon tells a kept phase turn that its phase work stops. " +
+-        "For a retro's agent, the notice also says the retro follows. " +
          "Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
 diff --git a/packages/pi-shared/src/legion-phase-ops.ts b/packages/pi-shared/src/legion-phase-ops.ts
 --- a/packages/pi-shared/src/legion-phase-ops.ts

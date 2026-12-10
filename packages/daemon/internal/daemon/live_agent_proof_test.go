@@ -231,8 +231,9 @@ const (
 // proofCheckoutRoot is the repository this driver was built from, found from this file's own
 // compiled path: the driver runs from a temporary directory, so nothing about its working
 // directory names the checkout. A driver run on another machine is told its checkout through
-// proofCheckoutEnv. Under Bazel the compiled path is relative to the workspace (rules_go trims
-// it), so testcheckout resolves the checkout's package through the test's runfiles.
+// proofCheckoutEnv. Under Bazel the compiled path is relative to the workspace
+// (rules_go trims it), so it names no directory, and the root is four directories above the
+// checkout's directory of this package (testcheckout), which the test's runfiles link to.
 func proofCheckoutRoot(t *testing.T) string {
 	t.Helper()
 	root := os.Getenv(proofCheckoutEnv)
@@ -591,7 +592,7 @@ func anthropicHead(w http.ResponseWriter, served string) (func(name, data string
 	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
 	event := func(name, data string) {
-		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, data)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, data)
 		if flusher != nil {
 			flusher.Flush()
 		}

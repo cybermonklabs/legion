@@ -97,7 +97,7 @@ func TestASubOwnerOfAnotherRoleIsRefused(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	for _, role := range []string{"no-such-role", "acceptance", "merger", "controller"} {
-		t.Run(role, func(t *testing.T) {
+		t.Run("refuses "+role, func(t *testing.T) {
 			if parts, err := composer.ComposeSubOwner(claim.Role(role)); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", role)) {
 				t.Errorf("ComposeSubOwner(%q) = %q, %v; want an error that names the role", role, parts.RolePromptPaths, err)
 			}
@@ -105,9 +105,12 @@ func TestASubOwnerOfAnotherRoleIsRefused(t *testing.T) {
 	}
 }
 
-// A newer binary rewrites a stale part. Restarting the same binary leaves it alone. Nothing treats
-// these files as the operator's to edit: the operator's texts are `instructions` and
-// `plan_guidance`.
+// A state directory outlives the daemon binary that wrote its prompt snapshot, so a boot of a newer
+// daemon finds the older daemon's words there. A part whose content is not the running binary's is
+// rewritten: a prompt that contradicts the daemon's own behaviour (who
+// posts the merge) is the defect, and nothing treats these files as the operator's to edit (the
+// operator's texts are `instructions` and `plan_guidance`). A part already holding the running
+// binary's content is left as it is, so an ordinary restart writes nothing.
 func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	stateDir := t.TempDir()
 	if _, err := New(stateDir); err != nil {
@@ -135,7 +138,7 @@ func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 // A configured step prompt replaces the job text and keeps the phase protocol.
 func TestRolePromptFileCompositionKeepsEachStepsProtocol(t *testing.T) {
 	stateDir := t.TempDir()
-	rebuilt, err := New(stateDir)
+	composer, err := New(stateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +146,7 @@ func TestRolePromptFileCompositionKeepsEachStepsProtocol(t *testing.T) {
 		t.Run(string(role), func(t *testing.T) {
 			file := string(role) + ".md"
 			promptCopy := filepath.Join(stateDir, "role-prompts", file)
-			got := rebuilt.ComposeStepWithPrompt(role, promptCopy).RolePromptPaths
+			got := composer.ComposeStepWithPrompt(role, promptCopy).RolePromptPaths
 			if len(got) != 4 || got[0] != filepath.Join(stateDir, "prompts", "roles", podPart) || got[1] != promptCopy ||
 				got[3] != filepath.Join(stateDir, "prompts", "roles", commonPart) {
 				t.Fatalf("rebuilt role prompt parts = %q, want the pod part, the prompt, the role's protocol and the common part", got)

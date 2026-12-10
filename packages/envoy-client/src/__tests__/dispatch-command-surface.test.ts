@@ -392,6 +392,13 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     if (rest === "related") {
       return response({ outcome: "none", search: "meaning_and_keywords", related: [] });
     }
+    if (rest === "delivery-rank") {
+      return response({
+        project: segments[3],
+        unread: { code: "RANK_INPUT_MISSING", reason: "A requested issue is missing." },
+        read_at: AT,
+      });
+    }
     if (rest === "architecture-sources") return response([architectureSource()]);
     if (rest === "architecture-sources/sync" && method === "POST")
       return response([architectureSource()]);
@@ -601,6 +608,7 @@ test("every write reports recipients", async () => {
           method !== "GET" &&
           !pathname.includes("/markdown/") &&
           !pathname.endsWith("/related") &&
+          !pathname.endsWith("/delivery-rank") &&
           !pathname.endsWith("/dry-run");
         if (!records) return answer;
         storesWork = true;

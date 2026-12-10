@@ -268,6 +268,7 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 	}
 }
 
+//ci:reads packages/contracts/fixtures/command-reply-outcomes.json TestCommandReplyOutcomesMatchHostFixture os.ReadFile (../../../../contracts/fixtures): the SQL classifier agrees with actual host replies
 func TestCommandReplyOutcomesMatchHostFixture(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile("../../../../contracts/fixtures/command-reply-outcomes.json")

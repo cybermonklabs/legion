@@ -1151,6 +1151,11 @@ done
 STUB
 chmod +x "$action_bin/bazel"
 action_root=$(repo action-step)
+# The step hashes the calling workflow (its `workflow` input, the caller's
+# job.workflow_file_path) and the two pin files into the test runtime identity.
+for pins in ci-images ci-tools; do
+  [ -s "$action_root/.github/$pins.yaml" ] || echo "# $pins fixture" > "$action_root/.github/$pins.yaml"
+done
 # run_action_step <run dir> <changes JSON> <leg> [<list-only> [<download>]]: the step for
 # daemon-go/legs (three legs, in the router above) on that leg, with RUNNER_TEMP at <run dir>,
 # list-only 'false' and the download step's outcome success unless given; sets action_status,
@@ -1166,7 +1171,7 @@ run_action_step() {
     env PATH="$action_bin:$PATH" BAZEL="$action_bin/bazel" STAND_IN="$work/bazel" STUB_LOG="$run/queries.log" \
       STUB_TESTS="$testdata/tests.txt" RAN_LOG="$run/ran.log" RAN_TARGETS="$run/ran.txt" RUNNER_TEMP="$run" \
       GITHUB_ACTION_PATH="$script_dir/../.github/actions/bazel-test" GITHUB_WORKSPACE="$action_root" \
-      GITHUB_OUTPUT="$run/output" JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND=test \
+      GITHUB_OUTPUT="$run/output" JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND=test WORKFLOW_FILE=.github/workflows/ci.yaml \
       GO_CPU_EXEC= LIST_ONLY="$list_only" DOWNLOAD="$download" CHANGES="$changes" \
       bash --noprofile --norc -eo pipefail "$action_step" 2>&1) || action_status=$?
   ran=$(cat "$run/ran.txt")
@@ -1204,7 +1209,7 @@ check "the download failed, changes succeeded: exit 1, and no bazel test runs" \
   "$(is "$action_status/$(cat "$run/ran.log")" 1/)"
 check "  naming the download" \
   "$(contains "$action_out" "::error::bazel-test: the download of the artifact bazel-reached ended failure")"
-# No changes was handed in, as by ci-image-build.yaml's one-leg image steps: a failed download runs the
+# No changes was handed in, as by browser-image.yaml's one-leg step: a failed download runs the
 # leg's share of the unit whole, which for one leg is the whole unit.
 run_action_step "$run" "" 1 false failure
 check "the download failed, no changes handed in: exits 0, on its share of the unit whole" \

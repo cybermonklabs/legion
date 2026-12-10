@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Follow an ask (a credential holding the person scope for any session; every other for its own session alone). The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+    "description": "Follow an ask (a credential holding the person scope for any session; every other for its own session alone).",
     "operationId": "putApiV1AsksByIdFollowersBySessionId",
     "parameters": [
       {
@@ -66,7 +66,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Unfollow an ask (a credential holding the person scope for any session; every other for its own session alone). The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+    "description": "Unfollow an ask (a credential holding the person scope for any session; every other for its own session alone).",
     "operationId": "deleteApiV1AsksByIdFollowersBySessionId",
     "parameters": [
       {

@@ -446,15 +446,16 @@ export function legionToolDescription(host: {
     "to; without it, the task goes back to the first implementation step before the step that failed. Only a completion with the verdict " +
     "fail names it (RETURN_TO_NEEDS_FAIL), a place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
     "(RETURN_REFUSED). " +
-    "A planning, implementing, testing or reviewing phase ends with a handoff record on the " +
-    "Dispatch issue: write it with `dispatch handoff-write --issue <issue> --phase <plan|implement|test|review> --body-file <file>` before " +
-    "calling. This call reads from Dispatch the newest record of the phase your role works or, once the issue has moved on, of the phase it left, " +
+    "Before completing a planning, implementing, testing or reviewing phase, write a handoff record on the " +
+    "Dispatch issue with `dispatch handoff-write --issue <issue> --phase <plan|implement|test|review> --body-file <file>`. " +
+    "This call reads from Dispatch the newest record of the phase your role works or, once the issue has moved on, of the phase it left, " +
     "and reports it with `commit`, the head that record's body names " +
     "(`head`, the 40-character lower-case commit the work it reports was done against); in implementing, the implementer's must be the commit its " +
     "workspace stands on, `@-`, pushed to `legion/<issue>@origin`, so push the branch first; the merger's completion, the completion of the phase retro, which a run that started before this release keeps before the merge, and a phase you left with no record, or with an implement record naming no head, report the commit the workspace stands on. It " +
     "refuses, posting nothing, a phase you work with no record, a Dispatch that does not answer, and, in implementing, an implement record naming no head, an " +
     "implementer's `@-` not yet on `legion/<issue>@origin`, or an implement record whose head is not that pushed `@-`, each naming the remedy. " +
     "Once the daemon records the issue's pull request merged and GitHub deleted `legion/<issue>`, a completion whose `@-` is the merged head and whose record names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
+    "That deleted-branch exception permits completion of the merged work, not resolution of a next change without its own pull request. " +
     "A production check report gives `check_opened_at` and `look_id`. " +
     "Copy both from the task of its look, the `Production check of <KEY>` task. " +
     "`check_opened_at` is the RFC 3339 opening time in that task. Keep its stored microseconds unchanged. " +
@@ -485,14 +486,19 @@ export function legionToolDescription(host: {
     "HANDOFF_STALE_ENTRY (this completion names an older assignment entry, including another own step after step-run entries are " +
     `enabled. Nothing was recorded. ${STALE_ENTRY_INSTRUCTION}), the implementer's completion of implementing with no open ` +
     "pull request on `legion/<issue>` and none recorded " +
-    "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST: open it; for one at another head, which " +
-    'the refusal names: when it holds your commit, `jj -R "$LEGION_WORKSPACE" git fetch`, then `jj -R "$LEGION_WORKSPACE" new ' +
+    "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST). " +
+    "For repository work with no own open or eligible merged pull request, open a new one and complete there. " +
+    "For a next change after a retained predecessor merge, with no own pull request and only an external record corrected, " +
+    "send the architect the exact changed record, its version and evidence. Stop without an empty commit, empty pull request or completion claim. " +
+    "The refusal's message names that route's steps, the independent results included. " +
+    "The previous merge does not authorize this completion. " +
+    "A change's own pull request merged before `merging` keeps the ordinary task steps. " +
+    'For an open pull request at another head, when it holds your commit, `jj -R "$LEGION_WORKSPACE" git fetch`, then `jj -R "$LEGION_WORKSPACE" new ' +
     "legion/<issue>@origin`, write the handoff with `head` set to it and complete again; when your commit is newer, GitHub did not " +
     'move the pull request onto your push, so carry it with an empty commit of your own (`jj -R "$LEGION_WORKSPACE" new --no-edit ' +
     "--insert-after @- -m '<issue>: carry the pull request to the pushed commit'`), push it and complete at that new `@-` with a " +
-    "handoff that names it; one naming a closed pull request is the architect's to decide); " +
-    "a refused completion changed " +
-    "nothing, so fix what it names and complete again. " +
+    "handoff that names it. A refusal naming a closed pull request is the architect's to decide. " +
+    "A refused completion moves nothing. Follow its remedy. Complete again only when that remedy calls for completion. " +
     "ready_for_update answers the daemon's update message on this issue's pod: `round` is the round id that message names, and the " +
     "daemon takes your answer for that round alone. " +
     "Each agent the round asks answers for itself, including two agents of one role. " +

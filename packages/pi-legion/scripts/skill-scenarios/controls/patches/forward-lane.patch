@@ -11,7 +11,7 @@ diff --git a/packages/daemon/internal/prompts/roles/implementer.md b/packages/da
 @@ -14,2 +14,2 @@
 -7. **REQUIRED: a result for each applicable non-CI `before_merge` check.** Use section 5 of `skill://legion-pr-state` for the real surface, control, recording and later-head carries. Use its explicit per-part/head allocation while parts remain open. Claim no all-head pass from this part's evidence. CI checks remain CI's. Keep any required label for the exact CI job. Tell the architect when a check names no exact job. Copy each head's printed `Pull request line` only into its own pull-request body.
 +7. **REQUIRED: a result for each applicable non-CI `before_merge` check.** Use section 5 of `skill://legion-pr-state` for the real surface, control, recording and later-head carries. Use its explicit per-part/head allocation while parts remain open. Claim no all-head pass from this part's evidence. CI checks remain CI's. Tell the architect when a check names no exact job. Copy each head's printed `Pull request line` only into its own pull-request body.
- 8. **REQUIRED: complete when "use the change on its real surface" and step 7 pass.** Write your `implement` handoff, then call `handoff_complete`. On a refusal, fix the cause that it names, and call again.
+ 8. **REQUIRED: complete when "use the change on its real surface" and step 7 pass.** Write your `implement` handoff, then call `handoff_complete`. On a refusal, do what it says; call again only if told to.
 diff --git a/skills/legion-retro/SKILL.md b/skills/legion-retro/SKILL.md
 --- a/skills/legion-retro/SKILL.md
 +++ b/skills/legion-retro/SKILL.md

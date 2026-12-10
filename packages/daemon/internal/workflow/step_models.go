@@ -71,11 +71,23 @@ func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fa
 	var reads FactReads
 	if e.cfg.ReadTotals != nil {
 		agents, err := store.ReadOnly(ctx, pool, "read the agents of the steps a fact can start or end", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
-			issue, err := e.factIssue(ctx, tx, fact)
-			if err != nil || issue == "" {
+			issues, err := e.factIssues(ctx, tx, fact)
+			if err != nil || len(issues) == 0 {
 				return nil, err
 			}
-			return e.store.StepAgentClaims(ctx, tx, issue)
+			var all []claim.Token
+			for _, issue := range issues {
+				claims, err := e.store.StepAgentClaims(ctx, tx, issue)
+				if err != nil {
+					return nil, err
+				}
+				for _, c := range claims {
+					if !slices.Contains(all, c) {
+						all = append(all, c)
+					}
+				}
+			}
+			return all, nil
 		})
 		// The read-only transaction has ended here.
 		switch {
@@ -88,26 +100,35 @@ func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fa
 	return withAppliedFact(ctx, fact, reads)
 }
 
-// factIssue is the issue fact names: its own, or the issue of the pull request it names by number
-// or by branch. That pull request is read as the fact's handlers read it (pullRequestRow,
-// pullRequestRowByBranch). So it is found under a renamed repository's other name too, and only
-// where its issue is on the fact's repository. It is "" for a fact that names none, or a pull
-// request the store does not hold.
-func (e *Engine) factIssue(ctx context.Context, tx pgx.Tx, fact intake.Fact) (string, error) {
+// factIssues is each issue fact names: its own, or the issue of each pull request it names by
+// number or by branch (pullRequestRow, pullRequestRowsOnBranch). So it is found under a renamed
+// repository's other name too, and only where its issue is on the fact's repository. It is nil for
+// a fact that names none, or a pull request the store does not hold.
+func (e *Engine) factIssues(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, error) {
 	if issue, ok := intake.IssueOf(fact); ok {
-		return issue, nil
+		return []string{issue}, nil
 	}
-	var pr *record.PullRequest
-	var err error
 	if push, ok := fact.(intake.Push); ok {
-		pr, err = e.pullRequestRowByBranch(ctx, tx, push.Repo, push.Branch)
-	} else if repo, number, ok := pullRequestOf(fact); ok {
-		pr, err = e.pullRequestRow(ctx, tx, repo, number)
+		prs, err := e.pullRequestRowsOnBranch(ctx, tx, push.Repo, push.Branch)
+		if err != nil {
+			return nil, err
+		}
+		var issues []string
+		for _, pr := range prs {
+			if !slices.Contains(issues, pr.Issue) {
+				issues = append(issues, pr.Issue)
+			}
+		}
+		return issues, nil
 	}
-	if err != nil || pr == nil {
-		return "", err
+	if repo, number, ok := pullRequestOf(fact); ok {
+		pr, err := e.pullRequestRow(ctx, tx, repo, number)
+		if err != nil || pr == nil {
+			return nil, err
+		}
+		return []string{pr.Issue}, nil
 	}
-	return pr.Issue, nil
+	return nil, nil
 }
 
 // pullRequestOf is the repository and number of the pull request fact is of, for a fact of one.
@@ -211,13 +232,25 @@ type spanRead struct {
 // the agent's launches from began's generation on. starting says the generation now is a launch
 // still starting (startingLaunch), and reads are the fact's reads. The launches are the start's
 // live launch, each launch from began.FromZero to the generation now, and the launch still
-// starting (spanGenerations). A launch counts from zero where it started after the start. Its end
-// is the read usedRead gives where it is live now. Where it ended, or is live with no such read,
-// its end is the final totals its shim sent, if any. A launch is live a moment after its shim sent
-// them and closed, until its claim's locator is cleared, and its final totals cannot change. A
-// launch still starting has no end. used is each read the end used.
+// starting. A launch counts from zero where it started after the start. Its end is the read
+// usedRead gives where it is live now. Where it ended, or is live with no such read, its end is the
+// final totals its shim sent, if any. A launch is live a moment after its shim sent them and closed,
+// until its claim's locator is cleared, and its final totals cannot change. A launch still starting
+// has no end. used is each read the end used.
 func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaunches, starting bool, reads FactReads) (spans []launchSpan, used []spanRead) {
-	for _, generation := range spanGenerations(began, now, starting) {
+	var generations []uint64
+	if began.Live {
+		generations = append(generations, began.Generation)
+	}
+	for _, launch := range now.Launches {
+		if launch.Generation >= began.FromZero && launch.Generation <= now.Generation && !slices.Contains(generations, launch.Generation) {
+			generations = append(generations, launch.Generation)
+		}
+	}
+	if (now.Live || starting) && now.Generation >= began.FromZero && !slices.Contains(generations, now.Generation) {
+		generations = append(generations, now.Generation)
+	}
+	for _, generation := range generations {
 		key := record.LaunchKey{Claim: agent, Generation: generation}
 		launch := now.At(generation)
 		var span launchSpan
@@ -256,25 +289,6 @@ func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaun
 		spans = append(spans, span)
 	}
 	return spans, used
-}
-
-// spanGenerations is the generation of each launch of a step's run, in order (stepSpans): the
-// start's live launch, each launch row from began.FromZero to the generation now, and the launch
-// still starting.
-func spanGenerations(began record.StartTotals, now record.AgentLaunches, starting bool) []uint64 {
-	var generations []uint64
-	if began.Live {
-		generations = append(generations, began.Generation)
-	}
-	for _, launch := range now.Launches {
-		if launch.Generation >= began.FromZero && launch.Generation <= now.Generation && !slices.Contains(generations, launch.Generation) {
-			generations = append(generations, launch.Generation)
-		}
-	}
-	if (now.Live || starting) && now.Generation >= began.FromZero && !slices.Contains(generations, now.Generation) {
-		generations = append(generations, now.Generation)
-	}
-	return generations
 }
 
 // runProfile is the role profile of a step's run (stepSpans' arguments): the profile of its first
@@ -350,7 +364,7 @@ func (e *Engine) runLaunches(ctx context.Context, tx pgx.Tx, agent claim.Token, 
 
 // latestProfile is the role profile of agent's latest launch row below before (any row for 0), ""
 // where that row names none or no row is held: the profile the end of a run whose start read
-// nothing of its agent names (writeLaunches) — a run no start of this release counted, or one of an
+// nothing of its agent names (writeCounts) — a run no start of this release counted, or one of an
 // engine that reads no totals — whose own launches are not known.
 func (e *Engine) latestProfile(ctx context.Context, tx pgx.Tx, agent claim.Token, before uint64) (string, error) {
 	launches, err := e.store.AgentLaunches(ctx, tx, agent, 0)
@@ -428,13 +442,13 @@ func countStep(spans []launchSpan) (string, *[]record.ModelCalls) {
 	return setModel, &answers
 }
 
-// writeLaunches gives write, the end of a step's run whose start is start, what the run's
+// writeCounts gives write, the end of a step's run whose start is start, what the run's
 // launches say: the role profile of the run (runProfile), its set model and its answers. before is
 // the generation of the relaunch on another role profile that ended the run, 0 for none
 // (runLaunches). It keeps and logs each read the end used. A run with no agent names nothing; a
 // run whose start kept no totals names its agent's latest launch's profile (latestProfile) and no
 // counts, and so does an engine that reads no totals.
-func (e *Engine) writeLaunches(ctx context.Context, tx pgx.Tx, issue string, place record.StepPlace, start record.StepStart, before uint64, write *record.StepRecord) error {
+func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, issue string, place record.StepPlace, start record.StepStart, before uint64, write *record.StepRecord) error {
 	agent := claim.Token(start.Agent)
 	if agent == "" {
 		return nil

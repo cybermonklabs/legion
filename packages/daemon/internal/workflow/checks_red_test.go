@@ -502,7 +502,7 @@ func pushedFromTo(from, to, pusher string) intake.Fact {
 // toldBody is the whole message a role is sent for one settlement of pull request 42 (workflow's
 // tellChecks): what the settlement says, and that nothing moved on it.
 func toldBody(settled string) string {
-	return "Pull request #42: " + settled + ". Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code."
+	return "Pull request sjawhar/legion#42: " + settled + ". Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code."
 }
 
 // roleToken is the Envoy role token of LEGION-208's role, the address a role message carries.
@@ -515,21 +515,7 @@ func roleToken(t *testing.T, role claim.Role) string {
 	return string(token)
 }
 
-// assertRoleMessages holds the role messages the outbox has queued for issue, in order, to want.
-func assertRoleMessages(t *testing.T, pool *pgxpool.Pool, issue string, want []record.RoleMessage) {
-	t.Helper()
-	got := roleMessagesOf(t, pool, issue)
-	if len(got) != len(want) {
-		t.Fatalf("%d role messages %+v, want %d %+v", len(got), got, len(want), want)
-	}
-	for i, message := range got {
-		if message != want[i] {
-			t.Fatalf("role message %d is %+v, want %+v", i+1, message, want[i])
-		}
-	}
-}
-
-// roleMessagesOf is the role messages the outbox has queued for issue, in order.
+// roleMessagesOf is every role message the outbox has queued for issue, in order.
 func roleMessagesOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.RoleMessage {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select payload->>'role', payload->>'body' from outbox where kind = 'role_message' and issue = $1 order by id", issue)
@@ -549,6 +535,20 @@ func roleMessagesOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.Rol
 		t.Fatalf("iterate the role messages: %v", err)
 	}
 	return got
+}
+
+// assertRoleMessages holds the role messages the outbox has queued for issue, in order, to want.
+func assertRoleMessages(t *testing.T, pool *pgxpool.Pool, issue string, want []record.RoleMessage) {
+	t.Helper()
+	got := roleMessagesOf(t, pool, issue)
+	if len(got) != len(want) {
+		t.Fatalf("%d role messages %+v, want %d %+v", len(got), got, len(want), want)
+	}
+	for i, message := range got {
+		if message != want[i] {
+			t.Fatalf("role message %d is %+v, want %+v", i+1, message, want[i])
+		}
+	}
 }
 
 // checksRedNotice is the architect's checks-red notice the outbox holds: its reason, and the phase

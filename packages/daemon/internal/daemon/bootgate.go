@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -402,11 +403,11 @@ func (g pluginGate) lane() (pluginLane, error) {
 // load probe holds what Oh My Pi loaded to this manifest (verifyLoadedFrom); `legion controller
 // start` reads no manifest this names, and holds the one Oh My Pi loaded instead (ProbeController).
 func pluginManifestPath(env map[string]string, workDir string) (string, string, error) {
-	root, profile, err := omplaunch.InstalledPluginRoot(env, workDir)
+	root, profile, err := ompdirs.ProfileRoot(env, workDir)
 	if err != nil {
 		return "", "", err
 	}
-	return filepath.Join(root, "package.json"), profile, nil
+	return filepath.Join(root, "plugins", "node_modules", "@sjawhar", "pi-legion", "package.json"), profile, nil
 }
 
 // profileWords names a profile the way a refusal tells the operator where to install.

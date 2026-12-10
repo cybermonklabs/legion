@@ -26,7 +26,7 @@ import (
 // Neither half alone is the guarantee: together they hold the shipped texts to the daemon's
 // constants.
 //
-// What these tests prove: that the api package's copy is every window of the shipped texts
+// What these tests prove: that the api package's copy is every window of the seven texts
 // that names the field's contract, in their own bytes; that every quotation of the workflow
 // package's copy is still in the file it names, in the one-line form that copy quotes it in,
 // and that no file of its list has lost its section; that the guide still carries the sample
@@ -90,7 +90,7 @@ const (
 	collapsedForm = "collapsed"
 )
 
-// The shipped texts outside packages/daemon that internal/api's contract test used to read
+// The seven shipped texts outside packages/daemon that internal/api's contract test used to read
 // itself, in its own order: every window of these is what the committed copy must hold. A text
 // that yields no window has no section in the copy, and whether a text is in that state is this
 // check's to answer on every run rather than the list's to record: troubleshooting.md yielded
@@ -98,6 +98,7 @@ const (
 // list either way - a window it gains is one the copy must gain with it.
 var waitingLineContractTexts = []string{
 	"packages/contracts/src/legion-api.ts",
+	"packages/pi-legion/AGENTS.md",
 	runningLegionGuide,
 	"docs/site/src/content/docs/legion/troubleshooting.md",
 	"packages/contracts/.changes/unreleased/pr2989-Added-20261108-074056.yaml",
@@ -124,7 +125,7 @@ type quotedText struct {
 	path, body string
 }
 
-// The api package's copy is every window the shipped texts yield, in their bytes and their order.
+// The api package's copy is every window the seven texts yield, in their bytes and their order.
 // An edit to a text alone fails here: the window moves, the copy stays, and the number the api
 // package scans is then one no text carries any more - a renumber correcting a guide and not the
 // copy would otherwise pass both halves. The failure prints what the texts yield, so the fix is
@@ -525,7 +526,7 @@ func renderQuotedTexts(sections []quotedText) string {
 }
 
 // waitingLineContractWindowsIn is the windows one text yields under the rule
-// waitingLineContractWindows reads the shipped texts by, named being waitingLineNamed compiled: the
+// waitingLineContractWindows reads the seven texts by, named being waitingLineNamed compiled: the
 // text is handed in rather than read, so that a case can hold the rule to a shape of text the
 // shipped files do not carry today.
 func waitingLineContractWindowsIn(named *regexp.Regexp, name, text string) []quotedText {
@@ -542,8 +543,12 @@ func waitingLineContractWindowsIn(named *regexp.Regexp, name, text string) []quo
 }
 
 // A number wrapped onto the line after its word yields its window as one on the same line does.
-// Each case represents wrapped text in a shipped format. A blank line is a paragraph break
-// and yields no window.
+// cybermonklabs/legion#3659 wrapped packages/pi-legion/AGENTS.md's "after contract 85's" across
+// two lines, and the scan, which read only a space between the two, found no window there; that
+// run failed only because the copy had been taken from the text before the wrap, and a window
+// first written wrapped would never have reached the copy at all (INFRA-4004). Each case is a
+// shape the seven texts are written in, and each wrapped mention in it must yield its window; a
+// blank line between the word and a number is a paragraph break, and yields none.
 //
 // What it proves: that the rule finds a wrapped number in Markdown, in a Go or TypeScript
 // comment and in a YAML scalar. What it does not: that internal/api's scan reads the copy by the

@@ -1,3 +1,10 @@
+// packages/envoy-client/src/dispatch-commands/result-commands.ts
+//
+// `dispatch result` and `dispatch results`: an issue's record of a result of one check of its
+// Verification document, its retraction and the read of every result recorded against its checks
+// (`resultCommand`, `resultsCommand`), and whether the CLI's dry run of a call asks Dispatch
+// (`dryRunAsksDispatch`). The project form of both (`--project`) is spec-check-results.ts's.
+
 import type { CheckResultRecorded } from "@legion/contracts";
 import { actorText } from "../actor-text";
 import { printableJson, printableLine, printableStrings } from "../runner-log";
@@ -51,19 +58,29 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
       reason: stringArg(args, "reason"),
     });
     const shown = printableStrings(retraction);
-    return withWriteRecipients(
-      {
-        text: `Retracted result ${shown.result_id}. ${actorText(shown.actor)} retracted it at ${shown.created_at}. The reason: ${shown.reason}\n\nThe result stays readable, and it proves nothing from now on. Record a new result where the check still needs one.`,
-        details: {
-          result: retraction.result_id,
-          reason: retraction.reason,
-          created_at: retraction.created_at,
-        },
+    const result: DispatchToolResult = {
+      text: `Retracted result ${shown.result_id}. ${actorText(shown.actor)} retracted it at ${shown.created_at}. The reason: ${shown.reason}\n\nThe result stays readable, and it proves nothing from now on. Record a new result where the check still needs one.`,
+      details: {
+        result: retraction.result_id,
+        reason: retraction.reason,
+        created_at: retraction.created_at,
       },
-      retraction
-    );
+    };
+    return withWriteRecipients(result, retraction);
   }
   const issue = stringArg(args, "issue");
+  // The command sends no role: Dispatch records the role that the session holds on the issue.
+  // It still takes `--role` for one release, because the role prompts and skills that sessions
+  // already run tell them to pass it, and it warns that it did not send it. The warning names no
+  // value, so whatever the flag held stays one line.
+  const unsent =
+    optionalString(args, "role") === undefined
+      ? {}
+      : {
+          warnings: [
+            `dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on ${issue}. Record results without --role: a later release refuses it.`,
+          ],
+        };
   // Each optional field is omitted rather than passed as `undefined`: the input's optional
   // properties are exact (`exactOptionalPropertyTypes`, which claude-envoy compiles this
   // file under), so `{ surface: undefined }` is not the same shape as `{}`.
@@ -80,7 +97,6 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
   const input = {
     actor,
     check: stringArg(args, "check"),
-    role: stringArg(args, "role"),
     verdict: stringArg(args, "verdict") as "pass" | "fail",
     commit: stringArg(args, "commit"),
     ...optional,
@@ -90,6 +106,7 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     return {
       text: `Nothing was recorded: this is a dry run.\n\nPull request body line:\n${dry.line}`,
       details: { issue, check: input.check, verdict: input.verdict, line: dry.line },
+      ...unsent,
     };
   }
   let recorded: CheckResultRecorded;
@@ -122,19 +139,18 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     recorded.role_notice === undefined || recorded.role_notice === ""
       ? ""
       : `\n\n${printableLine(recorded.role_notice)}`;
-  return withWriteRecipients(
-    {
-      text: `Recorded ${shown.verdict} for check ${shown.check_block_id} of ${shown.check_issue_key} at ${shown.commit_sha}, ${recorder} Result ${shown.id}.${notice}\n\nPull request body line:\n${printableLine(recorded.line)}`,
-      details: {
-        issue,
-        result: stored.id,
-        check: stored.check_block_id,
-        verdict: stored.verdict,
-        line: recorded.line,
-      },
+  const result: DispatchToolResult = {
+    text: `Recorded ${shown.verdict} for check ${shown.check_block_id} of ${shown.check_issue_key} at ${shown.commit_sha}, ${recorder} Result ${shown.id}.${notice}\n\nPull request body line:\n${printableLine(recorded.line)}`,
+    details: {
+      issue,
+      result: stored.id,
+      check: stored.check_block_id,
+      verdict: stored.verdict,
+      line: recorded.line,
     },
-    recorded
-  );
+    ...unsent,
+  };
+  return withWriteRecipients(result, recorded);
 }
 
 /** `dispatch results`: each check of an issue's Verification document with every result recorded

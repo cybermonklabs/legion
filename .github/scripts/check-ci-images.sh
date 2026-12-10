@@ -24,10 +24,11 @@
 #            runs them, after the copy of that same job. The changes job selects that job when
 #            the tool reaches one of its targets, whose data hold every file that decides what
 #            the copy and these reads do: .github/ci-images.yaml, the two scripts,
-#            .github/scripts/ci_images.py (the reference grammar and registered Dockerfiles),
-#            each registered build context, .github/workflows/ci-image-build.yaml (rule 10
-#            hashes them) and .github/actions/install-crane. The package can also change under
-#            a run that touches none of them, and a re-run reads it again.
+#            .github/scripts/ci_images.py (the reference grammar both read a row with, and the
+#            Dockerfiles it registers), each registered build context (rule 10 hashes it),
+#            .github/workflows/ci-image-build.yaml (rule 10 hashes it too) and
+#            .github/actions/install-crane. The package can also change under a run that touches
+#            none of them, and a re-run reads it again.
 #
 # Both modes read .github/ci-images.yaml, because the package mode asks ghcr.io about each row's
 # digest, and both read the Dockerfile a `built` row names: the tree mode to see that this tree

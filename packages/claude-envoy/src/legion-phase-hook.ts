@@ -23,6 +23,7 @@ import { workspaceRecreated, workspaceRecreatedNotice } from "@legion/pi-shared/
 import { z } from "zod"
 import { configuredValue } from "./claude-session"
 import type { BridgeStopOutcome } from "./legion-inbox"
+import { clearUpdateAnswered } from "./update-answered-marker"
 
 /**
  * The endless phase reminder's Claude Code host (INFRA-220). A Claude Code phase worker runs no Oh
@@ -173,6 +174,13 @@ export interface PhaseHookDeps {
    * registered its step — the bridge's seeding `/rename` — signals nothing, and one after the
    * name is taken costs nothing. */
   readonly firstTurnStarted: () => void
+  /** The session's Dispatch state directory (`sessionDirectory`,
+   * `@legion/envoy-client/dispatch-session-directory`) for the session id live now, which holds the
+   * marker a `ready_for_update` that answered leaves (`./update-answered-marker`). The endpoint
+   * removes the marker at every `UserPromptSubmit`, before the claim gate, so a pane with no claim
+   * yet and an architect's pane clear it too: a new turn is a run the turn-end stale-ask check
+   * may continue again. A throw, as a removal that fails, is logged. */
+  readonly sessionStateDirectory: () => string
   /** What this session's claim owes now (`LegionDaemonClient.owed`), the one answer that decides
    * whether a reminder goes out, aborted with `signal` once the check's bound passes
    * (`PhaseReminderDeps.readOwed`). An answer that does not arrive is the shared reminder's to
@@ -618,8 +626,20 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       // claim has registered yet (the bridge's seeding `/rename` turn runs before one has) and
       // whatever role this pane holds, an architect's included. What a prompt before the boot
       // registered its step comes to is the server's to decide, not this endpoint's: it holds
-      // the step the signal runs (`src/envoy-channel-server.ts`).
-      if (event.event === "UserPromptSubmit") deps.firstTurnStarted()
+      // the step the signal runs (`src/envoy-channel-server.ts`). The same holds for the mark a
+      // `ready_for_update` left: the run this prompt starts is one the turn-end stale-ask check
+      // may continue again, in any pane.
+      if (event.event === "UserPromptSubmit") {
+        deps.firstTurnStarted()
+        try {
+          clearUpdateAnswered(deps.sessionStateDirectory())
+        } catch (error) {
+          deps.log.warn(
+            "legion: could not clear this session's ready_for_update mark for the turn-end stale-ask check",
+            { error: messageFor(error) },
+          )
+        }
+      }
       // The same gate as `phaseWorkerSession` in `packages/pi-legion/extensions/legion.ts`: the
       // machine runs for a phase worker whose claim has booted, and for nobody else. The bridge's
       // seeding `/rename` turn is what writes the transcript the claim boot waits for

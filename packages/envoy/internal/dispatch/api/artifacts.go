@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -230,7 +229,6 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 // artifactUploadResponse is the body POST /api/v1/issues/{key}/artifacts,
 // POST /api/v1/projects/{key}/artifacts and POST /api/v1/agents/{session_id}/artifacts answer.
 type artifactUploadResponse struct {
-	writeRecipientFields
 	Artifact model.Artifact `json:"artifact"`
 	Version  model.Version  `json:"version"`
 }
@@ -743,7 +741,7 @@ func (s *server) writeUploadNoTokenError(w http.ResponseWriter, r *http.Request,
 // from its row (fleetServesFilesFromRows, read here in the read phase through db).
 func (s *server) queueFileVersion(
 	ctx context.Context,
-	db processes.Querier,
+	db store.Queryer,
 	ledger *docs.Ledger,
 	artifactID string,
 	input artifactUploadInput,
@@ -1257,6 +1255,14 @@ func (s *server) storeArtifact(
 	}
 }
 
+// getArtifact answers the read of one artifact on its four routes: by id, an issue's or a
+// project's document by its slug or filename, and an agent's conversation's file by its slug. A
+// retired document (model.Artifact.Retired, which docs.ArtifactColumns reads from
+// artifact_retirements, and at a cut from that table's shadow at the cut) answers as any other,
+// with Dispatch-Document-Retired (contracts.DispatchDocumentRetiredHeader) beside its body: the
+// body keeps the shape every client of a release before reads strictly, and no list of its owner's
+// documents names it, so the header is how a reader that named it learns it is retired. A
+// refusal at a cut drops the header with the rest of the answer's (refusedAnswerHeaders).
 func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1274,6 +1280,9 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	read.shape(reader)
 	reader.resolve()
 	approvalAtTheCut(r.Context(), artifact.Approval, "")
+	if artifact.Retired {
+		w.Header().Set(contracts.DispatchDocumentRetiredHeader, contracts.DispatchDocumentRetiredValue)
+	}
 	WriteJSON(w, http.StatusOK, read)
 }
 
@@ -2002,7 +2011,6 @@ func replaceFieldsRefusal(ops []model.EditOp, body []byte) error {
 // editArtifactResponse is the body POST /api/v1/artifacts/{id}/edits and its issue and project
 // artifact patterns answer, and POST /api/v2/artifacts/{id}/edits answers (editArtifactV2).
 type editArtifactResponse struct {
-	writeRecipientFields
 	Applied int  `json:"applied"`
 	Changed bool `json:"changed"`
 	// LostOps are which operations the live document did not hold once this write reached it: a

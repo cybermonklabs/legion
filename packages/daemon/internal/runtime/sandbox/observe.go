@@ -566,13 +566,34 @@ func (r *Runtime) fetchCacheState(pod *corev1.Pod) string {
 // fetchRepository is the repository workspace-init names (--repo), which the runtime wrote there;
 // false for a pod whose workspace-init names none that parses.
 func fetchRepository(pod *corev1.Pod) (ghrepo.Repository, bool) {
-	for _, c := range pod.Spec.InitContainers {
-		if at := slices.Index(c.Command, "--repo"); c.Name == initContainer && at >= 0 && at+1 < len(c.Command) {
-			repo, err := ghrepo.Parse("--repo", c.Command[at+1])
-			return repo, err == nil
+	value, named := initFlag(pod.Spec, "--repo")
+	if !named {
+		return ghrepo.Repository{}, false
+	}
+	repo, err := ghrepo.Parse("--repo", value)
+	return repo, err == nil
+}
+
+// provisionedIssue is the exact issue key the workspace-init container of spec names (--issue),
+// which the runtime wrote there from the launch's issue (issuePod.initContainers), and false for
+// a pod spec that names none: the controller's pod and a repository cache provision no issue. It
+// is the key a claim of the pod's issue holds, where the pod's issue label holds it shortened and
+// hashed past 63 characters (labelValue).
+func provisionedIssue(spec corev1.PodSpec) (string, bool) {
+	issue, named := initFlag(spec, "--issue")
+	return issue, named && issue != ""
+}
+
+// initFlag is the value that follows flag in the command of spec's workspace-init container, and
+// false where that command holds no flag with a value after it. A pod's container names are
+// unique, so the first container of that name is the only one.
+func initFlag(spec corev1.PodSpec, flag string) (string, bool) {
+	for _, c := range spec.InitContainers {
+		if at := slices.Index(c.Command, flag); c.Name == initContainer && at >= 0 && at+1 < len(c.Command) {
+			return c.Command[at+1], true
 		}
 	}
-	return ghrepo.Repository{}, false
+	return "", false
 }
 
 // fetchRepositoryName is the repository pod's fetch container names (fetchRepository) as

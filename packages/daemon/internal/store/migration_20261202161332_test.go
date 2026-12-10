@@ -18,8 +18,10 @@ const publishedControllerNoticesRelease = "the release that keeps each notice pu
 // runThePublishedControllerNoticesWayBack runs the way back of the release that keeps each notice
 // published to the controller on conn, which a rollback past it runs after the way back of the same
 // release's 20261205230000_launch_profile (runTheLaunchProfileWayBack) and before the ways back of
-// every earlier release, the sign-off wake's then the three of runTheClaimTokenWaysBack, since a
-// rollback runs the newest release's ways back first, whatever their stamps.
+// every earlier release, 20261206031656_next_change_follows_repo's, then
+// 20261204192929_pull_requests_by_repository_and_number's, then the sign-off wake's, then the
+// three of runTheClaimTokenWaysBack, since a rollback runs the newest release's ways back first,
+// whatever their stamps.
 func runThePublishedControllerNoticesWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	if _, err := conn.run(t, wayBackOf(t, publishedControllerNoticesVersion, publishedControllerNoticesRelease), ""); err != nil {

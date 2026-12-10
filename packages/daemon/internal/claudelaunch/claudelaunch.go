@@ -41,7 +41,7 @@ const MCPServer = "legion"
 
 // rolePlugins are the plugins claude-envoy's build writes for each row of the role skill table,
 // each in a directory of its own named for the plugin, under `legion/roles/<row>/`
-// (packages/claude-envoy/scripts/build.ts, buildLegionPlugins). `legion` is Legion's own: the
+// (packages/claude-envoy/scripts/build.ts, buildLegionPlugin). `legion` is Legion's own: the
 // row's Legion skills, the task agents and the phase reminder's hooks. Each other is a community
 // package Legion pins, under the plugin name that package gives itself, holding the row's skills
 // of that package and its LICENSE and no other file of it: a community skill calls its siblings

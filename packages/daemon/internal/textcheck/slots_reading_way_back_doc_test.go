@@ -7,7 +7,8 @@ import "testing"
 // docs/rollbacks/20261121103000_slots_reading_times.md, which gives an operator the same block.
 // internal/store's TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads runs the header's
 // block over a store this release wrote and reads what it leaves; this test holds the operator's
-// block to that one, so the block an operator runs is the block that test proves.
+// block to that one, so the block an operator runs is the block that test proves. The guide keeps
+// a pointer to the rollback page.
 const (
 	// slotsReadingVersion is the version of the migration whose header carries the block, which
 	// migrations.WayBack reads it by and whose name the embedded set gives (migrationNames).

@@ -1,4 +1,5 @@
 import type { DocumentWriteAdvice, WriteAdvice } from "@legion/contracts";
+import { SESSION_WRITES_SINCE_HUMAN_MAX } from "@legion/contracts";
 import type { DispatchClient } from "../dispatch-http";
 import { messageFor } from "../errors";
 
@@ -70,41 +71,6 @@ export function movedApprovalDocuments<
   return documents.filter((document) => document.requested_version < document.version);
 }
 
-/**
- * What a question says about the review its issue's specification already carries
- * (`WriteAdvice.standing_review`): who reviewed, when, whether they approved or asked for
- * changes, their reason, and the one thing the sender can do about it. The sender is asking
- * about text someone has already read and judged, so the answer they need is what changed since
- * that review. Nothing is printed when the advice carries no review.
- *
- * A carried review is Dispatch's own bookkeeping of an earlier approval, so its line says so and
- * prints no reason: the stored reason is Dispatch's sentence, its time is when Dispatch recorded
- * the carry, and the version it names is the one Dispatch recorded on the carry (the review's
- * `carries_version`), which is the version the person read. `carried_from_version` is set on a
- * carried review and on no other, whatever a reason says, so it is what tells the two apart.
- */
-export function standingReviewLines(advice: WriteAdvice | undefined): string[] {
-  const review = advice?.standing_review;
-  if (review === undefined) return [];
-  const carriedFrom = review.carried_from_version;
-  if (carriedFrom !== undefined) {
-    return [
-      `${review.by}'s approval of this issue's spec was carried forward from the approval of version ${carriedFrom}, and Dispatch recorded that carry on ${review.at}.`,
-      "Say what changed since that review in a reply on this ask.",
-    ];
-  }
-  const verb = review.state === "approved" ? "approved" : "asked for changes on";
-  const opening = `${review.by} ${verb} this issue's spec at version ${review.version} on ${review.at}`;
-  // The reason is a person's own words, up to 500 characters of them, and it goes into what an
-  // agent reads: quoted by JSON, so a quotation mark or a line feed inside it cannot end the
-  // line early or add one the reviewer did not write.
-  const reason = review.reason ?? "";
-  return [
-    reason === "" ? `${opening}, and gave no reason.` : `${opening}: ${JSON.stringify(reason)}`,
-    "Say what changed since that review in a reply on this ask.",
-  ];
-}
-
 export function renderAdvice(
   tool: string,
   key: string,
@@ -142,7 +108,7 @@ export function renderAdvice(
         ? "1 typed-block opening in this document is text, not a block"
         : `${unparsed.count} typed-block openings in this document are text, not blocks`;
     lines.push(
-      `${subject}: ${quoted}. An opening like \`:::ask{…}\` makes a block only as a line of its own, so as text it asks nobody. Mentioning the syntax on purpose? Put it in code. See the \`asking-well\` skill.`
+      `${subject}: ${quoted}. An opening like \`:::ask{…}\` makes a block only as a line of its own, so as text it asks nobody. Mentioning the syntax on purpose? Put it in code. See the \`dispatch-writing-specs\` skill, "Questions".`
     );
   }
   if (
@@ -295,8 +261,10 @@ export function renderAdvice(
       cadence >= 6
         ? "Stop posting here until a human replies. Their reply ends this: post then what you held back."
         : "Progress ledger or scratchpad? If so, stop.";
+    // Only the cap itself can stand for more: a server from before the cap sends exact counts above it.
+    const sent = cadence === SESSION_WRITES_SINCE_HUMAN_MAX ? `${cadence} or more` : `${cadence}`;
     lines.push(
-      `Posted. You've sent ${cadence} messages on ${key} with no human response. ${middle} See the \`using-dispatch\` skill.`
+      `Posted. You've sent ${sent} messages on ${key} with no human response. ${middle} See the \`using-dispatch\` skill.`
     );
   }
 

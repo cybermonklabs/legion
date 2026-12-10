@@ -941,9 +941,23 @@ type Issue struct {
 	// Workers is keyed by the role that holds the claim; the vocabulary of a claim belongs to
 	// `internal/claim`, which the runtime, the worker stream, and the supervisor all speak
 	// without importing this package.
-	Workers     map[claim.Role]PhaseView `json:"workers"`
-	PullRequest *PullRequestView         `json:"pullRequest,omitempty"`
-	DesignGate  *GateView                `json:"designGate,omitempty"`
+	Workers map[claim.Role]PhaseView `json:"workers"`
+	// PullRequest is the task's own pull request, the issue's merge, the own pull request of the
+	// task that merges (record.Store.PullRequestsOf), open or merged, with the decision of its own
+	// review round, and where the issue has none, the newest open pull request of the issue's set
+	// (PullRequests): the one GitHub changed last (record.PullRequest.ChangedAfter: the later
+	// HeadUpdatedAt, a pull request with none the oldest), then the higher number. Every caller is
+	// served it so, a caller below the contract entry that added PullRequests among them, which
+	// reads it as the issue's one pull request. Absent where the record holds neither.
+	PullRequest *PullRequestView `json:"pullRequest,omitempty"`
+	// PullRequests is each pull request of the issue's set (record.Store.PullRequestSetsOf,
+	// dispatch://INFRA-5910 D2): each pull request on the branch of its plan's task, its own and
+	// each other, and each pull request the issue links, in any repository, in the order of their
+	// repositories, compared without case, and numbers. Absent where the set holds none. A caller
+	// below the contract entry that added it (pullRequestsContract) is served no `pullRequests` and
+	// reads PullRequest alone (withoutPullRequests).
+	PullRequests []SetPullRequestView `json:"pullRequests,omitempty"`
+	DesignGate   *GateView            `json:"designGate,omitempty"`
 	// GatedSteps is the tree's design gate as this issue stands in it: one entry for each step
 	// the tree is gated on (record.TreeSteps), in the order the deployment gates them with a
 	// criteria row the root's architect registered beside a deployment that gates spec and not
@@ -976,9 +990,9 @@ type Issue struct {
 	Check *CheckView `json:"check,omitempty"`
 	// ProductionChecks lists all open checks, oldest first.
 	ProductionChecks []CheckView `json:"productionChecks,omitempty"`
-	// MergeWait is what the issue's review round waits on from GitHub, present only while it
-	// waits on GitHub's merge state for the pull request's head and absent for every other
-	// round (MergeWaitView).
+	// MergeWait is what the review round of the newest open pull request of the issue's set, else
+	// of its merge, waits on from GitHub, present only while it waits on GitHub's merge state for
+	// that pull request's head and absent for every other round (MergeWaitView).
 	MergeWait *MergeWaitView `json:"mergeWait,omitempty"`
 	// MemoryGroup is the memory group of the issue's tree, read off the assignment of the
 	// experiment named `memory`, whichever spelling declared it (config.Project.ExperimentsDeclared),
@@ -1170,30 +1184,42 @@ func PodHoldViewOf(hold store.PodHold) *PodHoldView {
 
 // CloseWaitView is what an issue's close waits for, as the state shows it (record.StoredWait):
 // since when the issue waits (the merge's time, absent before a merge), each issue beneath it in
-// the workflow and each open child Dispatch holds, each check of its Verification document with
-// no pass, its production check where it holds the close, each reported defect, the count of the
-// next changes the issue has started, the checks a person must approve and a read of the checks
-// that does not count. Each item says since when it stands. An issue in retro or merging, or held
-// from either, carries only its reported defects, `nextChanges` and `since` where set: nothing else
-// of the close is read before the merge. No plugin code reads a member of it, so none is
-// enumerated: each word is the daemon's own, as close-wait.md writes it.
+// the workflow and each open child Dispatch holds, each pull request of its set that holds the
+// close (the pull-requests entry, dispatch://INFRA-5910 D4), each check of its Verification
+// document with no pass, its production check where it holds the close, each reported defect, the
+// count of the next changes the issue has started, the checks a person must approve and a read of
+// the checks that does not count. Each item says since when it stands. An issue in retro or
+// merging, or held from either, carries only its reported defects, `nextChanges` and `since` where
+// set: nothing else of the close is read before the merge. No plugin code reads a member of it, so
+// none is enumerated: each word is the daemon's own, as close-wait.md writes it.
 type CloseWaitView struct {
-	Since            *time.Time                `json:"since,omitempty"`
-	Beneath          []CloseWaitIssueView      `json:"beneath,omitempty"`
-	OpenChildren     []CloseWaitIssueView      `json:"openChildren,omitempty"`
-	Checks           []CloseWaitCheckView      `json:"checks,omitempty"`
-	Production       *CloseWaitProductionView  `json:"production,omitempty"`
-	ProductionChecks []CloseWaitProductionView `json:"productionChecks,omitempty"`
-	Defects          []CloseWaitDefectView     `json:"defects,omitempty"`
-	NextChanges      int                       `json:"nextChanges"`
-	Unapproved       *CloseWaitUnapprovedView  `json:"unapproved,omitempty"`
-	Unread           *CloseWaitUnreadView      `json:"unread,omitempty"`
+	Since            *time.Time                 `json:"since,omitempty"`
+	Beneath          []CloseWaitIssueView       `json:"beneath,omitempty"`
+	OpenChildren     []CloseWaitIssueView       `json:"openChildren,omitempty"`
+	PullRequests     []CloseWaitPullRequestView `json:"pullRequests,omitempty"`
+	Checks           []CloseWaitCheckView       `json:"checks,omitempty"`
+	Production       *CloseWaitProductionView   `json:"production,omitempty"`
+	ProductionChecks []CloseWaitProductionView  `json:"productionChecks,omitempty"`
+	Defects          []CloseWaitDefectView      `json:"defects,omitempty"`
+	NextChanges      int                        `json:"nextChanges"`
+	Unapproved       *CloseWaitUnapprovedView   `json:"unapproved,omitempty"`
+	Unread           *CloseWaitUnreadView       `json:"unread,omitempty"`
 }
 
 // CloseWaitIssueView is an issue the close waits for, with its status (record.WaitIssue).
 type CloseWaitIssueView struct {
 	Key    string    `json:"key"`
 	Status string    `json:"status"`
+	Since  time.Time `json:"since"`
+}
+
+// CloseWaitPullRequestView is a pull request of the issue's set that holds its close: its
+// repository and number, as the issue's link names them, why it holds the close (`open`, `unread`,
+// `unserved` or `unreadable`, record.PullRequestHold) and since when (record.WaitPullRequest).
+type CloseWaitPullRequestView struct {
+	Repo   string    `json:"repo"`
+	Number int       `json:"number"`
+	Hold   string    `json:"hold"`
 	Since  time.Time `json:"since"`
 }
 
@@ -1747,12 +1773,18 @@ type HandoffRecordView struct {
 	Version int    `json:"version"`
 }
 
-// PullRequestView is the issue's pull request as the daemon observes it from GitHub.
-// ReviewDecision is the latest review round's decision (changes_requested or approved), the one
-// the workflow ends the round on when the reviewer completes. It shows from the review that
-// decided it until the next round opens or a new generation clears it, so a request for changes
-// stays through implementing and testing, and an approval through retro and every phase after
-// it; absent until a review in a round decides.
+// PullRequestView is a pull request of the issue as the daemon observes it from GitHub: on the
+// issue the task's own pull request, else the newest open one of its set (Issue.PullRequest), and
+// under Issue.PullRequests each pull request of that set.
+// ReviewDecision is the latest review round's decision for this pull
+// request (changes_requested or approved), the one the workflow ends the round on when the
+// reviewer completes: for the issue's own pull request, its task's own (record.Store.PullRequestsOf),
+// the decision on the reviewer's row; for a pull request the issue links that is not its own, the
+// decision it holds itself (record.PullRequest.ReviewDecision, dispatch://INFRA-5910 D6); and none
+// for another pull request on its task's branch that the issue does not link, which no round
+// reviews. It shows from the review that decided it until the next round opens or a new
+// generation clears it, so a request for changes stays through implementing and testing, and an
+// approval through retro and every phase after it; absent until a review in a round decides.
 // State is whether the pull request is open, merged, or closed unmerged, always one of the three:
 // a merged issue waits in verifying for the checks of its goal and for the issues beneath it, a
 // root for the rest of its tree (workflow's closeMerged), so an operator reads the merge here
@@ -1765,12 +1797,13 @@ type HandoffRecordView struct {
 // (dispatch://INFRA-714/spec R1), and GitHub's own merge state is what says whether a check the
 // repository requires holds the head.
 type PullRequestView struct {
-	// Repo is the repository (owner/name) the pull request is in, which is the issue's own until
-	// a correction of the issue's repository leaves it behind: the correction moves the issue's
-	// record alone (Issue.RepoBefore), so this keeps the repository the pull request was opened
-	// on. A reader of a record whose Repo and this name two repositories reads work that stands
-	// on a repository the issue has left, and the daemon applies no GitHub event of it to the
-	// issue any more. The issue's next task says the same (daemon's addressingFragment).
+	// Repo is the repository (owner/name) the pull request is in: the issue's own for a pull
+	// request on its task's branch, and any repository for a pull request the issue links
+	// (dispatch://INFRA-5910 D2). A correction of the issue's repository moves the issue's record
+	// alone (Issue.RepoBefore), so a pull request opened before it keeps the repository it was
+	// opened on; one still open there is in neither the issue's set nor its merge, so no view
+	// serves it, the daemon applies no GitHub event of it to the issue any more, and the issue's
+	// next task names it (daemon's addressingFragment).
 	Repo           string `json:"repo"`
 	Number         int    `json:"number"`
 	Head           string `json:"head"`
@@ -1804,6 +1837,31 @@ func (p PullRequestView) MarshalJSON() ([]byte, error) {
 		out.FixAttempts = &standIn
 	}
 	return json.Marshal(out)
+}
+
+// SetPullRequestView is one pull request of the issue's set as Issue.PullRequests serves it: the
+// PullRequestView every pull request of the state is, and two keys of the set's own. Task is the
+// task of the issue's plan whose branch the pull request is on in the issue's repository
+// (record.PullRequest.Task), its own pull request or another of it, and absent for a pull request
+// the issue links that is on no task's branch and for each pull request of an issue with no plan
+// rows. Linked is whether the issue links the pull request in Dispatch (record.PullRequest.Linked).
+type SetPullRequestView struct {
+	PullRequestView
+	Task   string `json:"task,omitempty"`
+	Linked bool   `json:"linked"`
+}
+
+// MarshalJSON writes the keys of the PullRequestView and the two of the set beside them, which the
+// embedded view's own MarshalJSON, promoted, would leave off. It writes no `fixAttempts`: a caller
+// below the contract that took that key off the view is below the entry that added
+// `pullRequests` too, and is served no pull request of the set (withoutPullRequests).
+func (p SetPullRequestView) MarshalJSON() ([]byte, error) {
+	type wire PullRequestView
+	return json.Marshal(struct {
+		wire
+		Task   string `json:"task,omitempty"`
+		Linked bool   `json:"linked"`
+	}{wire: wire(p.PullRequestView), Task: p.Task, Linked: p.Linked})
 }
 
 // GateView is the design gate: the spec document, the version Dispatch currently holds, and the
@@ -2049,9 +2107,10 @@ type WhyState string
 
 // The four states WhyView.State carries: the issue's claim has stopped (WhyClaimStopped); it waits
 // (WhyWaiting): in the admission line, as a merged issue in verifying whose close waits, or as an
-// issue of `admission.active` whose next change's start waits for the head its last pull request
-// merged; something holds it where it stands (WhyBlocked); or it stands in neither the line nor
-// the work at all (WhyUnlisted).
+// issue of `admission.active` whose next change's start waits for the head of the merge that
+// change starts from, the newest merge of the run in the issue's own repository; something holds
+// it where it stands (WhyBlocked); or it stands in neither the line nor the work at all
+// (WhyUnlisted).
 const (
 	WhyClaimStopped WhyState = "claim_stopped"
 	WhyWaiting      WhyState = "waiting"
@@ -2594,7 +2653,14 @@ func ClaimWakes(wakes []WakeWaiting) map[claim.Token]WakeView {
 // what it reads and what it leaves empty). The route serves the observed view of that State
 // (shaping.go's observedFor). It answers the project's claims beside it for the same reason as
 // State, so the view is cut to the caller's contract from the claims of the snapshot it serves.
+//
+// Record answers, through the same kind of transaction, the state one issue's record route serves
+// key's entry out of (issueRecordRoute), built from only the claims that entry needs, so the entry
+// equals key's entry in State. The claims it answers beside it are the ones that place caller, the
+// pod of a caller that states no contract (its pod's issue's claims, or the controller's claim),
+// read in the same transaction; caller nil answers none.
 type StateSource interface {
 	State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)
 	ObservedState(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)
+	Record(ctx context.Context, tx pgx.Tx, key string, caller *runtime.CallerPod) (State, []supervise.Claim, error)
 }

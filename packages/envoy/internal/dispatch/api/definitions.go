@@ -57,9 +57,12 @@ const (
 
 // The states of a definition's side question (definitionAgent.State).
 const (
-	// definitionAgentNone is a definition that sent no side question: words in a document,
-	// selections none of which the ask's own text holds (heldWords), an ask no session opened, or
-	// a session Envoy did not read live with a host that takes btw.
+	// definitionAgentNone is a definition that keeps no side question: words in a document,
+	// selections none of which the ask's own text holds (heldWords), an ask no session opened,
+	// a session Envoy did not read live with a host that takes btw, a side question whose send
+	// reported an error before any send of it succeeded and before an answer landed
+	// (recordSideQuestionNotSent), or one that a stopped process left owed until its wait ended
+	// (settleLapsedSideQuestions).
 	definitionAgentNone = "none"
 	// definitionAgentWaiting is a side question whose answer may still come, until Until.
 	definitionAgentWaiting = "waiting"
@@ -253,7 +256,12 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	// after a crash is answered KEY_COMMITTED rather than defining the words a second time
 	// (keyed_write_guard_test.go). The Define use the definition records commits in the same
 	// transaction, so a process that stops leaves both or neither, and the repeat the key answers
-	// never finds a definition without its use.
+	// never finds a definition without its use. A definition that names a writer is written owed
+	// its side question (question_owed) in that transaction too: that is the side question's
+	// recovery point. The send comes after the commit, as every listener call comes outside a
+	// transaction, so a process that stops between the two leaves the definition owed, and the
+	// delivery sweep sends the side question under the same key while its wait is open
+	// (resumeSideQuestion) and clears it once the wait has ended (settleLapsedSideQuestions).
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -262,10 +270,10 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `
 		insert into definitions (id, person, ask_id, artifact_id, version, project, words, inputs, definitions,
-			failure, calls, writer, agent_question)
-		values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8, $9, nullif($10, ''), $11, nullif($12, ''), nullif($13, ''))`,
+			failure, calls, writer, agent_question, question_owed)
+		values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8, $9, nullif($10, ''), $11, nullif($12, ''), nullif($13, ''), $14)`,
 		id, person.ID, where.askID, where.artifactID, where.version, where.project, words, inputs, encodedDefinitions,
-		failure, encodedCalls, writer, question); err != nil {
+		failure, encodedCalls, writer, question, writer != ""); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -283,14 +291,8 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		// reports an error leaves it so: the frame can have reached the session before the error,
 		// a receipt that timed out (recordSideQuestionNotSent).
 		partialWriteRecipients(ctx)
-		frame := systemFrame{
-			id: id, body: question, writer: writer, key: "definition:" + id, mode: "btw", expects: contracts.ExpectsReplyRequired,
-		}
-		if err := s.sendSystemFrame(ctx, frame); err != nil {
-			slog.Warn("dispatch: send a definition's side question", "definition", id, "session", writer, "error", err)
-			if err := s.recordSideQuestionNotSent(id); err != nil {
-				slog.Warn("dispatch: record a side question not sent", "definition", id, "error", err)
-			}
+		if _, err := s.sendSideQuestion(ctx, id, writer, question); err != nil {
+			slog.Warn("dispatch: record a definition's side question", "definition", id, "error", err)
 		}
 	}
 	read, err := s.loadDefinition(ctx, id, person.ID)
@@ -301,13 +303,93 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusCreated, read)
 }
 
-// recordSideQuestionNotSent records that the definition id sent no side question after all: the
-// send of its frame reported an error. It runs on the server's lifetime (postContext), not the
-// request's, so a client that leaves once the definition committed leaves it recorded all the
-// same. It writes nothing once the definition keeps an answer: a send that reports an error after
-// its frame reached the session, a receipt that timed out, can find the answer landed first, and
-// that answer keeps its question. It commits in a transaction of the shared pool, as the
-// definition's insert did.
+// sideQuestionFrame is the frame of the definition id's side question to its writer session: the
+// question, sent btw and wanting a reply, under the definition's own idempotency key. Every send
+// of it carries that key, createDefinition's and the delivery sweep's resend of one a stopped
+// process left owed (resumeSideQuestion) alike, so the listener drops a frame that already landed
+// (contracts.DeliveryDuplicateWindow).
+func sideQuestionFrame(id, writer, question string) systemFrame {
+	return systemFrame{
+		id: id, body: question, writer: writer, key: "definition:" + id, mode: "btw", expects: contracts.ExpectsReplyRequired,
+	}
+}
+
+// sendSideQuestion sends the definition id's side question (sideQuestionFrame) to writer and
+// records how the send ended: a send that succeeded settles the definition's owed mark and keeps
+// the writer and the question it sent (settleSideQuestion), and one that reported an error is
+// logged and clears the side question, unless a send of it succeeded or an answer landed first
+// (recordSideQuestionNotSent). It returns whether the frame's send succeeded and the error of that
+// settle or that record, never the send's: the record is what the definition keeps of the send.
+// createDefinition sends through it right after the definition commits, and the delivery sweep
+// through it for a side question a stopped process left owed (resumeSideQuestion).
+func (s *server) sendSideQuestion(ctx context.Context, id, writer, question string) (sent bool, err error) {
+	if err := s.sendSystemFrame(ctx, sideQuestionFrame(id, writer, question)); err != nil {
+		slog.Warn("dispatch: send a definition's side question", "definition", id, "session", writer, "error", err)
+		if err := s.recordSideQuestionNotSent(id); err != nil {
+			return false, fmt.Errorf("record the side question not sent: %w", err)
+		}
+		return false, nil
+	}
+	if err := s.settleSideQuestion(id, writer, question); err != nil {
+		return true, fmt.Errorf("settle the side question sent: %w", err)
+	}
+	return true, nil
+}
+
+// settleSideQuestionSQL records the writer and question a successful send carried and settles the
+// owed mark: $1 is the definition's id, $2 its writer session and $3 its question.
+const settleSideQuestionSQL = `
+		update definitions set question_owed = false, writer = $2, agent_question = $3
+		where id = $1 and (question_owed or agent_question is null)`
+
+// settleSideQuestion records that the listener took the frame of the definition id's side
+// question, question, for the session writer: it settles the owed mark (question_owed) the
+// definition's insert wrote, so the delivery sweep sends it no more, and keeps writer and question,
+// the strings that frame carried, as the definition's side question. Two sends of one side
+// question can be out at once, the Define's own and the delivery sweep's (resumeSideQuestion), and
+// either can end first: where the other's failure (recordSideQuestionNotSent), or the sweep's
+// clear of a wait that ended (settleLapsedSideQuestions), cleared the side question before this
+// success ended, the settle writes it back, so the session that holds the frame keeps a question
+// its answer is taken for. A side question no longer owed that still names its question, which
+// another success or an answer settled, is left as it is. It runs on the server's lifetime
+// (postContext) and commits in a transaction of the shared pool, as recordSideQuestionNotSent
+// does. A settle that fails leaves the row as the sends left it: a mark still owed is the sweep's,
+// which sends the side question again under the definition's key while its wait is open
+// (sideQuestionFrame), a frame the listener drops as a repeat of the one that landed, and clears
+// it once the wait has ended with no answer.
+func (s *server) settleSideQuestion(id, writer, question string) error {
+	ctx := s.postContext()
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, settleSideQuestionSQL, id, writer, question); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// settleUnsentSideQuestionSet settles the owed mark and clears the writer and question unless an
+// answer already landed. A failed send and the delivery sweep use the same assignments.
+const settleUnsentSideQuestionSet = `question_owed = false,
+			writer = case when agent_answer is null then null else writer end,
+			agent_question = case when agent_answer is null then null else agent_question end`
+
+// recordSideQuestionNotSent records that a send of the definition id's side question reported an
+// error. The error does not show that the frame never reached the session, since a receipt can
+// time out after it did, but no receipt confirms it either. While the owed mark (question_owed)
+// stands, no send of the side question has succeeded and no answer has settled it, so it settles
+// the mark, and the delivery sweep sends it no more, and clears the writer and the question, so
+// the definition reads none. Once a send that succeeded (settleSideQuestion) or an answer
+// (answerDefinitionFrame) has settled the mark, the error changes nothing: two sends of one side
+// question can be out at once, the Define's own and the delivery sweep's, and the success is what
+// the definition keeps whichever of the two ends first; a success that ends after this clear
+// writes the side question back. A definition still owed that keeps an answer, which the release
+// before this one takes without settling the mark, keeps its writer and its question, and only its
+// mark is settled. It runs on the server's lifetime (postContext), not the request's, so a client
+// that leaves once the definition committed leaves it recorded all the same. It commits in a
+// transaction of the shared pool, as the definition's insert did.
 func (s *server) recordSideQuestionNotSent(id string) error {
 	ctx := s.postContext()
 	tx, err := s.begin(ctx)
@@ -316,10 +398,40 @@ func (s *server) recordSideQuestionNotSent(id string) error {
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `
-		update definitions set writer = null, agent_question = null where id = $1 and agent_answer is null`, id); err != nil {
+		update definitions set `+settleUnsentSideQuestionSet+`
+		where id = $1 and question_owed`, id); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// resumeSideQuestion is the delivery sweep's send of the definition id's side question, one a
+// process that stopped between the definition's commit and its send left owed (question_owed)
+// with no answer: it sends it as createDefinition does (sendSideQuestion), under the same key,
+// and logs at INFO "dispatch: sent a definition's side question a process left unsent" with the
+// definition and session when the send succeeds. The pass read what is owed (owedDeliveries)
+// before this send's turn came behind the pass's other deliveries, so the send reads the row
+// again and sends only a side question still owed, unanswered and within its wait
+// (sideQuestionWait). A definition settled meanwhile, sent, answered or cleared, is left as it is,
+// and one whose wait ended meanwhile is left owed for the next pass to clear
+// (settleLapsedSideQuestions), since no answer to it would be taken.
+func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
+	var writer, question string
+	err := s.deps.Store.Pool.QueryRow(ctx, `
+		select coalesce(writer, ''), coalesce(agent_question, '') from definitions
+		where id = $1::uuid and question_owed and agent_answer is null and created_at + $2::interval > now()`,
+		id, intervalOf(sideQuestionWait)).Scan(&writer, &question)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read definition %s's side question: %w", id, err)
+	}
+	sent, err := s.sendSideQuestion(ctx, id, writer, question)
+	if sent {
+		slog.Info("dispatch: sent a definition's side question a process left unsent", "definition", id, "session", writer)
+	}
+	return err
 }
 
 // systemFrame is a delivery frame Dispatch sends a session as its system actor with no stored
@@ -669,7 +781,7 @@ func (s *server) blockWordingAt(ctx context.Context, askID string, subject revie
 		var unreadable *docs.ErrAskBlockUnrepresentable
 		if !errors.Is(err, pmdoc.ErrTargetNotFound) && !errors.As(err, &unreadable) {
 			slog.Warn("dispatch: read a decision block's wording at a past version",
-				"block", subject.BlockID, "version", version, "error", err)
+				"block", subject.BlockID, "version", version, "error", docs.LoggedError(err))
 		}
 		return &model.TextWording{}, nil
 	}
@@ -841,8 +953,11 @@ func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 // names the definition's id where a delivered message's id stands: the reply is the asking
 // session's answer, kept with the definition, and writes no message row and no event. It reports
 // whether id is a definition's, having answered the request. Only the session the side question
-// went to answers it, once, within the side question's wait; an error report records nothing.
-// Every 202 carries the answer the definition keeps, the first one, empty while it waits.
+// went to answers it, once, within the side question's wait, and only while the definition still
+// keeps the side question: one cleared before the answer's write, its send having failed or its
+// wait having ended (recordSideQuestionNotSent, settleLapsedSideQuestions), is refused as no side
+// question of that session's. An error report records nothing. Every 202 carries the answer the
+// definition keeps, the first one, empty while it waits.
 func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, actor model.Actor, input messageReplyInput) bool {
 	if s.deps.Store == nil {
 		return false
@@ -851,6 +966,7 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	if _, err := uuid.Parse(id); err != nil {
 		return false
 	}
+	const notTheWriter = "only the session a definition's side question went to answers it"
 	ctx := r.Context()
 	var (
 		writer, question, answer string
@@ -869,7 +985,7 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	}
 	switch {
 	case question == "" || writer != actor.ID:
-		writeError(w, r, apicode.ReplyForbidden, "only the session a definition's side question went to answers it")
+		writeError(w, r, apicode.ReplyForbidden, notTheWriter)
 		return true
 	case answer != "":
 		WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: definitionAgentAnswered, Body: answer})
@@ -891,18 +1007,30 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		return true
 	}
 	defer tx.Rollback(ctx)
-	// The definition keeps the first answer. Where another request's answer committed first, the
-	// update changes no row, and the read after it, a statement of its own, sees that answer.
+	// The definition keeps the first answer, and takes one only while its side question still
+	// names this session. The read above is no lock: a clear of the side question that commits
+	// after it, of a send that failed or of a wait that ended, leaves no question to answer, and
+	// the update, which waits for that clear's row lock and then reads the row it left, changes no
+	// row. Where another request's answer committed first, the update changes no row either. The
+	// read after it, a statement of its own, sees what committed: an answer, which is the one the
+	// definition keeps, or none, where the side question was cleared, and the reply is then refused
+	// as the pre-read refuses a definition with no side question, with nothing written. An answer
+	// shows the session got the side question, so it settles the owed mark (question_owed) too, and
+	// the delivery sweep sends the side question no more.
 	var kept string
 	err = tx.QueryRow(ctx, `
-		update definitions set agent_answer = $2, agent_answered_at = now()
-		where id = $1::uuid and agent_answer is null
-		returning agent_answer`, id, *input.Body).Scan(&kept)
+		update definitions set agent_answer = $2, agent_answered_at = now(), question_owed = false
+		where id = $1::uuid and agent_answer is null and writer = $3 and agent_question is not null
+		returning agent_answer`, id, *input.Body, actor.ID).Scan(&kept)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = tx.QueryRow(ctx, `select coalesce(agent_answer, '') from definitions where id = $1::uuid`, id).Scan(&kept)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return true
+	}
+	if kept == "" {
+		writeError(w, r, apicode.ReplyForbidden, notTheWriter)
 		return true
 	}
 	if err := tx.Commit(ctx); err != nil {

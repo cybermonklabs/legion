@@ -2,20 +2,44 @@ name: Dispatch browser suite
 
 # why: .github/ci-notes/dispatch-browser.md#the-suite-its-two-lanes-and-the-budget-rule-every-job-follows
 # why: .github/ci-notes/dispatch-browser.md#the-third-lane-references
-# why: .github/ci-notes/dispatch-browser.md#workflow-input-descriptions
 on:
   workflow_call:
     inputs:
       lane:
-        description: Select pull-request projects and reference rows, or every project with full.
+        description: >-
+          Which projects run, and over which rows: `pull-request` for `chromium`, `iphone`
+          and the two stubbed projects, held to the rows tagged `@pr`, and after them the
+          reference rows, `chromium` alone over the spec files the `references)` arm of
+          .github/scripts/dispatch-browser-shard-suite.sh names, which gate nothing; or `full`
+          for every project, the `-alone` ones and the two-process job among them, over every
+          row. Each caller passes it as a literal: ci.yaml's dispatch-browser-pr job
+          `pull-request`, its dispatch-browser job and the nightly's `full`. The shard job reads
+          it for the browser step of its lane, and the jobs only one lane runs read it to skip
+          themselves; no job reads it to install a browser, since the image the shard and alone
+          jobs run in carries all three engines. In a call that passes ci-ok-changes, the shard
+          job's browser step runs the job's own unit whatever the value; in a call that passes
+          none, the value names the leg's target, and a value that names no target fails that
+          step before it starts a row.
         type: string
         required: true
       job:
-        description: Caller's job id, used to scope job names, artifacts and the ci-ok report.
+        description: >-
+          The id of the job that calls this file: dispatch-browser or dispatch-browser-pr of
+          ci.yaml, or dispatch-browser of the nightly. GitHub names each job of this file
+          `<that id> / <job>`, or `<outer> / <that id> / <job>` where ci.yaml is itself called
+          (`.github/workflows/large-pr-lanes.yaml#approval`), so the merge job reads only the jobs
+          under it; every artifact name starts with it, so callers that share a run upload and
+          download none of each other's; and the merge job's ci-ok report, where its caller asks
+          for one, names it.
         type: string
         required: true
       ci-ok-changes:
-        description: CI changes and selected units for the caller's ci-ok report; empty runs the lane without reporting.
+        description: >-
+          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the merge job with ci-ok's report
+          (.github/actions/ci-ok-report), as every job of ci.yaml ends, for the job that calls
+          this file, and the units of that job ci.yaml's first job listed (outputs.bazel_units),
+          which decide the legs that run. Empty for the nightly workflow, which reports no check
+          and lists no unit, so every leg of its lane runs its target by name.
         type: string
         default: ""
 
@@ -164,7 +188,11 @@ jobs:
       - name: Place the binaries of the attempt that completed
         env:
           FIRST: ${{ steps.binaries.outcome }}
-        run: .github/scripts/dispatch-browser-place-binaries.sh
+        run: |
+          attempt=1
+          [ "$FIRST" = success ] || attempt=2
+          mkdir -p packages/envoy/out/dispatch-e2e-broker
+          cp -R "packages/envoy/out/dispatch-e2e-binaries-$attempt/." packages/envoy/out/dispatch-e2e-broker/
       # why: .github/ci-notes/dispatch-browser.md#shard-executable-bits
       - name: Make the downloaded binaries executable
         run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
@@ -189,7 +217,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
       - name: Place the dashboard of the attempt that completed
-        run: .github/scripts/dispatch-browser-place-dashboard.sh "${{ steps.dashboard.outcome == 'success' && '1' || '2' }}"
+        run: |
+          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
+          if [ -e packages/dispatch/web/dist ]; then
+            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
+            exit 1
+          fi
+          mv "$from" packages/dispatch/web/dist
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
@@ -225,6 +259,7 @@ jobs:
           DISPATCH_E2E_FILE_STORE_ENDPOINT: http://127.0.0.1:18333
           DISPATCH_E2E_FILE_STORE_BUCKET: dispatch-e2e-files
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: shard
@@ -244,6 +279,7 @@ jobs:
           DISPATCH_E2E_FILE_STORE_ENDPOINT: http://127.0.0.1:18333
           DISPATCH_E2E_FILE_STORE_BUCKET: dispatch-e2e-files
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: shard
@@ -255,6 +291,7 @@ jobs:
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }}), the leg's target by name
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 34
+        shell: bash
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
           DISPATCH_E2E_FILE_STORE_ENDPOINT: http://127.0.0.1:18333
@@ -301,6 +338,7 @@ jobs:
           DISPATCH_E2E_FILE_STORE_ENDPOINT: http://127.0.0.1:18333
           DISPATCH_E2E_FILE_STORE_BUCKET: dispatch-e2e-files-references
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: references
@@ -344,7 +382,7 @@ jobs:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:874abdf916b49e8cb057dbc8ab1e0bfcc950e2123193362628ade1ef2cbccafc
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#alone-budget
-    timeout-minutes: 18 # 180 + 4 × 120 + 408 + 5 + 62 = 1135 s; ceiling 1080 s.
+    timeout-minutes: 18 # 240 + 4 × 120 + 408 + 5 + 62 = 1195 s; ceiling 1080 s.
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
     env:
       BAZEL_UNIT: dispatch-browser/alone[4]
@@ -384,7 +422,11 @@ jobs:
       - name: Place the binaries of the attempt that completed
         env:
           FIRST: ${{ steps.binaries.outcome }}
-        run: .github/scripts/dispatch-browser-place-binaries.sh
+        run: |
+          attempt=1
+          [ "$FIRST" = success ] || attempt=2
+          mkdir -p packages/envoy/out/dispatch-e2e-broker
+          cp -R "packages/envoy/out/dispatch-e2e-binaries-$attempt/." packages/envoy/out/dispatch-e2e-broker/
       # why: .github/ci-notes/dispatch-browser.md#alone-executable-bits
       - name: Make the downloaded binaries executable
         run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
@@ -409,7 +451,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
       - name: Place the dashboard of the attempt that completed
-        run: .github/scripts/dispatch-browser-place-dashboard.sh "${{ steps.dashboard.outcome == 'success' && '1' || '2' }}"
+        run: |
+          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
+          if [ -e packages/dispatch/web/dist ]; then
+            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
+            exit 1
+          fi
+          mv "$from" packages/dispatch/web/dist
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
@@ -424,11 +472,13 @@ jobs:
       - name: Browser-test dispatch dashboard (${{ matrix.project }})
         if: inputs.ci-ok-changes != ''
         # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
-        timeout-minutes: 3
+        # chromium-alone: 176 x 1.15 = 203 s -> 4 min; the other legs: 141 x 1.15 = 162 s -> 3 min.
+        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 4 || 3 }}
         uses: ./.github/actions/bazel-test
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: alone
@@ -438,7 +488,9 @@ jobs:
             --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
       - name: Browser-test dispatch dashboard (${{ matrix.project }}), the leg's target by name
         if: inputs.ci-ok-changes == ''
-        timeout-minutes: 3
+        # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
+        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 4 || 3 }}
+        shell: bash
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
           PROJECT: ${{ matrix.project }}
@@ -544,12 +596,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
       - name: Place the dashboard of the attempt that completed
-        run: .github/scripts/dispatch-browser-place-dashboard.sh "${{ steps.dashboard.outcome == 'success' && '1' || '2' }}"
+        run: |
+          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
+          if [ -e packages/dispatch/web/dist ]; then
+            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
+            exit 1
+          fi
+          mv "$from" packages/dispatch/web/dist
       # why: .github/ci-notes/dispatch-browser.md#retention-pair
       - name: Find the retention pair the roll rows need
         id: retention
         timeout-minutes: 3 # 140 s × 1.15 = 161 s -> 3 min.
-        run: '"$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-retention.sh"'
+        run: |
+          report="$RUNNER_TEMP/retention-pair.txt"
+          set +e
+          bun e2e/tools/retention-pair.ts --a web/dist --b "$RUNNER_TEMP/dispatch-previous/web" \
+            --out "$RUNNER_TEMP/dispatch-retention" | tee "$report"
+          status=${PIPESTATUS[0]}
+          set -e
+          [[ "$status" -eq 0 ]] || exit "$status"
+          echo "build=$(tail -n 1 "$report")" >> "$GITHUB_OUTPUT"
         working-directory: packages/dispatch
       - name: Build the Dispatch server
         # why: .github/ci-notes/dispatch-browser.md#multiprocess-server
@@ -567,7 +633,10 @@ jobs:
         # why: .github/ci-notes/dispatch-browser.md#postgres-connections
         id: connections
         timeout-minutes: 2
-        run: '"$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-connections.sh"'
+        run: |
+          connections=$(go run ./internal/dispatch/store/cmd/connections)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+          echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Set up Bazel
@@ -588,6 +657,7 @@ jobs:
           DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
           DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: multiprocess
@@ -643,7 +713,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # why: .github/ci-notes/dispatch-browser.md#multiprocess-cache
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -674,7 +743,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
       - name: Place the dashboard of the attempt that completed
-        run: .github/scripts/dispatch-browser-place-dashboard.sh "${{ steps.dashboard.outcome == 'success' && '1' || '2' }}"
+        run: |
+          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
+          if [ -e packages/dispatch/web/dist ]; then
+            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
+            exit 1
+          fi
+          mv "$from" packages/dispatch/web/dist
       - name: Build the Dispatch server for the embedder lane
         # why: .github/ci-notes/dispatch-browser.md#embedder-server
         run: go build -o ./dispatch-e2e ./cmd/dispatch
@@ -691,7 +766,10 @@ jobs:
         # why: .github/ci-notes/dispatch-browser.md#postgres-connections
         id: connections
         timeout-minutes: 2
-        run: '"$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-connections.sh"'
+        run: |
+          connections=$(go run ./internal/dispatch/store/cmd/connections)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+          echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Set up Bazel
@@ -710,6 +788,7 @@ jobs:
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: embedder
@@ -780,7 +859,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
       - name: Place the dashboard of the attempt that completed
-        run: .github/scripts/dispatch-browser-place-dashboard.sh "${{ steps.dashboard.outcome == 'success' && '1' || '2' }}"
+        run: |
+          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
+          if [ -e packages/dispatch/web/dist ]; then
+            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
+            exit 1
+          fi
+          mv "$from" packages/dispatch/web/dist
       - name: Build the Dispatch server for the ask-card lane
         # why: .github/ci-notes/dispatch-browser.md#ask-card-server
         run: go build -o ./dispatch-e2e ./cmd/dispatch
@@ -792,18 +877,21 @@ jobs:
         working-directory: packages/dispatch
       - name: Pull the ask-card stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
       - name: Read the connections the ask-card stack's Postgres must allow
         # why: .github/ci-notes/dispatch-browser.md#postgres-connections
         id: connections
         timeout-minutes: 2
-        run: '"$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-connections.sh"'
+        run: |
+          connections=$(go run ./internal/dispatch/store/cmd/connections)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+          echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       - name: Browser-test the ask card against the stand-in model
         # why: .github/ci-notes/dispatch-browser.md#ask-card-rows
         timeout-minutes: 5 # 258 s × 1.15 = 297 s -> 5 min.
         run: |
-          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
           export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}
           bun run e2e:ask-card:run
         working-directory: packages/dispatch
@@ -866,7 +954,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
       - name: Place the dashboard of the attempt that completed
-        run: .github/scripts/dispatch-browser-place-dashboard.sh "${{ steps.dashboard.outcome == 'success' && '1' || '2' }}"
+        run: |
+          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
+          if [ -e packages/dispatch/web/dist ]; then
+            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
+            exit 1
+          fi
+          mv "$from" packages/dispatch/web/dist
       # why: .github/ci-notes/dispatch-browser.md#visual-browsers
       - name: Pull the pinned Playwright copy
         # why: .github/ci-notes/dispatch-browser.md#visual-image
@@ -877,7 +971,10 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#postgres-connections
       - name: Read the connections the visual stack's Postgres must allow
         id: connections
-        run: '"$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-connections.sh"'
+        run: |
+          connections=$(go run ./internal/dispatch/store/cmd/connections)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+          echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Set up Bazel
@@ -895,6 +992,7 @@ jobs:
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: visual

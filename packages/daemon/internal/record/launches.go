@@ -190,7 +190,7 @@ func (s *Postgres) KeepLaunch(ctx context.Context, tx pgx.Tx, key LaunchKey, pro
 // store holds, or the store holds none. Two facts can read one launch in either order, so the read
 // that commits later can be the older. A launch with no row, one that started under the release
 // before, gets its row with read and no profile: a step keeps a read only of the generation its
-// claim's row records a process at (workflow's keepStartTotals and writeLaunches), and the claim
+// claim's row records a process at (workflow's keepStartTotals and writeCounts), and the claim
 // write that records a process adds that launch's row with its profile in the same statement
 // (store's upsertClaim), so a launch of this release always has its row before a read is kept.
 func (s *Postgres) KeepRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRead) error {
@@ -234,10 +234,15 @@ func keepLaunchRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRe
 }
 
 // StepAgentClaims is each claim not retired whose agent a fact of issue can start or end a step
-// of: the issue's own claims and the architect of its tree.
+// of: the issue's own claims and the architect of its tree. The two are two keyed reads, the
+// issue's claims through claims_issue and the tree's architect through claims_tree, in one union:
+// the architect arm names no project, since an operator's spawn makes an architect of another
+// project's root under this daemon's claim project.
 func (s *Postgres) StepAgentClaims(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
-	rows, err := tx.Query(ctx, `select token from claims where state <> 'retired' and (issue = $1 or
-		(role = 'architect' and tree = (select tree from issues where key = $1))) order by token`, issue)
+	rows, err := tx.Query(ctx, `select token from claims where issue = $1 and state <> 'retired'
+		union
+		select token from claims where role = 'architect' and tree = (select tree from issues where key = $1) and state <> 'retired'
+		order by token`, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the agents of the steps of %s: %w", issue, err)
 	}

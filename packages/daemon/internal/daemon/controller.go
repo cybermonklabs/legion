@@ -17,14 +17,19 @@ import (
 )
 
 // ControllerStartMessage starts the rebuilt controller prompt's Workflow.
-// `legion controller start` carries it as LEGION_CONTROLLER_START_MESSAGE; the daemon sends it
-// as an RPC prompt each time its controller reports ready, after its claims.
+// `legion controller start` carries it to the operator's Oh My Pi
+// as LEGION_CONTROLLER_START_MESSAGE, and pi-legion's ControllerStartCommand claims the controller
+// and sends it as the session's first turn, ahead of any Envoy card or Legion notice (LEGION-392:
+// that command, which runs after Oh My Pi's startup, sends it once the controller is registered,
+// right before the controller role's Envoy claim and the live Envoy subscription a wake could
+// arrive on). The daemon delivers it to its own controller (`controller: daemon`) as an RPC prompt
+// each time that controller reports ready, after its claims.
 const ControllerStartMessage = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
 
 // ControllerStartCommand is the positional word `legion controller start` passes to the operator's
 // Oh My Pi, which runs command-line words as prompts once its startup is over and its TUI listens.
 // pi-legion's extension command of that name claims the controller and sends
-// ControllerStartMessage as the first turn. A claim from pi-legion's session_start
+// ControllerStartMessage as the session's first turn. A claim from pi-legion's session_start
 // handler instead would run inside Oh My Pi's startup, which drains every send made there at its
 // end: the start turn would run inside the startup wait, with no TUI and no input, and a card on
 // the controller role's lane could start its own turn first.
@@ -476,20 +481,14 @@ func watchController(ctx context.Context, st *store.Store, cfg config.Config, p 
 // the controller, which the sweep's reader waits for.
 const launchedControllerLine = controllerNotRegistered + " only under controller: operator; this daemon launches its own controller and relaunches it"
 
-// launchedController is the daemon's own controller's claim as the store holds it, the zero claim
-// before the daemon has created one.
+// launchedController is the daemon's own controller's claim as the store holds it, read by its
+// token alone (store.ReadClaim), the zero claim before the daemon has created one.
 func launchedController(ctx context.Context, st *store.Store, project string) (supervise.Claim, error) {
-	claims, err := st.Claims(ctx)
+	c, _, err := st.ReadClaim(ctx, claim.ControllerToken(project))
 	if err != nil {
 		return supervise.Claim{}, err
 	}
-	token := claim.ControllerToken(project)
-	for _, c := range claims {
-		if c.Token == token {
-			return c, nil
-		}
-	}
-	return supervise.Claim{}, nil
+	return c, nil
 }
 
 // claimReadyHook is the ready route's hook: the daemon's controller's ready goes to its keeper, and

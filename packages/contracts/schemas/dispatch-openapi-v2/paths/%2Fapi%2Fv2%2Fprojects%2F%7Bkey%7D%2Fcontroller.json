@@ -89,7 +89,7 @@
     }
   },
   "put": {
-    "description": "Publish a Legion controller by sending its ID in session, or publish null to revoke it. Only this project's daemon can publish a non-null session. It must use its own broker credential with legion-status (403 ROLE_HOLDER_FORBIDDEN otherwise). The daemon must send revision, an integer of at least 0. Revision 0 is valid only with a null session. A missing or invalid daemon revision, or a missing or invalid session, is 400 INVALID_PROJECT. Other credentials that may write this project may clear the session with null. Dispatch ignores any revision they send. The response gives the current session (or null) and written_at (the time it last changed, or null if it never changed). Revision is the highest accepted daemon revision, or null before the first publication. A lower revision or a different session at the same revision deliberately returns 200 with the current record and changes nothing. At the same revision, only the same daemon intent can restore a session after a manual clear. A session change records its time and appends a quiet project.controller_changed event. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+    "description": "Publish a Legion controller by sending its ID in session, or publish null to revoke it. Only this project's daemon can publish a non-null session. It must use its own broker credential with legion-status (403 ROLE_HOLDER_FORBIDDEN otherwise). The daemon must send revision, an integer of at least 0. Revision 0 is valid only with a null session. A missing or invalid daemon revision, or a missing or invalid session, is 400 INVALID_PROJECT. Other credentials that may write this project may clear the session with null. Dispatch ignores any revision they send. The response gives the current session (or null) and written_at (the time it last changed, or null if it never changed). Revision is the highest accepted daemon revision, or null before the first publication. A lower revision or a different session at the same revision deliberately returns 200 with the current record and changes nothing. At the same revision, only the same daemon intent can restore a session after a manual clear. A session change records its time and appends a quiet project.controller_changed event.",
     "operationId": "putApiV2ProjectsByKeyController",
     "parameters": [
       {
@@ -135,7 +135,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/ProjectControllerRecordWithRecipients"
+              "$ref": "#/components/schemas/ProjectControllerRecord"
             }
           }
         }

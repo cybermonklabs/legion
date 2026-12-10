@@ -39,6 +39,7 @@ import {
 } from "@legion/test-fixtures/timer-record";
 import { settled } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
+import { ACTIVITY_ROUTE, wakeReportsAfter } from "../test/activity-wakes";
 
 // The phase-stall follow-up on the real Oh My Pi (src/phase-stall.ts): only the real binary
 // shows when the host fires `session_stop`, how it turns the returned follow-up into the next turn,
@@ -76,18 +77,15 @@ interface StallPane extends Omit<LegionPane, "resume"> {
   readonly owedAnswers: () => LegionOwed[];
   /** How many times the pane read STALL-2's record (`GET /legion/v1/issues/STALL-2/record`). */
   readonly recordReads: () => number;
+  /** What each open-ask read the pane made was for, in the order it made them
+   *  (`askReadKinds`). */
+  readonly askReads: () => AskReadKind[];
   /** `LegionPane.resume`, with this file's steps (`StallStep`) among the prompts. */
   readonly resume: (
     replies: readonly Reply[],
     prompt: string | readonly (string | StallStep)[]
   ) => Promise<void>;
 }
-
-/** `POST /legion/v1/claims/activity`, the session's own report of what it is doing
- * (packages/pi-shared/src/session-activity.ts): the plugin sends it after each turn and whenever
- * the report's content changes, so how many a case sees is the host's timing and no case here is
- * about it. What those reports hold is asserted in extensions/legion-session-activity-omp.test.ts. */
-const ACTIVITY_ROUTE = "/legion/v1/claims/activity";
 
 /** Every daemon route the pane called, in order, the activity heartbeat left out. */
 function daemonRoutes(pane: Pick<LegionPane, "requests">): string[] {
@@ -105,6 +103,47 @@ const COMPLETE_ROUTE = "/legion/v1/handoff/complete";
 /** What the reminder asks before it is sent: what the claim owes now. */
 const OWED_ROUTE = "/legion/v1/claims/owed";
 const ASKS_ROUTE = "/api/v1/asks/open";
+
+/**
+ * What one open-ask read (`ASKS_ROUTE`) of a pane given one prompt was for, told apart by its
+ * `since` query and by whether a turn of the conversation came before it:
+ * - `arming`: the read a typed prompt's `before_agent_start` makes to arm the run-end ask check's
+ *   period (`armAskAwarenessForPersonInput` in packages/pi-envoy/extensions/envoy.ts), with no
+ *   `since`, before the run's first Messages request;
+ * - `turn-end`: the turn-end stale-ask check's read at a settled turn's `session_stop`
+ *   (packages/pi-envoy/src/stale-asks-stop.ts), with no `since`, after that turn's Messages
+ *   request;
+ * - `self-check`: the run-end self-check's read (`checkAtSettle` in envoy.ts), whose `since` is
+ *   the period's baseline, right before the hidden side turn.
+ */
+type AskReadKind = "arming" | "turn-end" | "self-check";
+
+/**
+ * The kind of each open-ask read among `requests`, in order. The harness records a request's path
+ * and body, so the query of each read is the stand-in's record of it (`queries`), kept in the
+ * order the reads arrived, which is the order `requests` holds them in. `turns` are the requests
+ * that were turns of the conversation (`LegionPane.turns`).
+ */
+function askReadKinds(
+  requests: readonly Request[],
+  turns: readonly Request[],
+  queries: readonly URLSearchParams[]
+): AskReadKind[] {
+  const conversation = new Set(turns);
+  let turnsBefore = 0;
+  const kinds: AskReadKind[] = [];
+  for (const request of requests) {
+    if (conversation.has(request)) turnsBefore += 1;
+    if (request.path !== ASKS_ROUTE) continue;
+    const query = queries[kinds.length];
+    if (query === undefined) {
+      throw new Error(`the stand-in kept no query of open-ask read ${kinds.length + 1}`);
+    }
+    if (query.has("since")) kinds.push("self-check");
+    else kinds.push(turnsBefore === 0 ? "arming" : "turn-end");
+  }
+  return kinds;
+}
 
 /**
  * The reminder count each phase-stall entry recorded, with a repeat of the value before it
@@ -128,23 +167,6 @@ function entryField(data: unknown, field: "state" | "count"): unknown {
   return typeof data === "object" && data !== null && field in data
     ? (data as Record<string, unknown>)[field]
     : undefined;
-}
-
-/** What each activity report the pane sent after its `turn`th turn's model request says of the
- *  reminder wake, in order: how far ahead of itself the report put the wake it named, in ms (its
- *  `phase.nextReminderAt` less its own `at`, both on the pane's clock), or null for a report that
- *  names no live wake. */
-function wakeReportsAfter(pane: LegionPaneProgress, turn: number): (number | null)[] {
-  const request = pane.turns()[turn - 1];
-  const from = request === undefined ? -1 : pane.requests.indexOf(request);
-  if (from < 0) return [];
-  return pane.requests.slice(from + 1).flatMap((later) => {
-    if (later.path !== ACTIVITY_ROUTE) return [];
-    const { at, phase } = LegionActivityRequest.parse(later.body).activity;
-    return [
-      phase.nextReminderAt === null ? null : Date.parse(phase.nextReminderAt) - Date.parse(at),
-    ];
-  });
 }
 
 /** The live wakes of `wakeReportsAfter`: a report that names no live wake is left out. */
@@ -532,6 +554,8 @@ async function stallPane(
   /** The stand-in Dispatch's handoff records of STALL-2, oldest first. */
   const records: HandoffRecord[] = [];
   const owedAnswers: LegionOwed[] = [];
+  /** The query of each open-ask read the pane made, in order (`askReadKinds`). */
+  const askQueries: URLSearchParams[] = [];
   /** The connection the case's role messages are relayed on, opened by the first of them. */
   let connection: RelayConnection | undefined;
   /** The stream sequence of the last frame relayed: one stream for the whole case. */
@@ -641,6 +665,9 @@ async function stallPane(
         });
       },
       answer: (url, body) => {
+        // Kept ahead of the case's own answer, so every open-ask read has its query here,
+        // whoever answers it.
+        if (url.pathname === ASKS_ROUTE) askQueries.push(url.searchParams);
         const own = options.answer?.(url, body);
         if (own !== undefined) return own;
         // `handoff_complete` and `read_record` read one issue's record (dispatch://INFRA-2694), here
@@ -747,6 +774,7 @@ async function stallPane(
     phaseRecords: () => pane.transcriptRecords(PHASE_STALL_ENTRY),
     pushedTip,
     owedAnswers: () => [...owedAnswers],
+    askReads: () => askReadKinds(pane.requests, pane.turns(), askQueries),
     recordReads: () =>
       pane.requests.filter((request) => request.path === "/legion/v1/issues/STALL-2/record").length,
     resume: (more, prompt) => pane.resume(more, stepsOf(prompt)),
@@ -960,7 +988,11 @@ test.skipIf(skip)(
     // Every request the stand-in served, in the order it served them: the proposition is that
     // nothing reached the session until the wait was over, which the pane's own record of the
     // reminder it armed and the order of what it did then show.
-    const seen: { readonly path: string; readonly body: Record<string, unknown> }[] = [];
+    const seen: {
+      readonly path: string;
+      readonly body: Record<string, unknown>;
+      readonly query: URLSearchParams;
+    }[] = [];
     // The quiet wait a WAITING line buys.
     const waitMs = 1_500;
     const timerRecord = path.join(timerRecordDirectory(), "timer-record.jsonl");
@@ -988,7 +1020,7 @@ test.skipIf(skip)(
           done: (progress) => calls(progress, COMPLETE_ROUTE) >= 1 && progress.turns().length >= 3,
         },
         answer: (url, body) => {
-          seen.push({ path: url.pathname, body });
+          seen.push({ path: url.pathname, body, query: url.searchParams });
           return undefined;
         },
       }
@@ -1035,13 +1067,21 @@ test.skipIf(skip)(
     // for the reminder's own question of what the claim owes, the outcome of the turn that bought
     // the wait and the activity report its settle sends, and to the listener for its session
     // registration. The stand-in also serves as Dispatch, which holds the handoff record, so the
-    // session reads its people's answers before every model request (pi-envoy's answers line),
-    // the reminder's included. That read belongs to the reminder's turn, so it comes only once the
-    // timer fired.
+    // session makes one open-ask read (with no `since`) at the WAITING turn's own `session_stop`
+    // for pi-envoy's turn-end stale-ask check — before the wait timer fires — and reads its
+    // people's answers before every model request (pi-envoy's answers line), the reminder's
+    // included. That answers read belongs to the reminder's turn, so it comes only once the timer
+    // fired.
     const answersRead = /^\/api\/v1\/agents\/[^/]+\/answers$/;
     for (const [index, request] of between.entries()) {
       if (answersRead.test(request.path)) expect(index).toBeGreaterThan(fired);
     }
+    const askReads = between.flatMap((request, index) =>
+      request.path === ASKS_ROUTE ? [{ index, hasSince: request.query.has("since") }] : []
+    );
+    expect(askReads).toHaveLength(1);
+    expect(askReads[0]?.hasSince).toBe(false);
+    expect(askReads[0]?.index).toBeLessThan(fired);
     expect(
       between
         .map((request) => request.path)
@@ -1051,6 +1091,7 @@ test.skipIf(skip)(
             path !== "/legion/v1/claims/turn-outcome" &&
             path !== ACTIVITY_ROUTE &&
             path !== "/v1/interests/subscribe" &&
+            path !== ASKS_ROUTE &&
             !answersRead.test(path)
         )
     ).toEqual([]);
@@ -2116,10 +2157,10 @@ test.skipIf(skip)(
         openAsks: 0,
         selfCheck: "PROCEEDING",
         settledWhen: {
-          what: "the run-end self-check and both open-ask reads, after the prompt's turn",
+          what: "the run-end self-check and all three open-ask reads, after the prompt's turn",
           done: (progress) =>
             progress.selfChecks().length >= 1 &&
-            calls(progress, ASKS_ROUTE) >= 2 &&
+            calls(progress, ASKS_ROUTE) >= 3 &&
             progress.turns().length >= 1,
           quiet: {
             ms: 8_000,
@@ -2143,8 +2184,10 @@ test.skipIf(skip)(
     const selfChecks = pane.selfChecks();
     expect(selfChecks).toHaveLength(1);
     expect(userText(selfChecks[0] as Request)).toContain("WAITING or PROCEEDING");
-    const asks = pane.requests.filter((request) => request.path === "/api/v1/asks/open");
-    expect(asks).toHaveLength(2);
+    // Three open-ask reads: before_agent_start's arming read (no since, before the first turn),
+    // the turn-end stale-ask check's read at session_stop (no since, after the turn), and the
+    // run-end self-check's read (carrying since) right before the hidden side turn.
+    expect(pane.askReads()).toEqual(["arming", "turn-end", "self-check"]);
   },
   COLD_PANE_GUARD_MS
 );
@@ -2163,10 +2206,10 @@ test.skipIf(skip)(
         openAskQuestions: [heldQuestion],
         selfCheck: "WAITING",
         settledWhen: {
-          what: "the self-check, both open-ask reads and the one nudge continuation",
+          what: "the self-check, all four open-ask reads and the one nudge continuation",
           done: (progress) =>
             progress.selfChecks().length >= 1 &&
-            calls(progress, ASKS_ROUTE) >= 2 &&
+            calls(progress, ASKS_ROUTE) >= 4 &&
             progress.turns().length >= 2,
           quiet: {
             ms: 8_000,
@@ -2189,10 +2232,12 @@ test.skipIf(skip)(
     const selfChecks = pane.selfChecks();
     expect(selfChecks).toHaveLength(1);
     expect(userText(selfChecks[0] as Request)).toContain(heldQuestion);
-    // The continuation's own stop found the period already fired, so it ran no second
-    // self-check and read no third open-ask snapshot: one nudge per period, and no loop.
-    const asks = pane.requests.filter((request) => request.path === "/api/v1/asks/open");
-    expect(asks).toHaveLength(2);
+    // Four open-ask reads: the arming read before the user's turn, the turn-end stale-ask check
+    // after it, the self-check's read (carrying since), and one stale-ask read at the
+    // continuation's own session_stop (a new run, so stop_hook_active is false). The continuation's
+    // own stop found the period already fired, so it ran no second self-check and made no second
+    // self-check read: one nudge per period, and no loop.
+    expect(pane.askReads()).toEqual(["arming", "turn-end", "self-check", "turn-end"]);
   },
   COLD_PANE_GUARD_MS
 );

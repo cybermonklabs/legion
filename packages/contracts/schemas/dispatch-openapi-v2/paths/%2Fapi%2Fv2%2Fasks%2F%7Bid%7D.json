@@ -117,7 +117,7 @@
     }
   },
   "patch": {
-    "description": "Change an open ask: reword it, its author or a credential holding the person scope (another session's ask is 403 NOT_AUTHOR otherwise), a block ask's `:::ask` block rewritten with it; or hand it to another person asked_of, the email of somebody who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), which needs the person scope: the ask waits on them from now on, wherever its issue goes, and naming the assignee of its own issue empties the field instead, so the ask follows its issue again; either way the row records who handed it on and when (asked_of_by, asked_of_at). A body naming both, or neither, is 400 INVALID_ASK. A bearer names its session in actor on a reword; a hand-on is the person's act, recorded as the person the credential acts for. Answers the ask as GET /api/v2/asks/{id} reads it. An ask that is not open is 409 ASK_NOT_OPEN, an approval request's wording 409 ASK_KIND_FIXED, an ask on a closed issue 409 ISSUE_CLOSED; 404 ASK_NOT_FOUND. On an issue Legion runs, a reword of a block ask in its spec or Verification document by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+    "description": "Change an open ask: reword it, its author or a credential holding the person scope (another session's ask is 403 NOT_AUTHOR otherwise), a block ask's `:::ask` block rewritten with it; or hand it to another person asked_of, the email of somebody who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), which needs the person scope: the ask waits on them from now on, wherever its issue goes, and naming the assignee of its own issue empties the field instead, so the ask follows its issue again; either way the row records who handed it on and when (asked_of_by, asked_of_at). A body naming both, or neither, is 400 INVALID_ASK. A bearer names its session in actor on a reword; a hand-on is the person's act, recorded as the person the credential acts for. Answers the ask as GET /api/v2/asks/{id} reads it. An ask that is not open is 409 ASK_NOT_OPEN, an approval request's wording 409 ASK_KIND_FIXED, an ask on a closed issue 409 ISSUE_CLOSED; 404 ASK_NOT_FOUND. On an issue Legion runs, a reword of a block ask in its spec or Verification document by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
     "operationId": "patchApiV2AsksById",
     "parameters": [
       {
@@ -163,7 +163,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/AskWriteResponseV2"
+              "$ref": "#/components/schemas/AskWriteV2"
             }
           }
         }

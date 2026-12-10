@@ -3,8 +3,8 @@
 // The project form of `dispatch result` and `dispatch results` (`--project`): a CI job's record of
 // its result of a check of the project's spec files (`specCheckResultCommand`), and the read of
 // the results CI jobs and Dispatch's own reads of CI-results runs stored for those checks
-// (`specCheckResultsCommand`). result-commands.ts runs both (`resultCommand`, `resultsCommand`), and
-// job-result.ts runs a job's record.
+// (`specCheckResultsCommand`). result-commands.ts runs both (`resultCommand`,
+// `resultsCommand`), and job-result.ts runs a job's record.
 
 import type { SpecCheckResult, SpecCheckRunRead } from "@legion/contracts";
 import type { DispatchClient } from "../dispatch-http";

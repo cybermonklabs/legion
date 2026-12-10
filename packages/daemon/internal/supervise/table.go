@@ -422,9 +422,20 @@ type PodUpdateOpen struct {
 // each commit and each file the role did not push, the pod's test database and its caches. A
 // named service is in no activity report, so it holds nothing and goes with the pod.
 //
-// Push precedes waiting for background work so an overdue job cannot prevent preservation.
-// One round sends the same preservation instructions to every role.
-// Plugins older than PodUpdateContract cannot answer ready_for_update, but must still preserve work.
+// So the text gives five steps, in this order (dispatch://INFRA-4203 R2): push, let each subagent
+// and each background job the role started finish or stop it and push what it made, put code and
+// scripts on the issue's branch and logs and evidence files in the storage the deployment names,
+// linked from Dispatch, answer, and end the turn. The push comes first, so a job
+// that outlives endsAt never keeps a role from pushing its own commits. The answer comes after the
+// work, so a role that follows the steps answers with nothing of its own running. A role whose
+// work finishes after its answer pushes what that work made and answers again with the same
+// round, which podUpdateSignalled records in place of the first answer. One round sends the same
+// preservation instructions to every role.
+//
+// The step to answer is the one step a role can be unable to do: the op list its `legion` tool
+// holds is a closed enum compiled into its plugin, and a plugin below PodUpdateContract has no
+// ready_for_update in it. Such a role is told to do the first three steps all the same, because
+// its round ends at endsAt whatever it does.
 //
 // Only the role's own push keeps its work: the daemon saves nothing of the disk before the pod
 // goes, so the text says that work not pushed before the pod goes is lost. The daemon reads the
@@ -3665,6 +3676,7 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 // since a death recorded before this ready (Claim.LastDeathAt) is one the agent running now has
 // survived (machine.go's Claim).
 func ready(m *Machine, ctx context.Context, _ Event) error {
+	m.keptPlace = wakepace.KeptPlace{}
 	m.claim.State = StateReady
 	// The cause of a forget is kept for the launches of the fresh agent until it comes up
 	// (Machine.lostCause): the first launch after this ready continues a session of its own.

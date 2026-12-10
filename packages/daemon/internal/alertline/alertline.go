@@ -51,13 +51,18 @@ const publishBound = 30 * time.Second
 
 // Alert is one alert: the Dispatch project key it is of, its kind (a record.NoticeKind, or the
 // name of what the daemon saw), the issue it is about (the project key for one of no issue), the
-// role it names where it names one, its key, which names this alert and no other of the project
-// (an outbox row, a workflow run's attempt), and its whole text.
+// role it names where it names one, Detail where the line's subject names what failed beyond the
+// issue and role (such as a watched workflow's repository and file), URL where the alert has a
+// link of its own (such as a failed workflow run's GitHub URL, used in place of alertsPage), its
+// key, which names this alert and no other of the project (an outbox row, a workflow run's
+// attempt), and its whole text.
 type Alert struct {
 	Project string
 	Kind    string
 	Issue   string
 	Role    string
+	Detail  string
+	URL     string
 	Key     string
 	Text    string
 }
@@ -140,31 +145,39 @@ func (r *Route) Deliver(ctx context.Context, alert Alert) error {
 	return nil
 }
 
-// alertsPage is the link of each alert's line: the Alerts part of Legion's published page on
-// running it, which names each kind of alert and its key. The line carries one link, and the
-// daemon knows no address of Dispatch that a person opens: its dispatch_url is a service address.
+// alertsPage is the default link of an alert's line: the Alerts part of Legion's published page on
+// running it, which names each kind of alert and its key. Alerts with no link of their own use it,
+// because the daemon knows no address of Dispatch that a person opens: its dispatch_url is a
+// service address.
 const alertsPage = "https://cybermonklabs.github.io/legion/legion/running-legion/#alerts"
 
 // programNotification is alert in the shape agent-infra's alert sink reads from a program that
 // publishes to an alert route itself (its envoy-cluster/alertsink.go, programNotice): origin
 // agent-infra, the one origin besides Cloud Monitoring and Datadog that the sink reads; level
-// notification, which the sink posts as a line in the route's channel; the kind, the issue and the
-// role as the line's subject, and alertsPage as its link; the program, this project's daemon;
-// the key, the alert's key under the daemon's project, which the sink claims with the day, so a
-// publish repeated within the day posts once; and state firing, since an alert of the daemon never
-// clears. The summary and the whole text as the instructions ride beside them for a reader that
-// takes them, such as the sink's older path to an Envoy role; the line names neither, so the text
-// stays whole in the daemon's alert line.
+// notification, which the sink posts as a line in the route's channel; the kind, the issue, the
+// role and any detail as the line's subject, and alert.URL (or alertsPage when empty) as its link;
+// the program, this project's daemon; the key, the alert's key under the daemon's project, which
+// the sink claims with the day, so a publish repeated within the day posts once; and state firing,
+// since an alert of the daemon never clears. The summary and the whole text as the instructions
+// ride beside them for a reader that takes them, such as the sink's older path to an Envoy role;
+// the line names neither, so the text stays whole in the daemon's alert line.
 func (r *Route) programNotification(alert Alert) map[string]string {
 	summary := alert.Kind + " on " + alert.Issue
 	if alert.Role != "" {
 		summary += ", role " + alert.Role
 	}
+	if alert.Detail != "" {
+		summary += ": " + alert.Detail
+	}
+	link := alertsPage
+	if alert.URL != "" {
+		link = alert.URL
+	}
 	return map[string]string{
 		"origin":       "agent-infra",
 		"level":        "notification",
 		"subject":      "Legion daemon of " + r.project + ": " + summary,
-		"url":          alertsPage,
+		"url":          link,
 		"program":      "Legion daemon of " + r.project,
 		"key":          "legion/" + r.project + "/" + strings.TrimPrefix(alert.Key, "/"),
 		"state":        "firing",

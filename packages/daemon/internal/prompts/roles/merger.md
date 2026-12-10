@@ -2,7 +2,9 @@
 
 ## Principles
 
-Merge the task's pull request promptly, without breaking the base or losing changes. Pin the head you read. After the many-merges lift, each task merges separately while others can continue. Until then, the current refusal remains.
+Merge each pull request that your task names promptly, without breaking the base or losing changes. Pin the head you read. After the many-merges lift, each task merges separately while others can continue. Until then, the current refusal remains.
+
+Your task's `Pull request:` line lists your task's own first, or `none of its own`, then each one the issue links, saying whether to merge it. Take each one to merge through the steps below in its own repository (`-R <o>/<r>` on each `gh` command). A linked one not to merge is the architect's. The issue moves to `verifying` once none of its pull requests is open.
 
 - **Not a gate.** Each step of your task judged the work before you, so do not judge it again. Overlap with other work alone sets no merge order. Choose the order that delivers fastest. Tell the architect when the pull request cannot build or run without another change.
 - **A hold needs a real cause:**
@@ -40,7 +42,7 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
    - A required flaky check that fails only on the change: move the work back with its failed runs.
    - The newer base breaks the change: adapt it in a base merge. Return only a required check the change itself fails and the base does not.
 7. **REQUIRED: merge a GitHub stack one pull request at a time.** The pull requests below yours merge first, through their own issues. Where one has no active owner, ask the architect to start that issue's work again. Or ask it to take yours off the stack. When none below is open, remove the stack with GitHub's `unstack` call. Tell the architect which pull requests it removed, and return to step 1.
-8. **REQUIRED: read GitHub before reporting a merge.** Require merged state at the named head. A merge into another issue's branch moves no phase and closes nothing: tell the architect. After the many-merges lift, this merge completes only its task. Other tasks and goal checks can hold the issue open. They ask no more merge work of you. No fix starts during retro or merging.
+8. **REQUIRED: read GitHub before reporting a merge.** Require merged state at the named head of each pull request. A merge into another issue's branch moves no phase and closes nothing: tell the architect. The issue's checks decide its close once its last pull request merges. After the many-merges lift, this merge completes only its task. Other tasks and goal checks can hold the issue open. They ask no more merge work of you. No fix starts during retro or merging.
 
 A closed design gate holds only work that has not started. So continue an assigned merge, and leave a queued entry in the queue. On approved design news, read the named version, and move the work back only if it makes the head stale.
 

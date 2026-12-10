@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"strings"
@@ -9,39 +8,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// recipientAnswer copies only a write's top-level schema. Shared read rows stay unchanged,
-// including closed v2 rows. Non-object writes also describe the negotiated value wrapper.
-func (e *openAPIEmitter) recipientAnswer(route apiRoute, schema map[string]any) (map[string]any, error) {
+// recipientAnswer adds the optional write field to shared object components without renaming
+// them, so a route that answers a component, or an allOf or a union over components, keeps its
+// schema. Non-object writes also describe the negotiated value wrapper.
+func (e *openAPIEmitter) recipientAnswer(schema map[string]any) (map[string]any, error) {
 	recipients, err := e.schema(model.WriteRecipients{})
 	if err != nil {
 		return nil, err
 	}
 	if reference, ok := schema["$ref"].(string); ok {
 		name := strings.TrimPrefix(reference, openAPISchemaPrefix)
-		components := e.reflector.SpecEns().ComponentsEns()
-		encoded, err := json.Marshal(components.Schemas[name])
-		if err != nil {
-			return nil, err
+		if e.declareInPlace(name, recipients) {
+			return schema, nil
 		}
-		var copied map[string]any
-		if err := json.Unmarshal(encoded, &copied); err != nil {
-			return nil, err
-		}
-		if own, ok := copied["properties"].(map[string]any); ok {
-			if _, present := own["write_recipients"]; present {
+		schema = e.reflector.SpecEns().ComponentsEns().Schemas[name]
+	}
+	// An allOf holds every member it lists, so the field declared on one object component it
+	// names is declared on the answer (the /api/v1 advised answers are such an allOf).
+	if members, ok := schema["allOf"].([]any); ok {
+		for _, member := range members {
+			branch, _ := member.(map[string]any)
+			if reference, ok := branch["$ref"].(string); ok && e.declareInPlace(strings.TrimPrefix(reference, openAPISchemaPrefix), recipients) {
 				return schema, nil
 			}
 		}
-		name += "WithRecipients"
-		if _, occupied := e.schemaOwners[name]; occupied {
-			return nil, fmt.Errorf("write wrapper %s conflicts with a Go schema", name)
-		}
-		extended, err := e.recipientAnswer(route, copied)
-		if err != nil {
-			return nil, err
-		}
-		components.WithSchemasItem(name, extended)
-		return map[string]any{"$ref": openAPISchemaPrefix + name}, nil
 	}
 	for _, union := range []string{"anyOf", "oneOf"} {
 		if choices, ok := schema[union].([]any); ok {
@@ -51,13 +41,15 @@ func (e *openAPIEmitter) recipientAnswer(route apiRoute, schema map[string]any) 
 				if !ok {
 					return nil, fmt.Errorf("write union %s has a non-schema branch", union)
 				}
-				answer, err := e.recipientAnswer(route, branch)
+				answer, err := e.recipientAnswer(branch)
 				if err != nil {
 					return nil, err
 				}
 				extended = append(extended, answer)
 			}
-			return map[string]any{union: extended}, nil
+			copied := maps.Clone(schema)
+			copied[union] = extended
+			return copied, nil
 		}
 	}
 	if own, ok := schema["properties"].(map[string]any); ok {
@@ -78,4 +70,20 @@ func (e *openAPIEmitter) recipientAnswer(route apiRoute, schema map[string]any) 
 	return map[string]any{"allOf": []any{schema, map[string]any{
 		"type": "object", "properties": map[string]any{"write_recipients": recipients},
 	}}}, nil
+}
+
+// declareInPlace answers whether name is an object component, and adds the optional
+// write_recipients member to it where the component lacks one. A component whose Go type writes the
+// member itself (writeEmptyResponse, the 200 answer that stands for a 204) already has it; any
+// other is recorded in writeAnswers.
+func (e *openAPIEmitter) declareInPlace(name string, recipients map[string]any) bool {
+	properties, ok := e.reflector.SpecEns().ComponentsEns().Schemas[name]["properties"].(map[string]any)
+	if !ok {
+		return false
+	}
+	if _, present := properties["write_recipients"]; !present {
+		properties["write_recipients"] = recipients
+		e.writeAnswers[name] = true
+	}
+	return true
 }

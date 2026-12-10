@@ -26,18 +26,17 @@ const (
 	launchProfileRelease = "the release that records each launch's role profile"
 )
 
-// readBackClaim is the claim of token as Claims reads it back.
+// readBackClaim is the claim of token as ReadClaim reads it back.
 func readBackClaim(t *testing.T, store *Store, token claim.Token) supervise.Claim {
 	t.Helper()
-	claims, err := store.Claims(context.Background())
+	c, found, err := store.ReadClaim(context.Background(), token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Token == token })
-	if i < 0 {
-		t.Fatalf("no stored claim of %s among %d", token, len(claims))
+	if !found {
+		t.Fatalf("no stored claim of %s", token)
 	}
-	return claims[i]
+	return c
 }
 
 // launchRows is each claim_launches row of token as `(generation,profile,confirmed)`, the profile
@@ -399,8 +398,9 @@ func TestConfirmLaunchWritesOnlyItsOwnGenerationsRowOnce(t *testing.T) {
 // runTheLaunchProfileWayBack runs the way back of the release that records each launch's role
 // profile on conn, which a rollback past it runs first, before the way back of the same release's
 // 20261202161332_published_controller_notices (runThePublishedControllerNoticesWayBack) and before
-// the ways back of every earlier release, the sign-off wake's then the three of
-// runTheClaimTokenWaysBack, since a rollback runs the newest release's ways back first,
+// the ways back of every earlier release, 20261206031656_next_change_follows_repo's, then
+// 20261204192929_pull_requests_by_repository_and_number's, then the sign-off wake's, then the
+// three of runTheClaimTokenWaysBack, since a rollback runs the newest release's ways back first,
 // whatever their stamps.
 func runTheLaunchProfileWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()

@@ -3,7 +3,7 @@
 // node_modules, so every dependency (workspace packages included) is inlined
 // here, with `THIRD_PARTY_NOTICES` beside the bundles holding the license of
 // every third-party package they inline. The same build generates `legion/`, the plugins each
-// role's Claude Code pane loads beside this one (`buildLegionPlugins`).
+// role's Claude Code pane loads beside this one (`buildLegionPlugin`).
 //
 // `dist/` and `legion/` are generated, never committed: release.yaml's
 // claude_envoy_build builds them with scripts/verify-build.sh and packs them
@@ -17,7 +17,7 @@
 // scripts/build-inputs.txt must name every file this build reads, since
 // release.yaml's $CLAUDE_ENVOY_VERSION_ARGS covers that list and a build input missing from it is
 // one no release bumps a version for. tests/build-inputs.test.ts checks it against what
-// buildBundles and buildLegionPlugins report reading; a file this script reads by path or
+// buildBundles and buildLegionPlugin report reading; a file this script reads by path or
 // imports from outside the listed packages (.bun-version, scripts/third-party-notices.ts, the
 // scripts it runs) is listed by hand.
 import { existsSync } from "node:fs"
@@ -272,7 +272,7 @@ const SKILL_EXECUTABLES: Partial<Record<CommunityPackage, Record<string, SkillSc
 }
 
 /** Copies `names`, the skills of `source` in `row`, into `into`, made when there is one; returns
- *  the repository files it read for a Legion skill, as `buildLegionPlugins` reports them (a
+ *  the repository files it read for a Legion skill, as `buildLegionPlugin` reports them (a
  *  community skill's files come from node_modules, which the caller reports in their place). Each
  *  skill is copied whole, not linked: Claude Code resolves a component path inside the plugin root
  *  with every symlink followed, and a link to a sibling package directory escapes it. Each copied
@@ -437,7 +437,7 @@ async function writeLegionHooks(root: string): Promise<void> {
  *  tests/build-inputs.test.ts checks the input list against it, so a source added here is one the
  *  list must name rather than one the test can miss. Callers that only want the output ignore the
  *  result. */
-export async function buildLegionPlugins(outdir: string): Promise<string[]> {
+export async function buildLegionPlugin(outdir: string): Promise<string[]> {
   const reads: string[] = []
   let rebuiltAgents: ProfileAgents | undefined
   const versions = new Map<CommunityPackage, string>()
@@ -628,16 +628,16 @@ async function buildOut(out: string): Promise<void> {
   }
   await writeFile(join(out, "package.json"), `${JSON.stringify(await pluginManifest(), null, 2)}\n`)
   await buildBundles(join(out, "dist"))
-  await buildLegionPlugins(join(out, "legion"))
+  await buildLegionPlugin(join(out, "legion"))
 }
 
 /** What the Codex plugin, `@sjawhar/codex-envoy`, takes from `codex/`: its npm
  *  manifest, its plugin manifest, its hooks, its README, and `bin/dispatch`, the `dispatch`
  *  command a terminal runs (the manifest's npm `bin`), since the plugin's `dispatch` tool ends a
- *  command after 120 s and `dispatch login --device` waits longer for a person's approval. It is
- *  a package of its own because Codex's plugin rules and Claude Code's cannot both hold in one
- *  directory: Codex's validator (`validate_plugin.py` of the `plugin-creator` skill Codex
- *  installs) refuses a manifest that names its hooks file, so its hooks must sit at
+ *  command after 13 min 20 s and `dispatch login --device` can wait longer for a person's
+ *  approval. It is a package of its own because Codex's plugin rules and Claude Code's cannot
+ *  both hold in one directory: Codex's validator (`validate_plugin.py` of the `plugin-creator`
+ *  skill Codex installs) refuses a manifest that names its hooks file, so its hooks must sit at
  *  `hooks/hooks.json`, which is also where Claude Code reads its own, and an npm install of a
  *  plugin reads the package's root, never a subdirectory. Measured on Codex CLI 0.154.0 and
  *  Claude Code 2.1.325. */

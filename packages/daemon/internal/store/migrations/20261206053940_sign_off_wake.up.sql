@@ -47,7 +47,10 @@
 -- obligation, every reason and every claim's mark, and deletes this version row. The roll forward
 -- then runs this file again: the columns stay, and the backfill reads the sign-offs the earlier
 -- release made. Run it with every daemon of the database stopped, before the earlier release
--- starts.
+-- starts, after 20261205230000_launch_profile and 20261202161332_published_controller_notices,
+-- then 20261206031656_next_change_follows_repo and
+-- 20261204192929_pull_requests_by_repository_and_number, then 20261208143936_step_commits, where
+-- the rollback runs those newer releases' ways back.
 --
 -- begin;
 -- update outbox set payload = payload - 'afterSignOff' where kind = 'supervise' and payload ? 'afterSignOff';

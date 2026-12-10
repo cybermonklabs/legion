@@ -1,7 +1,6 @@
 name: CI
 
 # why: .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs
-# why: .github/ci-notes/ci.md#workflow-input-descriptions
 
 # why: .github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others
 on:
@@ -13,7 +12,11 @@ on:
     inputs:
       # why: .github/ci-notes/ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read
       migration-base:
-        description: Main's pre-push commit; required for a run on main.
+        description: >-
+          The commit main pointed at before the push this run tests. A run on main must name it.
+          With none, a run on another branch compares envoy-go-build's migrations and
+          text-checks' move registry with the branch's merge base with main, and the clone gate
+          of dispatch-ui compares the head's clone baseline with the head's own.
         type: string
         required: false
       every-job:
@@ -22,12 +25,19 @@ on:
         default: false
       # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
       two-builds-previous:
-        description: Run dispatch-two-builds alone against a commit or tag in this ref's history.
+        description: >-
+          A commit or tag in this ref's history: run the dispatch-two-builds job alone, with it as
+          the previous build. release-envoy-listener.yaml names the release before each one it tags.
         type: string
         required: false
       # why: .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request
       as-pull-request-labels:
-        description: JSON label names to select and judge this branch as a pull request; empty keeps dispatch selection.
+        description: >-
+          A JSON array of label names, such as ["lane:envoy_go"]: select as a pull request of this
+          branch with those labels would, to measure a pull request's selection on a scratch
+          branch. It holds slow suites back, takes the pull-request fuzz and property counts, runs
+          the jobs and steps only a pull request runs, and has ci-ok judge it as a pull request.
+          Empty selects as any dispatch of a branch does.
         type: string
         required: false
       # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
@@ -41,7 +51,11 @@ on:
         required: false
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       round-trips:
-        description: Envoy Postgres timing mode; see .github/ci-notes/ci.md.
+        description: >-
+          Envoy Postgres timing. default adds no control or delay and is used on pull requests,
+          merge groups and the daily run. plain adds a control outside the alone job.
+          delay-0.5ms and delay-1ms also add delay. sample-alone adds the same control as plain
+          and enables the sampler in the alone job.
         type: choice
         options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
         default: default
@@ -66,6 +80,7 @@ env:
   # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   CI_OK_EXEMPT: |
     [
+      "bazel-disk-superseded",
       "cancel-started",
       "changelog-fragments",
       "ci-ok",
@@ -115,7 +130,7 @@ jobs:
       pi_legion: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:pi_legion')) && steps.select.outputs.pi_legion || 'false' }}
       # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
       pi_legion_build: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.pi_legion_build }}
-      # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
+      # why: .github/ci-notes/ci.md#fast-outputs
       dispatch_ui: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.dispatch_ui }}
       # why: .github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane
       dispatch_browser: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_browser')) && steps.select.outputs.dispatch_browser || 'false' }}
@@ -129,7 +144,7 @@ jobs:
       envoy_infra_go: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_infra_go')) && steps.select.outputs.envoy_infra_go || 'false' }}
       # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
       envoy_infra_build: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_infra_build }}
-      # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
+      # why: .github/ci-notes/ci.md#fast-outputs
       text_checks: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.text_checks }}
       envoy_go_race: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race')) && steps.select.outputs.envoy_go_race || 'false' }}
       envoy_go_race_api: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race_api')) && steps.select.outputs.envoy_go_race_api || 'false' }}
@@ -155,14 +170,14 @@ jobs:
       # why: .github/ci-notes/ci.md#why-the-tool-fallback-proof-carries-no-label-term
       tool_fallback: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.tool_fallback }}
       proof_sdk_offline: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.proof_sdk_offline }}
-      # why: .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel
+      # why: .github/ci-notes/ci.md#selector-outputs
       bazel_units: ${{ steps.select.outputs.bazel_units }}
       selector_failed: ${{ steps.select.outputs.selector_failed }}
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       ref_is_main: ${{ steps.ref.outputs.is_main }}
       # why: .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request
       pull_request: ${{ steps.event.outputs.pull_request }}
-      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
+      # why: .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request
       base: ${{ steps.base.outputs.sha }}
     steps:
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
@@ -245,7 +260,7 @@ jobs:
         with:
           job: changes
           bazel-diff: true
-          # why: .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel
+          # why: .github/ci-notes/ci.md#query-cache
           restore-disk-cache: 'false'
       - name: Ask bazel-diff which tests the change reaches
         id: affected
@@ -299,7 +314,7 @@ jobs:
           ANSWER_FILE: ${{ runner.temp }}/bazel-select/answer.json
         run: .github/scripts/lane-verdicts.py
 
-  # why: .github/ci-notes/ci.md#why-the-lint-job-holds-each-of-its-scopes
+  # why: .github/ci-notes/ci.md#the-jobs-that-run-on-every-change
   lint:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
@@ -318,7 +333,6 @@ jobs:
   priority-conflicts:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -330,12 +344,12 @@ jobs:
       actions: read
       checks: write
     steps:
-      # why: .github/ci-notes/ci.md#what-the-priority-conflicts-jobs-scopes-are-for
+      # why: .github/ci-notes/ci.md#priority-checkout
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
-      # why: .github/ci-notes/ci.md#what-the-priority-conflicts-jobs-scopes-are-for
+      # why: .github/ci-notes/ci.md#priority-fetch
       - name: Check this change against every approved or queued priority pull request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -504,7 +518,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: .github/ci-notes/ci.md#packages-with-no-build
+  # why: .github/ci-notes/ci.md#shared-source-packages
   test-fixtures:
     needs: changes
     if: needs.changes.outputs.test_fixtures == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -539,7 +553,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: .github/ci-notes/ci.md#packages-with-no-build
+  # why: .github/ci-notes/ci.md#shared-source-packages
   broker-client:
     needs: changes
     if: needs.changes.outputs.broker_client == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -1013,7 +1027,6 @@ jobs:
     # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
     if: ${{ !github.event.pull_request.draft }}
-    # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -1083,7 +1096,7 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
       - name: Warn about added changelog fragments
-        # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
+        # why: .github/ci-notes/ci.md#changelog-base
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
@@ -1093,7 +1106,6 @@ jobs:
   # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top
   cancel-started:
     if: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' }}
-    # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -1171,8 +1183,7 @@ jobs:
       - browser-image
       - pgvector-textsearch-image
       - merge-window-image
-    if: ${{ always() }}
-    # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 189 # 10 min verdict + 175 min hold + 4 min other steps; reconcile replaces hold.
     env:
@@ -1251,3 +1262,31 @@ jobs:
           CHECK_RUN_ID: ${{ job.check_run_id }}
           CONCLUSION: ${{ job.status }}
         run: .github/scripts/ci-ok-reconcile.sh
+
+  # why: .github/ci-notes/ci-caches.md#what-bazel-disk-superseded-deletes
+  bazel-disk-superseded:
+    needs: [changes, ci-ok]
+    if: ${{ always() && !github.event.pull_request.draft && needs.changes.outputs.pull_request == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - name: Delete this pull request's Bazel disk entries that its new ones supersede
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          bazel/cache-fill.sh matrix | jq -r '.[] | "bazel-disk-\(.os)-\(.arch)-[\(.job)]"' |
+            .github/scripts/cache-superseded.sh commit-batch bazel-disk-

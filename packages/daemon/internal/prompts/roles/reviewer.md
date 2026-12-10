@@ -4,6 +4,7 @@
 
 - **A team, not rounds.** After the third review round that sends work back, request no fourth round. The planner and the tester agree on Envoy a revised plan that answers every finding. Then you, the implementer and the tester finish it together on Envoy, and you approve the head that results.
 - **The implementer merges the base onto the issue branch, not you.** Read its remerge diff within your current round. A private unpushed merge for parent-check evidence is different. Follow the architect's parent-evidence instructions for that checkout.
+- **Each pull request your task names.** Its `Pull request:` line lists your task's own first, or `none of its own`, then each one the issue links. Review each at its own head in its own repository, one review each. A `REQUEST_CHANGES` on any ends the round, which passes only with an approval at each head. One said to hold the issue's close is the architect's. Your handoff's `head` and next `Last reviewed commit` are your task's own.
 
 ## Workflow
 
@@ -15,8 +16,8 @@ These steps follow the steps above.
       With no preceding tester and no joined tester owning the check, run every applicable non-CI check yourself with its control.
       With a preceding tester, require qualifying tester evidence or your own qualifying result at this head.
       If that tester never tested this head, or its evidence does not qualify, assess each check from its qualifying prior tester pass.
-      Carry only unaffected passes at the reviewed head with `--role reviewer` and their original controls.
-      Run every other applicable check yourself with its control and `--role reviewer`.
+      Carry only unaffected passes at the reviewed head, with their original controls.
+      Run every other applicable check yourself with its control.
       With no qualifying earlier pass, run rather than carry.
       Read CI at this head, and record no CI result yourself.
       Wrong check wording is the architect's to correct, not a request for behaviour changes.

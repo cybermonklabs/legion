@@ -253,6 +253,11 @@ func (f fixedStateSource) State(context.Context, pgx.Tx) (api.State, []supervise
 	return api.State{Repositories: api.RepositoriesView{Live: live}}, nil, nil
 }
 
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (f fixedStateSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	return f.State(ctx, tx)
+}
+
 // ObservedState answers the empty state for the observed view: `legion controller start` reads the
 // whole state.
 func (fixedStateSource) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
@@ -433,11 +438,10 @@ fi
 if [ -n "$LEGION_TEST_HOLD" ]; then
   : >%[1]s/held
   hold_dir=$(dirname "$LEGION_TEST_HOLD")
-%[4]s  previous=; for a in "$@"; do [ "$previous" = --append-system-prompt ] && cp "$a" %[1]s/held-prompt; previous=$a; done
+%[4]s  [ "$1" = --append-system-prompt ] && cp "$2" %[1]s/held-prompt
   exit 0
 fi
-prompt=; previous=; for a in "$@"; do [ "$previous" = --append-system-prompt ] && prompt=$a; previous=$a; done
-if [ -n "$prompt" ]; then cp "$prompt" %[1]s/system-prompt; stat -c %%a "$prompt" >%[1]s/system-prompt-mode; fi
+if [ "$1" = --append-system-prompt ]; then cp "$2" %[1]s/system-prompt; stat -c %%a "$2" >%[1]s/system-prompt-mode; fi
 for a in "$@"; do printf '%%s\0' "$a"; done >%[1]s/argv
 readlink /proc/self/fd/0 >%[1]s/stdin
 env -0 >%[1]s/env
@@ -618,7 +622,7 @@ func (c *operatorMachine) systemPrompt() string {
 	c.t.Helper()
 	argv := c.argv()
 	if len(argv) != 3 || argv[0] != "--append-system-prompt" {
-		c.t.Fatalf("Oh My Pi's argv = %q, want the prompt file and start word", argv)
+		c.t.Fatalf("Oh My Pi's argv = %q, want --append-system-prompt <file> and the start word", argv)
 	}
 	prompt, err := os.ReadFile(filepath.Join(c.record, "system-prompt"))
 	if err != nil {
@@ -772,7 +776,7 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	// argv ends with the command that sends it.
 	argv := c.argv()
 	if len(argv) != 3 || argv[0] != "--append-system-prompt" || argv[2] != "/legion-controller-start" {
-		t.Fatalf("Oh My Pi's argv = %q, want --append-system-prompt <file> and the start word", argv)
+		t.Fatalf("Oh My Pi's argv = %q, want --append-system-prompt <file> /legion-controller-start", argv)
 	}
 	promptFile := argv[1]
 	if filepath.Dir(promptFile) != filepath.Join(c.defaultDir, "secrets") {
@@ -857,8 +861,16 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 			t.Errorf("%s is set; only its _FILE pointer may be", name)
 		}
 	}
-	if strings.Contains(errb, "LEGION_TEST_PREFIX_RAN=1") || strings.Contains(errb, string(secret)) {
-		t.Error("controller start exposed a launcher argument or capability in stderr")
+	// Three lines: the probe, named before it runs so a prompt or a wait can be tied to it; the
+	// no-App line, since this default daemon has no Tokens; then the launch. The probe line shows
+	// the launch prefix as its program and how many arguments follow (omplaunch.WithPrefixShown),
+	// never the `LEGION_TEST_PREFIX_RAN=1` it sets.
+	wantProbe := fmt.Sprintf("[legion] checking the controller's Oh My Pi (env (1 argument, not shown) %s) in %s before the daemon mints a capability\n",
+		filepath.Join(c.record, "omp"), filepath.Join(c.defaultDir, "controller"))
+	wantNoApp := "[legion] the daemon has no GitHub App to act as; the controller's gh acts as nobody\n"
+	wantLog := fmt.Sprintf("[legion] starting the controller for demo against %s; state in %s\n", d.url, c.defaultDir)
+	if errb != wantProbe+wantNoApp+wantLog {
+		t.Errorf("stderr = %q, want %q", errb, wantProbe+wantNoApp+wantLog)
 	}
 }
 
@@ -1315,26 +1327,6 @@ func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 	answer, err := fetchControllerSecret(context.Background(), server.URL, controllerOperatorToken, api.DaemonAPIVersion())
 	if err != nil || answer.Secret != "s" || answer.DesignGateSteps == nil || len(answer.DesignGateSteps) != 0 {
 		t.Fatalf("fetchControllerSecret of the empty list = %+v, %v; want the secret and a list that gates nothing", answer, err)
-	}
-}
-
-// The empty watched-workflow list this daemon answers lets the command start, but an answer with
-// no list or a null list is refused before starting the controller.
-func TestControllerSecretWithoutTheWatchedWorkflowListIsRefused(t *testing.T) {
-	t.Parallel()
-	for _, body := range []string{
-		`{"secret":"s","designGateSteps":[]}`,
-		`{"secret":"s","designGateSteps":[],"watchedWorkflows":null}`,
-	} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(body))
-		}))
-		_, err := fetchControllerSecret(context.Background(), server.URL, controllerOperatorToken, api.DaemonAPIVersion())
-		server.Close()
-		if err == nil {
-			t.Errorf("fetchControllerSecret(%s) accepted an absent or null watched-workflow list", body)
-		}
 	}
 }
 

@@ -111,13 +111,14 @@ type WindowReconcile struct {
 	// clock is the time the reconcile reads and waits on: each query's time and the pace's wait
 	// after it (query, githubapp.GraphQLWait), the deadline of a Pass and of a Refresh
 	// (windowPassTimeout), the bound of a second on the write after a failed read
-	// (markReviewsUnread, markApprovalsUnread, answerApprovalCheckAsks, readQueue) and on a link
-	// read's end (answerLinkRead), a pass's time in its log line, Run's due times, its retries and
-	// its woken loop's timer and gaps (duty.WokenLoop.Clock), and a head row's refresh and a linked
-	// pull request's read, each one's moment and the waits between its page reads' tries (headRow,
-	// readLinkedHeads). clock.Real, which NewWindowReconcile gives it; a test sets a
-	// clocktest.Fake, on which a wait or a deadline passes only where the test moves the fake. The
-	// write fences read the database's clock instead (windowClock), which every event write stamps.
+	// (markReviewsUnread, markApprovalsUnread, answerApprovalCheckAsks, readQueue, readPull) and on
+	// a link read's end (answerLinkRead), a pass's time in its log line, Run's due times, its
+	// retries and its woken loop's timer and gaps (duty.WokenLoop.Clock), and a head row's refresh
+	// and a linked pull request's read, each one's moment and the waits between its page reads'
+	// tries (headRow, readLinkedHeads). clock.Real, which NewWindowReconcile gives it; a test sets
+	// a clocktest.Fake, on which a wait or a deadline passes only where the test moves the fake.
+	// The write fences read the database's clock instead (windowClock), which every event write
+	// stamps.
 	clock clock.Clock
 	// share is the GraphQL time a minute the reconcile paces itself to (githubapp.GraphQLWait),
 	// WindowGraphQLTimePerMinute; a test of the pace replaces it with another share to show what
@@ -197,7 +198,8 @@ func (repo windowRepo) spelledAs(nameWithOwner string) (windowRepo, error) {
 
 // windowPassCost is what a pass spent, and what it could not read, for its log line.
 type windowPassCost struct {
-	queries, points, checksUnread, queueEntriesUnread int
+	queries, checksUnread, queueEntriesUnread int
+	points                                    int64
 	// openPages counts answered pages of GitHub's list of open pull requests.
 	openPages int
 	// headsWritten is the head rows read for a pull request that had none, headsRepaired the open
@@ -674,6 +676,11 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 	cost.queries++
 	cost.github += elapsed
 	cost.wait += wait
+	// GitHub's received charge is evidence even when the data is refused or
+	// the following pacing sleep is canceled. Never substitute query counts.
+	if points, priced := githubrate.GraphQLCost(body); priced {
+		cost.points += points
+	}
 	if waitErr := r.clock.Sleep(ctx, wait); waitErr != nil {
 		return started, waitErr
 	}
@@ -695,14 +702,6 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 			return started, windowGraphQLRefusal(result.Errors[0])
 		}
 		return started, errors.New("window GraphQL returned no data")
-	}
-	var rate struct {
-		RateLimit struct {
-			Cost int `json:"cost"`
-		} `json:"rateLimit"`
-	}
-	if json.Unmarshal(result.Data, &rate) == nil {
-		cost.points += rate.RateLimit.Cost
 	}
 	if err := json.Unmarshal(result.Data, dest); err != nil {
 		return started, fmt.Errorf("window GraphQL: %w", err)
@@ -1374,7 +1373,7 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 	writeCtx := ctx
 	if p.ReviewsUnread {
 		var cancel context.CancelFunc
-		writeCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		writeCtx, cancel = r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
 	}
 	wrote, err := r.writePull(writeCtx, repo, p, open, started, checkRun, checkAnswered)

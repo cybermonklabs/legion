@@ -72,7 +72,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
-- An ask waits on its issue's assignee, or the project's default assignee when the issue has none, until somebody hands the ask to another person (`internal/dispatch/api/ask_asked_of.go`).
+- An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until somebody hands it to another person (`internal/dispatch/api/ask_asked_of.go`).
 
 - Dispatch delivers a comment's role mention to its holder and retries undelivered mentions (`internal/dispatch/api/comment_delivery.go`).
   Senders need no separate liveness check or relay through the controller.

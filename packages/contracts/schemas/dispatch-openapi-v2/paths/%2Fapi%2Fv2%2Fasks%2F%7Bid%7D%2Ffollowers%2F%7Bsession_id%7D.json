@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Follow an ask, so its answer, edits, resolution and replies reach the session: a session's own credential for itself, and a credential holding the person scope for any session; a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 the follower; following an ask the session already follows answers the same and writes nothing. 404 ASK_NOT_FOUND. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+    "description": "Follow an ask, so its answer, edits, resolution and replies reach the session: a session's own credential for itself, and a credential holding the person scope for any session; a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 the follower; following an ask the session already follows answers the same and writes nothing. 404 ASK_NOT_FOUND.",
     "operationId": "putApiV2AsksByIdFollowersBySessionId",
     "parameters": [
       {
@@ -53,7 +53,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/AskFollowerWithRecipients"
+              "$ref": "#/components/schemas/AskFollower"
             }
           }
         }
@@ -122,7 +122,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Unfollow an ask: a session's own credential for itself, and a credential holding the person scope for any session; a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND for a session that does not follow it, 404 ASK_NOT_FOUND. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+    "description": "Unfollow an ask: a session's own credential for itself, and a credential holding the person scope for any session; a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND for a session that does not follow it, 404 ASK_NOT_FOUND.",
     "operationId": "deleteApiV2AsksByIdFollowersBySessionId",
     "parameters": [
       {

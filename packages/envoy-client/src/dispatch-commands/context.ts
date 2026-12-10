@@ -18,6 +18,7 @@ import {
   DISPATCH_WRITE_RETRY,
   DispatchClient,
   type DispatchClientOptions,
+  type DispatchRunWait,
   type DispatchWriteRetry,
 } from "../dispatch-http";
 import type { Owner, ParsedDispatchRef } from "../dispatch-owner";
@@ -81,6 +82,8 @@ export interface ExecuteDispatchToolInput {
   /** The `User-Agent` the call's requests send (`DispatchClient`): the `dispatch` command names
    *  itself and the host plugin that ships it (`dispatchCommandUserAgent`). */
   readonly userAgent?: string;
+  /** Told once when a write waits for a run Dispatch may still be making of it. */
+  readonly onRunWait?: (wait: DispatchRunWait) => void;
   readonly exec?: ExecFn;
   /** The topics the session's Envoy subscriptions hold, or null when they cannot be read (Envoy
    *  off, or no answer from its listener); called only by a write that would name its owner as
@@ -180,6 +183,11 @@ export interface ResolvedArtifact {
   readonly owner: Owner;
   readonly issue?: IssueDetails;
   readonly artifact: Artifact;
+  /** Set where Dispatch's answer of the document said its retirement record holds it at the
+   *  read's cut (`Dispatch-Document-Retired`, `DocumentRead.retired`); a read command finds such a
+   *  document by its slug or its whole id (`resolveArtifact`'s `retired`). Never set because a
+   *  list left the document out. */
+  readonly retired?: true;
 }
 export interface OwnerResolution {
   readonly args: ToolArguments;
@@ -414,11 +422,11 @@ export type ReadingContext<C extends SessionContext> = C & { readonly reading: R
 export type DispatchCommand = (context: CommandContext) => Promise<DispatchToolResult>;
 
 /** One `DispatchClient` of `input`'s server, credential and fetch, with its signal, its write
- *  pacing, its sleep and its `User-Agent`, and `options` laid over them. */
+ *  pacing, its sleep, its `User-Agent` and its run-wait notice, and `options` laid over them. */
 export function dispatchClientFor(
   input: Pick<
     ExecuteDispatchToolInput,
-    "config" | "fetchImpl" | "signal" | "writeRetry" | "sleep" | "userAgent"
+    "config" | "fetchImpl" | "signal" | "writeRetry" | "sleep" | "userAgent" | "onRunWait"
   >,
   options: DispatchClientOptions = {}
 ): DispatchClient {
@@ -427,6 +435,7 @@ export function dispatchClientFor(
     writeRetry: input.writeRetry,
     sleep: input.sleep,
     userAgent: input.userAgent,
+    onRunWait: input.onRunWait,
     ...options,
   });
 }

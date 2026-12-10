@@ -9,6 +9,24 @@ legs.
 
 GROUPS = [
     [
+        "TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep",
+        "TestACleanLeftPodCloseCheckFinishesItsLeasedRowInItsOwnTransaction",
+        "TestALeftPodWhoseSandboxIsGoneIsPassedOverWithNoRead",
+        "TestARequestedPodUpdateCountsOpenRoundsOverLiveClaims",
+        "TestARetiredClaimIsRetriedAfterARestart",
+        "TestARetriedClaimIsNamedInTheRecoveredReplacementsReport",
+        "TestAStartOfARetiredRoleAfterARestartRetriesItsClaim",
+        "TestAnIdleTickThatWritesNoRowTakesNoFactLock",
+        "TestAnIdleTickWritesTheDecisionItReadsAfterTheLock",
+        "TestAnUnownedPodWhoseSandboxIsGoneReadsNoClaimAndTakesNoFactLock",
+        "TestEachIdleRuleReportsOnlyItsLastDecision",
+        "TestPodPathsReadOnlyTheirIssuesClaims",
+        "TestTheControllerWatchReadsItsOwnClaimAmongTenThousandRetired",
+        "TestTheIdleTickReadsOnlyItsCandidatesAndEachPodsOwnClaims",
+        "TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired",
+        "TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims",
+        "TestTheStateReadsEveryClaimOfTheProjectInOneStatement",
+        "TestTheStrandedReportReadsTheProjectsClaimsInOneStatement",
         "TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn",
         "TestABasePushReadsItsOwedPullRequestsByNumberInChunks",
         "TestABasePushRecordsTheReviewRequestsAndRollupGitHubAnswered",
@@ -30,6 +48,7 @@ GROUPS = [
         "TestABootWaitsOutARateLimitNamedOnlyByItsMessageOnTheAppKeyProof",
         "TestABootWaitsOutARateLimitOnTheAppLoginsRead",
         "TestABootWithOnlyIdleSuspendedClaimsReportsNothing",
+        "TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch",
         "TestABootedDaemonPublishesItsBootEventFirst",
         "TestABoundaryWhoseClaimRunsNothingStillAnswersADeliveryAroundTheMark",
         "TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing",
@@ -2004,9 +2023,11 @@ PLUGIN_PACK = [
     "TestTheRealPluginsOnTheRealOhMyPi",
 ]
 
-# The step-models chain and its five stand-in unit tests, all in //go:build e2e files.
+# The step-models chain, the late-completion proof and the stand-ins' unit tests, all in
+# //go:build e2e files (daemon_step_models_chain_test).
 STEP_MODELS_CHAIN = [
     "TestClaudeSkillListsKeepEveryExternalSkill",
+    "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestQueuedConflictDequeueBeforeARefusalIsNotRetried",
     "TestQueuedConflictRecordsDisableAutoAsAnAgentDequeue",
     "TestQueuedConflictVerdictRejectsAgentDequeues",

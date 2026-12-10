@@ -1,0 +1,112 @@
+# Every statement in packages/daemon that reads claims, one a line:
+# package, function, its order among that function's statements, whether the change under
+# measure wrote its texts (changed, or same: the same texts as claims-statements-at-main.txt holds
+# of it, the texts at its merge base; a statement whose text reads a local its function gives
+# several values sends a text for each, and that file holds a line for each text), and the read
+# it is (its kind). The kinds and their indexes
+# and bounds: token (claims_pkey, one row a token in each scan), upsert (claims_pkey as the
+# conflict arbiter), boot-hash (claims_boot_token_hash), issue (claims_issue, that issue's
+# claims), issue-probe (claims_issue, the claims of the issues it probes), issues (claims_issue,
+# the named issues' claims), session (claims_session), tree (claims_tree), tree-live and live
+# (claims_live), project and project-page (claims_project), boot-database (one statement over the
+# table, once a boot), and migration (the send of a migrations.Migration's SQL, which applies an
+# embedded migration: no read at run time, so no plan row holds it, and migration time and its
+# tests prove it). internal/textcheck's TestEveryStatementThatReadsClaimsIsInTheInventory holds
+# this list to the statements and the migration sends the source sends; the plan rows of
+# internal/store and internal/record hold each of their lines but the migration's to its index and
+# bound. The internal/daemon line is the boot's replay of unapplied launches, which runs once a boot,
+# and no plan row holds it.
+internal/daemon workflowRuntime.replayLaunches 1 changed boot-database
+internal/record Postgres.ArchitectIssueOfSession 1 changed session
+internal/record Postgres.ArchitectLaunches 1 changed issues
+internal/record Postgres.ArchitectServed 1 changed issue
+internal/record Postgres.ClaimKeptDecisions 1 same token
+internal/record Postgres.ClaimKeptDecisions 2 same token
+internal/record Postgres.ClaimSession 1 same token
+internal/record Postgres.HolderClaims 1 changed issues
+internal/record Postgres.HolderClaimsOfIssue 1 changed issues
+internal/record Postgres.IssueClaims 1 same issue
+internal/record Postgres.ProjectClaims 1 changed issues
+internal/record Postgres.RecentClaimIssues 1 same boot-database
+internal/record Postgres.RoleHolders 1 same issue
+internal/record Postgres.SessionClaim 1 same token
+internal/record Postgres.SessionClaimsTree 1 changed session
+internal/record Postgres.SessionOfTree 1 changed session
+internal/record Postgres.StepAgentClaims 1 changed issue
+internal/record Postgres.UnclaimedKept 1 same token
+internal/record agentNow 1 same token
+internal/record parkedDecisions 1 same token
+internal/record readRoleClaims 1 same token
+internal/store ClaimTx 1 same token
+internal/store IssueHasLiveRoleTx 1 same issue
+internal/store MarkClaimMessageTx 1 same token
+internal/store PodRecords.ClaimBySession 1 changed session
+internal/store PodRecords.ClaimByToken 1 same token
+internal/store PodRecords.ClaimInReleaseBySession 1 changed session
+internal/store PodRecords.ClaimInReleaseByToken 1 same token
+internal/store ReleasedClaimsOf 1 same issue
+internal/store StoppingPauseTx 1 same issue
+internal/store Store.ClaimActivity 1 same token
+internal/store Store.ClaimByBootTokenHash 1 same boot-hash
+internal/store Store.ClaimIssue 1 same token
+internal/store Store.ClaimOfProjectTx 1 changed token
+internal/store Store.ClaimRole 1 same token
+internal/store Store.ClaimStatesIn 1 same issue
+internal/store Store.ClaimStep 1 same token
+internal/store Store.ClaimUnretired 1 same token
+internal/store Store.ClaimsPage 1 changed project-page
+internal/store Store.EndLivePausePodHold 1 same issue
+internal/store Store.EveryClaimOfProjectTx 1 changed project
+internal/store Store.GrantClaim 1 changed issue
+internal/store Store.HasLegacySandboxClaims 1 same boot-database
+internal/store Store.IdlePods 1 changed live
+internal/store Store.IssueClaimsTx 1 changed issue
+internal/store Store.IssueReleaseStop 1 same issue
+internal/store Store.IssueRunsElsewhere 1 same issue
+internal/store Store.IssueSuspension 1 same issue
+internal/store Store.IssueSuspension 2 same issue
+internal/store Store.IssuesClaimsTx 1 changed issues
+internal/store Store.LeftPodTurned 1 same issue
+internal/store Store.LeftPods 1 same issue-probe
+internal/store Store.LiveClaimsTx 1 changed live
+internal/store Store.MergedHeads 1 changed issue
+internal/store Store.OwedLaunchesWithNoIssueRecord 1 same token
+internal/store Store.PausePodHoldOf 1 same issue
+internal/store Store.PausePodHoldsSince 1 changed issue-probe
+internal/store Store.PutClaimActivity 1 same token
+internal/store Store.PutClaimStep 1 same token
+internal/store Store.ReadClaim 1 same token
+internal/store Store.RecordClaimsTx 1 changed live
+internal/store Store.ReleasedOwnersWithNoBackstop 1 changed live
+internal/store Store.StoredClaimMayRun 1 same token
+internal/store Store.StoredClaimMayRunIn 1 same token
+internal/store Store.TakeDeliveryWake 1 same token
+internal/store Store.TreeLiveClaims 1 changed tree-live
+internal/store Store.UnownedPods 1 same issue-probe
+internal/store Store.apply 1 same migration
+internal/store Store.issueRelease 1 same issue
+internal/store Store.issueRelease 2 same issue
+internal/store endTreePausePodHoldsTx 1 same tree
+internal/store foldDesignNews 1 same token
+internal/store holdKeptDecisions 1 same token
+internal/store holdKeptDecisions 2 same token
+internal/store issueStopFences 1 same issue
+internal/store liveClaimsOf 1 changed live
+internal/store lockedClaim 1 same token
+internal/store lockedClaim 2 same issue
+internal/store markClaimSignOffTx 1 same token
+internal/store pendingTreeClaims 1 changed tree-live
+internal/store putBackARetakenConfirmation 1 same token
+internal/store readIdleView 1 same issue
+internal/store readIdleView 2 same issue
+internal/store readIdleView 3 same issue
+internal/store readIdleView 4 same issue
+internal/store readReleaseMark 1 same token
+internal/store recordDecline 1 same issue
+internal/store recordDecline 2 same issue
+internal/store recordDecline 3 same issue
+internal/store recordedNames 1 same project
+internal/store releaseOvertaken 1 same issue
+internal/store stillReleasedClaims 1 same issue
+internal/store tellKeptDecisions 1 same token
+internal/store upsertClaim 1 changed upsert

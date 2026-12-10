@@ -34,11 +34,11 @@ async function run(command: string[], cwd: string, env?: Record<string, string>)
 async function filesTheBuildReads(scratch: string): Promise<string[]> {
   const build = JSON.stringify(join(packageRoot, "scripts", "build.ts"))
   const script = [
-    `import { buildBundles, buildLegionPlugins } from ${build}`,
+    `import { buildBundles, buildLegionPlugin } from ${build}`,
     "console.log(",
     "  JSON.stringify({",
     `    bundles: await buildBundles(${JSON.stringify(join(scratch, "dist"))}),`,
-    `    legion: await buildLegionPlugins(${JSON.stringify(join(scratch, "legion"))}),`,
+    `    legion: await buildLegionPlugin(${JSON.stringify(join(scratch, "legion"))}),`,
     "  }),",
     ")",
   ].join("\n")
@@ -53,7 +53,7 @@ async function filesTheBuildReads(scratch: string): Promise<string[]> {
   expect(outside).toEqual([])
 
   // The node_modules and package-root probes below are about how Bun resolved and transpiled a
-  // bundled source, so only the bundles' inputs go through them. `buildLegionPlugins` reads the
+  // bundled source, so only the bundles' inputs go through them. `buildLegionPlugin` reads the
   // skills and agents as plain files, with no resolution or notices behind them, and probing their
   // package roots would demand packages/pi-legion/package.json and the like from the list for
   // files the build never reads. A community package's skills it copies are reported as the

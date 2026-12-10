@@ -212,28 +212,26 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
     // Dispatch answers an `external` reference it already holds with that issue and nothing
     // new, so no related-item check was made and "search before you rely on this being new"
     // does not apply: the first line says so instead.
-    return withWriteRecipients(
-      {
-        text: [
-          created.created
-            ? `Created ${created.key}: ${created.title} → ${href}${suffixes}`
-            : `Dispatch already holds ${created.key}: ${created.title} → ${href}; nothing was created${suffixes}`,
-          ...(created.created
-            ? relatedCheckLines(created.advice?.suggestions, {
-                project: created.project,
-                text: title,
-                linkBase,
-              })
-            : []),
-          ...adviceLines,
-        ].join("\n"),
-        details: {
-          issue: created.key,
-          ...(created.advice === undefined ? {} : { advice: created.advice }),
-        },
+    const result: DispatchToolResult = {
+      text: [
+        created.created
+          ? `Created ${created.key}: ${created.title} → ${href}${suffixes}`
+          : `Dispatch already holds ${created.key}: ${created.title} → ${href}; nothing was created${suffixes}`,
+        ...(created.created
+          ? relatedCheckLines(created.advice?.suggestions, {
+              project: created.project,
+              text: title,
+              linkBase,
+            })
+          : []),
+        ...adviceLines,
+      ].join("\n"),
+      details: {
+        issue: created.key,
+        ...(created.advice === undefined ? {} : { advice: created.advice }),
       },
-      created
-    );
+    };
+    return withWriteRecipients(result, created);
   } catch (error) {
     if (!(error instanceof DispatchServiceError) || error.code !== "POSSIBLE_DUPLICATE") {
       throw error;
@@ -508,23 +506,22 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const adviceLines = renderAdvice(input.tool, after.key, after.advice, {
     setsStatus: status !== undefined,
   });
-  return withWriteRecipients(
-    {
-      text: [
-        `${after.key}: ${changes.join("; ")}${await notSubscribed(issueTopic(after.key), input.subscriptions)}`,
-        ...adviceLines,
-      ].join("\n"),
-      details: {
-        issue: after.key,
-        status: after.status,
-        external_links: (after.external_links ?? []).map((link) => link.url),
-        ...(closingNote === undefined ? {} : { message: closingNote.id }),
-        ...(after.advice === undefined ? {} : { advice: after.advice }),
-      },
+  const result: DispatchToolResult = {
+    text: [
+      `${after.key}: ${changes.join("; ")}${await notSubscribed(issueTopic(after.key), input.subscriptions)}`,
+      ...adviceLines,
+    ].join("\n"),
+    details: {
+      issue: after.key,
+      status: after.status,
+      external_links: (after.external_links ?? []).map((link) => link.url),
+      ...(closingNote === undefined ? {} : { message: closingNote.id }),
+      ...(after.advice === undefined ? {} : { advice: after.advice }),
     },
-    after,
-    { additional: closingNote ? [closingNote.answer] : [] }
-  );
+  };
+  return withWriteRecipients(result, after, {
+    additional: closingNote ? [closingNote.answer] : [],
+  });
 }
 
 /** `dispatch claim`: take the issue's claim for this session, or release the one it holds. */
@@ -572,13 +569,11 @@ export async function claimCommand(context: CommandContext): Promise<DispatchToo
       ? `${claimed}; ${LEGION_OWNS_STATUS} Release the claim when you stop. ${reaches}`
       : `${claimed}; a claim moves nothing, so move it to in_progress with dispatch issue-update when you start, and release the claim when you stop. ${reaches}`;
   }
-  return withWriteRecipients(
-    {
-      text: `${text}${await notSubscribed(issueTopic(issueKey), input.subscriptions)}`,
-      details: { issue: issueKey, status: after.status, claim: held },
-    },
-    after
-  );
+  const result: DispatchToolResult = {
+    text: `${text}${await notSubscribed(issueTopic(issueKey), input.subscriptions)}`,
+    details: { issue: issueKey, status: after.status, claim: held },
+  };
+  return withWriteRecipients(result, after);
 }
 
 /** `dispatch search`: the issues, documents and items matching one query; at a cut, the text each

@@ -7,8 +7,10 @@ body: |-
   `projects/<project>/topics/<topic>`, the daemon also publishes each alert to that topic as a
   program notification, which an alert sink posts to Slack once for each key and UTC day:
   `program` is `Legion daemon of <KEY>`, `key` is `legion/<KEY>/<alert key>`, `state` is
-  `firing`, `summary` is `<kind> on <issue>`, then `, role <role>` where the alert names one, and
-  `instructions` is the whole text. The daemon publishes as its own Google identity, through
+  `firing`, `summary` is `<kind> on <issue>`, then `, role <role>` where the alert names one, then
+  `: <detail>` where named (such as `<owner>/<repo>/<file>` for a watched workflow), `url` is the
+  alert's own link where it has one (such as a failed watched run's GitHub URL) or the Alerts docs
+  page, and `instructions` is the whole text. The daemon publishes as its own Google identity, through
   Application Default Credentials; on GKE its Workload Identity principal needs
   `roles/pubsub.publisher` on the topic. A value that is not a topic's full name stops the boot,
   naming the variable, and `legion config check` does not read it. A failed publish is retried.

@@ -20,7 +20,7 @@ import (
 const recipientPreference = `return=representation; include="dispatch-recipients"`
 const canonicalWriteValueHeader = "Dispatch-Canonical-Write-Value"
 
-const writeRecipientAnswerDescription = " The optional write_recipients member names receiving people, sessions and addressed roles. " +
+const writeRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
 	"It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. " +
 	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
 	"For an array or bodiless success, Prefer: " + recipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
@@ -30,22 +30,6 @@ const writeRecipientAnswerDescription = " The optional write_recipients member n
 // Broadcast responses already use recipients for their delivery-copy array.
 type writeRecipientFields struct {
 	Recipients *model.WriteRecipients `json:"write_recipients,omitempty"`
-}
-
-type askWriteResponse struct {
-	shapedAsk
-	writeRecipientFields
-}
-
-// askV2 embeds askWriteV2 for reads, so its recipient field must live outside that shared row.
-type askWriteResponseV2 struct {
-	askWriteV2
-	writeRecipientFields
-}
-
-type messageWriteResponse struct {
-	shapedMessage
-	writeRecipientFields
 }
 
 type writeEmptyResponse struct {
@@ -93,8 +77,8 @@ type writeCaptureKey struct{}
 // this request observes name only some of the people and sessions the write reaches, since an
 // earlier attempt committed some of them (a resumed status change), a step that runs after the
 // answer appends them (a new deploy's fan-out, a Rewrite's run), or the write reaches a session
-// with no event at all (a Define's side question). A context that carries no capture
-// (nameWriteRecipients) is left as it is.
+// with no event at all (a Define's side question, a stop of a session's turn). A context that
+// carries no capture (nameWriteRecipients) is left as it is.
 func partialWriteRecipients(ctx context.Context) {
 	if capture, ok := ctx.Value(writeCaptureKey{}).(*writeEventCapture); ok {
 		capture.mu.Lock()
@@ -105,8 +89,8 @@ func partialWriteRecipients(ctx context.Context) {
 
 // reportsWriteRecipients is whether route's answer names who its write reaches: every route but a
 // GET, a test hook and a computation that stores nothing (apiRoute.storesNothing). The handler
-// chain (routeHandler), the route's description (routes) and its OpenAPI answer (apiRoute.shape,
-// openAPIEmitter.responses) each ask it, so the answers and the documents agree.
+// chain (routeHandler) and its OpenAPI answer (openAPIEmitter.responses) each ask it, so the
+// answers and the documents agree.
 func reportsWriteRecipients(route apiRoute) bool {
 	return route.Method != http.MethodGet && !route.storesNothing && !strings.Contains(route.Pattern, "/_test")
 }
@@ -458,12 +442,10 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 }
 
 // refreshWriteRecipients is body, a kept answer, with the value of its write_recipients member read
-// again from the event ids it names against the routing as it stands now (writeRecipients), and
-// every other byte as the key kept it, its members' order and its last newline among them: a
-// replay whose audience has not moved since is its first answer byte for byte. An audience the
-// kept answer called unknown stays unknown, since those ids need not name every event the write
-// reaches its audience through (partialWriteRecipients). A body whose top level holds no such
-// member, or holds null there, is answered as it is.
+// again (replayedWriteRecipients), and every other byte as the key kept it, its members' order and
+// its last newline among them: a replay whose audience has not moved since is its first answer
+// byte for byte. A body whose top level holds no such member, or holds null there, is answered as
+// it is.
 func (s *server) refreshWriteRecipients(ctx context.Context, body []byte) []byte {
 	start, end, found := topLevelMember(body, "write_recipients")
 	if !found {
@@ -473,15 +455,26 @@ func (s *server) refreshWriteRecipients(ctx context.Context, body []byte) []byte
 	if json.Unmarshal(body[start:end], &stored) != nil || stored == nil {
 		return body
 	}
-	recipients := s.writeRecipients(ctx, stored.EventIDs)
-	if !stored.Known {
-		recipients.Known = false
-	}
-	fresh, err := json.Marshal(recipients)
+	fresh, err := json.Marshal(s.replayedWriteRecipients(ctx, stored))
 	if err != nil {
 		return body
 	}
 	return slices.Concat(body[:start], fresh, body[end:])
+}
+
+// replayedWriteRecipients is the audience a replay of an answer answers, where that answer stored
+// the audience stored: read again from the event ids stored names against the routing as it stands
+// now (writeRecipients), and unknown where stored called it unknown, since those ids need not name
+// every event the write reaches its audience through (partialWriteRecipients). Every replay that
+// reads a stored audience again reads it here: a kept answer's (refreshWriteRecipients) and a
+// recovered create's (writeRefreshed). A replay that runs the write again seeds its capture with
+// the stored audience instead, since it can observe more events (nameWriteRecipients).
+func (s *server) replayedWriteRecipients(ctx context.Context, stored *model.WriteRecipients) *model.WriteRecipients {
+	recipients := s.writeRecipients(ctx, stored.EventIDs)
+	if !stored.Known {
+		recipients.Known = false
+	}
+	return recipients
 }
 
 // topLevelMember is where the value of the member name of body, one JSON object, lies:

@@ -36,7 +36,7 @@ Read this whole before deciding, qualifying, recording or carrying results, maki
 3. **Record what the run observed.**
    Run each non-CI check on its named real surface with its negative control.
    A unit test is no result for that surface.
-   Record with `dispatch result --issue <issue> --check <id> --role <role> --commit <head>`.
+   Record with `dispatch result --issue <issue> --check <id> --commit <head>`. Pass no `--role`: the command does not send it.
    Capture output. A run without it confirms or clears nothing.
    Use a copy of the checked head for shared-workspace checks. Confirm unchanged inputs before recording.
    Read observations from that head's output, never an external expected list.

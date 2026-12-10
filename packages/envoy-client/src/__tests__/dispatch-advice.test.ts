@@ -10,6 +10,7 @@ import type {
   WriteAdvice,
   WriteSuggestion,
 } from "@legion/contracts";
+import { SESSION_WRITES_SINCE_HUMAN_MAX } from "@legion/contracts";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
@@ -371,7 +372,7 @@ describe("Dispatch write advice", () => {
     const result = await executeWrite(tool, args, rawAdvice);
 
     const openers =
-      '4 typed-block openings in this document are text, not blocks: "Intro 27::::ask{urgency=\\"med\\"}", "…unmeasured. 57::::ask{urgency=\\"low\\"}". An opening like `:::ask{…}` makes a block only as a line of its own, so as text it asks nobody. Mentioning the syntax on purpose? Put it in code. See the `asking-well` skill.';
+      '4 typed-block openings in this document are text, not blocks: "Intro 27::::ask{urgency=\\"med\\"}", "…unmeasured. 57::::ask{urgency=\\"low\\"}". An opening like `:::ask{…}` makes a block only as a line of its own, so as text it asks nobody. Mentioning the syntax on purpose? Put it in code. See the `dispatch-writing-specs` skill, "Questions".';
     expect(result.text).toContain(openers);
     if (primary) {
       expect(result.text).toEndWith(`${openers}\n${zeroBlocks}`);
@@ -427,6 +428,25 @@ describe("Dispatch write advice", () => {
       "Posted. You've sent 6 messages on DSP-42 with no human response. Stop posting here until a human replies. Their reply ends this: post then what you held back. See the `using-dispatch` skill."
     );
     expect(result.details.advice).toEqual(rawAdvice);
+  });
+
+  // Dispatch counts a session's writes up to SESSION_WRITES_SINCE_HUMAN_MAX and sends that number
+  // for any count at or above it, so the line says "or more" there; a server from before the cap
+  // sends an exact count above it, which the line prints as it is.
+  test.each([
+    [SESSION_WRITES_SINCE_HUMAN_MAX - 1, `${SESSION_WRITES_SINCE_HUMAN_MAX - 1} messages`],
+    [SESSION_WRITES_SINCE_HUMAN_MAX, `${SESSION_WRITES_SINCE_HUMAN_MAX} or more messages`],
+    [SESSION_WRITES_SINCE_HUMAN_MAX + 918, `${SESSION_WRITES_SINCE_HUMAN_MAX + 918} messages`],
+  ])("says how many writes at %i as Dispatch counted them", async (count, sent) => {
+    const result = await executeWrite(
+      "dispatch_message",
+      { issue: "DSP-42", body: "Progress" },
+      advice({ session_writes_since_human: count })
+    );
+
+    expect(result.text).toEndWith(
+      `Posted. You've sent ${sent} on DSP-42 with no human response. Stop posting here until a human replies. Their reply ends this: post then what you held back. See the \`using-dispatch\` skill.`
+    );
   });
 
   // On an issue Legion runs, the posts are records Legion's roles keep for each other and no
@@ -1167,150 +1187,6 @@ describe("the related-item check", () => {
       followsLine,
     ]);
     expect(lines.at(-1)).toStartWith("Posted. You've sent 3 messages on DSP-42");
-  });
-});
-
-// The review an issue's specification already carries when a question is opened on it
-// (WriteAdvice.standing_review). The server decides whether a review stands; the command decides
-// what it reads like and where it sits.
-describe("dispatch_ask's standing review", () => {
-  const changedSince = "Say what changed since that review in a reply on this ask.";
-  const askArgs = { issue: "DSP-42", question: "Should the billing service retry?" };
-  // Every question runs the related-item check too, so its line sits between the asked line and
-  // the review in each case below; here it finds nothing.
-  const noRelatedLine = "Related-item check searched (meaning and keywords) and found nothing.";
-  const emptyCheck: Suggestions = { outcome: "none", search: "meaning_and_keywords", related: [] };
-
-  async function askWithReview(review: NonNullable<WriteAdvice["standing_review"]>) {
-    return await executeWrite(
-      "dispatch_ask",
-      askArgs,
-      advice({ suggestions: emptyCheck, standing_review: review })
-    );
-  }
-
-  test("an approval names the person, the version, the time and the reason, between the asked line and the follow line", async () => {
-    const result = await askWithReview({
-      by: "alice",
-      at: "2026-09-12T13:20:00Z",
-      state: "approved",
-      version: 4,
-      reason: "The rollback path is named.",
-    });
-
-    expect(result.text).toBe(
-      [
-        askedLine,
-        noRelatedLine,
-        'alice approved this issue\'s spec at version 4 on 2026-09-12T13:20:00Z: "The rollback path is named."',
-        changedSince,
-        followsLine,
-      ].join("\n")
-    );
-  });
-
-  test("a request for changes says so", async () => {
-    const result = await askWithReview({
-      by: "alice",
-      at: "2026-09-12T13:20:00Z",
-      state: "changes_requested",
-      version: 4,
-      reason: "The rollback path is missing.",
-    });
-
-    expect(result.text.split("\n")[2]).toBe(
-      'alice asked for changes on this issue\'s spec at version 4 on 2026-09-12T13:20:00Z: "The rollback path is missing."'
-    );
-  });
-
-  test("a review with no reason says so rather than quoting nothing", async () => {
-    const result = await askWithReview({
-      by: "alice",
-      at: "2026-09-12T13:20:00Z",
-      state: "approved",
-      version: 4,
-    });
-    const lines = result.text.split("\n");
-
-    expect(lines[2]).toBe(
-      "alice approved this issue's spec at version 4 on 2026-09-12T13:20:00Z, and gave no reason."
-    );
-  });
-
-  test("the reason is printed as the server cut it, with no second cut here", async () => {
-    // The server cuts the reason by characters (firstCharacters in standing_review_advice.go),
-    // which is where the 500 is decided and proven. Cutting again here would count UTF-16 code
-    // units and could split a character the server kept whole, so the line prints what it was sent.
-    const reason = "é".repeat(500);
-    const result = await askWithReview({
-      by: "alice",
-      at: "2026-09-12T13:20:00Z",
-      state: "approved",
-      version: 4,
-      reason,
-    });
-
-    expect(result.text.split("\n")[2]).toBe(
-      `alice approved this issue's spec at version 4 on 2026-09-12T13:20:00Z: "${reason}"`
-    );
-  });
-
-  test("a carried review names the version Dispatch recorded on the carry (its carries_version), the carry's own time, and no reason", async () => {
-    const result = await askWithReview({
-      by: "alice",
-      at: "2026-09-14T09:05:00Z",
-      state: "approved",
-      version: 7,
-      // The stored reason is Dispatch's carry sentence, which the line never prints.
-      reason:
-        "Carried forward from the approval of version 5: the answer to a decision block was the whole change since it.",
-      // The line names `carried_from_version`, the version Dispatch recorded on the carry (the
-      // person's approval), whatever version the stored reason names. Only a carried review has
-      // the field, so it is what says the review is one.
-      carried_from_version: 5,
-    });
-    const lines = result.text.split("\n");
-
-    expect(lines.slice(2, 4)).toEqual([
-      "alice's approval of this issue's spec was carried forward from the approval of version 5, and Dispatch recorded that carry on 2026-09-14T09:05:00Z.",
-      changedSince,
-    ]);
-    expect(result.text).not.toContain("version 7");
-    expect(result.text).not.toContain("the answer to a decision block");
-  });
-
-  test("the cadence line stays last", async () => {
-    const result = await executeWrite(
-      "dispatch_ask",
-      askArgs,
-      advice({
-        session_writes_since_human: 3,
-        suggestions: emptyCheck,
-        standing_review: {
-          by: "alice",
-          at: "2026-09-12T13:20:00Z",
-          state: "approved",
-          version: 4,
-          reason: "The rollback path is named.",
-        },
-      })
-    );
-    const lines = result.text.split("\n");
-
-    expect(lines.slice(0, 5)).toEqual([
-      askedLine,
-      noRelatedLine,
-      'alice approved this issue\'s spec at version 4 on 2026-09-12T13:20:00Z: "The rollback path is named."',
-      changedSince,
-      followsLine,
-    ]);
-    expect(lines.at(-1)).toStartWith("Posted. You've sent 3 messages on DSP-42");
-  });
-
-  test("advice carrying no review prints nothing new", async () => {
-    const result = await executeWrite("dispatch_ask", askArgs, advice({ suggestions: emptyCheck }));
-
-    expect(result.text).toBe([askedLine, noRelatedLine, followsLine].join("\n"));
   });
 });
 

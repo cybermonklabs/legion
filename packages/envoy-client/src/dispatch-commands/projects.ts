@@ -56,14 +56,13 @@ export async function projectCommand(context: CommandContext): Promise<DispatchT
   const projectDefault = namedPerson(project.default_assignee);
   return withWriteRecipients(
     {
-      // The default assignee is on the create's own line: the project's unowned work lands on
-      // that person, and every question on an issue nobody holds reaches them, so the agent
-      // reads who that is without a second command.
+      // The default is returned with the project. It receives questions without an explicit
+      // recipient on an issue nobody holds.
       text:
         `Created project ${project.key} (${project.name}) at ${project.created_at}: ${href}` +
         (projectDefault === undefined
           ? ""
-          : `\nIts unowned work lands on ${projectDefault}: a question on an issue nobody holds reaches them.`),
+          : `\nIts unowned work lands on ${projectDefault}: a question without an explicit recipient on an issue nobody holds reaches them.`),
       details: {
         project: project.key,
         name: project.name,

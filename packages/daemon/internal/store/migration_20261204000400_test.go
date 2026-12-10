@@ -46,7 +46,10 @@ func runTheWaysBackInOrder(t *testing.T, conn *wayBackConn, wayBacks ...releaseW
 // (20261203182606_release_suspends_claims), then the release that keys a pod resume by its claim
 // (20261203182604_pod_resume_claim), then the release that marks a claim's step suspension and
 // records a delivery's agent (20261203131223_step_suspension_and_delivery_agent). A rollback past
-// them runs them before the way back of every older release, whatever their stamps.
+// them runs them before the way back of every older release, whatever their stamps, and after
+// the launch profile's, the published controller notices', the step commits'
+// (20261208143936_step_commits), the status write ids' conversion and the sign-off wake's ways
+// back, in that order where the rollback runs them.
 func runTheClaimTokenWaysBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	runTheWaysBackInOrder(t, conn,
@@ -61,8 +64,9 @@ func runTheClaimTokenWaysBack(t *testing.T, conn *wayBackConn) {
 // (docs/kubernetes.md): tree run, delivery branch, waited starts, step wait, held task, claim
 // session agent, phase step key, outbox kinds, stacked merge record, branch refusals, pull requests
 // by task, then task copies. A rollback first runs the launch profile's, the published controller
-// notices' and the sign-off wake's ways back, then the three of runTheClaimTokenWaysBack, where
-// its store holds them, since their releases reached main later.
+// notices', the step commits', the status write ids' conversion and the sign-off wake's ways back,
+// then the three of runTheClaimTokenWaysBack, where its store holds them, since their releases
+// reached main later.
 // The tree run's way back runs before block B of the done-by-checks way back, which drops
 // issues.tree_generation, a column the functions the tree run's migration writes read.
 func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBackConn) {

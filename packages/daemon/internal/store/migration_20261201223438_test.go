@@ -36,14 +36,17 @@ const (
 // each open request, each issue whose merge read was pending, and each issue whose confirmation
 // was not taken. Each is seeded alone, so a list is held to its own rows and the two others print
 // empty. It deletes the rows the release before cannot read, the requests, the merge reads and
-// the merge-unread notices, and keeps every other notice. The store is migrated through the outbox
-// kinds' 20261203030347, and the ways back of the migrations it holds above this one run first,
-// newest release first: the published controller notices' 20261202161332, whose release reached
-// main after the others it holds, then the outbox kinds', which
-// writes outbox_kind_check again from its table, the stacked merge record's
+// the merge-unread notices, and keeps every other notice.
+// The store is migrated through the outbox kinds' 20261203030347, so it holds six migrations above
+// this one, and their ways back run before this one, newest release first: the published controller
+// notices' 20261202161332, whose release reached main after the others it holds, then the outbox
+// kinds', which writes outbox_kind_check again from its table, the stacked merge record's
 // 20261203030000_merged_into_issue_base, the branch refusals' and
-// 20261202072700_pull_requests_by_task's, which write no check, and the task copies', which
-// writes the check again last, over the seeded merge read, which both lists keep.
+// 20261202072700_pull_requests_by_task's, which write no check, and the task copies', which writes
+// the check again last, over the seeded merge read, which both lists keep.
+// No later migration's way back runs here; in a real rollback each one the store recorded runs
+// before theirs, newest release first, and one with no way back, such as the index of pod
+// releases, stays.
 // It is then exactly the store the release before migrated, every migration below this one, which
 // is the store that release boots on.
 //
@@ -166,8 +169,9 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // controller notices' 20261202161332 (runThePublishedControllerNoticesWayBack), then
 // 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim, then
 // 20261203131223_step_suspension_and_delivery_agent (runTheClaimTokenWaysBack), then those from
-// the tree run's down to the task copies' (runTheWaysBackFromTheTreeRunThroughTheTaskCopies). So
-// the release before done-by-checks is the database of every migration below 20261201223437.
+// the tree run's down to the task copies' (runTheWaysBackFromTheTreeRunThroughTheTaskCopies).
+// So the release before done-by-checks is the database of every migration below
+// 20261201223437.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.

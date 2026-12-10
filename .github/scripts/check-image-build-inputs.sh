@@ -37,7 +37,7 @@
 # What it does not read: a file a build reads by path at run time rather than imports (the
 # skills pi-plugin-prepack.sh stages, which `COPY skills skills` puts in place; a JSON schema a
 # generator opens), save where the build script reports it itself (claude-envoy's
-# buildLegionPlugins); a file another stage writes, which counts as not copied; and how a build
+# buildLegionPlugin); a file another stage writes, which counts as not copied; and how a build
 # resolves what node_modules holds.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-image-build-inputs.sh

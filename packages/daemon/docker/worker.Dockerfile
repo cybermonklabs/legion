@@ -140,8 +140,6 @@ ARG MISE_VERSION=v2026.8.12
 # command reports a good signature from release key 24853EC9F655CE80B48E6C3A8B81C9D17413A06D
 # (published at https://mise.jdx.dev/gpg-key.pub, and at keys.openpgp.org by the same fingerprint).
 ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
-# A fork of jj, at a release built from sjawhar/jj#9 on top of sjawhar/jj#8, sjawhar/jj#7,
-# sjawhar/jj#6, sjawhar/jj#5, sjawhar/jj#4 and sjawhar/jj#3.
 # sjawhar/jj#3 gives jj 0.46 a gix-pack that maps each pack, index and multi-pack-index in 8 MiB
 # chunks and keeps the chunks reads mark within 512 MiB (JJ_PACK_MAPPED_LIMIT sets another
 # budget): under gVisor a whole mapping counts as the pod's memory once one page of it is read.
@@ -157,10 +155,17 @@ ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
 # preserving AccessDenied skips), so a checkout of a large tree under gVisor takes a fifth to a
 # half of the time 0.46.0-sami.20261127-111037 takes, depending on the node's machine family and
 # disk.
-# A later pin must carry all seven, or one jj command on a large pack fills an issue pod again, a
-# role's merge silently reverts work, a fresh workspace's import takes about an hour, or a large
-# tree's checkout takes two to five times as long again.
-ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261128-120945
+# jj fetches a tree, blob or symlink a partial clone lacks through the configured git and the
+# repository's promisor remotes, where that git may use the remote's transport, batching a
+# checkout's or merge's known missing inputs. The daemon provisions a reviewer's clone with a jj
+# whose git may use https alone, and that clone's promisor remote, the issue's shared clone, is a
+# local path, so provisioning still fetches the trees and blobs its jj reads first (the workspace
+# package's fetchReviewTrees and fetchHeadBlobs).
+# A later pin must retain these fixes, or one jj command on a large pack fills an issue pod again,
+# a role's merge silently reverts work, a fresh workspace's import
+# takes about an hour, a large tree's checkout takes two to five times as long again, or a checkout
+# or merge in a partial clone stops again on an object the clone lacks.
+ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261209-063922
 ARG GH_TOOL=gh@2.98.0
 # github/gh-stack, the `gh stack` extension (GitHub's stacked pull requests), at the release this
 # pin names, as a `github:<owner>/<repo>@<version>` pin the tools stage reads as it reads .omp-pin.
@@ -176,18 +181,20 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
-# Oh My Pi's was read at its 18.18.6-sami.20261206-172929 pin, jj's at its
-# 0.46.0-sami.20261128-120945 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
+# Oh My Pi's was read at its 18.18.6-sami.20261209-063202 pin, jj's at its
+# 0.46.0-sami.20261209-063922 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
 # gh's is also its line in the release's gh_<version>_checksums.txt, and `gh attestation verify
 # <archive> --repo cli/cli` verified that archive against cli/cli's
 # deployment.yml workflow. Oh My Pi's archive verifies the same way against the fork's
 # sami-build.yml workflow at refs/heads/release-candidate (`gh attestation verify <archive> --repo
-# cybermonklabs/oh-my-pi`); the jj release carries no attestation (the command answers 404). A
-# bump repeats those reads.
-ARG OMP_SHA256=74db9d18965490b9ad69cc2cece26301f78d3e496182a3ff2e9f3a461d4430a0
-ARG JJ_SHA256=7de9194d37b14ff2c1dc9271fbfb1f72622653a686feb7f83e80c229d207e565
+# cybermonklabs/oh-my-pi`). The jj archive verifies against the fork's sami-build.yml workflow
+# at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
+# c3e850bd1a43e06b73f9117ab4041de5d3b81b46 --source-ref refs/heads/sami
+# --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
+ARG OMP_SHA256=24648f638424fa30434a5c8ee8bbec5fd9525f885e9bd70764e4acfd24537bf1
+ARG JJ_SHA256=2ebea8b4c827ce6c302e034baa7c5a6666d6ac7f3dcab8759f3e9cf5cd120a2f
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
 # ships bare binaries, `linux-amd64`, no archive). Read on 2026-11-22 as the `digest` GitHub's API
@@ -560,7 +567,7 @@ RUN contract="$(bash /repo/scripts/daemon-contract.sh)" \
 # stage's final step refuses a plugin file anyone but root can write.
 COPY .bun-version /repo/.bun-version
 # The build reports bun.lock as the read behind each community skill it copies into a role's plugin
-# (buildLegionPlugins), since the lockfile decides which release the install put in node_modules.
+# (buildLegionPlugin), since the lockfile decides which release the install put in node_modules.
 # plugin-deps put the same file at /repo/bun.lock and installed from it, but this stage copies it
 # itself: .github/scripts/check-image-build-inputs.sh counts a file a build reports reading as in
 # place only where a COPY of the build's own stage, above its step, puts it there.

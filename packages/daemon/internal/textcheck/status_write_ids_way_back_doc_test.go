@@ -3,6 +3,8 @@ package textcheck
 // This test reads the status-write-ids migration through migrations.WayBack, as the other ways
 // back of this package do, and the guide and the rollback files under ../../../.., so those are its
 // rows.
+//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestTheStatusWriteIDsWayBackIsOneTextInTheHeaderAndTheRollbackFile (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
+//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestTheStatusWriteIDsWayBackIsOneTextInTheHeaderAndTheRollbackFile (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
 
 import "testing"
 
@@ -12,6 +14,7 @@ import "testing"
 // docs/rollbacks/20261207052802_status_write_ids.md, under "Rolling back the release that keeps the
 // identities of a next change's writes", which is where an operator reads it at a rollback.
 // internal/store's TestTheStatusWriteIDsMigrationAndItsWayBack runs the header's block.
+// A rollback runs 20261208143936_step_commits before this way back where it needs both.
 const (
 	statusWriteIDsVersion        = 20261207052802
 	statusWriteIDsWayBackSection = "Rolling back the release that keeps the identities of a next change's writes"
