@@ -843,8 +843,11 @@ func prune(ctx context.Context, db beginner) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	// A no-op once the transaction has committed or the savepoint has been released.
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	// A no-op once the transaction has committed or the savepoint has been released. It runs on
+	// the pass's context, which the process's shutdown ends (RunPrune), so a stop never waits on a
+	// rollback the database does not answer: once that context has ended, pgx closes the
+	// connection, and Postgres rolls back the transaction of a connection that is gone.
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
 		return 0, err
 	}
