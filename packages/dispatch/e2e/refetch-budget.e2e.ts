@@ -423,19 +423,12 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
 }
 
 /** GETs under `/api/` the first load of the citing page sends, a poll's own tick left out
- *  (`tagTimedPolls`): the 50 summaries and the 22 reads the page and its shell send whatever the
- *  message cites.
- *
- *  Three of those 22 are this part's: `/issues/<KEY>/decisions`, `/issues/<KEY>/coverage` and
- *  `/me/replies?issue=<KEY>&state=unread`. Today's header counts what waits on the reader as the
- *  new page's does, over the Dashboard's items (spec R5, the design's 11.1 row 6, root R45;
- *  `features/dashboard/useWaitingItems.ts`), where it once counted the open asks the issue read
- *  already carries. Its fourth read, the issue's asks, is the page's own
- *  (`issueAsksQuery`, `asks?state=all`), which the count takes the open asks from, so it adds
- *  nothing (the architect's ruling of 2026-12-04,
- *  dispatch://INFRA-6758/comment/b80ff95e-b8cb-40db-a07c-5b8c98966c66). The count is drawn on
- *  every tab of today's page, so no view of it pays less. */
-const FIRST_LOAD_GETS = 72;
+ *  (`tagTimedPolls`): `main`'s own 70, with the first page of the Conversation's comment threads
+ *  (`comments?limit=100&order=activity`) that #7761 added, and the three reads of the header's
+ *  waiting count, which reads `/issues/<KEY>/decisions`, `/issues/<KEY>/coverage` and
+ *  `/me/replies?issue=<KEY>&state=unread` on every tab. Its fourth read, the issue's asks, shares
+ *  the page's `asks?state=all` read and adds nothing. No other request bound changes. */
+const FIRST_LOAD_GETS = 73;
 
 // The status mark adds no read to a page's first load, since each cited issue's mark comes with the
 // summary its name is read from. A tick of the credential list's or the agent registry's 15 s poll

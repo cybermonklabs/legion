@@ -2,9 +2,15 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -440,5 +446,196 @@ func TestUserThreadsLoginReadsALoginAsCanonicalLoginDoes(t *testing.T) {
 		if want := model.CanonicalLogin(login); read != want {
 			t.Errorf("user_threads_login(%q) = %q, want %q, the login model.CanonicalLogin reads", login, read, want)
 		}
+	}
+}
+
+// The filters must select before counting and paging, and must not confuse a token's
+// recorded act with the credential used to read the page.
+type answerFilterFixture struct {
+	handler                  http.Handler
+	root, child, leaf, other string
+	asks                     []model.Ask
+}
+
+func newAnswerFilterFixture(t *testing.T) answerFilterFixture {
+	t.Helper()
+	handler, database := newTestHandlerWithStore(t)
+	root := createInteractionIssue(t, handler, "TEST", "Filter root", "A spec")
+	child := createAnswerListIssue(t, handler, "Filter child")
+	leaf := createAnswerListIssue(t, handler, "Filter leaf")
+	other := createInteractionIssue(t, handler, "OTHER", "Other project", "A spec")
+	for _, link := range [][2]string{{child.Key, root.Key}, {leaf.Key, child.Key}} {
+		if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+link[0], map[string]any{"parent": link[1]}, "alice"); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"parent":"`+link[1]+`"`) {
+			t.Fatalf("parent: %d %s", response.Code, response.Body)
+		}
+	}
+	token := mintPersonalToken(t, handler, "alice", "decision-reader", []string{model.ScopePerson})
+	f := answerFilterFixture{handler: handler, root: root.Key, child: child.Key, leaf: leaf.Key, other: other.Key}
+	for index, key := range []string{root.Key, child.Key, leaf.Key, other.Key} {
+		ask := createAnswerListAsk(t, handler, key, fmt.Sprintf("Filter question %d", index))
+		var answered *httptest.ResponseRecorder
+		if index == 1 || index == 3 {
+			answered = answerAsToken(t, handler, ask.ID, token.Token, "", map[string]any{"text": "Recorded answer"})
+		} else {
+			answered = dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{"text": "Recorded answer"}, "alice")
+		}
+		if answered.Code != http.StatusOK {
+			t.Fatalf("answer: %d %s", answered.Code, answered.Body)
+		}
+		f.asks = append(f.asks, ask)
+	}
+	document := createProjectDocument(t, handler, "OTHER", "Filter document", "# Filter document\n")
+	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{"question": "Document filter question", "actor": sessionActor()})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("document ask: %d %s", created.Code, created.Body)
+	}
+	docAsk := decodeBody[model.Ask](t, created)
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+docAsk.ID+"/answer", map[string]any{"text": "Document answer"}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("document answer: %d %s", response.Code, response.Body)
+	}
+	f.asks = append(f.asks, docAsk)
+	// Times are fixture state, not the wall clock. Both halves of the list must use
+	// the recorded write's time, not the ask's creation or current answer time.
+	for index, ask := range f.asks {
+		at := time.Date(2026, 1, index+1, 12, 0, 0, 0, time.UTC)
+		if _, err := database.Pool.Exec(context.Background(), `update events set created_at=$2 where type='ask.answered' and payload->>'id'=$1`, ask.ID, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f
+}
+
+func (f answerFilterFixture) require(t *testing.T, query string, indices ...int) {
+	t.Helper()
+	response := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers"+query, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: %d %s", query, response.Code, response.Body)
+	}
+	page := decodeBody[myAnswersRead](t, response)
+	if len(page.Rows) != len(indices) || page.Total != len(indices) {
+		t.Fatalf("%s: rows=%d total=%d want %d: %s", query, len(page.Rows), page.Total, len(indices), response.Body)
+	}
+	for index, row := range page.Rows {
+		if row.AskID != f.asks[indices[index]].ID {
+			t.Fatalf("%s row %d = %+v want %s", query, index, row, f.asks[indices[index]].ID)
+		}
+	}
+}
+
+func TestMyAnswersFiltersByProject(t *testing.T) {
+	t.Parallel()
+	f := newAnswerFilterFixture(t)
+	f.require(t, "?project=TEST", 2, 1, 0)
+	f.require(t, "?project=OTHER", 4, 3)
+	f.require(t, "?project=TEST&project=OTHER", 4, 3, 2, 1, 0)
+	f.require(t, "?project=NONE")
+	f.require(t, "?project=TEST&root="+f.child+"&through_token=yes", 1)
+	page := getMyAnswers(t, f.handler, "alice", "?project=TEST&limit=1&offset=1")
+	if page.Total != 3 || len(page.Rows) != 1 || page.Rows[0].AskID != f.asks[1].ID {
+		t.Fatalf("filter before paging: %+v", page)
+	}
+}
+
+func TestMyAnswersFiltersByRoot(t *testing.T) {
+	t.Parallel()
+	f := newAnswerFilterFixture(t)
+	f.require(t, "?root="+f.root, 2, 1, 0)
+	f.require(t, "?root="+f.child, 2, 1)
+	f.require(t, "?root=TEST-999999")
+	f.require(t, "?root="+f.child+"&project=OTHER")
+	f.require(t, "?root="+f.child+"&through_token=no", 2)
+}
+
+func TestMyAnswersFiltersByThroughToken(t *testing.T) {
+	t.Parallel()
+	f := newAnswerFilterFixture(t)
+	f.require(t, "?through_token=yes", 3, 1)
+	f.require(t, "?through_token=no", 4, 2, 0)
+	f.require(t, "?through_token=decision-reader", 3, 1)
+	f.require(t, "?through_token=absent")
+	f.require(t, "?through_token=decision-reader&project=TEST", 1)
+}
+
+func TestMyAnswersFiltersByTime(t *testing.T) {
+	t.Parallel()
+	f := newAnswerFilterFixture(t)
+	f.require(t, "?since=2026-01-03T12:00:00Z", 4, 3, 2)
+	f.require(t, "?until=2026-01-02T12:00:00Z", 1, 0)
+	f.require(t, "?since=2026-01-03T12:00:00.000000001Z", 4, 3)
+	f.require(t, "?until=2026-01-03T11:59:59.999999999Z", 1, 0)
+	f.require(t, "?since=2026-01-03T12:00:00.000000001Z&until=2026-01-03T12:00:00.000000999Z")
+	f.require(t, "?since=2026-01-02T12:00:00Z&until=2026-01-03T12:00:00Z", 2, 1)
+	f.require(t, "?since=2027-01-01T00:00:00Z")
+	f.require(t, "?project=TEST&root="+f.root+"&through_token=yes&since=2026-01-02T12:00:00Z&until=2026-01-03T12:00:00Z", 1)
+	for _, query := range []string{"?since=yesterday", "?until=tomorrow", "?since=2026-01-03T12:00:00Z&until=2026-01-02T12:00:00Z"} {
+		response := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers"+query, nil, "alice")
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("%s: %d %s", query, response.Code, response.Body)
+		}
+	}
+}
+
+func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
+	t.Parallel()
+	f := newAnswerFilterFixture(t)
+	f.require(t, "", 4, 3, 2, 1, 0)
+	v1 := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers", nil, "alice")
+	v2 := dispatchRequest(t, f.handler, http.MethodGet, "/api/v2/me/answers", nil, "alice")
+	var old struct {
+		Items []map[string]any `json:"items"`
+		Total int              `json:"total"`
+	}
+	var current struct {
+		Rows  []map[string]any `json:"rows"`
+		Total int              `json:"total"`
+	}
+	if err := json.Unmarshal(v1.Body.Bytes(), &current); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(v2.Body.Bytes(), &old); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range current.Rows {
+		delete(row, "project")
+		delete(row, "root")
+	}
+	if !reflect.DeepEqual(current.Rows, old.Items) || current.Total != old.Total {
+		t.Fatalf("v1's existing properties differ from the frozen v2 row: v1=%s v2=%s", v1.Body, v2.Body)
+	}
+	response := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers?project=TEST", nil, "alice")
+	var read struct {
+		Rows []struct {
+			Project string `json:"project"`
+			Root    string `json:"root"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
+		t.Fatal(err)
+	}
+	if len(read.Rows) != 3 || read.Rows[0].Project != "TEST" || read.Rows[0].Root != f.root {
+		t.Fatalf("filtered issue metadata: %s", response.Body)
+	}
+}
+
+func TestMyAnswersFiltersIncludeReplies(t *testing.T) {
+	t.Parallel()
+	f := newAnswerFilterFixture(t)
+	posted := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.root+"/comments", map[string]any{
+		"ask_id": f.asks[0].ID, "body": "A reply in the tree",
+	}, "alice")
+	if posted.Code != http.StatusCreated {
+		t.Fatalf("reply: %d %s", posted.Code, posted.Body)
+	}
+	reply := decodeBody[model.Comment](t, posted)
+	outside := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.other+"/comments", map[string]any{
+		"ask_id": f.asks[3].ID, "body": "A later reply outside the tree",
+	}, "alice")
+	if outside.Code != http.StatusCreated {
+		t.Fatalf("outside reply: %d %s", outside.Code, outside.Body)
+	}
+	query := "?project=TEST&root=" + f.root + "&through_token=no&since=" + url.QueryEscape(reply.CreatedAt.Format(time.RFC3339Nano))
+	page := getMyAnswers(t, f.handler, "alice", query)
+	if page.Total != 1 || len(page.Rows) != 1 || page.Rows[0].Kind != "reply" || page.Rows[0].Reply == nil || page.Rows[0].Reply.ID != reply.ID {
+		t.Fatalf("reply filters: %+v", page)
 	}
 }

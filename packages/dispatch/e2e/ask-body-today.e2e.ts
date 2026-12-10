@@ -1382,7 +1382,7 @@ function shapedStatements(data: AskTodaySeed): string[] {
 }
 
 // SLOW(>=2s): cold loads of nine surfaces, plus the tab and margin's staged Change reads.
-test("each surface sends main's reads and no other", async ({ context }) => {
+test("surfaces batch statement reads and defer Change reads until sending", async ({ context }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   test.setTimeout(120_000);
   const data = await seed();
@@ -1483,11 +1483,8 @@ test("today's Decisions tab and Spec margin draw every statement's first line fr
   }
 });
 
-/** Main's shell reads and the issue, Inbox, Conversation, answer and document reads its surfaces
- *  already use, the one read R21 adds and the two a decision block's card adds (its question
- *  read where its card is drawn outside its block, and the picture it holds). In
- *  particular a document read here must be for the document actually drawn, never another
- *  document on a surface that shows only a decision card. */
+/** Each surface sends only its existing reads and the header's approved reads, batches statement
+ *  reads, and loads the ask or Decisions records it draws. */
 function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string): void {
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
@@ -1543,10 +1540,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
   const decisionsTab = surface === "decisions";
-  // The person's decision is an answered ask block of the spec (the seed's `person` case), which
-  // the Conversation and the reader's Answers draw with its answer. That answer cites the ask it
-  // settles and the statement it shaped, so each link reads its target as main's `RefLink` does
-  // for any answer that cites them.
+  // The person's answer cites the ask it settles and the statement it shaped, so each link
+  // reads its target as any answer's reference does.
   const citedByPersonAnswer = (sent: URL, path: string) =>
     path === askRead(data.asks.answered) ||
     (sent.pathname === `${api}/references` &&
@@ -1555,9 +1550,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const allowed = (path: string) => {
     const sent = new URL(path, "http://ask-body.test");
     if (shell.has(sent.pathname)) return true;
-    // A decision block's card drawn outside its block - a row of the drawer, a turn of the
-    // Conversation, the Decisions tab - reads the block's question with its writer's marks from
-    // the block's document (`useBlockQuestion`), and draws the picture that question holds.
+    // A decision block's card outside its block reads the block's question and its picture.
     if (path === `${specArtifact}/text?blocks=true` || path === picture) return true;
     if (sent.pathname === `${api}/me/replies`) {
       return (
@@ -1567,8 +1560,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     }
     if (inbox) {
       if (surface === "ThreadBody") return replyPaneReads.has(path);
-      // The reading view draws the one row it opened, as the column beside the list does: the
-      // pane's read of that row's own ask, and nothing for the rows it hides with the list.
+      // The reading view reads its one open row, not the rows it hides with the list.
       if (surface === "Inbox reading view below the split width") {
         return path === askRead(data.asks.byOption.id);
       }
@@ -1578,9 +1570,6 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       }
       return false;
     }
-    // The Answered by you page, which `/answers` opens (`features/answers/AnswersPage.tsx`): the
-    // answers read, which makes its rows, the read of the ask whose answer Change answer opens,
-    // and the targets the person's answer cites (`citedByPersonAnswer`).
     if (answers) {
       return (
         sent.pathname === `${api}/me/answers` ||
@@ -1588,10 +1577,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
         citedByPersonAnswer(sent, path)
       );
     }
-    // The header's pull request, with its state and its checks, which today's issue page draws
-    // in its one state line on every tab (dispatch://INFRA-6758; the reviewed design's Part 2,
-    // 11.1 row 5), where main's page read none of them: the read of the pull request the seed's
-    // repository holds (`seedDashboard`), and of its head's check runs and workflow runs.
+    // The header's pull request, its head's check runs and its workflow runs.
     if (
       /^\/api\/github\/rest\/repos\/acme\/dashboard-[0-9a-f]{8}\/(pulls\/\d+|commits\/[0-9a-f]{40}\/check-runs|actions\/runs)$/.test(
         sent.pathname
@@ -1599,15 +1585,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     ) {
       return true;
     }
-    // The header's count of what waits on the reader, which today's page draws on every tab as
-    // the new page's does (spec R5, the reviewed design's Part 2, 11.1 row 6, root R45), where
-    // `main`'s page counted the open asks the issue read already carries and read none of
-    // these: the issue's decisions, its coverage, and the comments of the document its decisions
-    // stand in, the spec, which hold the Changes among those items
-    // (`features/dashboard/useWaitingItems.ts`). The reader's unread replies are allowed above,
-    // beside the shell's own read of them, and the issue's asks are the page's own read, which
-    // the count takes the open ones from (the architect's ruling of 2026-12-04,
-    // dispatch://INFRA-6758/comment/b80ff95e-b8cb-40db-a07c-5b8c98966c66).
+    // The header counts the Dashboard's waiting items on every issue tab. Its asks share the
+    // page's read; these are the decisions, coverage and changes in their document.
     if (
       path === `${issue}/decisions` ||
       path === `${issue}/coverage` ||
@@ -1618,17 +1597,12 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (issuePage.has(path) || (data.holds.treeRead && path === `${issue}/tree`)) return true;
     if (askReads.has(path)) return true;
     if (specSurface && document.has(path)) return true;
-    // The person's decision is an ask block of the spec's `## Decisions` part, so the spec reads
-    // that ask as it reads each ask block it draws.
+    // The spec reads the person's decision as it reads every ask block it draws.
     if (specSurface && path === askRead(data.decisions.person)) return true;
     if (specSurface || decisionsTab) {
       if (path === `${issue}/decisions`) return true;
-      // R21's one new read, which the count below holds to one batch of every statement.
+      // R21's one new read, held below to one batch of every statement.
       if (sent.pathname === `${api}/reference-targets`) return true;
-      // A decision's text reads each reference it cites by its own link (`RefLink`), as main's
-      // does, and the seed's texts cite the very statements their decisions shaped, so such a
-      // read is the request a statement line would send if it read its own words. The card
-      // reads none (`withStatementTexts`), but a request cannot say which of the two sent it.
       const target = sent.searchParams.get("to");
       if (
         sent.pathname === `${api}/references` &&
@@ -1645,13 +1619,14 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     return (
       conversationTab &&
       (path === `${issue}/asks?state=all&thread=1` ||
+        path === `${issue}/comments?limit=100&order=activity` ||
         [`${issue}/messages`, `${issue}/handoffs`, picture].includes(path) ||
         (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
     );
   };
   expect(
     paths.filter((path) => !allowed(path)),
-    `${surface} sent reads absent on main`
+    `${surface} sent reads absent on main or outside the header's approved additions`
   ).toEqual([]);
   // R21: a list of decision cards reads the first lines of the statements its decisions shaped
   // in one batch, so a surface that draws one sends that read at most once on its load, naming

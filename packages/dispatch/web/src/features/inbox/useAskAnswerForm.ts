@@ -5,6 +5,7 @@ import {
   type ReactNode,
   type SetStateAction,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useRef,
@@ -54,6 +55,7 @@ import {
 } from "../doc/form-refusals";
 import { reviewReadKeys } from "../doc/review-reads";
 import { isViewer } from "../refs/actor";
+import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { ownWords } from "../threads/quote-reply";
 import { stoppedNote } from "../writes/useKeyedWrite";
 import { answerAskInput } from "./answer-ask";
@@ -409,7 +411,12 @@ export function useAskAnswerForm({
   const { host: inboxHost, inInbox, onAttach: onFormAttached } = useInboxAskForm();
   // The Inbox holds the answer by ask through the read after its Send.
   const inboxHold = useInboxSendHold(AskAnswerWritesContext, "answer", ask.id);
-  const viewer = useQuery(whoAmIQuery()).data?.login;
+  // A card far off the screen in a long list (`ReferenceReadsHeld`) reads who is signed in as the
+  // cache holds it, without following the read.
+  const viewer = useQuery({
+    ...whoAmIQuery(),
+    subscribed: !useContext(ReferenceReadsHeld),
+  }).data?.login;
   // The picks the host opened the form with, taken once: later renders leave the reader's own
   // picks alone.
   const [selected, setSelected] = useState<string[]>(() => [...(initiallySelected ?? [])]);

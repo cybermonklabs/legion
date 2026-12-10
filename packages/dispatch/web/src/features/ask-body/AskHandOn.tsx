@@ -37,6 +37,7 @@ import {
   badgeSelectPageTrigger,
   badgeSelectPageWrapper,
 } from "../issue/badge-select";
+import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { Timestamp } from "../refs/Timestamp";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { ASK_HAND_ON_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
@@ -153,7 +154,13 @@ function HandOnControl({
   // shell reads it before any page draws.
   const viewer = useQuery({ ...whoAmIQuery(), enabled: framed }).data?.login;
   const [wanted, setWanted] = useState(false);
-  const people = useQuery({ ...usersQuery(), enabled: wanted });
+  // A card far off the screen in a long list (`ReferenceReadsHeld`) follows the people list no
+  // more than it reads it, until it comes near.
+  const people = useQuery({
+    ...usersQuery(),
+    enabled: wanted,
+    subscribed: !useContext(ReferenceReadsHeld),
+  });
   const [open, setOpen] = useState(false);
   const page = usePageWords();
   // The trigger is held (`aria-disabled`, which keeps the focus on it) from the pick until the

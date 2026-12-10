@@ -97,6 +97,10 @@ On a phone, a byline's agent name truncates only between whole words.
 A trailing issue key remains whole.
 Ages and reference separators stay with their neighbouring words.
 
+Anchored comment and decision cards keep their wanted positions beside the document, moving down only to leave an 8 px gap below the preceding card.
+Each region stacks its cards in the order its caller passes them; the stack does not sort them into document order.
+After a change reaches the page, the cards must not overlap after two completed rendering frames, and their Keep, Change and reply/open controls must remain topmost at their centres.
+
 A live document's editor is a multiline textbox named `Document editor` from its first visible batch.
 Its accessible name does not wait for the remaining document blocks to finish building.
 

@@ -61,6 +61,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { appQueryClient } from "./__tests__/app-query-client";
+import { commentThreadPage } from "./__tests__/comment-fixture";
 import {
   commentA,
   commentB,
@@ -291,6 +292,7 @@ function answerIssueReads(): () => void {
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([commentA, commentB]),
+    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([commentA, commentB])),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),
