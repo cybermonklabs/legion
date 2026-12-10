@@ -344,11 +344,12 @@ func TestWorkerFetchesOnlyWhatItLacks(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
 	// A chain of 200 commits on main, one tree, each pushed under a fixture ref.
-	tree := o.Git(t, work, "rev-parse", o.SHA("main")+"^{tree}")
-	chain := []string{o.SHA("main")}
-	for i := range 200 {
-		chain = append(chain, o.Git(t, work, "commit-tree", "-p", chain[len(chain)-1], "-m", fmt.Sprintf("chain %d", i), tree))
+	links := make([]mergewindowtest.ImportedCommit, 200)
+	for i := range links {
+		links[i] = mergewindowtest.ImportedCommit{Parent: fmt.Sprintf("#%d", i-1), Message: fmt.Sprintf("chain %d", i)}
 	}
+	links[0].Parent = o.SHA("main")
+	chain := append([]string{o.SHA("main")}, o.Import(t, work, links...)...)
 	o.Push(t, work, chain[1:]...)
 	gitDir := t.TempDir()
 	clone := filepath.Join(gitDir, "o", "r")
@@ -454,16 +455,20 @@ func TestAnswersStayWithinTheirBounds(t *testing.T) {
 	// that each change every one of them, and answers the base and the head.
 	conflicting := func(names []string) (base, head string) {
 		t.Helper()
-		commit := func(parent, text string) string {
-			t.Helper()
+		files := func(text string) map[string]string {
 			files := make(map[string]string, len(names))
 			for _, name := range names {
 				files[name] = text + "\n"
 			}
-			return o.Commit(t, work, parent, text, files)
+			return files
 		}
-		root := commit(o.SHA("main"), "root")
-		return commit(root, "main"), commit(root, "head")
+		shas := o.Import(t, work,
+			mergewindowtest.ImportedCommit{Parent: o.SHA("main"), Message: "root", Files: files("root")},
+			mergewindowtest.ImportedCommit{Parent: "#0", Message: "main", Files: files("main")},
+			mergewindowtest.ImportedCommit{Parent: "#0", Message: "head", Files: files("head")})
+		root, base, head := shas[0], shas[1], shas[2]
+		o.Push(t, work, root, base, head)
+		return base, head
 	}
 	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 8))
 	defer server.Close()

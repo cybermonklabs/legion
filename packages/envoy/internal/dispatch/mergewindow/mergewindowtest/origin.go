@@ -8,15 +8,21 @@
 package mergewindowtest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -195,8 +201,8 @@ func (o *Origin) try(ctx context.Context, dir string, args ...string) error {
 	return nil
 }
 
-// command is the git command GitWithEnv and try run: git with the fixture's committer, in dir,
-// under the fixture's environment with env added.
+// command is the git command GitWithEnv, try and Import run: git with the fixture's committer,
+// in dir, under the fixture's environment with env added.
 func (o *Origin) command(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "user.name=CI test", "-c", "user.email=ci-test@example.com"}, args...)...)
 	cmd.Dir = dir
@@ -223,6 +229,76 @@ func (o *Origin) Commit(t testing.TB, work, parent, message string, files map[st
 	sha := o.Git(t, work, "rev-parse", "HEAD")
 	o.Push(t, work, sha)
 	return sha
+}
+
+// An ImportedCommit is one commit Import makes. Parent is a commit's SHA, or #<i> for the i-th
+// commit of the same Import, counted from 0, which must come before this one. Files are written
+// over Parent's tree, each slash-separated path with its content, as Commit writes them; with
+// none, the commit has Parent's tree.
+type ImportedCommit struct {
+	Parent, Message string
+	Files           map[string]string
+}
+
+// importCalls numbers the Import calls of the test binary, so that the refs one call writes are
+// never those of another on the same clone: fast-import refuses to move an existing ref to a
+// commit that does not descend from the one it names.
+var importCalls atomic.Int64
+
+// Import makes commits in work, a worktree Clone made, with one git fast-import, where Commit runs
+// several git commands for each commit, and answers their SHAs in order. Each commit has the
+// fixture's author and committer at the current second, as a commit Git makes has, its Message
+// ending in exactly one newline, as git commit-tree -m writes it, and each of its files mode
+// 100644, as Commit's writes give. fast-import commits on a ref, so each commit gets one of its
+// own under refs/imported/; work's worktree, index and HEAD stay as they are. Import pushes
+// nothing: Push sends the commits the origin must serve.
+//
+// It fails the test on a Parent #<i> that names no earlier commit of the call, on a path that
+// holds a newline or starts with a double quote, which fast-import would read as a quoted path,
+// and on a fast-import failure, with its output.
+func (o *Origin) Import(t testing.TB, work string, commits ...ImportedCommit) []string {
+	t.Helper()
+	call := importCalls.Add(1)
+	identity := fmt.Sprintf("CI test <ci-test@example.com> %d +0000", time.Now().Unix())
+	var stream bytes.Buffer
+	// data writes s in the exact-length form, which carries any bytes.
+	data := func(s string) { fmt.Fprintf(&stream, "data %d\n%s\n", len(s), s) }
+	for i, c := range commits {
+		from := c.Parent
+		if n, ok := strings.CutPrefix(c.Parent, "#"); ok {
+			j, err := strconv.Atoi(n)
+			if err != nil || j < 0 || j >= i {
+				t.Fatalf("Import: commit %d's parent %q names no earlier commit of the call", i, c.Parent)
+			}
+			from = fmt.Sprintf(":%d", j+1)
+		}
+		fmt.Fprintf(&stream, "commit refs/imported/%d/%d\nmark :%d\nauthor %s\ncommitter %s\n", call, i, i+1, identity, identity)
+		data(strings.TrimRight(c.Message, "\n") + "\n")
+		fmt.Fprintf(&stream, "from %s\n", from)
+		for _, path := range slices.Sorted(maps.Keys(c.Files)) {
+			if strings.Contains(path, "\n") || strings.HasPrefix(path, `"`) {
+				t.Fatalf("Import: path %q holds a newline or starts with a double quote, which fast-import would read as quoted", path)
+			}
+			fmt.Fprintf(&stream, "M 100644 inline %s\n", path)
+			data(c.Files[path])
+		}
+	}
+	// With no --cat-blob-fd, fast-import answers each get-mark on its stdout.
+	for i := range commits {
+		fmt.Fprintf(&stream, "get-mark :%d\n", i+1)
+	}
+	cmd := o.command(t.Context(), work, nil, "fast-import", "--quiet")
+	cmd.Stdin = &stream
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("git fast-import: %v\n%s%s", err, stdout.Bytes(), stderr.Bytes())
+	}
+	shas := strings.Fields(stdout.String())
+	if len(shas) != len(commits) {
+		t.Fatalf("git fast-import answered %d SHAs for %d commits: %q", len(shas), len(commits), stdout.String())
+	}
+	return shas
 }
 
 // Push pushes each of shas from work to the origin under refs/fixture/<sha>, which the worker
