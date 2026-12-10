@@ -174,7 +174,8 @@ func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
 					Statuses []map[string]json.RawMessage `json:"statuses"`
 				} `json:"record"`
 			}
-			if err := json.Unmarshal(text, &members); err != nil {
+			plain := inflate(t, text)
+			if err := json.Unmarshal(plain, &members); err != nil {
 				t.Fatal(err)
 			}
 			for field, member := range statusMembers {
@@ -183,7 +184,7 @@ func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
 					t.Errorf("the status has no %s, or loses it: %+v", field, decoded)
 				}
 				if _, ok := members.Record.Statuses[0][member]; !ok {
-					t.Errorf("the revision's text names the status's %s by no member %q: %s", field, member, text)
+					t.Errorf("the revision's text names the status's %s by no member %q: %s", field, member, plain)
 				}
 			}
 		})
