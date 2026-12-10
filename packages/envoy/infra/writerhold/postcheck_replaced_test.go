@@ -44,3 +44,24 @@ func TestThePostcheckRefusesMoreReplacedKeysThanWrites(t *testing.T) {
 	require.ErrorContains(t, err, "2 replaced")
 	require.ErrorContains(t, err, "1 writes")
 }
+
+// A kept stream that the command writes to accounts for replaced keys in the same way: a first
+// barrier put on a bucket without hold.barrier adds 1 message and advances last_seq by 1
+// (Writes 1, Replaced 0), while a put replacing an existing hold.barrier leaves messages unchanged
+// and advances last_seq by 1 (Writes 1, Replaced 1).
+func TestThePostcheckAccountsAKeptStreamsReplacedKeys(t *testing.T) {
+	was := StreamReading{Name: "KV_envoy_session_consumers", Created: time.Unix(1, 0), LastSeq: 10, Messages: 8}
+
+	first := StreamReading{Name: "KV_envoy_session_consumers", Created: time.Unix(1, 0), LastSeq: 11, Messages: 9}
+	require.NoError(t, compare(first.Name, was, first, Change{Kind: ChangeKept, Writes: 1, Replaced: 0}), "first barrier put adds 1 message")
+
+	replaced := StreamReading{Name: "KV_envoy_session_consumers", Created: time.Unix(1, 0), LastSeq: 11, Messages: 8}
+	require.NoError(t, compare(replaced.Name, was, replaced, Change{Kind: ChangeKept, Writes: 1, Replaced: 1}), "replacing barrier put leaves messages unchanged")
+
+	err := compare(replaced.Name, was, replaced, Change{Kind: ChangeKept, Writes: 1, Replaced: 0})
+	var refused *Refusal
+	require.ErrorAs(t, err, &refused, "replacing barrier put miscounted as a new key")
+	require.ErrorContains(t, err, "holds 8 messages")
+	require.ErrorContains(t, err, "0 replaced")
+	require.ErrorContains(t, err, "is 9")
+}

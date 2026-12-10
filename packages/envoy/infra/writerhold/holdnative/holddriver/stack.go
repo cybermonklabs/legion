@@ -1161,6 +1161,24 @@ func (s *stack) seedStreams(ctx context.Context) error {
 	return s.awaitStreamLeaders(ctx, createdNames)
 }
 
+// seedSessionConsumerKeys writes records into KV_envoy_session_consumers inside a real setup hold
+// so cases can verify operatorHeld bucket barrier reads on the one bucket Operator(held) grants
+// STREAM.MSG.GET on.
+func (s *stack) seedSessionConsumerKeys(ctx context.Context, records map[string]string) error {
+	return s.withSetupHold(ctx, func(ctx context.Context, nc *nats.Conn) error {
+		js, err := jetstream.New(nc)
+		if err != nil {
+			return fmt.Errorf("open JetStream: %w", err)
+		}
+		for _, k := range sortedMapKeys(records) {
+			if _, err := js.Publish(ctx, "$KV."+bus.SessionConsumersBucket+"."+k, []byte(records[k])); err != nil {
+				return fmt.Errorf("publish %s to %s: %w", k, bus.SessionConsumersBucket, err)
+			}
+		}
+		return nil
+	})
+}
+
 func (s *stack) awaitStreamLeaders(ctx context.Context, names []string) error {
 	waitCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()

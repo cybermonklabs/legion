@@ -34,7 +34,8 @@ type ArchiveState struct {
 // writes it made to it (Writes: since step 1 for a kept stream, after its create for a recreated
 // one, after the restore for a restored one), how many of those writes replaced a key the stream
 // already held (Replaced: a KV put to a key there raises last_seq and leaves the message count, as
-// `buckets create`'s sentinel replaces a restored archive's), and, for a restore, the archive's
+// `buckets create`'s sentinel replaces a restored archive's or a census barrier replaces an
+// existing hold.barrier), and, for a restore, the archive's
 // state (Archive) and the stream's own reading taken right after the restore, before any write
 // (Restored), which must be the archive's: the counts after the writes cannot tell a key the
 // restore lost and the command wrote again from one the command replaced. Replaced is never more
@@ -53,7 +54,9 @@ type Change struct {
 // reads every protected stream by name again and compares it with step1, the preflight's
 // readings, through changes, the command's account of each stream it changed (a stream changes
 // does not name was kept with no write):
-//   - a kept stream keeps its `created`, and its `last_seq` is step 1's plus the command's writes;
+//   - a kept stream keeps its `created`, its `last_seq` is step 1's plus the command's writes,
+//     and when the command wrote to it, its message count is step 1's plus those writes less the
+//     ones that replaced a key (Replaced);
 //   - a recreated stream has a `created` other than step 1's, and its `last_seq` is exactly the
 //     command's writes;
 //   - a restored stream's `created` is not compared, since no version keeps it the same way:
@@ -143,6 +146,10 @@ func compare(name string, was, now StreamReading, change Change) error {
 		}
 		if now.LastSeq != was.LastSeq+change.Writes {
 			return refusef(StepPostcheck, "%s's last_seq is %d, and step 1's %d plus the command's %d writes is %d", name, now.LastSeq, was.LastSeq, change.Writes, was.LastSeq+change.Writes)
+		}
+		if change.Writes > 0 && now.Messages != was.Messages+change.Writes-change.Replaced {
+			return refusef(StepPostcheck, "%s holds %d messages, and step 1's %d plus the command's %d writes less its %d replaced keys is %d",
+				name, now.Messages, was.Messages, change.Writes, change.Replaced, was.Messages+change.Writes-change.Replaced)
 		}
 	case ChangeRecreated:
 		if !was.Absent && now.Created.Equal(was.Created) {

@@ -205,7 +205,7 @@ func TestHoldThePostcheck(t *testing.T) {
 	holdBarrier(t, held, bus.RoleClaimBucket)
 
 	changes := map[string]Change{
-		selection: {Kind: ChangeKept, Writes: 1},
+		selection: {Kind: ChangeKept, Writes: 1, Replaced: 1},
 		interests: {Kind: ChangeRecreated, Writes: 1},
 		roles:     {Kind: ChangeRestored, Writes: 1, Archive: backup.ArchiveState, Restored: restored},
 	}

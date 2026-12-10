@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,8 +15,9 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -177,9 +179,10 @@ func metaLeaderMember(t *testing.T, hub Hub, declared Declared) int {
 }
 
 // The bucket barrier's read runs under exactly the held operator's grant on the session consumers'
-// bucket: it reads the stream's leader, puts hold.barrier.<hold id> and waits for its
-// acknowledgement, and then the caller reads, which sees a record written before. It fails when
-// the read sends a subject the held grant lacks, or reads before the barrier is acknowledged.
+// bucket: it reads the stream's leader, puts hold.barrier with the hold id, waits for its
+// acknowledgement and reads its hold id back, and then the caller reads, which sees a record
+// written before. It fails when the read sends a subject the held grant lacks, or reads before the
+// barrier is acknowledged.
 func TestTheBucketReadTakesTheBarrierUnderTheHeldGrant(t *testing.T) {
 	cluster, _ := heldGrantCluster(t)
 	ctx := rowContext(t)
@@ -192,7 +195,7 @@ func TestTheBucketReadTakesTheBarrierUnderTheHeldGrant(t *testing.T) {
 
 	var got string
 	require.NoError(t, ReadBucket(ctx, operator, "envoy_session_consumers", "hold1", func(ctx context.Context) error {
-		entry, err := kv.Get(ctx, "hold.barrier.hold1")
+		entry, err := kv.Get(ctx, kvrecords.HoldBarrierKey)
 		require.NoError(t, err, "the barrier was acknowledged before the read")
 		require.Equal(t, "hold1", string(entry.Value()))
 		got, err = lastBySubject(ctx, operator, "envoy_session_consumers", "K")
@@ -202,19 +205,133 @@ func TestTheBucketReadTakesTheBarrierUnderTheHeldGrant(t *testing.T) {
 	require.True(t, slices.Contains(streamNames(t, adminJS), "KV_envoy_session_consumers"))
 }
 
-// lastBySubject is the last record of key in bucket, read with STREAM.MSG.GET, which the stream's
-// leader alone answers, under the held grant.
-func lastBySubject(ctx context.Context, nc *natsgo.Conn, bucket, key string) (string, error) {
-	var answer struct {
-		Message *struct {
-			Data []byte `json:"data"`
-		} `json:"message,omitempty"`
-	}
-	if err := streams.Request(ctx, nc, fmt.Sprintf(natsserver.JSApiMsgGetT, kvStreamPrefix+bucket), map[string]string{"last_by_subj": "$KV." + bucket + "." + key}, &answer); err != nil {
-		return "", err
-	}
-	if answer.Message == nil {
-		return "", fmt.Errorf("STREAM.MSG.GET of %s answered no message", key)
-	}
-	return string(answer.Message.Data), nil
+// Two holds in a row on one three-copy bucket (envoy_session_consumers, history 1) leave exactly
+// one barrier record holding the second hold's id, advancing last_seq from 1 to 2 while keeping
+// the message count at 1. Control: per-hold barrier keys on a history-1 bucket leave 2 records.
+func TestTwoHoldsInARowLeaveOneBarrierRecordOnAThreeCopyBucket(t *testing.T) {
+	cluster, _ := heldGrantCluster(t)
+	ctx := rowContext(t)
+	_, adminJS := admin(t, cluster)
+	kv, err := adminJS.CreateKeyValue(ctx, jetstream.KeyValueConfig{
+		Bucket:   bus.SessionConsumersBucket,
+		Replicas: 3,
+		History:  1,
+	})
+	require.NoError(t, err)
+	operator := heldOperator(t, cluster)
+
+	var firstSeen string
+	require.NoError(t, ReadBucket(ctx, operator, bus.SessionConsumersBucket, "hold1", func(ctx context.Context) error {
+		var err error
+		firstSeen, err = lastBySubject(ctx, operator, bus.SessionConsumersBucket, kvrecords.HoldBarrierKey)
+		return err
+	}))
+	require.Equal(t, "hold1", firstSeen)
+
+	stream, err := adminJS.Stream(ctx, kvStreamPrefix+bus.SessionConsumersBucket)
+	require.NoError(t, err)
+	infoAfterFirst, err := stream.Info(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, infoAfterFirst.Config.MaxMsgsPerSubject)
+	require.EqualValues(t, 1, infoAfterFirst.State.Msgs)
+	require.EqualValues(t, 1, infoAfterFirst.State.LastSeq)
+
+	var secondSeen string
+	require.NoError(t, ReadBucket(ctx, operator, bus.SessionConsumersBucket, "hold2", func(ctx context.Context) error {
+		var err error
+		secondSeen, err = lastBySubject(ctx, operator, bus.SessionConsumersBucket, kvrecords.HoldBarrierKey)
+		return err
+	}))
+	require.Equal(t, "hold2", secondSeen)
+
+	infoAfterSecond, err := stream.Info(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, infoAfterSecond.State.Msgs, "two holds in a row must leave exactly 1 barrier record")
+	require.EqualValues(t, 2, infoAfterSecond.State.LastSeq, "replacing the fixed barrier key advances last_seq")
+	entry, err := kv.Get(ctx, kvrecords.HoldBarrierKey)
+	require.NoError(t, err)
+	require.Equal(t, "hold2", string(entry.Value()))
+
+	// Control: per-hold barrier keys on a history-1 three-copy bucket leave 2 records.
+	controlKV, err := adminJS.CreateKeyValue(ctx, jetstream.KeyValueConfig{
+		Bucket:   "envoy_barrier_per_hold_control",
+		Replicas: 3,
+		History:  1,
+	})
+	require.NoError(t, err)
+	_, err = controlKV.Put(ctx, "hold.barrier.hold1", []byte("hold1"))
+	require.NoError(t, err)
+	_, err = controlKV.Put(ctx, "hold.barrier.hold2", []byte("hold2"))
+	require.NoError(t, err)
+	controlStream, err := adminJS.Stream(ctx, kvStreamPrefix+"envoy_barrier_per_hold_control")
+	require.NoError(t, err)
+	controlInfo, err := controlStream.Info(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, controlInfo.State.Msgs, "control: per-hold keys accumulate 2 records")
+}
+
+// ReadBucket proceeds to its caller's read only after STREAM.MSG.GET (last_by_subj) reads back the
+// hold's own id from $KV.<bucket>.hold.barrier. If another hold id is observed until the deadline,
+// ReadBucket ends UNKNOWN (StepBarrier) without invoking the read callback.
+func TestReadBucketIsUnknownWhenBarrierHoldIDIsNotObserved(t *testing.T) {
+	ctx := t.Context()
+	_, url := testnats.StartConfig(t, "", nil, true)
+	stream := kvStreamPrefix + bus.SessionConsumersBucket
+	barrierSubj := "$KV." + bus.SessionConsumersBucket + "." + kvrecords.HoldBarrierKey
+
+	infoBody, err := json.Marshal(jetstream.StreamInfo{
+		Config:  jetstream.StreamConfig{Name: stream},
+		Cluster: &jetstream.ClusterInfo{Name: "hub", Leader: "s1"},
+	})
+	require.NoError(t, err)
+	ackBody, err := json.Marshal(map[string]any{"stream": stream, "seq": 1})
+	require.NoError(t, err)
+	var observedValue atomic.Value
+	observedValue.Store("other-hold")
+
+	responder, err := testnats.ConnectSeed(t, url, "")
+	require.NoError(t, err)
+	t.Cleanup(responder.Close)
+	_, err = responder.Subscribe(fmt.Sprintf(natsserver.JSApiStreamInfoT, stream), func(msg *natsgo.Msg) {
+		_ = msg.Respond(infoBody)
+	})
+	require.NoError(t, err)
+	_, err = responder.Subscribe(barrierSubj, func(msg *natsgo.Msg) {
+		_ = msg.Respond(ackBody)
+	})
+	require.NoError(t, err)
+	_, err = responder.Subscribe(fmt.Sprintf(natsserver.JSApiMsgGetT, stream), func(msg *natsgo.Msg) {
+		body, _ := json.Marshal(map[string]any{
+			"message": map[string]any{
+				"subject": barrierSubj,
+				"seq":     1,
+				"data":    []byte(observedValue.Load().(string)),
+			},
+		})
+		_ = msg.Respond(body)
+	})
+	require.NoError(t, err)
+	require.NoError(t, responder.Flush())
+
+	nc, err := testnats.ConnectSeed(t, url, "")
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+
+	readCalled := false
+	shortCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	err = ReadBucket(shortCtx, nc, bus.SessionConsumersBucket, "hold1", func(context.Context) error {
+		readCalled = true
+		return nil
+	})
+	requireUnknown(t, err, StepBarrier, "did not read back hold id", "hold1", "other-hold")
+	require.False(t, readCalled, "ReadBucket called read before observing its own hold id")
+
+	// Control: when STREAM.MSG.GET returns this hold's id, ReadBucket proceeds to read.
+	observedValue.Store("hold1")
+	require.NoError(t, ReadBucket(ctx, nc, bus.SessionConsumersBucket, "hold1", func(context.Context) error {
+		readCalled = true
+		return nil
+	}))
+	require.True(t, readCalled, "control: ReadBucket did not proceed after observing its own hold id")
 }

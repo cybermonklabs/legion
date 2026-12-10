@@ -536,7 +536,7 @@ func TestForcedOrderHoldBucketBarrierLeaderChange(t *testing.T) {
 	stream := kvStreamPrefix + bucketBarrierBucket
 	const key = "K"
 	answered(t, f.putAsync(t, key), "the write")
-	barrierSubject := testnats.Subject("$KV." + bucketBarrierBucket + ".hold.barrier." + key)
+	barrierSubject := testnats.Subject("$KV." + bucketBarrierBucket + ".hold.barrier")
 	// The reads run on the reader's goroutine: each is sent on reads, and the first one's change, a
 	// stepdown, sends the hook's mark after it on changed, or its failure.
 	reads := make(chan msgGet, barrierAttempts)

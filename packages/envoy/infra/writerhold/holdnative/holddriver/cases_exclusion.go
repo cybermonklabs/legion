@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
@@ -500,7 +501,10 @@ func caseOperatorAuthOnly(ctx context.Context, cfg driverConfig, report *caseRep
 		markUnknown(report, "precondition", "ordinary write before hold: %v", err)
 		return
 	}
-
+	if err := s.seedSessionConsumerKeys(ctx, map[string]string{"op-only-pre": "before-hold"}); err != nil {
+		markUnknown(report, "precondition", "seed %s before hold: %v", bus.SessionConsumersBucket, err)
+		return
+	}
 	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "operator-auth-only case"},
 		s.commonHoldFlags(s.natsURLs(), true)...)
 	args = append(args, s.brokerSelectFlags()...)
@@ -574,16 +578,12 @@ func caseOperatorAuthOnly(ctx context.Context, cfg driverConfig, report *caseRep
 		return
 	}
 	barrierReadOK := false
-	if err := writerhold.ReadBucket(ctx, opNC, bus.SessionBucket, st.HoldID, func(rctx context.Context) error {
-		kv, kerr := opJS.KeyValue(rctx, bus.SessionBucket)
-		if kerr != nil {
-			return kerr
-		}
-		entry, gerr := kv.Get(rctx, "op-only-pre")
+	if err := writerhold.ReadBucket(ctx, opNC, bus.SessionConsumersBucket, st.HoldID, func(rctx context.Context) error {
+		val, gerr := readSessionConsumerKey(rctx, opNC, "op-only-pre")
 		if gerr != nil {
 			return gerr
 		}
-		barrierReadOK = string(entry.Value()) == "before-hold"
+		barrierReadOK = val == "before-hold"
 		return nil
 	}); err != nil {
 		opNC.Close()
@@ -684,8 +684,10 @@ func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
 		preSeqs[k] = seq
 	}
 	preConn.Close()
-
-	// Prepare and set a buckets-recreate hold (runs sequential restart + MetaBarrier).
+	if err := s.seedSessionConsumerKeys(ctx, preKeys); err != nil {
+		markUnknown(report, "precondition", "seed %s before hold: %v", bus.SessionConsumersBucket, err)
+		return
+	}
 	prepArgs := append([]string{"prepare", "--workflow", string(holdrecord.WorkflowBucketsRecreate), "--reason", "queued-work prepare"},
 		s.commonHoldFlags(s.natsURLs(), false)...)
 	prepCode, prepOut, prepErr := s.runHeldCmd(ctx, "hold", prepArgs)
@@ -705,31 +707,21 @@ func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return
 	}
 
-	// Read KV_envoy_sessions behind writerhold.ReadBucket (bucket barrier) to confirm every
-	// pre-boundary acknowledged key finished before the boundary.
+	// Read KV_envoy_session_consumers behind writerhold.ReadBucket (bucket barrier) via
+	// STREAM.MSG.GET (last_by_subj), which Operator(held) grants on KV_envoy_session_consumers.
 	opNC, err := writerhold.ConnectOperator(s.natsURLs(), s.operatorToken, "queued-work-barrier-read")
 	if err != nil {
 		markUnknown(report, "observe", "connect operator for bucket barrier read: %v", err)
 		return
 	}
-	opJS, err := jetstream.New(opNC)
-	if err != nil {
-		opNC.Close()
-		markUnknown(report, "observe", "operator JetStream context: %v", err)
-		return
-	}
 	seenValues := map[string]string{}
-	err = writerhold.ReadBucket(ctx, opNC, bus.SessionBucket, holdID, func(rctx context.Context) error {
-		kv, kerr := opJS.KeyValue(rctx, bus.SessionBucket)
-		if kerr != nil {
-			return kerr
-		}
+	err = writerhold.ReadBucket(ctx, opNC, bus.SessionConsumersBucket, holdID, func(rctx context.Context) error {
 		for k := range preKeys {
-			entry, gerr := kv.Get(rctx, k)
+			val, gerr := readSessionConsumerKey(rctx, opNC, k)
 			if gerr != nil {
 				return fmt.Errorf("read %s: %w", k, gerr)
 			}
-			seenValues[k] = string(entry.Value())
+			seenValues[k] = val
 		}
 		return nil
 	})
@@ -813,4 +805,22 @@ func verifyOrdinaryWriteBeforeHold(ctx context.Context, s *stack, tokenFile, key
 		return fmt.Errorf("put %s: %w", key, err)
 	}
 	return nil
+}
+
+// readSessionConsumerKey reads key from KV_envoy_session_consumers via STREAM.MSG.GET
+// (last_by_subj), which Operator(held) grants on KV_envoy_session_consumers.
+func readSessionConsumerKey(ctx context.Context, nc *nats.Conn, key string) (string, error) {
+	var answer struct {
+		Message *struct {
+			Data []byte `json:"data"`
+		} `json:"message,omitempty"`
+	}
+	if err := streams.Request(ctx, nc, "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionConsumersBucket,
+		map[string]string{"last_by_subj": "$KV." + bus.SessionConsumersBucket + "." + key}, &answer); err != nil {
+		return "", err
+	}
+	if answer.Message == nil {
+		return "", fmt.Errorf("STREAM.MSG.GET of %s answered no message", key)
+	}
+	return string(answer.Message.Data), nil
 }

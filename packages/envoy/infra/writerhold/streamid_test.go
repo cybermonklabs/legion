@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 )
 
@@ -348,7 +349,7 @@ func TestHoldTheCensusReportsGoneAndUnreconciledStores(t *testing.T) {
 	require.Equal(t, CommandStreamsCensus+" "+holdrecord.StateStop, last.Command+" "+last.State)
 	require.True(t, strings.HasPrefix(last.Outputs["left"], "unknown: read "), "the stop's left: %q", last.Outputs["left"])
 	require.Contains(t, last.Outputs["left"], "the recorded fresh names")
-	require.Contains(t, last.Outputs["left"], "this hold's barrier key in KV_"+bus.SessionConsumersBucket)
+	require.Contains(t, last.Outputs["left"], kvrecords.HoldBarrierKey+" (hold "+unknown+") in KV_"+bus.SessionConsumersBucket)
 	require.Equal(t, "stream-0", stores.snapshot()["A"], "a store was written while one was unreconciled")
 
 	// A write that failed after another: the store changed before it is what the stop records.

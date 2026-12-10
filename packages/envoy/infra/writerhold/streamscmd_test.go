@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/legiontasks"
@@ -369,7 +370,7 @@ func TestHoldReleaseAfterAStreamsCensus(t *testing.T) {
 	require.Equal(t, CommandStreamsCensus+" "+holdrecord.StateStop, last.Command+" "+last.State)
 	require.True(t, strings.HasPrefix(last.Outputs["left"], "unknown: read "), "the stop's left: %q", last.Outputs["left"])
 	require.Contains(t, last.Outputs["left"], "unread postcheck")
-	require.Contains(t, last.Outputs["left"], "this hold's barrier key in KV_"+bus.SessionConsumersBucket)
+	require.Contains(t, last.Outputs["left"], kvrecords.HoldBarrierKey+" (hold "+id+") in KV_"+bus.SessionConsumersBucket)
 
 	// The control: the census run again and killed after its intent, with no stop.
 	_, err = h.s.Records.Admit(ctx, id, holdrecord.Request{Command: CommandStreamsCensus}, nil)

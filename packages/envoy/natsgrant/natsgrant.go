@@ -1308,7 +1308,7 @@ func operatorHeld() []string {
 			"$JS.SNAPSHOT.ACK."+stream+".>",
 			jsAPI+"STREAM.RESTORE."+stream,
 			"$JS.SNAPSHOT.RESTORE."+stream+".*",
-			kvSubjects+bucket+".hold.barrier.*",
+			kvSubjects+bucket+".hold.barrier",
 		)
 	}
 	for _, stream := range otherDeclaredStreams() {

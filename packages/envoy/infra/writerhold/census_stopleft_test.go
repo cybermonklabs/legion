@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -57,7 +58,7 @@ func TestHoldACensusStopNamesEveryChangeItLeft(t *testing.T) {
 	left := last.Outputs["left"]
 	require.False(t, strings.HasPrefix(left, "unknown: "), "a refusal's stop read as an UNKNOWN's: %q", left)
 	require.Contains(t, left, "consumer "+stray+": removed")
-	require.Contains(t, left, "this hold's barrier key in KV_"+bus.SessionConsumersBucket)
+	require.Contains(t, left, kvrecords.HoldBarrierKey+" (hold "+id+") in KV_"+bus.SessionConsumersBucket)
 
 	code, _, stderr = h.run(actionRelease, "--hold", id, "--reason", "over a census that removed a consumer")
 	require.Equal(t, 1, code, "release over the census's stop: %s", stderr)

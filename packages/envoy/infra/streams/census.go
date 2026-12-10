@@ -125,7 +125,7 @@ type CensusInput struct {
 	Consumers []ConsumerShape
 	// RecordedSessionConsumers reads the session consumers KV_envoy_session_consumers records, after
 	// the barrier on it, skipping the bucket's system keys (a key holding a '.': its sentinel
-	// envoy.bucket and each hold's hold.barrier.<id>).
+	// envoy.bucket and the hold barrier hold.barrier).
 	RecordedSessionConsumers func(ctx context.Context) ([]ConsumerShape, error)
 	// RecordedFreshNames reads, after the barrier on KV_envoy_session_consumers, the fresh consumer
 	// names the selection records name, family to names: each name in its fresh form,

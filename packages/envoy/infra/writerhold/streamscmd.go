@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -485,7 +486,7 @@ func (w *heldWord) update() HeldCommand {
 				r.Unknown = append(r.Unknown, unknown.What)
 			}
 			w.take(r, err)
-			return streamChanges(r), nil, leftBy(r, nil, streamsRefusal(r, err))
+			return streamChanges(r), nil, leftBy(r, "", nil, streamsRefusal(r, err))
 		},
 	}
 }
@@ -532,6 +533,7 @@ func (w *heldWord) census() HeldCommand {
 		}
 		metaBarrier := MetaBarrier{Hub: w.op.Hub, Declared: declared, HoldID: holdID}
 		barriers := map[string]uint64{}
+		barrierReplaced := map[string]uint64{}
 		r, err := streams.Census(ctx, nc, streams.CensusInput{
 			Settings: w.settings,
 			Phase:    w.phase,
@@ -549,10 +551,21 @@ func (w *heldWord) census() HeldCommand {
 				return states, nil
 			},
 			Barrier: func(ctx context.Context, bucket string) error {
+				existed := barriers[bucket] > 0
+				if !existed {
+					var existsErr error
+					existed, existsErr = barrierExists(ctx, nc, bucket)
+					if existsErr != nil {
+						return existsErr
+					}
+				}
 				// Counted before the put: a put whose answer is lost may have landed, and the
 				// stop names each key the census may have left (leftBy). A put that fails stops
 				// the census before its postcheck, so the postcheck counts only acknowledged puts.
 				barriers[bucket]++
+				if existed {
+					barrierReplaced[bucket]++
+				}
 				return holdrecord.Barrier(ctx, js, bucket, holdID)
 			},
 			MetaBarrier: func(ctx context.Context, listing func(context.Context) error) error {
@@ -576,23 +589,25 @@ func (w *heldWord) census() HeldCommand {
 		})
 		w.take(r, err)
 		changes := streamChanges(r)
-		write := func(stream string, n uint64) {
+		write := func(stream string, writes, replaced uint64) {
 			change := changes[stream]
 			if change.Kind == "" {
 				change.Kind = ChangeKept
 			}
-			change.Writes += n
+			change.Writes += writes
+			change.Replaced += replaced
 			changes[stream] = change
 		}
-		// Each barrier is one write the census made into its bucket, which the postcheck counts.
+		// Each barrier is one write the census made into its bucket, which the postcheck counts;
+		// a put replacing an existing hold.barrier advances last_seq while leaving messages.
 		for bucket, n := range barriers {
-			write(kvStreamPrefix+bucket, n)
+			write(kvStreamPrefix+bucket, n, barrierReplaced[bucket])
 		}
 		if w.reported {
 			w.reads = append(w.reads, "the streams and consumers the census listed")
 		}
 		if refused := streamsRefusal(r, err); refused != nil {
-			return changes, nil, leftBy(r, barriers, refused)
+			return changes, nil, leftBy(r, holdID, barriers, refused)
 		}
 		outputs, err := reconcileStreamIDs(ctx, nc, w.readers.Stores, deployments, families, w.o.daemonDatabases, w.stdout)
 		// A reconcile that is UNKNOWN makes the report read UNKNOWN, as the census's exit does.
@@ -600,7 +615,7 @@ func (w *heldWord) census() HeldCommand {
 		if errors.As(err, &unknown) {
 			w.result.Unknown = append(w.result.Unknown, unknown.What)
 		}
-		return changes, outputs, leftBy(r, barriers, err)
+		return changes, outputs, leftBy(r, holdID, barriers, err)
 	}
 	return c
 }
@@ -612,7 +627,7 @@ func (w *heldWord) census() HeldCommand {
 // change a *Left err carries (a daemon store's stream id rewritten before the census stopped,
 // reconcileStreamIDs) when there is any, else err itself, which RunHeld records as
 // holdrecord.LeftUnchanged, or as an UNKNOWN's account (unknownLeft).
-func leftBy(r streams.Report, barriers map[string]uint64, err error) error {
+func leftBy(r streams.Report, holdID string, barriers map[string]uint64, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -622,7 +637,7 @@ func leftBy(r streams.Report, barriers map[string]uint64, err error) error {
 	}
 	var keys []string
 	for bucket := range barriers {
-		keys = append(keys, "this hold's barrier key in "+kvStreamPrefix+bucket)
+		keys = append(keys, fmt.Sprintf("%s (hold %s) in %s%s", kvrecords.HoldBarrierKey, holdID, kvStreamPrefix, bucket))
 	}
 	slices.Sort(keys)
 	changed = append(changed, keys...)
@@ -635,6 +650,21 @@ func leftBy(r streams.Report, barriers map[string]uint64, err error) error {
 		return err
 	}
 	return &Left{What: strings.Join(changed, "; "), Err: err}
+}
+
+// barrierExists reports whether bucket's stream currently holds a stored message on the fixed
+// barrier key ($KV.<bucket>.hold.barrier), read via STREAM.MSG.GET (last_by_subj) so a barrier put
+// that replaces it is counted as a replacement by the postcheck.
+func barrierExists(ctx context.Context, nc *nats.Conn, bucket string) (bool, error) {
+	_, err := lastBySubject(ctx, nc, bucket, kvrecords.HoldBarrierKey)
+	if err == nil {
+		return true, nil
+	}
+	var apiErr *jetstream.APIError
+	if errors.As(err, &apiErr) && apiErr.ErrorCode == jetstream.JSErrCodeMessageNotFound {
+		return false, nil
+	}
+	return false, err
 }
 
 // reconcileStreamIDs has stores bring every daemon store's StreamID to ENVOY_NOTIFICATIONS'

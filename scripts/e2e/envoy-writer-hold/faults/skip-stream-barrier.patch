@@ -10,17 +10,14 @@
  	"strings"
  	"time"
  
-@@ -68,36 +69,11 @@
+@@ -69,36 +70,11 @@
  	if nc == nil {
  		return unknownf(StepBarrier, nil, "the barrier has no operator connection")
  	}
 -	js, err := jetstream.New(nc)
 -	if err != nil {
 -		return unknownf(StepBarrier, err, "the operator's JetStream context")
-+	fmt.Fprintln(os.Stderr, "FAULT skip-stream-barrier engaged")
-+	if listing != nil {
-+		return listing(ctx)
- 	}
+-	}
 -	var last error
 -	for range barrierAttempts {
 -		before, err := b.awaitMeta(ctx)
@@ -47,11 +44,15 @@
 -		}
 -	}
 -	return unknownf(StepBarrier, last, "no barrier and listing were answered by one meta leader in %d attempts", barrierAttempts)
++	fmt.Fprintln(os.Stderr, "FAULT skip-stream-barrier engaged")
++	if listing != nil {
++		return listing(ctx)
++	}
 +	return nil
  }
  
  // awaitMeta is readMeta read again until every declared server answers one term and leader, and
-@@ -244,32 +220,8 @@
+@@ -248,35 +224,8 @@
  	if nc == nil {
  		return unknownf(StepBarrier, nil, "the bucket barrier has no operator connection")
  	}
@@ -68,6 +69,9 @@
 -			return err
 -		}
 -		if err := bucketBarrier(ctx, js, bucket, holdID, of); err != nil {
+-			return err
+-		}
+-		if err := awaitBucketBarrier(ctx, nc, bucket, holdID, of); err != nil {
 -			return err
 -		}
 -		readErr := read(ctx)

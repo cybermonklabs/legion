@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/infra/streams"
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -229,17 +230,20 @@ func oneToken(what, token string) error {
 }
 
 // ReadBucket is a held command's read of bucket behind the bucket barrier: holdrecord.Barrier puts
-// hold.barrier.<holdID> in the bucket and returns once the stream's leader acknowledged it, which
-// it does only once it has applied every entry before it, a stale write that a quorum stored before
-// the restart included; then read reads the bucket. The leader that acknowledged the barrier must
-// be the one that answered the read: the stream's leader, from STREAM.INFO, is read before the
-// barrier and after the read, and when it changed, the barrier is written again and the read made
-// again (a new leader on nats-server 2.10.29 can answer before it has applied its log). A barrier
-// put that no stream leader takes yet (no responders, or no acknowledgement) is sent again within
-// barrierWithin. It returns read's last error, and is UNKNOWN when the leader changed at each of
-// barrierAttempts reads. A step that passes its bound is UNKNOWN naming that step and its attempt
-// (the stream's leader before the barrier, the barrier, or the leader after the read), so a read
-// that takes too long says which step took the time; readBucketWithin is the whole run's bound.
+// hold.barrier in the bucket with holdID as its value and returns once the stream's leader
+// acknowledged it, which it does only once it has applied every entry before it, a stale write
+// that a quorum stored before the restart included; then ReadBucket reads hold.barrier back via
+// STREAM.MSG.GET (last_by_subj) until it observes its own holdID; then read reads the bucket. The
+// leader that acknowledged the barrier must be the one that answered the read: the stream's
+// leader, from STREAM.INFO, is read before the barrier and after the read, and when it changed,
+// the barrier is written again and the read made again (a new leader on nats-server 2.10.29 can
+// answer before it has applied its log). A barrier put that no stream leader takes yet (no
+// responders, or no acknowledgement) is sent again within barrierWithin. It returns read's last
+// error, and is UNKNOWN when the leader changed at each of barrierAttempts reads. A step that
+// passes its bound is UNKNOWN naming that step and its attempt (the stream's leader before the
+// barrier, the barrier, reading the barrier's hold id back, or the leader after the read), so a
+// read that takes too long says which step took the time; readBucketWithin is the whole run's
+// bound.
 func ReadBucket(ctx context.Context, nc *nats.Conn, bucket, holdID string, read func(context.Context) error) error {
 	if nc == nil {
 		return unknownf(StepBarrier, nil, "the bucket barrier has no operator connection")
@@ -259,6 +263,9 @@ func ReadBucket(ctx context.Context, nc *nats.Conn, bucket, holdID string, read 
 		if err := bucketBarrier(ctx, js, bucket, holdID, of); err != nil {
 			return err
 		}
+		if err := awaitBucketBarrier(ctx, nc, bucket, holdID, of); err != nil {
+			return err
+		}
 		readErr := read(ctx)
 		after, err := streamLeader(ctx, nc, stream, "after the read "+of)
 		if err != nil {
@@ -274,10 +281,10 @@ func ReadBucket(ctx context.Context, nc *nats.Conn, bucket, holdID string, read 
 
 // readBucketWithin is the longest ReadBucket runs, by its own bounds, when its read answers within
 // readWithin: at each of barrierAttempts attempts, the stream's leader before the barrier, the
-// barrier's acknowledgement and the stream's leader after the read, each within barrierWithin, and
-// the read.
+// barrier's acknowledgement, reading the barrier's hold id back, and the stream's leader after the
+// read, each within barrierWithin, and the read.
 func readBucketWithin(readWithin time.Duration) time.Duration {
-	return barrierAttempts * (3*barrierWithin + readWithin)
+	return barrierAttempts * (4*barrierWithin + readWithin)
 }
 
 // bucketBarrier is holdrecord.Barrier, sent again while no stream leader takes it, within
@@ -329,4 +336,46 @@ func streamLeader(ctx context.Context, nc *nats.Conn, stream, which string) (str
 		case <-time.After(restartPoll):
 		}
 	}
+}
+
+// awaitBucketBarrier reads $KV.<bucket>.hold.barrier back with STREAM.MSG.GET (last_by_subj) until
+// it holds holdID, within barrierWithin. It is UNKNOWN naming the bucket, attempt and last error
+// if holdID is not observed in time.
+func awaitBucketBarrier(ctx context.Context, nc *nats.Conn, bucket, holdID, of string) error {
+	within, cancel := context.WithTimeout(ctx, barrierWithin)
+	defer cancel()
+	for {
+		got, err := lastBySubject(within, nc, bucket, kvrecords.HoldBarrierKey)
+		if err == nil && got == holdID {
+			return nil
+		}
+		if err == nil {
+			err = fmt.Errorf("barrier key %s of %s holds %q, want %q", kvrecords.HoldBarrierKey, bucket, got, holdID)
+		}
+		if within.Err() != nil {
+			return unknownf(StepBarrier, err, "the bucket barrier of %s %s did not read back hold id %q within %s", bucket, of, holdID, barrierWithin)
+		}
+		select {
+		case <-within.Done():
+			return unknownf(StepBarrier, err, "the bucket barrier of %s %s did not read back hold id %q within %s", bucket, of, holdID, barrierWithin)
+		case <-time.After(restartPoll):
+		}
+	}
+}
+
+// lastBySubject is the last record of key in bucket, read with STREAM.MSG.GET, which the stream's
+// leader alone answers, under the held grant.
+func lastBySubject(ctx context.Context, nc *nats.Conn, bucket, key string) (string, error) {
+	var answer struct {
+		Message *struct {
+			Data []byte `json:"data"`
+		} `json:"message,omitempty"`
+	}
+	if err := streams.Request(ctx, nc, "$JS.API.STREAM.MSG.GET."+kvStreamPrefix+bucket, map[string]string{"last_by_subj": "$KV." + bucket + "." + key}, &answer); err != nil {
+		return "", err
+	}
+	if answer.Message == nil {
+		return "", fmt.Errorf("STREAM.MSG.GET of %s answered no message", key)
+	}
+	return string(answer.Message.Data), nil
 }

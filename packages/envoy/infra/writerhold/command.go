@@ -502,6 +502,6 @@ func keygen(ctx context.Context, store KeyStore, secret string, stdout, stderr i
 	return nil
 }
 
-// newHoldID is a fresh hold id: a nuid, one subject token with no '.', so the bucket barrier's key
-// hold.barrier.<hold id> is one key.
+// newHoldID is a fresh hold id: a nuid, one subject token with no '.', for the meta barrier's
+// subject and the bucket barrier's value.
 func newHoldID() string { return nuid.Next() }

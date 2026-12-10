@@ -221,7 +221,7 @@ func (f *forcedCensus) consumers() []string {
 // recordedSessionConsumers reads the session consumers KV_envoy_session_consumers records on conn:
 // every stored message of the bucket's keys, one by one with STREAM.MSG.GET, which only the stream's
 // leader answers (nats-server jetstream_api.go), the last record of each key decoded as its
-// consumer's shape, the bucket's system keys (a key holding a '.', as hold.barrier.<id>) skipped.
+// consumer's shape, the bucket's system keys (a key holding a '.', as hold.barrier) skipped.
 func recordedSessionConsumers(ctx context.Context, conn *natsgo.Conn) ([]streams.ConsumerShape, error) {
 	prefix := "$KV." + bus.SessionConsumersBucket + "."
 	last := map[string]streams.ConsumerShape{}
@@ -316,7 +316,7 @@ func TestForcedOrderCensusBarrier(t *testing.T) {
 	written = f.record(t, sessionConsumer)
 	t.Logf("held %s", hold.Reached(t))
 	run := f.census(t, true)
-	barrier := []testnats.Match{testnats.Subject("$KV." + bus.SessionConsumersBucket + ".hold.barrier." + barrierHoldID)}
+	barrier := []testnats.Match{testnats.Subject("$KV." + bus.SessionConsumersBucket + ".hold.barrier")}
 	sentBy := time.Now().Add(reachWithin)
 	for len(f.hooks.Events(testnats.ClientPublish, barrier...)) == 0 {
 		require.True(t, time.Now().Before(sentBy), "the census sent no barrier within %s", reachWithin)

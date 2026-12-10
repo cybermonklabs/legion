@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -187,7 +188,7 @@ func requireUnknown(t *testing.T, err error, step string, names ...string) *Unkn
 	return unknown
 }
 
-// holdBarrier is a held command's write of its barrier record into bucket (hold.barrier.<hold id>),
+// holdBarrier is a held command's write of its barrier record into bucket (hold.barrier),
 // under the held grant, which waits for the bucket's acknowledgement.
 func holdBarrier(t *testing.T, held *nats.Conn, bucket string) {
 	t.Helper()
@@ -195,7 +196,7 @@ func holdBarrier(t *testing.T, held *nats.Conn, bucket string) {
 	var ack struct {
 		Stream string `json:"stream"`
 	}
-	require.NoError(t, streams.Request(t.Context(), held, "$KV."+bucket+".hold.barrier."+holdID, nil, &ack), "the barrier write into %s", bucket)
+	require.NoError(t, streams.Request(t.Context(), held, "$KV."+bucket+"."+kvrecords.HoldBarrierKey, holdID, &ack), "the barrier write into %s", bucket)
 	require.Equal(t, kvStreamPrefix+bucket, ack.Stream)
 }
 

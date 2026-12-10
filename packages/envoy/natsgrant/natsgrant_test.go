@@ -1097,7 +1097,7 @@ func operatorHeld() []string {
 			"$JS.SNAPSHOT.ACK.KV_"+b+".>",
 			"$JS.API.STREAM.RESTORE.KV_"+b,
 			"$JS.SNAPSHOT.RESTORE.KV_"+b+".*",
-			"$KV."+b+".hold.barrier.*",
+			"$KV."+b+".hold.barrier",
 		)
 	}
 	publish = append(publish,
