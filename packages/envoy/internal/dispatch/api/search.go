@@ -1655,11 +1655,13 @@ var searchOwnWindowKinds = [...]searchOwnWindowKind{
 // at the present.
 //
 // Each read is bounded by the item's own windows, reached through embeddings_window_owner keyed on
-// the item's owner key, and the windows read and counted for one kind by that kind's budget
-// (searchOwnWindowDocumentWindows, searchOwnWindowCommentWindows): never a read of every window of
-// the kind (TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner). A candidate whose
-// windows do not fit in the budget, and every later candidate of its kind, keeps its keyword score
-// alone.
+// the item's owner key: never a read of every window of the kind
+// (TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner). Each kind's budget
+// (searchOwnWindowDocumentWindows, searchOwnWindowCommentWindows) bounds the vectors read and the
+// visible windows counted for the kind, not every window row inspected: a window the reader may not
+// see is tested and rejected before the count's limit, and tested again by the nearest-window read,
+// so its row and its covered blocks' checks are work outside the budget. A candidate whose windows
+// do not fit in the budget, and every later candidate of its kind, keeps its keyword score alone.
 //
 // A window counts, for the term and for the budget, only where the acting person, bound at seen,
 // may see every block it covers, by the registry's own predicate over the block's node that the
@@ -1697,18 +1699,20 @@ func searchOwnWindowLegs(kinds searchKinds, seen int) string {
 // may see and every earlier candidate's fit, so it is read whole or not at all, and the first that
 // does not fit ends the kind's term: no later candidate is read. The statement reads at most the
 // budget's vectors of the kind, and counts at most one visible window more than the budget to
-// decide which candidates fit, since each count stops at the windows left and the walk at the first
-// candidate past them; a window the reader may not see is tested and not counted, so it spends none
-// of the budget, and its vector is never read
-// (TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget). A
-// window read is an out-of-line vector(1536): about five buffers and 12 µs from shared buffers,
-// and about 1.2 ms when none of its pages is cached (measured on the load corpus after a restart
-// that emptied shared buffers). Cold is the normal case where the table is far larger than its
-// buffers - production's embeddings are 99.6 GB against 17 GB of shared buffers - so the budgets
-// hold a statement to about 300 cold window reads, a few hundred milliseconds; a search that
-// matches nothing and runs again for its rarest words (runSearch) spends the budget again. On
-// production's shape (documents 29.7 windows on average, comments 1.9) that gives the term to
-// about the first eight keyword documents and the first 26 comments.
+// decide which candidates fit, since each count stops at the visible windows left and the walk at
+// the first candidate past them. Those are the bounds, of vectors and of visible windows, not of
+// rows: a window the reader may not see is tested and not counted, so it spends none of the budget
+// and its vector is never read (TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget), but the count
+// and the nearest-window read each inspect its row and check its covered blocks before rejecting
+// it, and nothing bounds how many such rows a candidate holds. A window read is an out-of-line
+// vector(1536): about five buffers and 12 µs from shared buffers, and about 1.2 ms when none of its
+// pages is cached (measured on the load corpus after a restart that emptied shared buffers). Cold
+// is the normal case where the table is far larger than its buffers - production's embeddings are
+// 99.6 GB against 17 GB of shared buffers - so the budgets hold a statement to about 300 cold
+// vector reads, a few hundred milliseconds, beside its hidden rows; a search that matches nothing
+// and runs again for its rarest words (runSearch) spends the budget again. On production's shape
+// (documents 29.7 windows on average, comments 1.9) that gives the term to about the first eight
+// keyword documents and the first 26 comments.
 // TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore holds the comment budget,
 // TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget the count, and
 // TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner the reads through the owner.

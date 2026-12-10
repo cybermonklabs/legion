@@ -30,39 +30,22 @@ func ownWindowItemPositions(hits, items []string) []int {
 	return positions
 }
 
-// TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg holds every meaning statement of the present - the
-// seven forms of each set of kinds and the related-item check's six - to running no kind's meaning
-// arm beside its own-window leg (searchOwnWindowLegs), which would give a keyword-matched item of
-// that kind two meaning rows and count its meaning twice. A statement runs an arm where its union
-// reads meaning_<kind>, and a leg where its legs read own_window_<kind>. The test also requires
-// that it saw arms and legs at all, so a text it cannot read does not pass it. The control is the
-// legs choosing their kinds from their own table rather than from searchMeaningUnindexedKinds, with
-// the comment kind dropped from that constant: the comment arm comes back and its leg still runs.
+// TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg holds every meaning statement of the present
+// (presentMeaningStatements) to running no kind's meaning arm beside its own-window leg
+// (searchOwnWindowLegs), which would give a keyword-matched item of that kind two meaning rows and
+// count its meaning twice. A statement runs an arm where its union reads meaning_<kind>, and a leg
+// where its legs read own_window_<kind>. The test also requires that it saw arms and legs at all,
+// so a text it cannot read does not pass it. The control is the legs choosing their kinds from
+// their own table rather than from searchMeaningUnindexedKinds, with the comment kind dropped from
+// that constant: the comment arm comes back and its leg still runs.
 func TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg(t *testing.T) {
 	t.Parallel()
-	texts := map[string]string{
-		"relatedMeaningQuery":                relatedMeaningQuery,
-		"relatedMeaningScopedQuery":          relatedMeaningScopedQuery,
-		"relatedMeaningJoinedQuery":          relatedMeaningJoinedQuery,
-		"relatedMeaningExcludingQuery":       relatedMeaningExcludingQuery,
-		"relatedMeaningScopedExcludingQuery": relatedMeaningScopedExcludingQuery,
-		"relatedMeaningJoinedExcludingQuery": relatedMeaningJoinedExcludingQuery,
-	}
-	for set := range searchKinds(len(searchStatementsByKinds)) {
-		own := set.statements()
-		for field, text := range map[string]string{
-			"meaningEvery": own.meaningEvery, "meaningScoped": own.meaningScoped, "meaningJoined": own.meaningJoined,
-			"meaningSeveral": own.meaningSeveral, "meaningSeveralJoined": own.meaningSeveralJoined,
-			"meaningJoinedUntil": own.meaningJoinedUntil, "meaningSeveralJoinedUntil": own.meaningSeveralJoinedUntil,
-		} {
-			texts[searchSetStatementName(set, field)] = text
-		}
-	}
+	statements := presentMeaningStatements(t)
 	arms, legs := 0, 0
-	for name, text := range texts {
+	for _, statement := range statements {
 		for _, kind := range searchIndexedKinds {
-			arm := regexp.MustCompile(`\bselect \* from meaning_` + kind + `\b`).MatchString(text)
-			leg := regexp.MustCompile(`\bselect \* from own_window_` + kind + `\b`).MatchString(text)
+			arm := regexp.MustCompile(`\bselect \* from meaning_` + kind + `\b`).MatchString(statement.text)
+			leg := regexp.MustCompile(`\bselect \* from own_window_` + kind + `\b`).MatchString(statement.text)
 			if arm {
 				arms++
 			}
@@ -70,12 +53,12 @@ func TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg(t *testing.T) {
 				legs++
 			}
 			if arm && leg {
-				t.Errorf("%s runs the %s meaning arm and the %s own-window leg both", name, kind, kind)
+				t.Errorf("%s runs the %s meaning arm and the %s own-window leg both", statement.name, kind, kind)
 			}
 		}
 	}
 	if arms == 0 || legs == 0 {
-		t.Fatalf("the %d texts read %d arms and %d legs, want some of each: the test read nothing", len(texts), arms, legs)
+		t.Fatalf("the %d statements read %d arms and %d legs, want some of each: the test read nothing", len(statements), arms, legs)
 	}
 }
 

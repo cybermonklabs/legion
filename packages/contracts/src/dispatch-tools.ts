@@ -33,6 +33,8 @@ import {
   PATH_KEEPS_BYTES,
   PROJECT_KEY_PATTERN,
   SEARCH_KINDS,
+  SEARCH_OWN_WINDOW_COMMENT_WINDOWS,
+  SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS,
   SEARCH_QUERY_MAX,
   uploadTypeFrom,
 } from "./dispatch-tools-constants";
@@ -1151,16 +1153,6 @@ export const SEARCH_QUERY_HINT = "search with a short phrase of a few words, not
  * `contracts.SearchKindDepth`, where the server cuts each kind's list.
  */
 export const SEARCH_KIND_DEPTH = 100;
-
-/**
- * Each kind's window budget for a meaning search of the present, until comments and documents
- * have vector indexes of their own: the most document windows, and apart from them the most
- * comment windows, one search reads to rank its keyword-matched documents and comments with the
- * meaning of their own windows. Generated into Go as `contracts.SearchOwnWindowDocumentWindows`
- * and `contracts.SearchOwnWindowCommentWindows`, where the server walks each kind's candidates.
- */
-export const SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS = 250;
-export const SEARCH_OWN_WINDOW_COMMENT_WINDOWS = 50;
 
 /** PROJECT_KEY_PATTERN's rule in words. Every refusal of a key that is not a project key gives
  *  it, the tool's and the server's alike: generated into Go as `contracts.ProjectKeyRule`. */

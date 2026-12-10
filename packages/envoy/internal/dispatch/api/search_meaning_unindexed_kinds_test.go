@@ -679,11 +679,11 @@ func ownWindowReadProblem(tree searchPlanTree, at int, kinds []string) string {
 const searchOwnWindowCandidates = "ranked_legs as (\n  select * from ranked where pos <= $7\n)"
 
 // TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner holds each meaning statement
-// of the present - search's seven forms (meaningEvery, meaningScoped, meaningJoined, their several
-// forms and the joined forms naming a date window's end) in each set of kinds, and the related-item
-// check's six - to reading no comment or document window but the windows of the documents and
-// comments its keyword arms keep, one candidate's own at a time: in the generic plan a prepared
-// statement settles on and in the plan with the values its caller binds, each scan of embeddings
+// of the present (presentMeaningStatements) - search's seven forms in each set of kinds, and the
+// related-item check's six, each bound as its caller binds it - to reading no comment or document
+// window but the windows of the documents and comments its keyword arms keep, one candidate's own
+// at a time: in the generic plan a prepared statement settles on and in the plan with the values
+// its caller binds, each scan of embeddings
 // hands up windows of the issue, the ask or the message alone, or is a read of
 // embeddings_window_owner keyed on a keyword candidate's owner key and driven by ranked_legs,
 // each list's first $7 rows (presentMeaningReadProblems, ownWindowReadProblem), which the
@@ -723,21 +723,34 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 	every, one, several := arguments("", nil, nil), arguments(fixture.project, nil, nil), arguments("", []string{fixture.project, "OPS"}, nil)
 	oneUntil, severalUntil := arguments(fixture.project, nil, &until), arguments("", []string{fixture.project, "OPS"}, &until)
 
-	type statement struct {
-		name, text string
-		arguments  []any
-		// owns is the window kinds the statement must read through their owners: those of the
-		// document and comment kinds its set ranks.
-		owns []string
-	}
-	var statements []statement
-	named := map[string]bool{}
-	add := func(name, text string, arguments []any, owns []string) {
-		if !named[text] {
-			named[text] = true
-			statements = append(statements, statement{name, text, arguments, owns})
+	argumentsFor := func(binding presentMeaningBinding) []any {
+		switch binding {
+		case presentMeaningEvery:
+			return every
+		case presentMeaningOne:
+			return one
+		case presentMeaningSeveral:
+			return several
+		case presentMeaningOneUntil:
+			return oneUntil
+		case presentMeaningSeveralUntil:
+			return severalUntil
 		}
+		// The related-item check's six, bound as relatedSearch binds them over this fixture:
+		// search's eight with the check's own depth, the meaning stage's three, the chosen lexemes
+		// and their idf, the owners an excluding statement leaves out, and the acting credential.
+		project := ""
+		if binding == presentMeaningRelatedScoped || binding == presentMeaningRelatedScopedExcluding {
+			project = fixture.project
+		}
+		_, bound := fixture.relatedArgumentsFor(project)
+		if binding == presentMeaningRelatedExcluding || binding == presentMeaningRelatedScopedExcluding {
+			bound = append(bound, []string{"issue:" + fixture.issueKey})
+		}
+		return append(bound, documentSearchSeen()...)
 	}
+	// owns is the window kinds a statement must read through their owners: those of the document
+	// and comment kinds its set ranks.
 	ownsOf := func(set searchKinds) []string {
 		var owns []string
 		if set&(1<<searchDocumentKind) == 0 {
@@ -748,60 +761,22 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		}
 		return owns
 	}
-	for set := range searchKinds(len(searchStatementsByKinds)) {
-		own := set.statements()
-		owns := ownsOf(set.candidateKinds())
-		for _, form := range []struct {
-			field, text string
-			arguments   []any
-		}{
-			{"meaningEvery", own.meaningEvery, every},
-			{"meaningScoped", own.meaningScoped, one},
-			{"meaningJoined", own.meaningJoined, one},
-			{"meaningSeveral", own.meaningSeveral, several},
-			{"meaningSeveralJoined", own.meaningSeveralJoined, several},
-			{"meaningJoinedUntil", own.meaningJoinedUntil, oneUntil},
-			{"meaningSeveralJoinedUntil", own.meaningSeveralJoinedUntil, severalUntil},
-		} {
-			add(searchSetStatementName(set, form.field), form.text, form.arguments, owns)
-		}
-	}
-	// The related-item check's six, bound as relatedSearch binds them over this fixture: search's
-	// eight with the check's own depth, the meaning stage's three, the chosen lexemes and their idf,
-	// the owners an excluding statement leaves out, and the acting credential.
-	related := func(project string, excluding bool) []any {
-		_, bound := fixture.relatedArgumentsFor(project)
-		if excluding {
-			bound = append(bound, []string{"issue:" + fixture.issueKey})
-		}
-		return append(bound, documentSearchSeen()...)
-	}
-	both := ownsOf(0)
-	add("relatedMeaningQuery", relatedMeaningQuery, related("", false), both)
-	add("relatedMeaningScopedQuery", relatedMeaningScopedQuery, related(fixture.project, false), both)
-	add("relatedMeaningJoinedQuery", relatedMeaningJoinedQuery, related(fixture.project, false), both)
-	add("relatedMeaningExcludingQuery", relatedMeaningExcludingQuery, related("", true), both)
-	add("relatedMeaningScopedExcludingQuery", relatedMeaningScopedExcludingQuery, related(fixture.project, true), both)
-	add("relatedMeaningJoinedExcludingQuery", relatedMeaningJoinedExcludingQuery, related(fixture.project, true), both)
-	// Three sets have no meaning arm - those ranking documents, comments or both - and build four
-	// texts for their seven forms.
-	if want := (len(searchStatementsByKinds)-3)*7 + 3*4 + 6; len(statements) != want {
-		t.Fatalf("the present has %d distinct meaning statements, want %d: two forms share a text, or a form is missing", len(statements), want)
-	}
+	statements := presentMeaningStatements(t)
 
 	for index, statement := range statements {
+		owns := ownsOf(statement.kinds)
 		t.Run(statement.name, func(t *testing.T) {
-			if strings.Contains(statement.text, "ranked_legs as (") != (len(statement.owns) > 0) ||
-				len(statement.owns) > 0 && !strings.Contains(statement.text, searchOwnWindowCandidates) {
+			if strings.Contains(statement.text, "ranked_legs as (") != (len(owns) > 0) ||
+				len(owns) > 0 && !strings.Contains(statement.text, searchOwnWindowCandidates) {
 				t.Fatalf("%s reads own windows %t for the kinds %v, and its candidates are not %q", statement.name,
-					strings.Contains(statement.text, "ranked_legs as ("), statement.owns, searchOwnWindowCandidates)
+					strings.Contains(statement.text, "ranked_legs as ("), owns, searchOwnWindowCandidates)
 			}
-			for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_%d", index), statement.text, statement.arguments) {
+			for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_%d", index), statement.text, argumentsFor(statement.binding)) {
 				problems, _, owned := presentMeaningReadProblems(t, newSearchPlanTree(t, plan.plan), catalog)
 				for _, problem := range problems {
 					t.Errorf("%s, %s plan: %s", statement.name, plan.mode, problem)
 				}
-				for _, kind := range statement.owns {
+				for _, kind := range owns {
 					if !slices.Contains(owned, kind) {
 						t.Errorf("%s, %s plan: no read of %s windows through their owner, so the check saw none:\n%s",
 							statement.name, plan.mode, kind, explaintest.Outline(t, plan.plan))
@@ -831,6 +806,82 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 			}
 		}
 	}
+}
+
+// presentMeaningBinding is how a meaning statement of the present binds its project scope and date
+// window: search's forms by the project form and end they read, the related-item check's by
+// whether it is scoped to one project and leaves owners out. A test attaches each one's arguments.
+type presentMeaningBinding int
+
+const (
+	presentMeaningEvery presentMeaningBinding = iota
+	presentMeaningOne
+	presentMeaningSeveral
+	presentMeaningOneUntil
+	presentMeaningSeveralUntil
+	presentMeaningRelated
+	presentMeaningRelatedScoped
+	presentMeaningRelatedExcluding
+	presentMeaningRelatedScopedExcluding
+)
+
+// presentMeaningStatement is one meaning statement of the present: its name, its text, the kinds
+// its set ranks (every kind for the related-item check's) and how it binds its arguments.
+type presentMeaningStatement struct {
+	name, text string
+	kinds      searchKinds
+	binding    presentMeaningBinding
+}
+
+// presentMeaningStatements is every distinct meaning statement of the present, named by the first
+// form that builds its text: search's seven forms (meaningEvery, meaningScoped, meaningJoined, their
+// several forms and the joined forms naming a date window's end) in each set of kinds, and the
+// related-item check's six. TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner and
+// TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg read this one list. It fails t unless the list holds
+// as many distinct texts as the forms build: three sets have no meaning arm - those ranking
+// documents, comments or both - and build four texts for their seven forms (searchOwnWindowLegs
+// reads no project scope), so a form two texts share, or a form missing, is caught here.
+func presentMeaningStatements(t *testing.T) []presentMeaningStatement {
+	t.Helper()
+	var statements []presentMeaningStatement
+	named := map[string]bool{}
+	add := func(statement presentMeaningStatement) {
+		if !named[statement.text] {
+			named[statement.text] = true
+			statements = append(statements, statement)
+		}
+	}
+	for set := range searchKinds(len(searchStatementsByKinds)) {
+		own := set.statements()
+		for _, form := range []struct {
+			field, text string
+			binding     presentMeaningBinding
+		}{
+			{"meaningEvery", own.meaningEvery, presentMeaningEvery},
+			{"meaningScoped", own.meaningScoped, presentMeaningOne},
+			{"meaningJoined", own.meaningJoined, presentMeaningOne},
+			{"meaningSeveral", own.meaningSeveral, presentMeaningSeveral},
+			{"meaningSeveralJoined", own.meaningSeveralJoined, presentMeaningSeveral},
+			{"meaningJoinedUntil", own.meaningJoinedUntil, presentMeaningOneUntil},
+			{"meaningSeveralJoinedUntil", own.meaningSeveralJoinedUntil, presentMeaningSeveralUntil},
+		} {
+			add(presentMeaningStatement{searchSetStatementName(set, form.field), form.text, set.candidateKinds(), form.binding})
+		}
+	}
+	for _, related := range []presentMeaningStatement{
+		{"relatedMeaningQuery", relatedMeaningQuery, 0, presentMeaningRelated},
+		{"relatedMeaningScopedQuery", relatedMeaningScopedQuery, 0, presentMeaningRelatedScoped},
+		{"relatedMeaningJoinedQuery", relatedMeaningJoinedQuery, 0, presentMeaningRelatedScoped},
+		{"relatedMeaningExcludingQuery", relatedMeaningExcludingQuery, 0, presentMeaningRelatedExcluding},
+		{"relatedMeaningScopedExcludingQuery", relatedMeaningScopedExcludingQuery, 0, presentMeaningRelatedScopedExcluding},
+		{"relatedMeaningJoinedExcludingQuery", relatedMeaningJoinedExcludingQuery, 0, presentMeaningRelatedScopedExcluding},
+	} {
+		add(related)
+	}
+	if want := (len(searchStatementsByKinds)-3)*7 + 3*4 + 6; len(statements) != want {
+		t.Fatalf("the present has %d distinct meaning statements, want %d: two forms share a text, or a form is missing", len(statements), want)
+	}
+	return statements
 }
 
 // ownWindowsGrown is how many windows growOwnWindows writes of each of the document and comment
