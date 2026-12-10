@@ -176,7 +176,8 @@ func (s *Service) residentVerdict(room string) schemaVerdict {
 // room's document: the load's, a published live write's, a splice's or a whole render's. Its
 // offsets are never nil (layoutRenderingWith), so a resident read takes them as they are. sources
 // are the text's source ranges from the same render (TextSources), nil for a rendering that
-// recorded none: a splice's, which a resident read then renders once with them.
+// recorded none: a splice's, which a read that serves sources renders once in place of
+// (assembleRenderedBlocks), and every other read takes as it is.
 type layoutRendering struct {
 	markdown string
 	layout   *pmdoc.Layout

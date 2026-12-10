@@ -52,7 +52,27 @@ type residentReadFlight struct {
 // the old result answers its readers but cannot replace the room's current entry. An entry whose
 // margin map changed since it read its anchor times takes them again under the view, without
 // rendering. Where the read builds or joins a build, times receives that build's anchor times.
-func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAskTree bool, times *anchorTimes) (read *documentRead, tree *pmdoc.Node, err error) {
+//
+// times is not nil exactly for a read that serves sources (askedText under WithTextSources). Such
+// a read takes no entry built from a splice's rendering, which recorded none (withoutSources): it
+// leads a build that records them, which replaces that entry. One that joined a build that made
+// such an entry reads again, and then leads that build itself.
+func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAskTree bool, times *anchorTimes) (*documentRead, *pmdoc.Node, error) {
+	for {
+		read, tree, again, err := r.residentReadOnce(ctx, live, wantAskTree, times)
+		if !again {
+			return read, tree, err
+		}
+	}
+}
+
+// residentReadOnce is one pass of residentRead. again says the read, which serves sources, joined
+// a build whose entry has none and must read once more.
+func (r *roomRendering) residentReadOnce(ctx context.Context, live *crdt.Doc, wantAskTree bool, times *anchorTimes) (read *documentRead, tree *pmdoc.Node, again bool, err error) {
+	wantSources := times != nil
+	usable := func(read *documentRead) bool {
+		return read != nil && (!wantSources || !read.withoutSources)
+	}
 	cache := &r.resident
 	cache.mu.Lock()
 	read = cache.entry
@@ -60,8 +80,8 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 		read = nil
 	}
 	cache.mu.Unlock()
-	if read != nil && (!wantAskTree || !read.holdsAsk) {
-		return read, nil, nil
+	if usable(read) && (!wantAskTree || !read.holdsAsk) {
+		return read, nil, false, nil
 	}
 
 	var flight *residentReadFlight
@@ -102,6 +122,9 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 			}
 			cache.entryMarginGeneration = cache.marginGeneration
 		}
+		if !usable(read) {
+			read = nil
+		}
 		if read != nil {
 			cache.mu.Unlock()
 			if wantAskTree && read.holdsAsk {
@@ -125,30 +148,33 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 	})
 	if read != nil {
 		if !wantAskTree || !read.holdsAsk {
-			return read, nil, nil
+			return read, nil, false, nil
 		}
 		valid, validErr := validOwnedTree(snapshot, err)
 		if validErr != nil {
-			return nil, nil, validErr
+			return nil, nil, false, validErr
 		}
-		return read, valid.Node(), nil
+		return read, valid.Node(), false, nil
 	}
 	if !lead {
 		r.paths.residentReadJoins.Add(1)
 		select {
 		case <-ctx.Done():
-			return nil, nil, ctx.Err()
+			return nil, nil, false, ctx.Err()
 		case <-flight.done:
 			if flight.panicValue != nil {
 				panic(flight.panicValue)
+			}
+			if flight.read != nil && !usable(flight.read) {
+				return nil, nil, true, nil
 			}
 			if times != nil {
 				*times = flight.times
 			}
 			if flight.read != nil && !wantAskTree {
-				return flight.read, nil, flight.err
+				return flight.read, nil, false, flight.err
 			}
-			return flight.read, flight.tree, flight.err
+			return flight.read, flight.tree, false, flight.err
 		}
 	}
 	if times != nil {
@@ -161,12 +187,12 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 	}
 	valid, validErr := validOwnedTree(snapshot, err)
 	if validErr != nil {
-		return nil, nil, validErr
+		return nil, nil, false, validErr
 	}
-	read, err = assembleDocumentRead(valid, rendered)
+	read, err = assembleDocumentRead(valid, rendered, wantSources)
 	if err != nil {
 		flightTree = valid.Node()
-		return nil, flightTree, nil
+		return nil, flightTree, false, nil
 	}
 	if rendered != nil && rendered.sources != nil {
 		// The room's rendering is never written: the entry takes the anchor times into its own
@@ -180,7 +206,7 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 			tree = flightTree
 		}
 	}
-	return read, tree, nil
+	return read, tree, false, nil
 }
 
 // anchorTimesInView is readAnchorTimes of tree, read through view, which holds the live

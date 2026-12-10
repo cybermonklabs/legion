@@ -1808,29 +1808,38 @@ func validTableRows(tree *pmdoc.Node) (pmdoc.ValidDocument, map[string][]pmdoc.T
 // renderedDocument holds a tree's canonical markdown, its blocks, and
 // its document token beside the error that refused that token. A tree holding a value no token can
 // encode outside every block still renders, so the document token's error is the caller's to
-// weigh rather than the rendering's.
+// weigh rather than the rendering's. withoutSources says sources holds nothing because the
+// rendering it reused recorded none (a splice's), not because the text has none.
 type renderedDocument struct {
-	markdown string
-	blocks   []model.ArtifactBlock
-	token    string
-	tokenErr error
-	sources  TextSources
+	markdown       string
+	blocks         []model.ArtifactBlock
+	token          string
+	tokenErr       error
+	sources        TextSources
+	withoutSources bool
 }
 
-// assembleRenderedBlocks reuses the markdown, offsets and sources of that exact tree when
-// rendered supplies all three: a whole render's rendering or a published write's
-// (layoutRenderingOf, writtenRendering). A splice's rendering carries no sources, and neither
-// does none at all, so then it records them in one render. Tokens and descendants always come
-// from the validated tree. A table block carries the rows of the first table in document order
-// with its id, the one an edit naming that id changes. A block token or rendering error refuses
-// the blocks; the document token's error is returned separately in tokenErr.
-func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow, rendered *layoutRendering) (renderedDocument, error) {
-	if rendered == nil || rendered.sources == nil {
+// assembleRenderedBlocks reuses the markdown and offsets of that exact tree when rendered
+// supplies them, and its sources with them where it has them: a whole render's rendering or a
+// published write's (layoutRenderingOf, writtenRendering). A splice's rendering has none. A read
+// that wants sources renders once, with them, in its place; any other read takes the splice's
+// rendering as it is, withoutSources. With no rendering it records the sources in its one render.
+// Tokens and descendants always come from the validated tree. A table block carries the rows of
+// the first table in document order with its id, the one an edit naming that id changes. A block
+// token or rendering error refuses the blocks; the document token's error is returned separately
+// in tokenErr.
+func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow, rendered *layoutRendering, wantSources bool) (renderedDocument, error) {
+	if rendered == nil || (rendered.sources == nil && wantSources) {
 		return renderedBlocksWithSources(tree, rows)
 	}
 	facts, err := readBlockFacts(tree)
 	if err != nil {
 		return renderedDocument{}, err
+	}
+	if rendered.sources == nil {
+		document := facts.document(rendered.markdown, rendered.offsets, rows, TextSources{})
+		document.withoutSources = true
+		return document, nil
 	}
 	return facts.document(rendered.markdown, rendered.offsets, rows, *rendered.sources), nil
 }

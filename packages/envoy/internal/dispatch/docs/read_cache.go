@@ -132,17 +132,21 @@ var coldReadTimeout = 60 * time.Second
 // the document holds an ask block so askedText reads the tree under live.View). It is shared too:
 // the attributes are taken off a copy of the path to each block that holds one
 // (withoutAskServerAttributes).
+//
+// withoutSources marks a resident entry built from a splice's rendering, which recorded no
+// sources: it answers every read but one that serves sources (residentRead).
 type documentRead struct {
-	artifactID string
-	stamp      DocumentStamp
-	markdown   string
-	token      string
-	blocks     []model.ArtifactBlock
-	paths      map[string]pmdoc.BlockPath
-	tree       *pmdoc.Node
-	sources    TextSources
-	holdsAsk   bool
-	weight     int64
+	artifactID     string
+	stamp          DocumentStamp
+	markdown       string
+	token          string
+	blocks         []model.ArtifactBlock
+	paths          map[string]pmdoc.BlockPath
+	tree           *pmdoc.Node
+	sources        TextSources
+	withoutSources bool
+	holdsAsk       bool
+	weight         int64
 }
 
 // documentReads holds a documentRead for each document a cold read rendered, the most recently
@@ -352,7 +356,7 @@ func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidD
 
 // buildDocumentReadOf includes the anchor times from the document that supplied tree.
 func buildDocumentReadOf(artifactID string, stamp DocumentStamp, tree pmdoc.ValidDocument, doc *crdt.Doc) (*documentRead, error) {
-	read, err := assembleDocumentRead(tree, nil)
+	read, err := assembleDocumentRead(tree, nil, true)
 	if err != nil {
 		return nil, err
 	}
@@ -369,15 +373,16 @@ func buildDocumentReadOf(artifactID string, stamp DocumentStamp, tree pmdoc.Vali
 
 // assembleDocumentRead reads tree's placement once for all paths and table rows, then makes
 // the blocks and their tokens. rendered may supply the markdown, offsets and source ranges of
-// that exact tree; otherwise this renders it. The entry leaves tree nil; cold-cache callers
+// that exact tree; otherwise this renders it. Where rendered has no sources, wantSources says
+// whether to render them (assembleRenderedBlocks). The entry leaves tree nil; cold-cache callers
 // retain tree themselves when holdsAsk is true (buildDocumentReadOf). A refusal preserves each
 // read's own error from the tree.
-func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (*documentRead, error) {
+func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering, wantSources bool) (*documentRead, error) {
 	paths, rows, err := tree.BlockPathsAndTableRows()
 	if err != nil {
 		return nil, err
 	}
-	content, err := assembleRenderedBlocks(tree, rows, rendered)
+	content, err := assembleRenderedBlocks(tree, rows, rendered, wantSources)
 	if err != nil {
 		return nil, err
 	}
@@ -385,7 +390,8 @@ func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (
 		return nil, content.tokenErr
 	}
 	holdsAsk := pmdoc.HoldsAskBlock(tree.Node())
-	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths, sources: content.sources, holdsAsk: holdsAsk}, nil
+	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths,
+		sources: content.sources, withoutSources: content.withoutSources, holdsAsk: holdsAsk}, nil
 }
 
 // coldFold is a fold of a document's stored history: read, its rendering, which it stored; tree,

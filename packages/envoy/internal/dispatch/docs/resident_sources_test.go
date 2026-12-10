@@ -76,6 +76,68 @@ func TestAResidentReadServesTheSourcesAndAnchorTimesOfTheRenderingItReuses(t *te
 	}
 }
 
+// A browser keystroke is spliced into the room's rendering, which records no source ranges. A
+// plain read reuses the splice and renders nothing. The first read that serves sources finds that
+// entry without them and renders once, with them, and the read after it renders nothing more.
+func TestAPlainReadReusesASpliceAndASourcesReadRendersItOnce(t *testing.T) {
+	// Not parallel: countRenders installs documentRenders.
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "spliced source ranges")
+	service := newTestServiceOnTo(t, database, nil)
+	service.settle = time.Hour
+	holdRoomsResident(t, service)
+	state, _ := markedReadState(t, 2)
+	appendUpdates(t, NewPgVersioned(database), artifactID, state)
+	peer := newRoomPeer(t, service, artifactID, 1, reuseBob, nil)
+	text := peer.text("Before")
+	peer.send(func(txn *crdt.Transaction) { text.Insert(txn, 0, "Now ", nil) })
+
+	const first, second = "Now Before marked words after.", "Before marked words after."
+	markdown := first + "\n\n" + second
+	builds := residentReadBuildCounter(t, service)
+	before := builds()
+	renders := countRenders(t)
+	blocks, err := service.Blocks(t.Context(), artifactID)
+	if err != nil || len(blocks) != 2 || blocks[1].From != len(first)+2 {
+		t.Fatalf("the plain read = %+v, error %v; want two blocks, the second at byte %d", blocks, err, len(first)+2)
+	}
+	if rendered := renders(); len(rendered) != 0 {
+		t.Fatalf("the plain read rendered %d times, want 0: it takes the splice as it is:\n%s", len(rendered), renderedList(rendered))
+	}
+
+	ctx := WithTextSources(t.Context())
+	for _, what := range []string{"the first read that serves sources", "the second"} {
+		got, err := service.TextWithAsks(ctx, artifactID, true)
+		if err != nil || got.Markdown != markdown {
+			t.Fatalf("%s = %q, error %v; want %q", what, got.Markdown, err, markdown)
+		}
+		wantTop := []int{0, len(first) + 2}
+		wantAnchors := []struct {
+			from int
+			at   string
+		}{{len("Now Before "), sourceCreatedAt}, {len(first) + 2 + len("Before "), sourceLegacyAt}}
+		if len(got.Sources.TopLevel) != 2 || len(got.Sources.Anchors) != 2 {
+			t.Fatalf("%s returned %d top-level ranges and %d anchor segments, want 2 of each", what, len(got.Sources.TopLevel), len(got.Sources.Anchors))
+		}
+		for index, block := range got.Sources.TopLevel {
+			if block.From != wantTop[index] {
+				t.Errorf("%s: top-level child %d starts at %d, want %d", what, index, block.From, wantTop[index])
+			}
+			anchor, want := got.Sources.Anchors[index], wantAnchors[index]
+			wantRange := pmdoc.RenderSourceRange{From: want.from, To: want.from + len("marked words"), OK: true}
+			if anchor.Mark.Attrs.ID().Value() != fmt.Sprintf("comment-%06d", index) || anchor.Range != wantRange || anchor.CreatedAt == nil || *anchor.CreatedAt != want.at {
+				t.Errorf("%s: anchor %d = %#v with time %v, want comment-%06d over bytes %v with time %q", what, index, anchor, anchor.CreatedAt, index, wantRange, want.at)
+			}
+		}
+		if rendered := renders(); len(rendered) != 1 {
+			t.Errorf("after %s the reads rendered %d times, want 1: only the first read that serves sources renders:\n%s", what, len(rendered), renderedList(rendered))
+		}
+	}
+	if built := builds() - before; built != 2 {
+		t.Errorf("the reads built %d entries, want 2: the plain read's, and the one that records the sources", built)
+	}
+}
+
 // A margin commit overtakes an in-flight build's times without changing its fragment. The first
 // reader keeps its snapshot, but a reader starting after the commit must take the new time.
 func TestAResidentReadAfterAMarginCommitDoesNotJoinAnEarlierBuild(t *testing.T) {
