@@ -569,8 +569,8 @@ func TestMathBlockIndexTakesTheVersionOfABlockWhoseGrammarChangedItsTree(t *test
 }
 
 // Settlement versions a document where one transaction turns its last formula into the same
-// bytes as text: the update observer counts a change of the grammar the rendering is written in
-// as a change of content (replicaRendering.sameAs), so the settlement's test of an update since
+// bytes as text: the room's commit note counts a change of the grammar the rendering is written in
+// as a change of content (layoutRendering.sameAs), so the settlement's test of an update since
 // the latest version (contentChangedSinceVersion) sees it, and the version it writes rebuilds with
 // no formula, on every pair of builds. The control, an update that leaves both the bytes and the
 // grammar alone - a paragraph's block id, which no rendering writes - is still no content change,

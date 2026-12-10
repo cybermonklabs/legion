@@ -9,7 +9,7 @@ import (
 
 // A live write's own updates are stored directly after the room state its fork was read at (its
 // read point), and the browser updates the room commits after that read and before it takes the
-// write are stored after the write's. The room's update observer measured each of
+// write are stored after the write's. The room's commit note measured each of
 // those against a room without the write, while its stored prefix holds the write, so each is
 // measured again, as it is stored, against a state that holds the write: the room's shadow. Nothing
 // waits for the write's publish to reach the room instead: the publish's apply can block on ygo's
@@ -25,7 +25,7 @@ import (
 //
 // cursor, load, from, until and repairs are guarded by the mu of the state holding the shadow
 // (roomState.shadow); doc and what follows it by the shadow's own mu, which is taken holding no
-// other lock: never under a state's mu or a replica's. A state holds one shadow, freed once no
+// other lock: never under a state's mu or a room's deliver. A state holds one shadow, freed once no
 // provisional class is left (dropDrainedShadowLocked), when the write's publish ends without
 // reaching the instance (closeShadow), or when the room fails (failRoomLocked). A shadow freed
 // by either of the first two lets go of its document and measures nothing on it again (release).
@@ -265,7 +265,7 @@ func storedClasses(room string, window shadowWindow, classes []*queuedClass) []s
 
 // measure applies class's update to the shadow, after the repairs before it, and reports whether
 // it changed the rendered markdown or its writer's grammar. Either side failing to render counts
-// as a change too, as the room's replica measures it (updateChangesMarkdown). A class is measured
+// as a change too, as the room's commit note measures it (roomRendering.note). A class is measured
 // once: a flush that rolled back leaves its measure for the next, since the shadow holds the update
 // already.
 //
@@ -297,7 +297,8 @@ func (sh *roomShadow) measure(room string, class *queuedClass, repairs []shadowR
 	sh.applyLocked(room, class.update)
 	sh.renderLocked()
 	// The same bytes in two grammars are two trees, so a change of the grammar the rendering is
-	// written in is a change of content, as the replica measures it (replicaRendering.sameAs).
+	// written in is a change of content, as the room's commit note measures it
+	// (layoutRendering.sameAs).
 	changed := before == nil || sh.markdown == nil || *before != *sh.markdown || beforeMath != sh.math
 	class.shadowed, class.shadowChanged = true, changed
 	return changed

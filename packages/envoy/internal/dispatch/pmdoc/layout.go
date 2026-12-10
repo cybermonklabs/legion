@@ -1,9 +1,6 @@
 package pmdoc
 
-import (
-	"math"
-	"slices"
-)
+import "math"
 
 // Layout is what one whole render (RenderWithLayout) records of the top level of the markdown it
 // writes, valid only with that markdown. The render writes the document's top-level blocks
@@ -30,12 +27,9 @@ type Layout struct {
 type blockFlags uint8
 
 const (
-	// blockHoldsCredited: the block holds a credited block anywhere in it, itself included, as the
-	// tree is read (the walk of WalkCreditedBlocks).
-	blockHoldsCredited blockFlags = 1 << iota
 	// blockHoldsFootnoteDefinition: the block holds a footnote definition anywhere in it, whose
 	// label every block's rendering reads (footnoteLabelSet).
-	blockHoldsFootnoteDefinition
+	blockHoldsFootnoteDefinition blockFlags = 1 << iota
 	// blockChargesSpanCells: the block's tables' spans charged the span budget (tableGrid).
 	blockChargesSpanCells
 	// blockEmptyParagraph: the block is an empty paragraph as written (asWritten), which the
@@ -75,11 +69,6 @@ func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout,
 	return r.b.String(), r.blockOffsets, r.layout, nil
 }
 
-// Blocks is how many top-level blocks the layout's document holds.
-func (l *Layout) Blocks() int {
-	return len(l.ends)
-}
-
 // WritesMath reports whether the render that recorded l wrote its document in the math grammar
 // (writesMath, renderer.math), so that two renderings are one only where their bytes and their
 // grammars are: `$y$` is a formula in one and text in the other. A Splice keeps the grammar of the
@@ -87,19 +76,6 @@ func (l *Layout) Blocks() int {
 // grammar, so a nil layout, which no render left, answers the base grammar rather than panic.
 func (l *Layout) WritesMath() bool {
 	return l != nil && l.math
-}
-
-// CreditedBlocks lists, in order, the index of each top-level block holding a credited block - an
-// ask, a decision or a reading (WalkCreditedBlocks) - anywhere in it. The credited blocks of the
-// document are the credited blocks of these blocks, since the document node itself is never one.
-func (l *Layout) CreditedBlocks() []int {
-	var credited []int
-	for index, flags := range l.flags {
-		if flags&blockHoldsCredited != 0 {
-			credited = append(credited, index)
-		}
-	}
-	return credited
 }
 
 // newLayout is a layout about to record blocks top-level blocks, incremental until a check fails.
@@ -168,16 +144,14 @@ func markerClass(block *Node) blockFlags {
 // creditedBlock reports whether a node of type typeName is a credited block: a block whose author
 // the document service keeps from the write that introduced it until a settlement reads it - an
 // ask, whose row a settlement opens, and a decision and a reading, whose node a version's index
-// writes with that author. WalkCreditedBlocks visits these and
-// blockHoldsCredited flags a block for them.
+// writes with that author. WalkCreditedBlocks visits these.
 func creditedBlock(typeName string) bool {
 	return typeName == "decision" || typeName == "reading" || TypeWaitsOnPerson(typeName)
 }
 
 // holdsBlocks reports whether a node's child can hold a block under it, and so whether a walk over
-// the blocks of a document descends into it: text holds none. WalkAskBlocks, WalkCreditedBlocks and
-// holdsFlags walk by this one rule, so the blocks a layout flags as holding a credited block are
-// exactly the blocks in which WalkCreditedBlocks finds one.
+// the blocks of a document descends into it: text holds none. WalkAskBlocks, WalkCreditedBlocks,
+// HoldsAskBlock and holdsFlags walk by this one rule.
 func holdsBlocks(child *Node) bool {
 	return child.Type != "text"
 }
@@ -237,22 +211,22 @@ func HoldsAskBlock(node *Node) bool {
 	return false
 }
 
-// holdsFlags reports whether block holds a credited block, a footnote definition or a formula,
-// itself included. It walks as WalkCreditedBlocks walks (holdsBlocks), so the credited blocks of a
-// block this flags are the ones that walk finds. asWritten keeps every node that is not inline,
-// and drops only the inline formulas holdsMath does not count, so the tree as read and as written
-// answer alike.
+// holdsFlags reports whether block holds a footnote definition or a formula, itself included,
+// stopping once it has found both. It descends as holdsBlocks says. asWritten keeps every node
+// that is not inline, and drops only the inline formulas holdsMath does not count, so the tree as
+// read and as written answer alike.
 func holdsFlags(block *Node) blockFlags {
 	var flags blockFlags
 	switch {
-	case creditedBlock(block.Type):
-		flags |= blockHoldsCredited
 	case block.Type == "footnote_definition":
-		flags |= blockHoldsFootnoteDefinition
+		flags = blockHoldsFootnoteDefinition
 	case block.Type == "math_block" || block.Type == "math_inline" && !emptyMathInline(block):
-		flags |= blockHoldsMath
+		flags = blockHoldsMath
 	}
 	for _, child := range block.Children {
+		if flags == blockHoldsFootnoteDefinition|blockHoldsMath {
+			break
+		}
 		if holdsBlocks(child) {
 			flags |= holdsFlags(child)
 		}
@@ -277,168 +251,467 @@ func (l *Layout) start(index int) int {
 	return int(l.ends[index-1]) + len("\n\n")
 }
 
-// Splice is the markdown and layout of the document after a change to some of its top-level blocks,
-// from markdown, the rendering l was recorded with, rendering only the changed blocks: exactly what
-// RenderWithLayout writes and records for the changed document, or ok false, telling the caller to
-// render the document whole. l stays valid with markdown; the answered layout is valid with the
-// answered markdown. With nothing touched it answers markdown and l themselves.
+// BlockEdit is what a change to a document did to a run of its top-level blocks (BlockRun). The
+// zero BlockEdit is none of them, so a zero BlockRun is no change Splice reads.
+type BlockEdit uint8
+
+const (
+	// BlockKept: old blocks the new document holds unchanged, in their old order.
+	BlockKept BlockEdit = iota + 1
+	// BlockChanged: old blocks the new document holds changed: as many new blocks as old ones, each
+	// new block standing in the place of the old block it changes.
+	BlockChanged
+	// BlockInserted: new blocks that stand for no old block.
+	BlockInserted
+	// BlockDeleted: old blocks the new document no longer holds.
+	BlockDeleted
+)
+
+// BlockRun is Blocks top-level blocks in a row, at least one, that a change to a document left as
+// Edit says. Splice reads a change as its runs in document order: each run takes its blocks from
+// the old document (BlockDeleted), from the new one (BlockInserted), or as many from each
+// (BlockKept, BlockChanged), and the runs take every old block once, so the blocks they take from
+// the new document are all of its blocks, in order. A block moved is a deletion and an insertion.
+// Runs of the edits above, each of at least one block, that take each old block once are a change
+// Splice reads; it declines any other (G1).
+type BlockRun struct {
+	Edit   BlockEdit
+	Blocks int
+}
+
+// AppendBlockRun is runs with blocks more blocks of edit after them: the last run grown where it
+// is of edit, a new run after it otherwise. A caller that walks a document block by block hands
+// Splice one run for each stretch of blocks the change left alike.
+func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
+	if last := len(runs) - 1; last >= 0 && runs[last].Edit == edit {
+		runs[last].Blocks += blocks
+		return runs
+	}
+	return append(runs, BlockRun{Edit: edit, Blocks: blocks})
+}
+
+// Splice is the markdown, block offsets and layout of the document after a change to its top-level
+// blocks, from markdown and offsets, the rendering l was recorded with, rendering only the changed
+// and inserted blocks: exactly what RenderWithLayout writes, answers and records for the new
+// document, or ok false, telling the caller to render the document whole. l, markdown and offsets
+// stay valid; the answered offsets and layout are valid with the answered markdown, and a kept
+// block's offsets share their Attributes with offsets. Runs that keep every block and do nothing
+// else answer markdown, offsets and l themselves.
 //
-// touched is the index of every top-level block that changed, ascending; the caller guarantees that
-// the document still holds as many top-level blocks, in the same order, and that no block outside
-// touched changed. read answers the document's current top-level block at an index, as
-// ReadBlockForRendering reads it: Splice reads each touched block, and each block l flags as holding
-// a footnote definition, through it, and keeps none of them.
+// runs is the change, in document order (BlockRun); the caller guarantees that no block they keep
+// changed. read answers the new document's top-level block at an index, as ReadBlockForRendering
+// reads it: Splice reads each changed and inserted block once, all of them before it writes any
+// (G9), each kept block l flags as holding a footnote definition, and the new first block where it
+// is an old block other than the first, through it, and keeps none of them. offsets is what
+// RenderWithLayout or Splice answered with markdown and l. The markdown and the layout answered do
+// not depend on it, so a caller that keeps no block offsets passes nil and drops the offsets
+// answered, which then name only the blocks Splice rendered.
 //
-// Each touched block k is rendered in context: by a renderer whose buffer holds the new markdown up
-// to the block, as a whole render's does there, so every read back of the bytes before it
-// (endsWith, closesAfterPunctuation, wwwMayFollow, endLine's line and the line before it) reads what
-// a whole render reads; with the document's footnote labels, read from the blocks that define them;
-// with block k's other-list-marker flag; and with a span budget that lasts. Then come the separator
-// and the old bytes after block k. Splice answers ok false unless every guard holds:
-//   - G0 l is incremental (finish), and markdown is as long as l says;
-//   - G1 touched is ascending, and each index is one of l's blocks;
-//   - G2 the document holds at least two top-level blocks (finish);
-//   - G3 the first block is not a rule, before or after (finish; checked again for block 0);
-//   - G4 neither block k's old flags nor block k now hold a footnote definition: the label set every
-//     block's escapes read is then the one the flagged blocks, none of them touched, define;
-//   - G5 block k's marker class (blockMarkerClass) is what it was: otherListMarkers over the
-//     document's blocks is then what it was, so block k takes its recorded other-list-marker flag
-//     and every later block keeps its own;
-//   - G6 block k's old rendering charged no span cells, and the budget the old total and the new
-//     charges leave stays above 0 after it: no render of the new document then reaches the budget's
-//     end, so every block's bytes are what they are with any budget that lasts (finish);
-//   - G7 block k's rendering writes no blank empty code block, so the whole render of the new
-//     document takes no second pass (render);
-//   - G8 block k reads, is a block, validates as Validate validates it under the document (depth 1;
-//     Validate checks nothing across blocks), and renders without error or panic, leaving the
-//     renderer carrying nothing past it (carriesNothingPastABlock);
-//   - G9 the changed document is written as one whose read-back reads math exactly where l's was
-//     (renderer.math: createsMath, or a block holding a formula, blockHoldsMath), which every
-//     block's escapes read, so block k is written with it, and a change of it, which rewrites
-//     blocks outside touched, is a whole render.
+// Each changed or inserted block k is rendered in context: by a renderer whose buffer holds the new
+// markdown up to the block, as a whole render's does there, so every read back of the bytes before
+// it (endsWith, closesAfterPunctuation, wwwMayFollow, endLine's line and the line before it) reads
+// what a whole render reads; with the document's footnote labels, read from the blocks that define
+// them; with block k's other-list-marker flag, from the marker classes of the blocks before it, as
+// otherListMarkers gives it; in the new document's grammar (G9); and with a span budget that lasts.
+// Each kept block is its old bytes, after the separator that ends the block before it. Splice
+// answers ok false unless every guard holds:
+//   - G0 l is incremental (finish), markdown is as long as l says, and offsets, in order, each lie
+//     inside the old blocks of one run;
+//   - G1 every run is of an edit BlockRun names and of at least one block, and the runs take each of
+//     l's blocks once;
+//   - G2 the new document holds at least two top-level blocks (finish);
+//   - G3 the new first block is not a rule (finish), whether it is changed, inserted or an old block
+//     the change left first; l's first block was none, since l is incremental;
+//   - G4 no changed, inserted or deleted block holds a footnote definition, before or after: the
+//     label set every block's escapes read is then the one the kept blocks l flags define;
+//   - G5 a changed block's marker class (blockMarkerClass) is what it was, and otherListMarkers over
+//     the new document's blocks gives each kept or changed block its recorded other-list-marker
+//     flag: so an inserted or deleted block that changes a later block's flag declines;
+//   - G6 no changed or deleted block's old rendering charged span cells, no inserted block's
+//     rendering charges any, and the budget the old total and the changed blocks' new charges leave
+//     stays above 0 after each rendered block: no render of the new document then reaches the
+//     budget's end, so every block's bytes are what they are with any budget that lasts (finish),
+//     and the new total is the old one and the new charges;
+//   - G7 no rendered block writes a blank empty code block, so the whole render of the new document
+//     takes no second pass (render);
+//   - G8 each rendered block reads, is a block, validates as Validate validates it under the
+//     document (depth 1; Validate checks nothing across blocks), and renders without error or
+//     panic, leaving the renderer carrying nothing past it (carriesNothingPastABlock);
+//   - G9 the new document is written as one whose read-back reads math exactly where l's was
+//     (renderer.math: createsMath, or a kept, changed or inserted block holding a formula,
+//     blockHoldsMath), which every block's escapes read, so each rendered block is written with
+//     it, and a change of it, which rewrites kept blocks too, is a whole render.
 //
 // Why the rest of what a renderer carries across blocks is exact:
-//   - The bytes of a block after k do not depend on block k's bytes: every read back of the markdown
-//     written stops at the line feed that ends the separator before the block reading (each inline
-//     run's lines start no earlier than its block, and a line's start is found by scanning back to a
-//     line feed), so it reads the separator's line feed whatever block k wrote.
+//   - The bytes of a block do not depend on the bytes of the blocks before it: every read back of
+//     the markdown written stops at the line feed that ends the separator before the block reading
+//     (each inline run's lines start no earlier than its block, and a line's start is found by
+//     scanning back to a line feed), so it reads the separator's line feed whatever block stands
+//     before it, changed, inserted, or the one a deletion left there.
 //   - footnoteLineAt and footnoteLabel: a block compares footnoteLineAt with the start of a line it
 //     writes, at or after its own start; a definition before the block began before its separator,
-//     so the comparison fails whatever offset it carries, and block k holds no definition (G4). The
-//     renderer here starts with none, which fails it too.
+//     so the comparison fails whatever offset it carries, and no rendered block holds a definition
+//     (G4). The renderer here starts with none, which fails it too.
 //   - labelBrackets is read only under an open link mark (writeInlineRun), and every inline run
 //     starts with no mark open and sets it when it opens a link, so a value carried from an earlier
 //     block is never read.
 //   - asteriskRule, heldLineStart, scopes and the open code span: carriesNothingPastABlock, checked
 //     after every block of the whole render (record) and after every block rendered here.
-//   - bareEmptyCode and wroteBlankEmptyCode: false in an incremental render (finish) and in block k
-//     (G7).
-//   - blockOffsets do not shape the markdown; Splice answers none.
-func (l *Layout) Splice(markdown string, touched []int, read func(index int) (*Node, error)) (string, *Layout, bool) {
-	if len(touched) == 0 && l != nil {
-		return markdown, l, true
+//   - bareEmptyCode and wroteBlankEmptyCode: false in an incremental render (finish) and in each
+//     rendered block (G7).
+//   - breakLineHTML: set for each rendered block from that block and its written form alone
+//     (htmlOnBreakLines), which is the whole render's set within the block, since a hard break's
+//     line and the html nodes on it stand in one paragraph.
+//   - blockOffsets do not shape the markdown. The renderer records a rendered block's offsets as a
+//     whole render records them there, its buffer holding the new markdown up to the block; a kept
+//     block's are its old ones, moved by as many bytes as its start moved, since its bytes are its
+//     old ones.
+func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool) {
+	if l != nil && keepsEvery(runs, len(l.ends)) {
+		return markdown, offsets, l, true
 	}
-	spliced, err := l.splice(markdown, touched, read)
+	spliced, err := l.splice(markdown, offsets, runs, read)
 	if err != nil || spliced == nil {
-		return "", nil, false
+		return "", nil, nil, false
 	}
-	return spliced.markdown, spliced.layout, true
+	return spliced.markdown, spliced.offsets, spliced.layout, true
+}
+
+// keepsEvery reports whether runs keep each of blocks old blocks and do nothing else.
+func keepsEvery(runs []BlockRun, blocks int) bool {
+	for _, run := range runs {
+		if run.Edit != BlockKept || run.Blocks <= 0 || run.Blocks > blocks {
+			return false
+		}
+		blocks -= run.Blocks
+	}
+	return blocks == 0
+}
+
+// newBlocks is how many top-level blocks the new document holds after runs, a change to a document
+// of old blocks: ok false where a run is of no edit BlockRun names or of no block, or where the
+// runs do not take each old block once (G1).
+func newBlocks(runs []BlockRun, old int) (blocks int, ok bool) {
+	for _, run := range runs {
+		if run.Blocks <= 0 || run.Blocks > math.MaxInt32-blocks {
+			return 0, false
+		}
+		switch run.Edit {
+		case BlockKept, BlockChanged, BlockDeleted:
+			if run.Blocks > old {
+				return 0, false
+			}
+			old -= run.Blocks
+			if run.Edit != BlockDeleted {
+				blocks += run.Blocks
+			}
+		case BlockInserted:
+			blocks += run.Blocks
+		default:
+			return 0, false
+		}
+	}
+	return blocks, old == 0
 }
 
 type splicedRendering struct {
 	markdown string
+	offsets  []BlockOffset
 	layout   *Layout
 }
 
-func (l *Layout) splice(markdown string, touched []int, read func(index int) (*Node, error)) (spliced *splicedRendering, err error) {
+func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error)) (spliced *splicedRendering, err error) {
 	defer recoverPanic(&spliced, &err, "splicing a document's blocks")
 	if l == nil || !l.incremental || read == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
 		return nil, nil
 	}
-	for position, index := range touched {
-		if index < 0 || index >= len(l.ends) || position > 0 && index <= touched[position-1] {
-			return nil, nil
-		}
-		if l.flags[index]&(blockHoldsFootnoteDefinition|blockChargesSpanCells) != 0 {
-			return nil, nil
-		}
+	blocks, ok := newBlocks(runs, len(l.ends))
+	if !ok || blocks < 2 {
+		return nil, nil
 	}
-	labels, ok := l.footnoteLabels(read)
+	labels, ok := l.labelsAfter(runs, read)
 	if !ok {
 		return nil, nil
 	}
-	next := &Layout{ends: make([]uint32, len(l.ends)), flags: make([]blockFlags, len(l.flags)), spanCells: l.spanCells, incremental: true}
-	copy(next.flags, l.flags)
-	// Every touched block is read before any is written: whether the changed document reads math
-	// (G9), which a touched block may decide, is how each of them is written.
-	nodes := make([]*Node, len(touched))
-	for position, index := range touched {
-		node, err := read(index)
-		if err != nil || node == nil || !isBlockNodeType(node.Type) || validateNode(node, 1) != nil || index == 0 && node.Type == "hr" {
-			return nil, nil
-		}
-		holds := holdsFlags(node)
-		if holds&blockHoldsFootnoteDefinition != 0 {
-			return nil, nil
-		}
-		nodes[position] = node
-		next.flags[index] = l.flags[index]&(blockMarkerClass|blockOtherListMarker) | holds
-	}
-	next.math = writesMath(slices.ContainsFunc(next.flags, func(flags blockFlags) bool { return flags&blockHoldsMath != 0 }))
-	if next.math != l.math {
+	// Every changed and inserted block is read before any is written: whether the new document is
+	// written in the math grammar (G9), which any of them may decide, is how each of them is
+	// written, and a change of it declines before anything is written.
+	rendered, nextMath, ok := l.renderedBlocks(runs, read)
+	if !ok || nextMath != l.math {
 		return nil, nil
 	}
-	r := &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells, math: next.math}
-	r.b.Grow(len(markdown) + len(markdown)/16)
-	copied := 0
-	for position, index := range touched {
-		r.b.WriteString(markdown[copied:l.start(index)])
-		written := asWritten(nodes[position])
-		old := l.flags[index]
-		if markerClass(written) != old&blockMarkerClass {
-			return nil, nil
-		}
-		r.otherListMarker = old&blockOtherListMarker != 0
-		spans := r.spanBudget
-		r.breakLineHTML = htmlOnBreakLines(nodes[position], written)
-		r.block(written, "")
-		if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
-			return nil, nil
-		}
-		if r.spanBudget != spans {
-			next.flags[index] |= blockChargesSpanCells
-			next.spanCells += spans - r.spanBudget
-		}
-		next.ends[index] = uint32(r.b.Len())
-		copied = int(l.ends[index])
+	next := newLayout(blocks)
+	next.spanCells = l.spanCells
+	next.math = nextMath
+	s := &splicer{
+		l:        l,
+		markdown: markdown,
+		offsets:  offsets,
+		rendered: rendered,
+		r:        &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells, math: nextMath},
+		next:     next,
 	}
-	r.b.WriteString(markdown[copied:])
-	if uint64(r.b.Len()) > math.MaxUint32 {
+	s.r.b.Grow(len(markdown) + len(markdown)/16)
+	if len(offsets) > 0 {
+		s.r.blockOffsets = make([]BlockOffset, 0, len(offsets)+len(offsets)/16)
+	}
+	old := 0
+	for _, run := range runs {
+		switch run.Edit {
+		case BlockKept:
+			ok = s.keep(old, old+run.Blocks)
+			old += run.Blocks
+		case BlockDeleted:
+			_, ok = s.takeOffsets(old, old+run.Blocks)
+			old += run.Blocks
+		case BlockChanged:
+			for at := 0; ok && at < run.Blocks; at++ {
+				ok = s.render(old)
+				old++
+			}
+		case BlockInserted:
+			for at := 0; ok && at < run.Blocks; at++ {
+				ok = s.render(-1)
+			}
+		}
+		if !ok {
+			return nil, nil
+		}
+	}
+	s.r.b.WriteString("\n")
+	if len(s.offsets) > 0 || uint64(s.r.b.Len()) > math.MaxUint32 {
 		return nil, nil
 	}
-	shift, nextTouched := 0, 0
-	for index, end := range l.ends {
-		if nextTouched < len(touched) && touched[nextTouched] == index {
-			shift = int(next.ends[index]) - int(end)
-			nextTouched++
-			continue
-		}
-		next.ends[index] = uint32(int(end) + shift)
+	answered := s.r.blockOffsets
+	if len(answered) == 0 {
+		// A render that identifies no block answers none (RenderWithLayout).
+		answered = nil
 	}
-	return &splicedRendering{markdown: r.b.String(), layout: next}, nil
+	return &splicedRendering{markdown: s.r.b.String(), offsets: answered, layout: s.next}, nil
 }
 
-func (l *Layout) footnoteLabels(read func(index int) (*Node, error)) (footnoteLabelSet, bool) {
+// labelsAfter is the label set of the document after runs, read through read from the kept blocks
+// l flags as holding a footnote definition, as render reads it from the document as written
+// (definedFootnoteLabels over asWritten), at each one's index in the new document. It checks first
+// what the old layout alone tells and the first block, so a change that declines reads no more:
+// ok false where a changed or deleted block holds a footnote definition or charged span cells (G4,
+// G6), or where an old block other than the first comes first and is a rule (G3).
+func (l *Layout) labelsAfter(runs []BlockRun, read func(index int) (*Node, error)) (footnoteLabelSet, bool) {
 	var defining []*Node
-	for index, flags := range l.flags {
-		if flags&blockHoldsFootnoteDefinition == 0 {
-			continue
+	old, index := 0, 0
+	for _, run := range runs {
+		switch run.Edit {
+		case BlockKept:
+			if index == 0 && old != 0 {
+				first, err := read(0)
+				if err != nil || first == nil || first.Type == "hr" {
+					return footnoteLabelSet{}, false
+				}
+			}
+			for at := range run.Blocks {
+				if l.flags[old+at]&blockHoldsFootnoteDefinition == 0 {
+					continue
+				}
+				block, err := read(index + at)
+				if err != nil || block == nil {
+					return footnoteLabelSet{}, false
+				}
+				defining = append(defining, asWritten(block))
+			}
+			old += run.Blocks
+			index += run.Blocks
+		case BlockChanged, BlockDeleted:
+			for _, flags := range l.flags[old : old+run.Blocks] {
+				if flags&(blockHoldsFootnoteDefinition|blockChargesSpanCells) != 0 {
+					return footnoteLabelSet{}, false
+				}
+			}
+			old += run.Blocks
+			if run.Edit == BlockChanged {
+				index += run.Blocks
+			}
+		case BlockInserted:
+			index += run.Blocks
 		}
-		block, err := read(index)
-		if err != nil || block == nil {
-			return footnoteLabelSet{}, false
-		}
-		defining = append(defining, asWritten(block))
 	}
 	return definedFootnoteLabels(&Node{Type: "doc", Children: defining}), true
+}
+
+// splicedBlock is a changed or inserted block Splice renders, read before any block is written
+// (renderedBlocks): its tree as read and what it holds (holdsFlags).
+type splicedBlock struct {
+	node  *Node
+	holds blockFlags
+}
+
+// renderedBlocks reads through read every changed and inserted block of the document after runs,
+// in order, before Splice writes any, and answers them with the grammar the new document is
+// written in: writesMath over whether any of its blocks holds a formula, a kept block as l flags
+// it and a changed or inserted one as read here, deleted blocks gone (G9). ok false where a block
+// does not read, is no block, does not validate, or is a rule standing first (G3, G8), or holds a
+// footnote definition (G4), so a change that declines writes nothing.
+func (l *Layout) renderedBlocks(runs []BlockRun, read func(index int) (*Node, error)) (blocks []splicedBlock, nextMath, ok bool) {
+	holds := false
+	old, index := 0, 0
+	for _, run := range runs {
+		switch run.Edit {
+		case BlockKept:
+			for _, flags := range l.flags[old : old+run.Blocks] {
+				holds = holds || flags&blockHoldsMath != 0
+			}
+			old += run.Blocks
+			index += run.Blocks
+		case BlockDeleted:
+			old += run.Blocks
+		case BlockChanged, BlockInserted:
+			for range run.Blocks {
+				node, err := read(index)
+				if err != nil || node == nil || !isBlockNodeType(node.Type) || validateNode(node, 1) != nil || index == 0 && node.Type == "hr" {
+					return nil, false, false
+				}
+				flags := holdsFlags(node)
+				if flags&blockHoldsFootnoteDefinition != 0 {
+					return nil, false, false
+				}
+				holds = holds || flags&blockHoldsMath != 0
+				blocks = append(blocks, splicedBlock{node: node, holds: flags})
+				index++
+			}
+			if run.Edit == BlockChanged {
+				old += run.Blocks
+			}
+		}
+	}
+	return blocks, writesMath(holds), true
+}
+
+// splicer is one Splice under way: the old rendering, the old offsets of the old blocks it has not
+// taken yet, the changed and inserted blocks it has not rendered yet (renderedBlocks), the renderer
+// writing the new markdown and recording the new offsets, the new layout so far, and the list
+// markers of the new blocks so far.
+type splicer struct {
+	l        *Layout
+	markdown string
+	offsets  []BlockOffset
+	rendered []splicedBlock
+	r        *renderer
+	next     *Layout
+	markers  listMarkers
+}
+
+// separate writes the separator before the next new block, where a block stands before it.
+func (s *splicer) separate() {
+	if len(s.next.ends) > 0 {
+		s.r.b.WriteString("\n\n")
+	}
+}
+
+// takeOffsets takes the old offsets of old blocks [from, to) from those not taken yet: every one
+// that starts no later than the blocks end, each of which must lie inside them (G0).
+func (s *splicer) takeOffsets(from, to int) ([]BlockOffset, bool) {
+	start, end := s.l.start(from), int(s.l.ends[to-1])
+	count := 0
+	for count < len(s.offsets) && s.offsets[count].From <= end {
+		if offset := s.offsets[count]; offset.From < start || offset.To < offset.From || offset.To > end {
+			return nil, false
+		}
+		count++
+	}
+	taken := s.offsets[:count]
+	s.offsets = s.offsets[count:]
+	return taken, true
+}
+
+// keep writes old blocks [from, to), unchanged, into the new document: their bytes, their flags,
+// their ends and their offsets, each moved by as many bytes as their start moved. Each keeps its
+// recorded other-list-marker flag (G5).
+func (s *splicer) keep(from, to int) bool {
+	s.separate()
+	start := s.l.start(from)
+	shift := s.r.b.Len() - start
+	s.r.b.WriteString(s.markdown[start:s.l.ends[to-1]])
+	if uint64(s.r.b.Len()) > math.MaxUint32 {
+		return false
+	}
+	for index := from; index < to; index++ {
+		flags := s.l.flags[index]
+		if s.markers.next(flags&blockMarkerClass) != (flags&blockOtherListMarker != 0) {
+			return false
+		}
+		s.next.ends = append(s.next.ends, uint32(int(s.l.ends[index])+shift))
+		s.next.flags = append(s.next.flags, flags)
+	}
+	taken, ok := s.takeOffsets(from, to)
+	if !ok {
+		return false
+	}
+	for _, offset := range taken {
+		offset.From += shift
+		offset.To += shift
+		s.r.blockOffsets = append(s.r.blockOffsets, offset)
+	}
+	return true
+}
+
+// render renders the new document's next block, the next of the blocks renderedBlocks read, which
+// changes old block old, or stands for no old block where old is -1 (G5, G6, G7, G8), in the new
+// document's grammar (G9). The renderer records the offsets of the blocks it identifies as it
+// writes them.
+func (s *splicer) render(old int) bool {
+	s.separate()
+	block := s.rendered[0]
+	s.rendered = s.rendered[1:]
+	node := block.node
+	written := asWritten(node)
+	class := markerClass(written)
+	other := s.markers.next(class)
+	if old >= 0 {
+		flags := s.l.flags[old]
+		if class != flags&blockMarkerClass || other != (flags&blockOtherListMarker != 0) {
+			return false
+		}
+		if _, ok := s.takeOffsets(old, old+1); !ok {
+			return false
+		}
+	}
+	r := s.r
+	r.otherListMarker = other
+	spans := r.spanBudget
+	r.breakLineHTML = htmlOnBreakLines(node, written)
+	r.block(written, "")
+	if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
+		return false
+	}
+	flags := class | block.holds
+	if other {
+		flags |= blockOtherListMarker
+	}
+	if r.spanBudget != spans {
+		if old < 0 {
+			return false
+		}
+		flags |= blockChargesSpanCells
+		s.next.spanCells += spans - r.spanBudget
+	}
+	s.next.ends = append(s.next.ends, uint32(r.b.Len()))
+	s.next.flags = append(s.next.flags, flags)
+	return true
+}
+
+// listMarkers is otherListMarkers over a container's blocks one block at a time, from each block's
+// marker class alone (blockMarkerClass), which is all otherListMarkers reads of a block: the class
+// and the flag of the last block that is not an empty paragraph.
+type listMarkers struct {
+	class blockFlags
+	other bool
+}
+
+// next is the other-list-marker flag of the next block, of marker class class.
+func (m *listMarkers) next(class blockFlags) bool {
+	if class == blockEmptyParagraph {
+		return false
+	}
+	other := class&(blockBulletList|blockOrderedList) != 0 && m.class == class && !m.other
+	m.class, m.other = class, other
+	return other
 }

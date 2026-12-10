@@ -6,6 +6,7 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createProofEditor } from "@legion/proof-editor";
+import { documentFromJSON } from "@legion/proof-editor/document-json";
 import { readDocument } from "@legion/proof-editor/reading";
 import { Window } from "happy-dom";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
@@ -603,6 +604,19 @@ function writeWithProofEditor(input: string) {
     return { err: String(error) };
   }
 }
+// The headless engine (`createHeadlessProof`) writes the markdown a `serialize-headless` question
+// asks for: the writer each corpus fixture's rendered_by_milkdown comes from, here the splice
+// cases' engine, built as each file's is, with the block schema. It rebuilds the document's JSON
+// against its own schema through `documentFromJSON`, as compare-writers.ts does, since
+// `Schema.nodeFromJSON` refuses an attribute the readers write
+// (packages/proof-editor/src/document-json.ts).
+function writeWithHeadlessProof(input: string) {
+  try {
+    return engine.serializeMarkdown(documentFromJSON(engine.schema, JSON.parse(input)));
+  } catch (error) {
+    return { err: String(error) };
+  }
+}
 const answerers = {
   decode: { inputs: new Set<string>(), run: (input: string) => decodeUpdate(schema, input) },
   edit: {
@@ -612,6 +626,7 @@ const answerers = {
   "entity-names": { inputs: new Set([""]), run: () => names },
   markdown: { inputs: new Set<string>(), run: readMarkdown },
   serialize: { inputs: new Set<string>(), run: writeWithProofEditor },
+  "serialize-headless": { inputs: new Set<string>(), run: writeWithHeadlessProof },
 };
 for (const { kind, input } of questions) {
   if (

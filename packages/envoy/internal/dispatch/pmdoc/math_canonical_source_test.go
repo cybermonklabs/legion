@@ -1268,7 +1268,7 @@ func TestMathIncrementalRenderWritesWhatTheWholeRenderWrites(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, _, ok := layout.Splice(markdown, []int{1}, func(index int) (*Node, error) {
+			got, _, _, ok := layout.Splice(markdown, nil, changedRuns(3, []int{1}), func(index int) (*Node, error) {
 				return replaceBlocks(plain, map[int]*Node{1: paragraph("Costs $6 here.")}).Children[index], nil
 			})
 			want := "Before x after $3.\n\nCosts $6 here.\n\nThird $1.\n"
