@@ -65,14 +65,27 @@ func TestTheBarrierIsAnAcknowledgedPut(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	if got, err := lastBySubject(t, conn, "KV_envoy_sessions", "$KV.envoy_sessions.hold.barrier.h-1"); err != nil || got != "" {
+	if got, err := lastBySubject(t, conn, "KV_envoy_sessions", "$KV.envoy_sessions.hold.barrier"); err != nil || got != "" {
 		t.Fatalf("before the barrier the stream holds %q, %v on its barrier key", got, err)
 	}
 	if err := holdrecord.Barrier(ctx, js, "envoy_sessions", "h-1"); err != nil {
 		t.Fatalf("Barrier on envoy_sessions: %v", err)
 	}
-	if got, err := lastBySubject(t, conn, "KV_envoy_sessions", "$KV.envoy_sessions.hold.barrier.h-1"); err != nil || got != "h-1" {
+	if got, err := lastBySubject(t, conn, "KV_envoy_sessions", "$KV.envoy_sessions.hold.barrier"); err != nil || got != "h-1" {
 		t.Fatalf("right after Barrier returned, the leader answers %q, %v on the barrier key, want the put", got, err)
+	}
+	if err := holdrecord.Barrier(ctx, js, "envoy_sessions", "h-2"); err != nil {
+		t.Fatalf("second Barrier on envoy_sessions: %v", err)
+	}
+	if got, err := lastBySubject(t, conn, "KV_envoy_sessions", "$KV.envoy_sessions.hold.barrier"); err != nil || got != "h-2" {
+		t.Fatalf("after second Barrier returned, the leader answers %q, %v on the barrier key, want h-2", got, err)
+	}
+	stream, err := js.Stream(ctx, "KV_envoy_sessions")
+	if err != nil {
+		t.Fatalf("read KV_envoy_sessions stream info: %v", err)
+	}
+	if got := stream.CachedInfo().State.Msgs; got != 1 {
+		t.Fatalf("KV_envoy_sessions holds %d messages after two barriers on a history-1 bucket, want 1", got)
 	}
 	if err := holdrecord.Barrier(ctx, js, "envoy_absent", "h-1"); err == nil {
 		t.Fatal("Barrier on a bucket no stream holds answered no error, so it did not wait for an acknowledgement")

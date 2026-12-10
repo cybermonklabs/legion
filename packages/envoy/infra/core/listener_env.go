@@ -67,6 +67,13 @@ type ListenerConfig struct {
 	AgentSecretsURL      string
 	AgentSecretsAudience string
 	PublicURL            string
+	// StreamsOperatorMade is bus.StreamsOperatorMadeEnvVar: true renders
+	// ENVOY_STREAMS_OPERATOR_MADE=1, for a listener beside the NATS auth service, which, once its
+	// broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true, answers no client but the operator with a
+	// stream create or update, so the listener's start reads its streams and makes none (the
+	// operator's envoy-infra streams update makes them). False leaves the variable unset, and the
+	// listener makes and reconciles its streams as before.
+	StreamsOperatorMade bool
 	// ConsumerNames is how the listener names the JetStream consumers it creates,
 	// EnvConsumerNames: "fixed" or "fresh". "" leaves the variable unset, and the listener then
 	// runs fixed. CheckConsumerNames holds the rule.
@@ -315,9 +322,10 @@ func (c ListenerConfig) Check() error {
 // is above 0 too. aws/rendering's ListenerEnv sets no NATSReplicas here and writes its own
 // ENVOY_NATS_REPLICAS after all of Env's variables, the sender limit's included. The broker check
 // follows, in brokerVars's order — ENVOY_AGENT_SECRETS_URL,
-// ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE, ENVOY_PUBLIC_URL — and only on a config that sets it, and
-// EnvConsumerNames comes last, only on a config that sets it too, so a listener without either
-// renders what it always rendered, byte for byte.
+// ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE, ENVOY_PUBLIC_URL — and only on a config that sets it; then
+// ENVOY_STREAMS_OPERATOR_MADE=1, only on a config that sets StreamsOperatorMade; and
+// EnvConsumerNames comes last, only on a config that sets it too, so a listener without any of
+// them renders what it always rendered, byte for byte.
 func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 	if err := c.Check(); err != nil {
 		return nil, err
@@ -379,6 +387,9 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 		if value != "" {
 			env = append(env, brokerVars[i].variable+"="+value)
 		}
+	}
+	if c.StreamsOperatorMade {
+		env = append(env, bus.StreamsOperatorMadeEnvVar+"=1")
 	}
 	if c.ConsumerNames != "" {
 		env = append(env, EnvConsumerNames+"="+c.ConsumerNames)

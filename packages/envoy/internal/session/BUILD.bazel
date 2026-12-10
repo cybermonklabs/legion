@@ -1,4 +1,6 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/sh:defs.bzl", "step_test")  # keep
 
 go_library(
     name = "session",
@@ -12,6 +14,7 @@ go_library(
         "known_cache.go",
         "known_chunks.go",
         "known_jetstream.go",
+        "known_open.go",
         "known_principal.go",
         "reaper.go",
         "registry.go",
@@ -23,6 +26,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/kvrecords",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/ctxlock",
@@ -48,10 +52,14 @@ go_test(
         "expiry_test.go",
         "export_test.go",
         "handler_test.go",
+        "hold_barrier_skip_test.go",
         "instance_test.go",
         "known_chunks_test.go",
+        "known_grant_test.go",
         "known_move_run_over_test.go",
+        "known_present_test.go",
         "known_principal_test.go",
+        "known_stale_bound_test.go",
         "known_test.go",
         "late_write_test.go",
         "legacy_keys_test.go",
@@ -77,6 +85,8 @@ go_test(
     embed = [":session"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/bus/kvrecords",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
@@ -92,4 +102,38 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# The moved stale-bound test ten times under -race, and only once all ten pass, the whole package
+# once under -race with no name filter. The host go runs both from the checkout, outside the
+# sandbox, on the Go environment job envoy-go-race's packages unit exports. :session_test stays in
+# that unit beside it: it is the one unit that holds the package's own test target.
+# keep
+step_test(
+    name = "session_stale_bound_ten_runs_then_package_test",
+    timeout = "long",
+    command = [
+        "bash",
+        "-c",
+        "cd packages/envoy && " +
+        "go test -count=10 -race -run '^TestAStaleStoreLeavesTheCountsOutPastItsBound$$' ./internal/session/ && " +
+        "go test -count=1 -race ./internal/session/",
+    ],
+    data = [
+        ":session_go_srcs",
+        "//:go_work",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The sources of this package, its tests and every package of this repository they import: what
+# the step above's host go reads.
+# keep
+go_srcs(
+    name = "session_go_srcs",
+    testonly = True,
+    deps = [":session_test"],
 )

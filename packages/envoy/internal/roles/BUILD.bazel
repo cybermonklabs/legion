@@ -31,6 +31,7 @@ go_test(
     embed = [":roles"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",

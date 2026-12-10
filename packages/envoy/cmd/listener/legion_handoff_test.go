@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -55,6 +56,7 @@ func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 		t.Fatalf("connect the bus: %v", err)
 	}
 	t.Cleanup(client.Close)
+	bustest.Fixture(client.Conn)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)

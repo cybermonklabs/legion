@@ -77,8 +77,8 @@ bun_script_test(
 # packages/envoy, so each holds their go_srcs (//packages/envoy:envoy_stack_go_srcs) and
 # //:go_work and runs outside the sandbox, reading the job's Go caches and fetching what they lack
 # (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY). In the job they, and the role takeover
-# smoke below, start the natsd and listener the job links before Bazel runs
-# (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and build neither.
+# smoke below, use the natsd, fixturebuckets and listener the job links before Bazel runs
+# (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and build none of them.
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the stall test of
 # pi-envoy, the test script on extensions/envoy.test.ts (one test, by name). The `--timeout` after
@@ -132,8 +132,8 @@ bun_test(
 )
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the role takeover smoke
-# (`bash packages/pi-envoy/scripts/smoke-role-takeover.sh` from the root). It builds natsd and the
-# listener with the host go as test/envoy-stack.ts does,
+# (`bash packages/pi-envoy/scripts/smoke-role-takeover.sh` from the root). It builds natsd,
+# fixturebuckets and the listener with the host go as test/envoy-stack.ts does,
 # and drives each row with real clients: Oh My Pi Envoy extension instances
 # (scripts/role-takeover/omp-client.ts, this package's extensions/envoy.ts) and the Claude Code
 # channel server (packages/claude-envoy/bin/envoy-channel.ts); it needs go, bun, curl and jq on

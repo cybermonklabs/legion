@@ -373,18 +373,18 @@ means carrying the patch to the new version.
 `@legion/envoy-client/test/stall-scenario` (Bun only, not built, in `test/`) are what the stall
 tests run: a TCP proxy whose `freeze()` stops forwarding on, and stops reading, the connections
 open at that moment without closing either side, and which records when each connection was
-accepted, first subscribed and closed; a real natsd and listener that each stack builds with
-`go build` from `packages/envoy` into its own scratch directory, or starts from the directory
-`LEGION_ENVOY_STACK_BIN` names (its `monitorUrl` is natsd's monitoring port); and
+accepted, first subscribed and closed; a real natsd and listener on loopback, with the copied
+key-value buckets provisioned by `fixturebuckets` before the listener starts (`monitorUrl` is
+natsd's monitoring port); and
 `runFreezeScenario`, the freeze both plugins' stall tests put their session through. The stack's
 `exited()` names natsd or the listener once either has exited, with its exit code or signal, and
 each live wait (`@legion/test-fixtures/wait`'s `until`) checks it on every
 poll, so a process that exits mid-row fails the wait by name rather than at the command's guard.
-A `signal` handed to `startEnvoyStack` stops a start still in progress: the start ends its build or
-its wait, stops the processes it started and rejects. `startStoppableEnvoyStack` keeps a start with
-that stop: a live describe's `beforeAll` starts the stack with it and its `afterAll` calls the
-`stop` it answers, which aborts a start still running and stops a stack that started, so a
-`beforeAll` the guard cut off leaves nothing running.
+A `signal` handed to `startEnvoyStack` stops a start still in progress: the start ends its build,
+provisioning or wait, stops the processes it started and rejects. `startStoppableEnvoyStack` keeps
+a start with that stop: a live describe's `beforeAll` starts the stack with it and its `afterAll`
+calls the `stop` it answers, which aborts a start still running and stops a stack that started,
+so a `beforeAll` the guard cut off leaves nothing running.
 The stack's listener answers `consumer`, so the scenario checks consumer delivery across the
 freeze: the connection nats.js dials in place of the frozen one subscribes the relay subject again
 (`/connz`), the session's `envoy_sessions` entry names a new epoch, and the message sent during the
@@ -400,19 +400,22 @@ target (`//packages/envoy-client:bun_test_nats_stall`, `:bun_test_session_stall`
 session-stall suites with Bazel" runs, with the one guard of that command, its `--timeout`, under
 the step's `--test_timeout=900`, and the row-deadline preload. `bun run test` is not that
 command: its first command's guard, 45000 ms, is far shorter than the stack's start when it builds
-natsd and the listener itself: under the calibrated load a run of the pi-envoy freeze row spent up
+its own binaries: under the calibrated load a run of the pi-envoy freeze row spent up
 to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
 
-`LEGION_ENVOY_STACK_BIN`, when set and not empty, names an absolute directory holding `natsd` and
-`listener` built from this checkout (from `packages/envoy`,
-`go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener`): each stack starts those two
-and builds nothing, and refuses to start when the value is not absolute or either binary is not a
-regular file there. The `envoy-session-stall` job links the two once into such a directory in a
-step before its Bazel step, which passes the variable to each target it runs
-(`--test_env=LEGION_ENVOY_STACK_BIN`), so none of those suites links them beside rows that read
-real clocks. The three scripts' guards are sized on stacks started that way, so run them as the
-job does: link the two first and add `LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start
-that builds the two itself can take longer under load than the guard leaves it.
+`LEGION_ENVOY_STACK_BIN`, when nonempty, names an absolute directory containing `natsd`,
+`fixturebuckets` and `listener` as regular files. Build them from this checkout in `packages/envoy`:
+
+```bash
+go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener
+```
+
+The `envoy-session-stall` job builds them once before its Bazel step, which passes the directory
+to each target it runs (`--test_env=LEGION_ENVOY_STACK_BIN`). Each stack provisions its own natsd
+and builds nothing. A start refuses a relative directory or a binary that is not a regular file.
+Run the stall commands above with `LEGION_ENVOY_STACK_BIN=<dir>` to use the same setup.
+Without it, each stack builds its own binaries in its scratch directory, which can take longer
+under load than the guard allows.
 
 `test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
 a real Dispatch server: by default it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
@@ -2111,6 +2114,13 @@ A project read lists only the project's documents that no issue holds.
 The later server leaves out only the kind of an issue's document, so a project read prints each kind as before.
 The picture reader also explains the omission and does not show an unknown-kind artifact as a picture.
 Known-kind document and picture rendering stays unchanged.
+A bare reference to a project's document (`--project` with `--artifact`) reads the project's document route first (`resolveArtifact`, `src/dispatch-commands/document-targets.ts`).
+It skips the list of the project's documents that no issue holds only where the route's answer settles the reference, and at a cut it reads each of the two at the cut.
+It skips the list where the route's document has the reference as its id, or as its slug while the reference has no UUID's shape in any spelling: Dispatch's artifact ids are UUIDs, so no other artifact outranks that document.
+So at a cut such a read's `Left out at` line names only the fields Dispatch left out of that document, and no longer those it left out of the project's other documents, which the list answered.
+It reads the list after a slug that has a UUID's shape in any spelling: in Dispatch's own spelling of an id, lower case with hyphens, such a slug can be another artifact's id, and a slug in another spelling reads the list too, where it changes nothing.
+It reads it after a filename, which can be another artifact's id, or a picture's or file's filename too, which makes the reference ambiguous.
+It reads it after Dispatch's 404, where only the list names the document, or the documents a refusal lists.
 
 A read that sends no `as_of` reads the present, but Dispatch answers a token that carries a cut at
 that cut whatever the read sends. `DispatchClient` tells such a read the cut its answer names and

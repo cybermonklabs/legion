@@ -1,0 +1,21 @@
+//go:build natslive
+
+package natscallout
+
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+// TestNoNonOperatorGrantCanSourceTheNotificationStream on testnats.HubImage, the nats-server image
+// the hub deploys, as well as on v2.15.1 in process (source_test.go): under
+// every answer of the auth service but the operator's, a stream that sources ENVOY_NOTIFICATIONS
+// and republishes it to the connection's inbox is refused, and the connection reads nothing
+// (requireNoGrantSourcesTheNotificationStream), while the measurement job's grant before it
+// configured no stream reads the private message.
+func TestNoNonOperatorGrantCanSourceTheNotificationStream(t *testing.T) {
+	requireNoGrantSourcesTheNotificationStream(t, func(keys testnats.CalloutKeys, static ...testnats.StaticUser) string {
+		return testnats.StartImageWithCallout(t, keys, static...)
+	})
+}

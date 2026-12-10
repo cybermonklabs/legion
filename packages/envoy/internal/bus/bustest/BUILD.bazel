@@ -4,6 +4,7 @@ go_library(
     name = "bustest",
     srcs = [
         "bustest.go",
+        "fixture.go",
         "narrow.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/bus/bustest",

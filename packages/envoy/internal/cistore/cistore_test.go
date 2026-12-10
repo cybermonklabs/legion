@@ -15,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -25,10 +26,11 @@ import (
 )
 
 // connectNATS connects to the package's shared NATS server, in the JetStream account
-// testnats.URL hands t, where no earlier test made a CI bucket.
+// testnats.URL hands t, where no earlier test made a CI bucket. The connection is a fixture's
+// (bustest.Connect), so Open creates the bucket it finds missing.
 func connectNATS(t testing.TB) (*natsgo.Conn, func()) {
 	t.Helper()
-	conn := testnats.Connect(t, testnats.URL(t))
+	conn := bustest.Connect(t, testnats.URL(t))
 	return conn, conn.Close
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -672,7 +673,7 @@ func answeredVerifyWait(t *testing.T, fake *clocktest.Fake) (*Store, *natsgo.Con
 	url := testnats.URL(t)
 	writerConn := testnats.Connect(t, url)
 	t.Cleanup(writerConn.Close)
-	storeConn := testnats.Connect(t, url)
+	storeConn := bustest.Connect(t, url)
 	t.Cleanup(storeConn.Close)
 	s := openVerifyingStore(t, storeConn, fake)
 	writer := dispatchWriter(t, writerConn)

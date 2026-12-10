@@ -27,6 +27,7 @@ const leaderReadLostBound = 8 * time.Second
 // TestALeaderReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound for the registry's read.
 // Control: with the read made without bus.BoundedOn, it waits out its bound and the row fails.
 func TestARoleClaimFromTheLeaderLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
+	// Not parallel: the read and reconnect must return within wall-clock bounds.
 	const (
 		holder = "ses_role_claim_leader_lost"
 		role   = "reviewer"

@@ -18,6 +18,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -199,6 +200,7 @@ func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.
 			if err != nil {
 				t.Fatalf("connect the listener's bus through the relay: %v", err)
 			}
+			bustest.Fixture(client.Conn)
 			t.Cleanup(client.Close)
 			const consumer = "listener-healthz-jetstream-stall"
 			bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
@@ -221,8 +223,8 @@ func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.
 			}
 			fake := clocktest.New(time.Unix(0, 0))
 			var state atomic.Pointer[listenerDeps]
-			state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), consumer: consumer, clock: fake})
-			handler := healthzHandler(&state, nil)
+			state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil, nil), consumer: consumer, clock: fake})
+			handler := healthzHandler(&state, nil, nil)
 			serve := func() <-chan *httptest.ResponseRecorder {
 				return routeAnswer(t, handler, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 			}

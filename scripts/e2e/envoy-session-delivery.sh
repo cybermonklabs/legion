@@ -7,6 +7,8 @@
 # The stack runs in the pod, every part of it built from a checkout, by this script or, for a part
 # one of the prebuilt inputs below names, by its caller: natsd
 # (packages/envoy/internal/testnats/cmd/natsd, JetStream on a store directory of the run's own),
+# fixturebuckets (packages/envoy/internal/testnats/cmd/fixturebuckets, which provisions the buckets
+# a listener copies in that natsd before either listener starts),
 # two Envoy listeners (machine id `shared`, where both sessions register, and `dispatch`, the one
 # Dispatch sends through), Dispatch (`envoy-dispatch`) on a database of the run's own in the
 # loopback Postgres LEGION_TEST_PG_DSN names, and two sessions:
@@ -134,8 +136,9 @@
 #       [--second-followed-issue] [--serve [--log-model-requests]]
 #
 # --build-from <rev> builds the listener, pi-envoy, claude-envoy and the `legion` bridge from <rev>
-# instead, extracted with `git archive <rev> | tar -x` into the run's directory; natsd and Dispatch
-# stay this checkout's. SESSION_DELIVERY_LISTENER_BIN and SESSION_DELIVERY_LEGION_BIN are each,
+# instead, extracted with `git archive <rev> | tar -x` into the run's directory; natsd,
+# fixturebuckets and Dispatch stay this checkout's. SESSION_DELIVERY_LISTENER_BIN and
+# SESSION_DELIVERY_LEGION_BIN are each,
 # when given, the caller's build of the listener or the bridge from <rev>, which the run then does
 # not build; it still reads <rev>'s source for how the listener takes its port and for the
 # bridge's argv.
@@ -148,10 +151,10 @@
 # judged.
 #
 # --plugins-from <rev> is the mixed rollout: pi-envoy and claude-envoy are built from <rev>, as
-# --build-from builds them, and everything else — the listeners, natsd, Dispatch, the bridge —
-# stays this checkout's. It is the pair a release meets first, a hub already updated and a session
-# still running the plugins of the release before it. The two flags name one tree each and are not
-# given together.
+# --build-from builds them, and everything else — the listeners, natsd, fixturebuckets, Dispatch,
+# the bridge — stays this checkout's. It is the pair a release meets first, a hub already updated
+# and a session still running the plugins of the release before it. The two flags name one tree
+# each and are not given together.
 #
 # --resume-plugins-from <rev> is the upgrade, and it runs only with disruption a: both sessions
 # start on the plugins built from <rev>, and the resume after the SIGKILL starts them on this
@@ -220,6 +223,8 @@
 #   SESSION_DELIVERY_EVIDENCE_DIR default a fresh directory under TMPDIR; kept and printed
 #   SESSION_DELIVERY_NATSD_BIN    a prebuilt natsd, which its caller builds from this checkout
 #                                 (packages/envoy, ./internal/testnats/cmd/natsd)
+#   SESSION_DELIVERY_FIXTUREBUCKETS_BIN a prebuilt fixturebuckets, which its caller builds from
+#                                 this checkout (packages/envoy, ./internal/testnats/cmd/fixturebuckets)
 #   SESSION_DELIVERY_DISPATCH_BIN a prebuilt envoy-dispatch, which its caller builds from this
 #                                 checkout (packages/envoy, ./cmd/dispatch)
 #   SESSION_DELIVERY_OIDC_ISSUER_BIN a prebuilt dev-oidc-issuer, which its caller builds from this
@@ -406,6 +411,7 @@ prebuilt_input() {
   printf -v "${1}_sha256" '%s' "$digest"
 }
 prebuilt_input prebuilt_natsd SESSION_DELIVERY_NATSD_BIN program
+prebuilt_input prebuilt_fixturebuckets SESSION_DELIVERY_FIXTUREBUCKETS_BIN program
 prebuilt_input prebuilt_dispatch SESSION_DELIVERY_DISPATCH_BIN program
 prebuilt_input prebuilt_oidc_issuer SESSION_DELIVERY_OIDC_ISSUER_BIN program
 prebuilt_input prebuilt_listener SESSION_DELIVERY_LISTENER_BIN program
@@ -413,8 +419,8 @@ prebuilt_input prebuilt_legion SESSION_DELIVERY_LEGION_BIN program
 [[ -z "${SESSION_DELIVERY_WEB_DIST:-}" || -n "$serve" ]] ||
   refuse "SESSION_DELIVERY_WEB_DIST=$SESSION_DELIVERY_WEB_DIST is Dispatch's web app, and only --serve serves a page; give it with --serve"
 prebuilt_input prebuilt_web SESSION_DELIVERY_WEB_DIST web
-readonly prebuilt_natsd prebuilt_dispatch prebuilt_oidc_issuer prebuilt_listener prebuilt_legion prebuilt_web
-readonly prebuilt_natsd_sha256 prebuilt_dispatch_sha256 prebuilt_oidc_issuer_sha256 prebuilt_listener_sha256 prebuilt_legion_sha256 prebuilt_web_sha256
+readonly prebuilt_natsd prebuilt_fixturebuckets prebuilt_dispatch prebuilt_oidc_issuer prebuilt_listener prebuilt_legion prebuilt_web
+readonly prebuilt_natsd_sha256 prebuilt_fixturebuckets_sha256 prebuilt_dispatch_sha256 prebuilt_oidc_issuer_sha256 prebuilt_listener_sha256 prebuilt_legion_sha256 prebuilt_web_sha256
 
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is required: a loopback Postgres with pgvector (postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable). The run starts no database; docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md starts one without root."
@@ -426,10 +432,10 @@ readonly prebuilt_natsd_sha256 prebuilt_dispatch_sha256 prebuilt_oidc_issuer_sha
 # own environment alone. Its contents are never printed; only its being empty is checked.
 anthropic_key=$(<"$model_key_file")
 [ -n "$anthropic_key" ] || refuse "the model key file $model_key_file is empty"
-# go builds each Go part no prebuilt input names, so a run with all five needs none.
+# go builds each Go part no prebuilt input names, so a run with all six needs none.
 tools=(bun jq curl socat setsid psql git tar mkfifo python3)
-[[ -n "$prebuilt_natsd" && -n "$prebuilt_dispatch" && -n "$prebuilt_oidc_issuer" &&
-   -n "$prebuilt_listener" && -n "$prebuilt_legion" ]] ||
+[[ -n "$prebuilt_natsd" && -n "$prebuilt_fixturebuckets" && -n "$prebuilt_dispatch" &&
+   -n "$prebuilt_oidc_issuer" && -n "$prebuilt_listener" && -n "$prebuilt_legion" ]] ||
   tools=(go "${tools[@]}")
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || refuse "$tool is required and is not on PATH"
@@ -681,6 +687,7 @@ new_uuid() { cat /proc/sys/kernel/random/uuid; }
 note_prebuilt() { note "$1 is the caller's build, not built here: $2=$3, sha256 $4"; }
 begin build
 [[ -z "$prebuilt_natsd" ]] || note_prebuilt natsd SESSION_DELIVERY_NATSD_BIN "$prebuilt_natsd" "$prebuilt_natsd_sha256"
+[[ -z "$prebuilt_fixturebuckets" ]] || note_prebuilt fixturebuckets SESSION_DELIVERY_FIXTUREBUCKETS_BIN "$prebuilt_fixturebuckets" "$prebuilt_fixturebuckets_sha256"
 [[ -z "$prebuilt_dispatch" ]] || note_prebuilt envoy-dispatch SESSION_DELIVERY_DISPATCH_BIN "$prebuilt_dispatch" "$prebuilt_dispatch_sha256"
 [[ -z "$prebuilt_oidc_issuer" ]] || note_prebuilt dev-oidc-issuer SESSION_DELIVERY_OIDC_ISSUER_BIN "$prebuilt_oidc_issuer" "$prebuilt_oidc_issuer_sha256"
 [[ -z "$prebuilt_listener" ]] || note_prebuilt envoy-listener SESSION_DELIVERY_LISTENER_BIN "$prebuilt_listener" "$prebuilt_listener_sha256"
@@ -713,7 +720,7 @@ fi
 readonly plugins_tree
 # The build note, table.txt's first line and the --expect-lost verdict describe each part's source.
 # Without a prebuilt input, the listener and bridge are built from the listener tree, while natsd,
-# Dispatch and the identity issuer are built from this checkout.
+# fixturebuckets, Dispatch and the identity issuer are built from this checkout.
 # With any input, all three use one text that names every part's source, an input by its path
 # and SHA-256, so none of them calls the caller's build the tree's. The web app is in that text
 # whenever the run serves it (--serve), and such a run writes no table.txt and takes no
@@ -729,12 +736,13 @@ part_source() {
     printf '%s' "$3"
   fi
 }
-if [[ -z "$prebuilt_natsd$prebuilt_dispatch$prebuilt_oidc_issuer$prebuilt_listener$prebuilt_legion$prebuilt_web" ]]; then
-  sources_note="listener and the bridge from ${tree_label}; pi-envoy and claude-envoy from ${plugins_label}; natsd, Dispatch and dev-oidc-issuer from this checkout"
+if [[ -z "$prebuilt_natsd$prebuilt_fixturebuckets$prebuilt_dispatch$prebuilt_oidc_issuer$prebuilt_listener$prebuilt_legion$prebuilt_web" ]]; then
+  sources_note="listener and the bridge from ${tree_label}; pi-envoy and claude-envoy from ${plugins_label}; natsd, fixturebuckets, Dispatch and dev-oidc-issuer from this checkout"
   sources_table="listener and bridge ${tree_label}; plugins ${plugins_label}"
   sources_control=$tree_label
 else
   sources_note="natsd: $(part_source "$prebuilt_natsd" "$prebuilt_natsd_sha256" "built from this checkout")"
+  sources_note+="; fixturebuckets: $(part_source "$prebuilt_fixturebuckets" "$prebuilt_fixturebuckets_sha256" "built from this checkout")"
   sources_note+="; envoy-dispatch: $(part_source "$prebuilt_dispatch" "$prebuilt_dispatch_sha256" "built from this checkout")"
   sources_note+="; dev-oidc-issuer: $(part_source "$prebuilt_oidc_issuer" "$prebuilt_oidc_issuer_sha256" "built from this checkout")"
   sources_note+="; envoy-listener: $(part_source "$prebuilt_listener" "$prebuilt_listener_sha256" "built from $tree_label")"
@@ -748,21 +756,23 @@ else
 fi
 readonly sources_note sources_table sources_control
 note "$sources_note"
-# natsd, Dispatch and the identity issuer are this checkout's, the listener and the bridge the
-# listener tree's. Each one's path is its prebuilt input, else $work/bin/<name>, where it is built
-# here, its output in build-head.log or build-tree.log.
+# natsd, fixturebuckets, Dispatch and the identity issuer are this checkout's, the listener and
+# the bridge the listener tree's. Each one's path is its prebuilt input, else $work/bin/<name>,
+# where it is built here, its output in build-head.log or build-tree.log.
 natsd_bin=${prebuilt_natsd:-$work/bin/natsd}
+fixturebuckets_bin=${prebuilt_fixturebuckets:-$work/bin/fixturebuckets}
 dispatch_bin=${prebuilt_dispatch:-$work/bin/envoy-dispatch}
 oidc_issuer_bin=${prebuilt_oidc_issuer:-$work/bin/dev-oidc-issuer}
 listener_bin=${prebuilt_listener:-$work/bin/envoy-listener}
 legion_bin=${prebuilt_legion:-$work/bin/legion}
-readonly natsd_bin dispatch_bin oidc_issuer_bin listener_bin legion_bin
-if [[ -z "$prebuilt_natsd" || -z "$prebuilt_dispatch" || -z "$prebuilt_oidc_issuer" ]]; then
+readonly natsd_bin fixturebuckets_bin dispatch_bin oidc_issuer_bin listener_bin legion_bin
+if [[ -z "$prebuilt_natsd" || -z "$prebuilt_fixturebuckets" || -z "$prebuilt_dispatch" || -z "$prebuilt_oidc_issuer" ]]; then
   (cd "$repo_root/packages/envoy" &&
     { [[ -n "$prebuilt_natsd" ]] || go build -o "$natsd_bin" ./internal/testnats/cmd/natsd; } &&
+    { [[ -n "$prebuilt_fixturebuckets" ]] || go build -o "$fixturebuckets_bin" ./internal/testnats/cmd/fixturebuckets; } &&
     { [[ -n "$prebuilt_dispatch" ]] || go build -o "$dispatch_bin" ./cmd/dispatch; } &&
     { [[ -n "$prebuilt_oidc_issuer" ]] || go build -o "$oidc_issuer_bin" ./cmd/dev-oidc-issuer; }) >"$work/logs/build-head.log" 2>&1 ||
-    fail "natsd, Dispatch or dev-oidc-issuer did not build; see $work/logs/build-head.log"
+    fail "natsd, fixturebuckets, Dispatch or dev-oidc-issuer did not build; see $work/logs/build-head.log"
 fi
 if [[ -z "$prebuilt_listener" || -z "$prebuilt_legion" ]]; then
   ({ [[ -n "$prebuilt_listener" ]] || (cd "$tree/packages/envoy" && go build -o "$listener_bin" ./cmd/listener); } &&
@@ -883,6 +893,11 @@ nats_url="nats://127.0.0.1:${nats_port}"
 nats_monitor="http://127.0.0.1:${monitor_port}"
 nats_ready() { curl -fsS --max-time 2 "${nats_monitor}/healthz" | jq -e '.status == "ok"'; }
 await natsd "$work/logs/natsd.log" 30 nats_ready
+# No listener creates a bucket it copies: the run provisions its own server with them
+# before the listeners start. This script sources no rig (see above), so it runs the command
+# itself rather than lib/rig.sh's provision_fixture_buckets.
+"$fixturebuckets_bin" -url "$nats_url" >"$work/logs/fixturebuckets.log" 2>&1 ||
+  fail "fixturebuckets could not provision $nats_url; see $work/logs/fixturebuckets.log"
 
 # Dispatch's identity at listener `dispatch` (the header): the issuer runs for the whole run, since
 # its key lives in its memory alone, so listener `dispatch`'s restart in window d verifies against

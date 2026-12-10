@@ -29,6 +29,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -527,6 +528,11 @@ func WithReplicas(n int) Option {
 	}
 }
 
+// Retention is the CI-state bucket's TTL, how long one commit's state is kept: the listener opens
+// the bucket with it, and the operator makes the bucket with it, beside the auth service
+// (internal/streamset) and as one of the buckets a listener copies (bus.CopiedBucketConfig).
+const Retention = bus.CIStateBucketMaxAge
+
 // WithTTL sets the per-key expiry so stale per-commit state auto-cleans.
 func WithTTL(d time.Duration) Option {
 	return func(o *openOpts) {
@@ -560,12 +566,13 @@ func WithSummaryObserver(observer SummaryObserver) Option {
 	return func(o *openOpts) { o.summaryObserver = observer }
 }
 
-// Open connects (or creates) the CI-state KV bucket and starts the WatchAll
-// cache. Mirrors store.Open: the cache is populated asynchronously by watch()
-// so Open never blocks on per-key Gets. The store and its cache watcher log through logger.
-// ctx bounds the bucket's open (bus.EnsureKeyValue).
+// Open connects the CI-state KV bucket and starts the WatchAll cache. The bucket is one a
+// listener copies, which bus.EnsureKeyValue creates only through a test fixture's connection
+// (bus.CreateCopiedBucketsOn), and otherwise answers bus.ErrBucketMissing. Mirrors store.Open:
+// the cache is populated asynchronously by watch() so Open never blocks on per-key Gets. The store
+// and its cache watcher log through logger. ctx bounds the bucket's open (bus.EnsureKeyValue).
 func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Option) (*Store, error) {
-	o := openOpts{replicas: 1, ttl: 7 * 24 * time.Hour, clock: clock.Real()}
+	o := openOpts{replicas: 1, ttl: Retention, clock: clock.Real()}
 	for _, f := range opts {
 		f(&o)
 	}
@@ -638,10 +645,9 @@ func WithWriterClock(c clock.Clock) WriterOption {
 }
 
 // OpenWriter binds the existing CI state bucket for a process that writes records and reads none
-// of them into a cache: no watcher of the records, no cache, no change feed and no summary loop,
-// and it creates nothing — the listener's Open stays the one owner of the bucket, its TTL and its
-// copies. It fails with what bus.OpenKeyValue gives when the bucket does not exist, so a caller
-// binds it again later rather than making one of its own.
+// of them into a cache: no watcher of the records, no cache, no change feed and no summary loop.
+// It creates nothing. If bus.OpenKeyValue reports that the bucket does not exist, the caller
+// can bind it again later rather than making one of its own.
 //
 // requests is the process's one watch of the verify requests (NewVerifyWatch), which the writer
 // lists them from (VerifyRequests) and takes each one it is done with out of (DoneVerifying): a
@@ -864,9 +870,11 @@ func (c ciCache) BeginRead(read kvwatch.Read) {
 // decode, which evicted the record. A record that moves the copy on and that the copy keeps is a
 // change for the summary loop (markStoredLocked); a removal reports itself (removedLocked). A
 // verify request (verifyKey) or a read request (readKey) is Dispatch's to read, and the copy keeps
-// no entry of it (isRequestKey).
+// no entry of it (isRequestKey). Nor does it of the hold barrier's key (kvrecords.HoldBarrierKey),
+// which a held command puts with its hold id as the plain value: it is no record, no change for
+// the summary loop, and logged as nothing.
 func (c ciCache) Apply(entry kvwatch.Entry, read kvwatch.Read) {
-	if isRequestKey(entry.Key) {
+	if isRequestKey(entry.Key) || entry.Key == kvrecords.HoldBarrierKey {
 		return
 	}
 	s := c.s

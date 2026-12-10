@@ -959,6 +959,29 @@ Three inputs work otherwise:
   Until the rename, `natsUrl` names the old, offline node, so the hub's clients reconnect only
   after it, to the new VM's empty stream.
 
+A hub that comes up on a new, empty data disk (a new `hostname` or `zone` above) holds no key-value
+bucket, and no listener creates one ([the module README](../README.md#envoy-infra-buckets)).
+Every listener that reaches it answers 503 to each write and names the missing buckets on
+`/healthz` until the operator creates them: a running one as 200 `degraded`, and one that starts
+meanwhile as 503 `waiting`, since its start serves no route, so its health check fails.
+
+The steps below are for a `gcp:NatsHub` that its clients still use.
+A deployment that has moved its clients to
+[the clustered hub](#the-clustered-hub-gcpclusterednatshub) creates a missing bucket on that hub,
+as [the module README](../README.md#envoy-infra-buckets) says, and runs none of these steps
+against its former VM.
+
+The VM hub runs no writer hold, and until the auth service's cutover admits an operator
+identity, the clustered hub runs no hold either.
+After `pulumi up`, create each missing copied bucket with `envoy-infra buckets create
+--break-glass`, as a listener's NATS user of that same hub, with one `--bucket` for each missing
+bucket ([the module README](../README.md#until-the-cutover-create---break-glass) has the command).
+Read that user's seed for that run alone, through a pipe, and never write it to disk.
+It creates only buckets the hub reports missing, leaves each existing bucket as it is, takes no
+writer proof and needs no listener or Dispatch stopped.
+A replacement that keeps the disk (`recreate-instances`, a new template) keeps every bucket,
+and needs none of this.
+
 ## What a first Google Cloud deployment proves
 
 The unit tests run the hub under Pulumi's mocks, check its cloud-config against the golden, and
@@ -1150,6 +1173,18 @@ Tailscale Service `envoy-hub` or by setting `machineId`: the listener's user is 
 VM rendered, with `ListenerPermissions(envoy-hub)`, and its durable is the VM listener's
 `listener-envoy-hub`, so a durable restored with the streams is the one the new listener binds.
 The hub runs one listener, in a pod of its own, as that machine id.
+
+A move from the VM hub to the clustered hub carries no key-value bucket in this build.
+`envoy-infra buckets backup` runs only inside the writer hold, and the VM hub runs none, so no
+bucket can be backed up there; and `envoy-infra buckets restore --from <dir>` takes only a
+directory whose `manifest.json` a `buckets backup` wrote (the module README's
+[`envoy-infra buckets`](../README.md#envoy-infra-buckets)).
+So the clustered hub's buckets are made new and empty, with three copies: inside its writer
+hold with `envoy-infra buckets create --reason <why> --replicas 3`, or, before the hold runs
+there, with `create --break-glass --replicas 3` as
+[the module README](../README.md#until-the-cutover-create---break-glass) gives.
+With no `--replicas`, a bucket gets `ENVOY_NATS_REPLICAS` copies, or 1 where that is unset.
+Never restore a bucket with `nats stream restore`, which nothing holds.
 
 The rendered `auth.conf` is a key of the chart's ConfigMap `<n>-config`, beside `nats.conf`, which
 includes it; like the VM's metadata, the ConfigMap holds it in the clear, public keys only.
@@ -1916,13 +1951,37 @@ count by (stream_name) (
 ```
 
 A stream matches when a server holding a copy is down, when a copy is behind, or when the stream
-keeps fewer than three copies. With `natsReplicas: 3` every stream and bucket the listener creates
-keeps three; a stream another client creates with fewer always matches, so scope the query with a
+keeps fewer than three copies. With `natsReplicas: 3` the stream the listener creates keeps three,
+and so does every bucket `envoy-infra buckets` creates at `ENVOY_NATS_REPLICAS=3`; a stream
+another client creates with fewer always matches, so scope the query with a
 `stream_name` matcher, such as `{stream_name=~"ENVOY_NOTIFICATIONS|KV_.+"}` on both selectors,
 when the hub holds any. Each exporter scrapes its own server at its own moment, so under steady
 writes one copy can trail another by a few messages in a single scrape: give the alert a `for`
 duration longer than a few scrapes. A stream whose every server is down has no series at all,
 which the pod-down alert covers.
+
+A key-value bucket a listener copies that is missing has no series either, while the pods serve:
+no listener creates one, so every write that needs it answers 503 until
+the operator recreates it ([`envoy-infra buckets`](../README.md#envoy-infra-buckets), with
+`--break-glass` until the auth service's cutover, as
+[its runbook line](../README.md#until-the-cutover-create---break-glass) says).
+Alert on each bucket's absence, with a `for` of a few scrapes and the pod-down alert's silence
+while a pod is down:
+
+```promql
+absent(nats_stream_last_seq{stream_name="KV_envoy_interests"})
+  or absent(nats_stream_last_seq{stream_name="KV_envoy_roles"})
+  or absent(nats_stream_last_seq{stream_name="KV_envoy_sessions"})
+  or absent(nats_stream_last_seq{stream_name="KV_envoy_known_sessions"})
+  or absent(nats_stream_last_seq{stream_name="KV_envoy_ci_state"})
+```
+
+The listener says the same in its own log, the ERROR `listener KV bucket is missing` naming the
+bucket every 30 seconds until a read confirms it is back (for `envoy_known_sessions`, which a
+listener serves without, one WARN instead), and in its `envoy_kv_buckets_missing`
+gauge; the AWS listener's `bucket-missing` alarm pages on that line
+([the module README](../README.md#the-aws-components)). This module renders no alerting policy for
+Google Cloud: the deployment repository's companion change installs this query for its hubs.
 
 A pod that is down, a hub pod (`<n>-0` to `<n>-2`, container `nats`), a tailnet host
 (`<n>-tailnet-…`, container `tailscale`) or the session listener (`<n>-listener-…`, container

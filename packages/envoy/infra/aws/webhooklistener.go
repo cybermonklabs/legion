@@ -448,7 +448,9 @@ type listenerSettings struct {
 }
 
 // resolve refuses what validate refuses and returns the settings NewWebhookListener builds from,
-// each name left out derived from name.
+// each name left out derived from name. It also refuses a name whose default log group,
+// /ecs/<name>, is longer than rendering.MaxListenerLogGroupName, the bound validate holds a given
+// logGroupName to.
 func (args *WebhookListenerArgs) resolve(name string) (listenerSettings, error) {
 	if err := args.validate(); err != nil {
 		return listenerSettings{}, err
@@ -459,11 +461,16 @@ func (args *WebhookListenerArgs) resolve(name string) (listenerSettings, error) 
 	if err := checkCloudMapNames(name, args.CloudMapServiceName != "", args.CloudMapNamespaceId == nil); err != nil {
 		return listenerSettings{}, err
 	}
+	defaultLogGroup := "/ecs/" + name
+	if args.LogGroupName == "" && len(defaultLogGroup) > rendering.MaxListenerLogGroupName {
+		return listenerSettings{}, core.InputErrorf("logGroupName", "the log group /ecs/<name> the component's name gives is %d characters, over the %d-character bound each alarm's description fits CloudWatch's %d with: set logGroupName, or shorten the component's name from %d characters to %d",
+			len(defaultLogGroup), rendering.MaxListenerLogGroupName, rendering.MaxAlarmDescription, len(name), rendering.MaxListenerLogGroupName-len("/ecs/"))
+	}
 	return listenerSettings{
 		cloudMapServiceName: cmp.Or(args.CloudMapServiceName, name),
 		cloudMapLogicalName: cmp.Or(args.CloudMapServiceLogicalName, name+"-cloudmap"),
 		family:              cmp.Or(args.Family, name),
-		logGroupName:        cmp.Or(args.LogGroupName, "/ecs/"+name),
+		logGroupName:        cmp.Or(args.LogGroupName, defaultLogGroup),
 		cpu:                 cmp.Or(args.Cpu, "256"),
 		memory:              cmp.Or(args.Memory, "512"),
 		metricNamespace:     cmp.Or(args.MetricNamespace, "Envoy/"+name),
@@ -472,14 +479,20 @@ func (args *WebhookListenerArgs) resolve(name string) (listenerSettings, error) 
 }
 
 // validate refuses the inputs NewWebhookListener cannot build a working listener from, each a
-// core.InputError naming its input: a plain input holding a seed (seededPlainInput), an omitted
-// webhooks, then each webhook's secret ARN against webhooks, then the environment's plain inputs
+// core.InputError naming its input: a plain input holding a seed (seededPlainInput), a
+// logGroupName longer than rendering.MaxListenerLogGroupName, an omitted webhooks, then each
+// webhook's secret ARN against webhooks, then the environment's plain inputs
 // (rendering.ListenerEnv.Check), the sender limit among them, then a listed webhook without a
 // target group, the network, the token, the execution role, the namespace, the role settings and
 // the tags.
 func (args *WebhookListenerArgs) validate() error {
 	if err := seededPlainInput(*args); err != nil {
 		return err
+	}
+	if n := len(args.LogGroupName); n > rendering.MaxListenerLogGroupName {
+		return core.InputErrorf("logGroupName", "logGroupName is %d characters, over the %d-character bound: each alarm's description "+
+			"names the log group, and CloudWatch takes at most %d characters for one",
+			n, rendering.MaxListenerLogGroupName, rendering.MaxAlarmDescription)
 	}
 	// ListenerEnv.Check reads a nil list as [], which `render webhook-listener-env` relies on for no
 	// --webhook. Which webhooks a listener serves is a choice of what it does, not of what it runs

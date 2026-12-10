@@ -547,6 +547,32 @@ func TestWebhookListenerRefusesANameTooLongForItsRolesOrItsCloudMapNames(t *test
 	}
 }
 
+// The default log group /ecs/<name> is refused past 256 characters and not at exactly 256.
+func TestWebhookListenerRefusesANameTooLongForItsDefaultLogGroup(t *testing.T) {
+	args := exampleListenerArgs()
+	args.LogGroupName = ""
+	m := newMocks()
+	err := m.Run(func(ctx *pulumi.Context) error {
+		_, err := envoyaws.NewWebhookListener(ctx, strings.Repeat("l", 252), args)
+		return err
+	})
+	requireInputError(t, err, "logGroupName")
+	require.Empty(t, m.Registrations(), "a refused component registers nothing")
+
+	name := strings.Repeat("l", 251)
+	m = newMocks()
+	err = m.Run(func(ctx *pulumi.Context) error {
+		provider, err := newAWSProvider(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = envoyaws.NewWebhookListener(ctx, name, args, pulumi.Providers(provider))
+		return err
+	})
+	require.NoError(t, err)
+	require.Equal(t, "/ecs/"+name, inputsOf(t, childrenOf(t, m), name+"-log-group")["name"])
+}
+
 // A cloudMapServiceName the operator gives is theirs: Cloud Map takes a dotted name of up to 127
 // characters, as an SRV-style _name._tcp is, so the component bounds only the names it derives.
 func TestWebhookListenerTakesALongDottedCloudMapServiceName(t *testing.T) {

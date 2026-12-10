@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "heldcmd",
+    srcs = ["heldcmd.go"],
+    importpath = "github.com/sjawhar/envoy/infra/writerhold/heldcmd",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/infra/buckets",
+        "//packages/envoy/infra/writerhold",
+    ],
+)

@@ -102,12 +102,14 @@ filegroup(
         "//packages/envoy/infra:all_files",
         "//packages/envoy/infra/aws:all_files",
         "//packages/envoy/infra/aws/rendering:all_files",
+        "//packages/envoy/infra/buckets:all_files",
         "//packages/envoy/infra/cmd/envoy-infra:all_files",
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:all_files",
         "//packages/envoy/infra/core:all_files",
         "//packages/envoy/infra/gcp:all_files",
         "//packages/envoy/infra/host:all_files",
         "//packages/envoy/infra/host/heldportwrapper:all_files",
+        "//packages/envoy/infra/internal/flagerr:all_files",
         "//packages/envoy/infra/internal/natschart:all_files",
         "//packages/envoy/infra/internal/providers:all_files",
         "//packages/envoy/infra/internal/pulumitest:all_files",
@@ -118,6 +120,12 @@ filegroup(
         "//packages/envoy/infra/routes:all_files",
         "//packages/envoy/infra/scripts:all_files",
         "//packages/envoy/infra/seed:all_files",
+        "//packages/envoy/infra/streams:all_files",
+        "//packages/envoy/infra/writerhold:all_files",
+        "//packages/envoy/infra/writerhold/heldcmd:all_files",
+        "//packages/envoy/infra/writerhold/holdnative:all_files",
+        "//packages/envoy/infra/writerhold/holdnative/holddriver:all_files",
+        "//packages/envoy/infra/writerhold/holdtest:all_files",
         "//packages/envoy/internal/alonetest:all_files",
         "//packages/envoy/internal/buildversion:all_files",
         "//packages/envoy/internal/bus:all_files",
@@ -372,10 +380,12 @@ filegroup(
         "//packages/envoy/internal/smoke/systemroots:all_files",
         "//packages/envoy/internal/stacktest:all_files",
         "//packages/envoy/internal/store:all_files",
+        "//packages/envoy/internal/streamset:all_files",
         "//packages/envoy/internal/testbaseline:all_files",
         "//packages/envoy/internal/testcleanup:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:all_files",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets:all_files",
         "//packages/envoy/internal/testnats/cmd/natsd:all_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
@@ -484,12 +494,14 @@ filegroup(
         "//packages/envoy/infra:context_files",
         "//packages/envoy/infra/aws:context_files",
         "//packages/envoy/infra/aws/rendering:context_files",
+        "//packages/envoy/infra/buckets:context_files",
         "//packages/envoy/infra/cmd/envoy-infra:context_files",
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:context_files",
         "//packages/envoy/infra/core:context_files",
         "//packages/envoy/infra/gcp:context_files",
         "//packages/envoy/infra/host:context_files",
         "//packages/envoy/infra/host/heldportwrapper:context_files",
+        "//packages/envoy/infra/internal/flagerr:context_files",
         "//packages/envoy/infra/internal/natschart:context_files",
         "//packages/envoy/infra/internal/providers:context_files",
         "//packages/envoy/infra/internal/pulumitest:context_files",
@@ -500,6 +512,12 @@ filegroup(
         "//packages/envoy/infra/routes:context_files",
         "//packages/envoy/infra/scripts:context_files",
         "//packages/envoy/infra/seed:context_files",
+        "//packages/envoy/infra/streams:context_files",
+        "//packages/envoy/infra/writerhold:context_files",
+        "//packages/envoy/infra/writerhold/heldcmd:context_files",
+        "//packages/envoy/infra/writerhold/holdnative:context_files",
+        "//packages/envoy/infra/writerhold/holdnative/holddriver:context_files",
+        "//packages/envoy/infra/writerhold/holdtest:context_files",
         "//packages/envoy/internal/alonetest:context_files",
         "//packages/envoy/internal/buildversion:context_files",
         "//packages/envoy/internal/bus:context_files",
@@ -754,10 +772,12 @@ filegroup(
         "//packages/envoy/internal/smoke/systemroots:context_files",
         "//packages/envoy/internal/stacktest:context_files",
         "//packages/envoy/internal/store:context_files",
+        "//packages/envoy/internal/streamset:context_files",
         "//packages/envoy/internal/testbaseline:context_files",
         "//packages/envoy/internal/testcleanup:context_files",
         "//packages/envoy/internal/testnats:context_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:context_files",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets:context_files",
         "//packages/envoy/internal/testnats/cmd/natsd:context_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:context_files",
         "//packages/envoy/internal/testnats/hooktest:context_files",
@@ -1133,10 +1153,10 @@ filegroup(
 # or in its runfiles (a Go test). Some of the commands' targets, natsd's among them, are visible
 # inside this module alone, so the go_srcs live here.
 
-# natsd and the listener: the Envoy stack of packages/envoy-client/test/envoy-stack.ts, which the
-# session-stall suites and the role takeover smoke start, and the two commands
-# packages/daemon/internal/daemon's daemon_test builds through testbuild.EnvoyBinary besides
-# cmd/dispatch.
+# natsd, fixturebuckets and the listener: the Envoy stack of
+# packages/envoy-client/test/envoy-stack.ts, which the session-stall suites and role takeover smoke
+# start, and the commands packages/daemon/internal/daemon's daemon_test builds through
+# testbuild.EnvoyBinary besides cmd/dispatch.
 # keep
 go_srcs(
     name = "envoy_stack_go_srcs",
@@ -1148,6 +1168,7 @@ go_srcs(
     ],
     deps = [
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd",
     ],
 )
@@ -1160,6 +1181,7 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd",
     ],
 )
@@ -1177,6 +1199,7 @@ go_srcs(
         "//packages/envoy/cmd/dev-proxy-stands",
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd",
     ],
 )
@@ -1195,6 +1218,7 @@ go_srcs(
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/spec-check",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd",
     ],
 )
@@ -1242,6 +1266,19 @@ go_srcs(
     ],
 )
 
+# The fixture provisioning command, which packages/daemon/internal/intake and
+# packages/daemon/internal/testenvoy build with the host go (testbuild.ProvisionFixtureBuckets).
+# The other tests that start a listener provision their server in process (bustest).
+# keep
+go_srcs(
+    name = "fixturebuckets_go_srcs",
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/daemon/internal/testenvoy:__pkg__",
+    ],
+    deps = ["//packages/envoy/internal/testnats/cmd/fixturebuckets"],
+)
+
 # The merge-window command's Go sources, for :merge_window_image (docker buildx compiles it inside
 # the image, so Bazel compiles nothing of it on the host).
 # keep
@@ -1250,8 +1287,8 @@ go_srcs(
     deps = ["//packages/envoy/cmd/merge-window"],
 )
 
-# What packages/pi-legion/scripts/skill-scenarios/rig.sh builds: the listener, the connections
-# reader, and, through packages/dispatch/e2e/run-server.sh, the Dispatch server.
+# What packages/pi-legion/scripts/skill-scenarios/rig.sh builds: the listener, fixturebuckets,
+# the connections reader and, through packages/dispatch/e2e/run-server.sh, the Dispatch server.
 # keep
 go_srcs(
     name = "pi_legion_go_srcs",
@@ -1260,6 +1297,7 @@ go_srcs(
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/internal/dispatch/store/cmd/connections",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
     ],
 )
 
@@ -1271,6 +1309,33 @@ go_srcs(
     visibility = ["//.github/ci/jobs:__pkg__"],
     deps = [
         "//packages/envoy/internal/dispatch/store/cmd/connections",
+    ],
+)
+
+# What envoy-infra-go's writer hold steps build with the host go (//.github/ci/jobs:envoy-infra-go_steps):
+# the whole-package race run, the locked proof and the forced-order runs of writerhold and buckets,
+# the operator-made streams proof's named runs of natsgrant, internal/bus, internal/streamset,
+# internal/cipher/natscallout and infra/streams, and the runtime exclusion bundle's commands
+# (cipherd, dev-oidc-issuer and holddriver). The sources, compiling nothing; the go_test targets
+# are visible to this package alone, and the packages of internal/ inside this module alone, so the
+# list lives here.
+# keep
+go_srcs(
+    name = "writer_hold_proof_go_srcs",
+    testonly = True,
+    visibility = ["//.github/ci/jobs:__pkg__"],
+    deps = [
+        "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/dev-oidc-issuer",
+        "//packages/envoy/infra/buckets:buckets_test",
+        "//packages/envoy/infra/streams:streams_test",
+        "//packages/envoy/infra/writerhold:writerhold_test",
+        "//packages/envoy/infra/writerhold/holdnative:holdnative_test",
+        "//packages/envoy/infra/writerhold/holdnative/holddriver",
+        "//packages/envoy/internal/bus:bus_test",
+        "//packages/envoy/internal/cipher/natscallout:natscallout_test",
+        "//packages/envoy/internal/streamset:streamset_test",
+        "//packages/envoy/natsgrant:natsgrant_test",
     ],
 )
 
@@ -1567,10 +1632,12 @@ go_srcs(
         "//packages/envoy/internal/smoke/systemroots",
         "//packages/envoy/internal/stacktest",
         "//packages/envoy/internal/store",
+        "//packages/envoy/internal/streamset",
         "//packages/envoy/internal/testbaseline",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testnats/cmd/calloutd",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd",
         "//packages/envoy/internal/testnats/cmd/refillrig",
         "//packages/envoy/internal/testnats/hooktest",
@@ -1928,10 +1995,12 @@ filegroup(
         "//packages/envoy/internal/smoke/systemroots:go_files",
         "//packages/envoy/internal/stacktest:go_files",
         "//packages/envoy/internal/store:go_files",
+        "//packages/envoy/internal/streamset:go_files",
         "//packages/envoy/internal/testbaseline:go_files",
         "//packages/envoy/internal/testcleanup:go_files",
         "//packages/envoy/internal/testnats:go_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:go_files",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets:go_files",
         "//packages/envoy/internal/testnats/cmd/natsd:go_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:go_files",
         "//packages/envoy/internal/testnats/hooktest:go_files",

@@ -20,6 +20,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -47,6 +48,7 @@ func recordSizeBus(t *testing.T, maxValue int32) (*bus.Client, string) {
 		t.Fatalf("connect to the small-payload server: %v", err)
 	}
 	t.Cleanup(client.Close)
+	bustest.Fixture(client.Conn)
 	if got := client.Conn.MaxPayload(); got != recordTestMaxPayload {
 		t.Fatalf("server max payload = %d, want %d", got, recordTestMaxPayload)
 	}

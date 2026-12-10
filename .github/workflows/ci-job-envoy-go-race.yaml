@@ -191,6 +191,7 @@ jobs:
         //packages/envoy/internal/bus:bus_test
         //packages/envoy/internal/store:store_test
         //packages/envoy/internal/session:session_test
+        //packages/envoy/internal/session:session_stale_bound_ten_runs_then_package_test
         //packages/envoy/internal/kvwatch/...
         //packages/envoy/natscred:natscred_test
         //packages/envoy/internal/testnats:testnats_test

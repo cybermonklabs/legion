@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -22,12 +23,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openListener opens the listener's own store, which creates the CI bucket and starts the cache
-// watcher a writer has not got, with options after the listener's own (WithClock among them), and
-// waits for its cache.
+// openListener marks conn as a fixture's (bustest.Fixture), so the open creates the CI bucket.
+// It opens the listener's store with options after the listener's own (WithClock among them) and
+// waits for its cache watcher, which a writer does not have.
 func openListener(t *testing.T, conn *natsgo.Conn, options ...cistore.Option) *cistore.Store {
 	t.Helper()
-	store, err := cistore.Open(t.Context(), conn, logging.New("listener"), append([]cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour)}, options...)...)
+	store, err := cistore.Open(t.Context(), bustest.Fixture(conn), logging.New("listener"), append([]cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour)}, options...)...)
 	if err != nil {
 		t.Fatalf("open the listener's cistore: %v", err)
 	}

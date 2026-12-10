@@ -150,7 +150,7 @@ var listenerSignals = []struct {
 			{"ci-record-refused-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github, w1=ci, w2=record, result=refused*, ...]`},
 			{"ci-head-suite-record-refused-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github, w1=ci, w2=head||w2=suite, w3=record, result=refused*, ...]`},
 		},
-		description: "Envoy listener refused a webhook delivery (`<source> publish refused`, `github ci record refused` or `github ci suite record refused`, answered 422): the envelope is past what NATS takes or the commit's CI record is past its bound, and the same input is refused on every attempt. A GitHub delivery is counted at its first refusal in each listener task: Dispatch's redelivery sweep asks for a failed delivery again for 72 hours, and each later refusal of it is logged `redelivery <delivery>: <action> refused` and not counted. A delivery refused before a fix deploys is recovered once the fix lands within those 72 hours; past them it is lost. A refused CI record leaves its commit overflowed, never settling, whatever is redelivered. Read /ecs/envoy-listener for the refusal's reason; the fix is a cap in legion's normalizer or a CI bound, not the NATS server's limits.",
+		description: "Envoy listener refused a webhook delivery (`<source> publish refused`, `github ci record refused` or `github ci suite record refused`, answered 422): the envelope is past what NATS takes or the commit's CI record is past its bound, so every attempt is refused. A GitHub delivery is counted at its first refusal in each listener task; Dispatch's redelivery sweep asks for it again for 72 hours, each later refusal logged `redelivery <delivery>: <action> refused` and not counted. Only a fix deployed within those hours recovers it. A refused CI record leaves its commit overflowed, never settling, whatever is redelivered. Read /ecs/envoy-listener for the refusal's reason; the fix is a cap in legion's normalizer or a CI bound, not the NATS server's limits.",
 	},
 	{
 		alarm: "reconnect-hooks-stalled", metric: "ReconnectHooksStalled",
@@ -179,6 +179,18 @@ var listenerSignals = []struct {
 			{"subscribe-exhausted-filter", `{ $.level = "ERROR" && $.msg = "subscribe failed after max attempts, shutting down" }`},
 		},
 		description: "An Envoy listener start gave up setting up its durable subscription 135 s after its first attempt (`subscribe failed after max attempts, shutting down`). ECS had already stopped the old task, so every replacement exits 1 the same way once its own bind gives up. Read the line's `error` in /ecs/envoy-listener: `consumer is already bound to a subscription` means something still holds the durable's push binding (find it with `nats consumer info ENVOY_NOTIFICATIONS listener-<machine id>`, push_bound, and stop it); any other error is JetStream failing the consumer lookup, create or update.",
+	},
+	{
+		alarm: "bucket-missing", metric: "BucketsMissing",
+		filters: [][2]string{
+			{"bucket-missing-filter", `{ ($.level = "ERROR" && $.msg = "listener KV bucket is missing") || ($.level = "WARN" && $.msg = "listener KV bucket is missing; *") || ($.level = "WARN" && $.msg = "the known-session bucket is not open; *" && $.error = "*bucket is missing*") }`},
+		},
+		description: "ERROR `listener KV bucket is missing`: writes that need the bucket return 503; " +
+			"`/healthz` lists `missing_buckets` and returns 503 `waiting` at startup. " +
+			"For `envoy_known_sessions`, the listener serves without it and logs a missing WARN once per start; " +
+			"the alarm clears after one five-minute period even if it is still missing. " +
+			"Run `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, " +
+			"as described in packages/envoy/infra/README.md#envoy-infra-buckets. Read /ecs/envoy-listener for the bucket.",
 	},
 }
 
@@ -331,7 +343,7 @@ func TestWebhookListenerTagsEachChildWithItsService(t *testing.T) {
 			tagged++
 		}
 	}
-	require.Equal(t, 10, tagged, "the log group, Cloud Map service, task definition, service and six alarms")
+	require.Equal(t, 11, tagged, "the log group, Cloud Map service, task definition, service and seven alarms")
 }
 
 // The task definition comes after the policies its execution role reads the secrets with, and the
@@ -426,7 +438,7 @@ func TestWebhookListenerAlarmsNameItsLogGroup(t *testing.T) {
 			require.Equal(t, "/ecs/example-hooks", c.Inputs["logGroupName"].StringValue(), "%s's log group", name)
 		}
 	}
-	require.Equal(t, 6, alarms)
+	require.Equal(t, 7, alarms)
 }
 
 // natsUrls may be known only in the apply, so core.ListenerConfig.Env refuses a bad one there and
@@ -465,16 +477,26 @@ func TestWebhookListenerRefusesWithoutAnAWSProviderBeforeRegistering(t *testing.
 }
 
 // validate refuses each input NewWebhookListener cannot build from. The table runs against validate
-// directly and holds the component's own refusals: the webhooks list itself, each webhook's secret
-// ARN, and the service's. rendering.ListenerEnv.Check's refusals are tested in rendering; one row
-// shows that validate runs it. TestWebhookListenerRefusesAnInvalidInputBeforeRegistering shows that
-// the constructor runs validate first and prefixes the component's name.
+// directly and holds the component's own refusals: logGroupName's length, the webhooks list itself,
+// each webhook's secret ARN, and the service's. rendering.ListenerEnv.Check's refusals are tested
+// in rendering; one row shows that validate runs it. The last check takes a logGroupName of
+// exactly the bound. TestWebhookListenerRefusesAnInvalidInputBeforeRegistering shows that the
+// constructor runs validate first and prefixes the component's name.
 func TestWebhookListenerValidate(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		mutate func(*envoyaws.WebhookListenerArgs)
 		err    string
 	}{
+		// logGroupName, which each alarm's description names, past the bound those descriptions
+		// fit CloudWatch's limit with.
+		{
+			name: "logGroupName past its bound",
+			mutate: func(a *envoyaws.WebhookListenerArgs) {
+				a.LogGroupName = "/ecs/" + strings.Repeat("a", rendering.MaxListenerLogGroupName+1-len("/ecs/"))
+			},
+			err: "logGroupName is 257 characters, over the 256-character bound",
+		},
 		// webhooks itself is required: a listener with no webhook gives [], and an omitted list is
 		// never read as one.
 		{
@@ -551,7 +573,9 @@ func TestWebhookListenerValidate(t *testing.T) {
 			require.ErrorContains(t, args.Validate(), row.err)
 		})
 	}
-	require.NoError(t, exampleListenerArgs().Validate())
+	args := exampleListenerArgs()
+	args.LogGroupName = "/ecs/" + strings.Repeat("a", rendering.MaxListenerLogGroupName-len("/ecs/"))
+	require.NoError(t, args.Validate(), "a logGroupName of the bound")
 }
 
 func TestWebhookListenerRefusesAnInvalidInputBeforeRegistering(t *testing.T) {

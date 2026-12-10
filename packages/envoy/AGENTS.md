@@ -33,6 +33,10 @@ Start with `docs/architecture.md`; `.dispatch/architecture/` at the repository r
 - `infra/` imports packages of this module (`internal/bus` and `internal/contracts` among them) but builds apart from it:
   check a change to one of them in `infra/` too.
 
+- No listener creates a bucket it copies (`bus.CopiedBuckets`): a bucket deleted under a running writer and created again loses every write its stream acknowledged, so a listener that finds one missing answers each write that needs it 503 and names it on `/healthz`, and creates nothing.
+  `envoy-infra buckets` makes a copied bucket, and a bucket delete, a hub whose storage is replaced and a clustered hub's restore each go through it (`infra/README.md`, "envoy-infra buckets").
+  The known-session bucket is the one a listener serves without; code opens a copied bucket with `bus.EnsureKeyValue` and creates it only on a test fixture's connection (`internal/bus/bustest`).
+
 - Compare a topic through `contracts.TopicForms`, never as one string: issue, agent and role subjects have an old and a project form.
 
 - In Dispatch, call the listener before a transaction opens, never inside one (`internal/dispatch/api/envoy_resolve.go`).

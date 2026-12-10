@@ -38,9 +38,10 @@
 # list is read once after the kill, still naming both connections, and then cannot be read FAILs
 # line 6 with the count it last read, at that bound; (k) a probe that says "not admitted" in words
 # that are not the server's FAILs lines 3 and 4; (l) with no stack exported, a --database-url
-# reaches the dev-stack.sh the check starts as LEGION_TEST_PG_DSN, never in its arguments; and (m)
-# brokers whose connections name their build after envoy-broker-callout pass line 6, as the bare
-# name does.
+# reaches the dev-stack.sh the check starts as LEGION_TEST_PG_DSN, never in its arguments; (m)
+# brokers whose connections name their build after `envoy-auth <build> hold-aware` pass line 6, as
+# the bare name does; and (n) brokers that read no hold row (`envoy-auth <build>`, bare or with
+# their build after it) pass line 6 too.
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -162,14 +163,15 @@ echo "refused: Permissions Violation for Subscription to \"$subject\""
 exit 3
 EOF
 
-# --- Fake curl: the hub's connection list, naming Dispatch's and the listener's service users, a
-# connection with no name (which nats-server lists with no name field), and one
-# envoy-broker-callout connection for each broker the hub lists (two, or one with one-broker,
-# and one fewer once the killed broker's is dropped), each with a stamped broker's build after its
-# name with built-names, as a broker built from a clean checkout names it; nothing with
-# no-connections; no answer at all once the second broker is gone with connz-down-after-kill, or
-# after the first read since then with connz-down-late. Each read takes 20 ms of the fake clock,
-# the interval callout-check.sh polls the list at, answered or not. ---
+# --- Fake curl: the hub's connection list, naming Dispatch's and the listener's service users, one
+# older replica's envoy-broker-callout connection, which the check must not count, a connection
+# with no name (which nats-server lists with no name field), and one `envoy-auth <build>
+# hold-aware` connection for each broker the hub lists (two, or one with one-broker, and one fewer
+# once the killed broker's is dropped), each with a stamped broker's build after its name with
+# built-names, as a broker built from a clean checkout names it; nothing with no-connections; no
+# answer at all once the second broker is gone with connz-down-after-kill, or after the first read
+# since then with connz-down-late. Each read takes 20 ms of the fake clock, the interval
+# callout-check.sh polls the list at, answered or not. ---
 fake curl <<'EOF'
 tick 20
 if [ -e "$control/no-connections" ]; then
@@ -187,9 +189,11 @@ fi
 callouts=2
 [ -e "$control/one-broker" ] && callouts=1
 [ "$state" = dropped ] && callouts=$((callouts - 1))
-entries='{"name": "dispatch", "authorized_user": "dispatch/dev-stack-dispatch"}, {"name": "listener", "authorized_user": "listener/dev-stack-test"}, {"authorized_user": "UNNAMED"}'
-callout_name="envoy-broker-callout"
-[ -e "$control/built-names" ] && callout_name="envoy-broker-callout legion@0123456789abcdef0123456789abcdef01234567"
+entries='{"name": "dispatch", "authorized_user": "dispatch/dev-stack-dispatch"}, {"name": "listener", "authorized_user": "listener/dev-stack-test"}, {"name": "envoy-broker-callout", "authorized_user": "UAUTHSERVICE"}, {"authorized_user": "UNNAMED"}'
+callout_name="envoy-auth 0123456789ab hold-aware"
+[ -e "$control/built-names" ] && callout_name="envoy-auth 0123456789ab hold-aware legion@0123456789abcdef0123456789abcdef01234567"
+[ -e "$control/no-hold-read" ] && callout_name="envoy-auth 0123456789ab"
+[ -e "$control/no-hold-read-built" ] && callout_name="envoy-auth 0123456789ab legion@0123456789abcdef0123456789abcdef01234567"
 for _ in $(seq 1 "$callouts"); do
   entries="$entries"', {"name": "'"$callout_name"'", "authorized_user": "UAUTHSERVICE"}'
 done
@@ -216,7 +220,7 @@ output=""
 status=0
 run_check() {
   local name
-  for name in grant-all no-connections silent slow other-words no-drop connz-down-after-kill connz-down-late read-after-kill one-broker built-names; do
+  for name in grant-all no-connections silent slow other-words no-drop connz-down-after-kill connz-down-late read-after-kill one-broker built-names no-hold-read no-hold-read-built; do
     rm -f "${control_dir}/${name}"
   done
   if [ "${CALLOUT_CHECK_GRANT_ALL:-}" = 1 ]; then
@@ -306,7 +310,7 @@ echo "PASS: an exported stack missing DEV_STACK_NATS_MONITOR_URL is refused with
 # (g) A hub that never drops the killed broker's connection. Each read of the list takes 20 ms of
 # the fake clock and nothing else moves it, so the check gives up at exactly its 2 s bound.
 run_check no-drop
-[ "$(line 6)" = "FAIL one broker killed and a new session admitted within 2 s: the hub still listed 2 connections named envoy-broker-callout 2000 ms after the kill" ] ||
+[ "$(line 6)" = "FAIL one broker killed and a new session admitted within 2 s: the hub still listed 2 auth service connections 2000 ms after the kill" ] ||
   fail "a hub that never drops the killed broker's connection: line 6 is '$(line 6)'"
 [ "$status" -eq 1 ] || fail "a hub that never drops the killed broker's connection: exit $status"
 echo "PASS: a hub that never drops the killed broker's connection FAILs line 6"
@@ -320,7 +324,7 @@ echo "PASS: a connection list that cannot be read after the kill reads UNKNOWN o
 
 # (i) One auth service connection before the kill: the check cannot see a drop, so it kills nothing.
 run_check one-broker
-[ "$(line 6)" = "UNKNOWN one broker killed and a new session admitted within 2 s: the hub lists 1 connection named envoy-broker-callout before the kill, not one for each of the two brokers" ] ||
+[ "$(line 6)" = "UNKNOWN one broker killed and a new session admitted within 2 s: the hub lists 1 auth service connection before the kill, not one for each of the two brokers" ] ||
   fail "one auth service connection before the kill: line 6 is '$(line 6)'"
 [ "$status" -eq 1 ] || fail "one auth service connection before the kill: exit $status"
 [ "$("${fake_bin_dir}/hub-state")" = alive ] || fail "with one auth service connection listed the check killed the second broker anyway"
@@ -329,7 +333,7 @@ echo "PASS: a hub listing one auth service connection before the kill reads UNKN
 # (j) A list read once after the kill, naming both connections still, that then cannot be read:
 # the check saw the hub keep the killed broker, so it is a FAIL with that count, not an UNKNOWN.
 run_check no-drop connz-down-late
-[ "$(line 6)" = "FAIL one broker killed and a new session admitted within 2 s: the hub still listed 2 connections named envoy-broker-callout 2000 ms after the kill" ] ||
+[ "$(line 6)" = "FAIL one broker killed and a new session admitted within 2 s: the hub still listed 2 auth service connections 2000 ms after the kill" ] ||
   fail "a list read once after the kill and then unreadable: line 6 is '$(line 6)'"
 [ "$status" -eq 1 ] || fail "a list read once after the kill and then unreadable: exit $status"
 echo "PASS: a list read once after the kill and then unreadable FAILs line 6 with the count it last read"
@@ -376,11 +380,21 @@ url_case "--database-url <url>" --database-url "$secret_url" --binaries /nowhere
 url_case "--database-url=<url>" "--database-url=$secret_url" --binaries /nowhere
 echo "PASS: a --database-url reaches dev-stack.sh as LEGION_TEST_PG_DSN in either spelling, and no argument of dev-stack.sh holds it"
 
-# (m) Brokers whose connections name their build after envoy-broker-callout, as internal/bus names
-# every connection of a binary built from a clean checkout (the stack's own go build): the check
-# counts both before the kill and sees the drop, as for the bare name.
+# (m) Brokers whose connections name their build after `envoy-auth <build> hold-aware`, as
+# internal/bus names every connection of a binary built from a clean checkout (the stack's own go
+# build): the check counts both before the kill and sees the drop, as for the bare name.
 run_check built-names
 [[ "$(line 6)" =~ ^"PASS one broker killed and a new session admitted within 2 s: the hub dropped the killed broker's connection after "[0-9]+" ms" ]] ||
   fail "brokers that name their build: line 6 is '$(line 6)'"
 [ "$(line 7)" = "all 6 assertions passed" ] && [ "$status" -eq 0 ] || fail "brokers that name their build: exit $status, last line '$(line 7)'"
-echo "PASS: brokers whose connections name their build after envoy-broker-callout pass line 6"
+echo "PASS: brokers whose connections name their build after envoy-auth <build> hold-aware pass line 6"
+
+# (n) Brokers that read no hold row (`envoy-auth <build>`, bare or with their build after it) are
+# counted by callout_connections as auth service connections too.
+for variant in no-hold-read no-hold-read-built; do
+  run_check "$variant"
+  [[ "$(line 6)" =~ ^"PASS one broker killed and a new session admitted within 2 s: the hub dropped the killed broker's connection after "[0-9]+" ms" ]] ||
+    fail "brokers with ${variant}: line 6 is '$(line 6)'"
+  [ "$(line 7)" = "all 6 assertions passed" ] && [ "$status" -eq 0 ] || fail "brokers with ${variant}: exit $status, last line '$(line 7)'"
+done
+echo "PASS: brokers that read no hold row (envoy-auth <build>, bare or with build) pass line 6"

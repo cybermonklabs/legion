@@ -1,0 +1,127 @@
+# External-process writer-hold host
+
+`holdnative` implements `writerhold.Host` for external `nats-server` children on Linux.
+Only the separate harness driver imports it.
+The production `envoy-infra` has no selector for this package.
+It supplies physical facts and process operations, not authorization answers or hold decisions.
+
+## Driver API
+
+1. Call `NewRun(parent)` with an existing absolute caller-owned directory.
+   It creates a private `holdnative-*` child directory; `Run.Dir()` returns its canonical path.
+   Put configuration, stores, credentials and sockets under that directory.
+   The adapter never deletes the run directory or its contents.
+2. Create a dedicated configuration directory inside `Run.Dir()`.
+   It must contain only regular configuration files, without symlinks or subdirectories.
+   All declared NATS servers read the same entry file and includes.
+   Use explicit per-server environment variables for differing names, loopback ports and store paths.
+   The core, not this package, parses these files and decides whether their topology and authorization are supported.
+3. Call `NewHost(run, HostConfig{...})` with an absolute prebuilt NATS binary, its pinned `major.minor.patch` release, the configuration directory and entry filename, and the ordered `[]Server` declaration.
+   Each `Server` supplies its logical name, complete `Env` and distinct `ClientPort` and `MonitorPort`.
+   Both ports must listen on `127.0.0.1`, not a wildcard address.
+   No extra NATS arguments or command-line configuration overrides are supported.
+   The adapter starts the binary directly with `--config <absolute entry file>` and the explicit environment, not the driver's environment.
+4. Use `Host.Process(name)` to obtain each declared `*Process` and call `Process.Start(ctx)` for every member before waiting for readiness.
+   `Start` only starts a child; its lifetime does not end when that context ends.
+   `Process.WaitListening(ctx, port)` requires a deadline and waits for that child's own listening socket.
+   It proves neither NATS quorum nor authorization.
+   The driver must finish real broker/issuer startup and its own readiness checks before running commands.
+5. For broker and issuer children, use `Run.NewProcess(Command{Name, Path, Dir, Args, Env})` and the same lifecycle methods.
+   `Path` must be an absolute executable path; `Dir` must already exist inside `Run.Dir()`.
+   Run binaries directly, not through shell wrappers.
+   The driver can read startup endpoints from the current generation's `Identity.LogPath`, as `packages/envoy/scripts/dev-stack.sh` reads them.
+   Use credential files or environment variables for secrets, never command arguments.
+6. Construct `Brokers{Cluster, Namespace, Deployment, Replicas: []Broker{{Process: broker, Port: actualHTTPPort}, ...}}` after reading each broker's actual HTTP port.
+   The three selection strings are local group labels matched against the existing broker flags, not fabricated Kubernetes resources.
+   Declare every selected broker replica.
+   `Brokers.Read` is the serving-broker reader for `writerhold.NewDeps`.
+7. Compose the existing commands; implement no command logic in the driver:
+
+   ```go
+   deps := writerhold.NewDeps(run.Keys,
+       func(ctx context.Context, flags writerhold.HubFlags) (*writerhold.Operator, error) {
+           if err := ctx.Err(); err != nil {
+               return nil, err
+           }
+           return writerhold.NewOperator(flags, host), nil
+       }, brokers.Read)
+   code, handled := heldcmd.Run(ctx, word, args, stdout, stderr, deps)
+   ```
+
+   `heldcmd` is `writerhold/heldcmd`.
+   It routes to the CLI's own hold, streams and buckets command functions with their existing flags and parsing.
+   `Run.Keys` has exactly `NewDeps`'s key-store opener signature.
+   Run the existing `hold keygen` command through these dependencies; retain its public-key output for the broker's signing-key configuration and the command's `--verify-keys`.
+8. On every exit path call `Run.Stop` with a fresh bounded cleanup context and a nonnegative grace interval.
+   It sends SIGTERM to exact owned children in reverse declaration order, then SIGKILL after the grace interval, and reaps them.
+   It forbids later starts and leaves all logs, configuration, keys and stores in place.
+   At the context deadline it kills any remaining exact children and returns an error rather than claiming that reaping finished.
+   Each child's sole waiter continues to collect its status.
+   Never treat a cleanup error as proof of a completed stop.
+   The caller decides when to delete the directory it owns.
+
+`Process.Inspect` reads the live child's PID/starttime identity, executable path and SHA-256, argv, initial environment and working directory from `/proc`.
+Its environment may contain credentials and must not be printed in proof output.
+`Process.History` returns every generation's identity, log path, reaped flag and observed exit.
+A physical restart uses the same `*Process`; it does not overwrite the old generation or log.
+The process name is a logical identity, while PID plus starttime identifies one actual child.
+
+## Physical evidence supplied to the core
+
+- `Servers` returns the ordered declaration, including a declared server that is down.
+  It never narrows membership to currently reachable processes.
+- `Reach` maps the core's logical monitor/client ports to the selected child's individual loopback ports.
+  It matches the listener inode in `/proc/<pid>/net/tcp` to `/proc/<pid>/fd` and checks parent PID and process starttime.
+  An unrelated process accepting connections on that port cannot make it ready.
+- `Source` reads the configuration bytes and file device/inode, mode, size, modification time and change time.
+  Their SHA-256 is the configuration record version.
+  It reads every child's actual command, cwd and complete initial environment from `/proc` and hashes those facts as the launch revision, excluding PID/generation so an unchanged restart retains it.
+  It requires every child to run the declared binary with only the declared configuration argument and environment.
+  The binary pin's SHA-256 comes from the executable file, and every live child's `/proc/<pid>/exe` must match it.
+  `ImageRef.Reference` uses `file://<executable>@sha256:<digest>`; this is a file digest, not an OCI image observation.
+  The release is a declared pin, just as an image tag is; the core compares it with the real server's `/varz` version.
+- `Verify` rereads file and launch records and the running executable digest against the checked render.
+  It returns findings for differences and errors for facts it cannot establish.
+  It supplies no pre-decided monitor or proof result.
+- `Store` reads only the real effective `jetstream.config.store_dir` from the child's actual monitoring endpoint.
+  NATS reports this path including its `jetstream` suffix, not merely the configured parent directory.
+  The directory must exist inside `Run.Dir()` and must not equal or overlap another declared server's store.
+  The binding's `Volume` is `file://<canonical directory>#device=<device>,inode=<inode>`.
+  Open directory descriptors pin observed inodes until cleanup, so removing/recreating a directory cannot recycle a recorded identity.
+  `Claim` is the render's logical `store-<server>` name.
+  `Disk` and `DiskID` remain empty; this host does not implement `DiskHost`, so the core's existing hub-restore refusal remains in force.
+- `Restart` uses the supplied duration and context deadline together, including time waiting for the run's lifecycle lock.
+  While holding that lock it checks every declared process's own monitor and client listeners before signalling the selected child.
+  Another lifecycle operation in this run cannot stop a peer during that check-and-restart sequence.
+  An already-down or unreadable peer prevents the stop; a spontaneous process failure is still possible and is not hidden.
+  The old child receives SIGTERM and a ten-second grace period, with SIGKILL if needed within the caller's bound.
+  Its actual wait status is retained, including signal 9/exit 137 for a forced stop.
+  Only after reaping it does the adapter start its replacement and await its own two listeners.
+  It never deletes, moves or rewrites storage.
+- `Brokers.Read` matches the explicit selection, inspects every selected live child's actual executable bytes and owned HTTP listener, and compares that observed SHA-256 with the expected digest.
+  A reaped or never-started replica is omitted; no serving replica is UNKNOWN.
+  A live replica whose facts cannot be established is UNKNOWN, and a different observed digest is a refusal.
+  The legacy `BrokerReading.Pods` field contains real `name[pid=...,start_ticks=...,generation=...]` identities, not invented pod names.
+
+The core still reads and judges `/varz` server IDs, release and configuration digests, routes, leafnodes, gateways, refusal probes, auth-replica enforcement, sequential restart completeness, stream barriers, reports, census, signed rows and journal transitions.
+`holdnative` does not implement any of those decisions.
+`writerhold.NewOperator` intentionally supplies no Kubernetes client here.
+The existing daemon/retired-store census paths that require one remain UNKNOWN; this adapter supplies neither a fake client nor replacement storage topology.
+
+## Key files and reuse
+
+The key store preserves the bytes supplied by the existing `writerhold` keygen path: an Ed25519 seed encoded as unpadded base64url.
+It introduces no signing format or private-key generator.
+A key name maps to a SHA-256 filename under the run's private `keys` directory, so cloud-style names cannot escape the directory.
+`Put` syncs a private temporary file and atomically links it as the immutable first version, `1`.
+A competing or repeated first write matches the existing `seed.ErrRefused`; a missing `Current` matches `seed.ErrNotServed`.
+`Current` returns caller-owned bytes and rejects a symlink or a non-private regular file.
+
+The adapter reuses `writerhold.NewHTTPMonitor` for the actual storage-path read, `writerhold.Exit` for kernel wait status, and the existing `Source`, `EnvValue`, `ClaimBinding`, `BrokerReading`, `NewDeps` and `NewOperator` contracts.
+`packages/envoy/internal/cmdtest` requires `testing.TB` and captures logs in memory, while `internal/testnats` hosts linked servers; neither supplies a run-directory-backed owner of external NATS/broker/issuer children.
+The existing seed stores target AWS or Google APIs, not files.
+The launch, explicit-environment, retained-log and exact-child-stop conventions follow `packages/envoy/scripts/dev-stack.sh` and `packages/envoy/scripts/lib/callout-stack.sh`.
+
+The package tests cover concurrent first-key publication, exact-child socket ownership, observed nonzero/forced exits, retained restart identities and pinned directory replacement.
+They are not the external writer-exclusion proof.
+The full writerhold/buckets race runs remain CI-only, and the thirteen-case/five-control runtime proof must use the real broker, issuer, NATS and candidate commands in the separate harness.

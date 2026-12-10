@@ -23,6 +23,16 @@ func jsAPI(kind string, names ...string) string {
 	return subject
 }
 
+// JetStreamReadingRefusals builds a context that returns a bus Client's recorded publish
+// refusals for JetStream requests rather than waiting for a reply the server will not send.
+func JetStreamReadingRefusals(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
+	js, err := JetStreamOn(conn, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return readsRefusals(conn, js), nil
+}
+
 // readsRefusals is js with the JetStream API requests this package sends through it that the bus
 // makes once in a while (the methods below) sent through refusedBy, each under the subject that
 // request publishes to, so a request the connection's grant refuses ends at once with the server's
@@ -49,7 +59,9 @@ func readsRefusals(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamCont
 
 // readsOwnRefusals is readsRefusals with c named as the client whose record is read, for c's own
 // JetStream context on conn and its stream ensure: the constructor ensures the stream on the
-// connection it is installing before c owns it (install), when clientOwning cannot find c yet.
+// connection it is installing before c owns it (install), when clientOwning cannot find c yet. A
+// call that has already looked up the client owning conn (EnsureKeyValue, SetKeyValueMaxAge,
+// EnsureNotificationStream) names it here too, nil for none, so it scans the live clients once.
 func (c *Client) readsOwnRefusals(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamContext {
 	if wrapped, ok := js.(refusalReads); ok {
 		js = wrapped.JetStreamContext
@@ -224,7 +236,7 @@ func (r refusalReads) DeleteConsumer(stream, consumer string, opts ...nats.JSOpt
 // KeyValue is the lookup of a bucket: one read of its stream (nats.go@v1.55.0 kv.go:397-418,
 // js.go:193-199).
 func (r refusalReads) KeyValue(bucket string) (nats.KeyValue, error) {
-	return refusedVia(r, []string{jsAPI("STREAM.INFO", "KV_"+bucket)}, func() (nats.KeyValue, error) {
+	return refusedVia(r, []string{bucketOpenSubject(bucket)}, func() (nats.KeyValue, error) {
 		return r.JetStreamContext.KeyValue(bucket)
 	})
 }

@@ -438,7 +438,7 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 // (TestWhichFilterShapeDeliversAWorkflowSubject, which measures the table on the linked server).
 // The one subject stays: it is what a hub below v2.15 needs, it costs nothing on one at or above
 // it, and the durables this release replaces were created against the older servers.
-const githubIntakeSubject = "notifications.github.>"
+const githubIntakeSubject = bus.DispatchDeliveryFilter
 
 // intakeMessageTimeout bounds how long one envelope's own handling may take -- its GitHub calls
 // (a pull request plus its commit pages, or a workflow run plus its jobs pages, each with this
@@ -476,8 +476,9 @@ func (t *intakeTuning) ackWait() time.Duration {
 // default of the intake's own ackLanding (intakeTuning).
 const intakeAckLanding = time.Minute
 
-// deliveryConsumerConfig is the policy a take-over creates the durable with
-// (bus.DispatchDeliveryDurable, one push consumer over githubIntakeSubject), unless the deployed
+// deliveryConsumerConfig is the policy a take-over creates the durable with: its shape,
+// bus.DispatchDeliveryConsumer (one push consumer over githubIntakeSubject), which the operator's
+// census holds the durable to, and this intake's bounds, unless the deployed
 // durable carries a higher generation (takeOverConfig). The server holds a backlog undelivered
 // until a subscriber attaches, so a restart with events waiting loses none of them and none of
 // them count against MaxAckPending in the meantime.
@@ -496,16 +497,12 @@ const intakeAckLanding = time.Minute
 // TestTheConsumerConfigEqualsItsGenerationsPinnedRow. Its AckWait and MaxAckPending are tuning's,
 // production's values outside tests.
 func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
-	return natsgo.ConsumerConfig{
-		Durable:        bus.DispatchDeliveryDurable,
-		DeliverSubject: natsgo.NewInbox(),
-		FilterSubject:  githubIntakeSubject,
-		DeliverPolicy:  natsgo.DeliverNewPolicy,
-		AckPolicy:      natsgo.AckExplicitPolicy,
-		AckWait:        tuning.ackWait(),
-		MaxAckPending:  tuning.maxAckPending,
-		Metadata:       consumerGenerationMetadata(),
-	}
+	config := bus.DispatchDeliveryConsumer()
+	config.DeliverSubject = natsgo.NewInbox()
+	config.AckWait = tuning.ackWait()
+	config.MaxAckPending = tuning.maxAckPending
+	config.Metadata = consumerGenerationMetadata()
+	return config
 }
 
 // consumerConfigGeneration is the generation of the intakes' consumer configs

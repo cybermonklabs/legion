@@ -5,10 +5,12 @@ package testnats
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 )
 
@@ -166,6 +168,104 @@ func TestALameDuckMemberSendsItsClientsToAnotherMember(t *testing.T) {
 	cluster.AwaitReady(t)
 }
 
+// A route credential's refusal names its user and never prints its password, which every test log
+// of the run would otherwise hold (CodeQL's clear-text logging of sensitive information). The
+// control is a credential of letters and digits alone, which is taken whole.
+func TestARouteCredentialRefusalPrintsNoPassword(t *testing.T) {
+	refused := func(user, password string) string {
+		t.Helper()
+		recorder := &fatalRecorder{TB: t}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			newRouteAuth(recorder, user, password)
+		}()
+		<-done
+		if recorder.message == "" {
+			t.Fatalf("user %q with a password of %d characters was not refused", user, len(password))
+		}
+		return recorder.message
+	}
+	const notAlphanumeric = "not-letters-and-digits"
+	if message := refused("route", notAlphanumeric); strings.Contains(message, notAlphanumeric) || !strings.Contains(message, `"route"`) {
+		t.Fatalf("the refusal of a bad password prints it, or does not name its user: %s", message)
+	}
+	if message := refused("ro ute", "secret1"); strings.Contains(message, "secret1") || !strings.Contains(message, `"ro ute"`) {
+		t.Fatalf("the refusal of a bad user prints the password, or does not name the user: %s", message)
+	}
+	if auth := newRouteAuth(t, "route", "secret1"); auth.user != "route" || auth.password != "secret1" {
+		t.Fatalf("control: the credential of letters and digits was taken as %+v", *auth)
+	}
+}
+
+// A cluster with route authorization (StartClusterRouteAuth) routes its members to each other with
+// the credential, and refuses a server that routes to a member with none: the member logs the
+// route's authentication error and never lists it. Its control is the same server with the
+// credential, which the member lists among its routes, so the refusal is the credential's. It fails
+// when the members do not route (StartClusterRouteAuth's AwaitReady), when the cluster block takes no
+// authorization (the server with no credential joins), or when the route URLs carry none (the
+// members cannot route to each other).
+func TestAClusterWithRouteAuthorizationRefusesARouteWithoutItsCredential(t *testing.T) {
+	cluster := StartClusterRouteAuth(t, 2, "route", "secret1", "")
+	member := cluster.Servers[0]
+	target := member.natsServer().ClusterAddr().String()
+	listed := func() bool {
+		routez, err := member.natsServer().Routez(&natsserver.RoutezOptions{})
+		if err != nil {
+			t.Fatalf("read member %s's routes: %v", member.Name(), err)
+		}
+		for _, route := range routez.Routes {
+			if route.RemoteName == "outsider" {
+				return true
+			}
+		}
+		return false
+	}
+
+	startOutsider(t, (&url.URL{Scheme: "nats-route", User: url.UserPassword("route", "secret1"), Host: target}).String())
+	until(t, boundOf(t), fmt.Sprintf("member %s to list the server that routed to it with the cluster's credential", member.Name()), func() (string, bool) {
+		return "not listed", listed()
+	})
+
+	cluster = StartClusterRouteAuth(t, 2, "route", "secret1", "")
+	member = cluster.Servers[0]
+	target = member.natsServer().ClusterAddr().String()
+	startOutsider(t, "nats-route://"+target)
+	until(t, boundOf(t), fmt.Sprintf("member %s to log a route authentication error of a route with no credential", member.Name()), func() (string, bool) {
+		log := member.Log()
+		return log, strings.Contains(log, "authentication error")
+	})
+	if listed() {
+		t.Fatalf("member %s lists the server that routed to it with no credential", member.Name())
+	}
+}
+
+// startOutsider runs a server named outsider, with no JetStream, whose one route is route, in the
+// members' cluster name, shut down when the test ends.
+func startOutsider(t *testing.T, route string) {
+	t.Helper()
+	routeURL, err := url.Parse(route)
+	if err != nil {
+		t.Fatalf("the outsider's route %q: %v", route, err)
+	}
+	srv, err := natsserver.NewServer(&natsserver.Options{
+		ServerName: "outsider", Host: "127.0.0.1", Port: -1, NoSigs: true, NoLog: true,
+		Cluster: natsserver.ClusterOpts{Name: "envoy-test", Host: "127.0.0.1", Port: -1},
+		Routes:  []*url.URL{routeURL},
+	})
+	if err != nil {
+		t.Fatalf("create the outsider: %v", err)
+	}
+	go srv.Start()
+	t.Cleanup(func() {
+		srv.Shutdown()
+		srv.WaitForShutdown()
+	})
+	until(t, boundOf(t), "the outsider to accept connections", func() (string, bool) {
+		return "not ready", srv.ReadyForConnections(readyProbe)
+	})
+}
+
 // The cluster is not ready while a member has made no reply wildcard, nor while another member's
 // routes do not hold one it made, and is ready once AwaitReady has run: replyRoutesReady reads the
 // members' own subscriptions and their routes', so a request through any member can be answered
@@ -173,7 +273,7 @@ func TestALameDuckMemberSendsItsClientsToAnotherMember(t *testing.T) {
 // wildcard, so the other members cannot have heard it.
 func TestTheClusterIsNotReadyUntilEveryMembersReplyWildcardIsRouted(t *testing.T) {
 	t.Parallel()
-	cluster := startCluster(t, 3, "")
+	cluster := startCluster(t, 3, "", nil)
 	cluster.awaitMeta(t)
 	if err := cluster.replyRoutesReady(); err == nil || !strings.Contains(err.Error(), "member n1 has no reply wildcard") {
 		t.Fatalf("before any request entered a member, replyRoutesReady = %v, want member n1 to have no reply wildcard", err)
@@ -203,5 +303,51 @@ func TestTheClusterIsNotReadyUntilEveryMembersReplyWildcardIsRouted(t *testing.T
 	cluster.AwaitReady(t)
 	if err := cluster.replyRoutesReady(); err != nil {
 		t.Fatalf("after AwaitReady, replyRoutesReady = %v, want nil", err)
+	}
+}
+
+// AwaitReady restarts no member while the test holds the routes frozen (FreezeRoutes), when no
+// member hears another and the silence is the test's own, and judges a member mute only once the
+// routes move bytes again: every connection the test made to a running member, which Connect
+// never reconnects, is still connected after the wait. The meta leader is stopped and the routes
+// frozen at once, so the meta group has no leader and AwaitReady waits with every route frozen
+// until the thaw, which a timer makes 5 s past muteAfter, as infra/streams'
+// TestStreamsCheckChangesNothing thaws its routes. The connections are made before the stop: a
+// connect after it waits for a new meta leader, and the freeze would then come too late to keep
+// one from being elected. It fails when AwaitReady restarts a member the freeze kept silent, which
+// drops that member's connections.
+func TestAwaitReadyRestartsNoMemberWhileTheRoutesAreFrozen(t *testing.T) {
+	t.Parallel()
+	cluster := StartCluster(t, 3)
+	leader := -1
+	for i, server := range cluster.Servers {
+		if server.natsServer().JetStreamIsLeader() {
+			leader = i
+			break
+		}
+	}
+	if leader < 0 {
+		t.Fatal("no member leads the JetStream meta group once the cluster is ready")
+	}
+	conns := make([]*natsgo.Conn, len(cluster.Servers))
+	for i, server := range cluster.Servers {
+		if i != leader {
+			conns[i] = Connect(t, server.URL())
+			t.Cleanup(conns[i].Close)
+		}
+	}
+
+	cluster.Servers[leader].Stop(t)
+	thaw := cluster.FreezeRoutes(t)
+	t.Cleanup(thaw)
+	time.AfterFunc(muteAfter+5*time.Second, thaw)
+	cluster.AwaitReady(t)
+	for i, conn := range conns {
+		if conn == nil {
+			continue
+		}
+		if status := conn.Status(); status != natsgo.CONNECTED {
+			t.Errorf("with meta leader %s stopped and the routes frozen past muteAfter, the connection to member %s is %v after AwaitReady, want CONNECTED", cluster.Name(leader), cluster.Name(i), status)
+		}
 	}
 }

@@ -794,8 +794,11 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 	t.Run("the listener serves", func(t *testing.T) {
 		const machineID = "task-relay-ungranted"
 		seed, public := testnats.User(t)
-		grant := testnats.StartNkeyGranted(t, public, listenerGrantWithoutTaskBucket(machineID)...)
-		listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), grant.URL, machineID, "NATS_NKEY_SEED="+seed)
+		grant := testnats.StartNkeyGranted(t, public, ">")
+		env := []string{"NATS_NKEY_SEED=" + seed}
+		provisionListenerServer(t, grant.URL, env)
+		grant.Grant(t, listenerGrantWithoutTaskBucket(machineID)...)
+		listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), grant.URL, machineID, env...)
 		t.Cleanup(func() {
 			if t.Failed() {
 				t.Logf("listener %s:\n%s", machineID, listener.Output.String())

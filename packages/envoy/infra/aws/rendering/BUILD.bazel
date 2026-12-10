@@ -20,7 +20,10 @@ go_library(
 
 go_test(
     name = "rendering_test",
-    srcs = ["listener_test.go"],
+    srcs = [
+        "listener_test.go",
+        "metricfilters_test.go",
+    ],
     deps = [
         ":rendering",
         "//packages/envoy/infra/core",

@@ -318,9 +318,9 @@ go_srcs(
 
 # Job envoy-e2e-local (unit envoy-e2e-local/envoy-e2e-local): the refusal test for e2e-local.sh
 # (scripts/e2e-local.test.sh). Its last case starts a whole run of the driver, which builds the
-# listener and the NATS server with the host go, imports nats from the checkout's node_modules with
-# bun -e and claims packages/envoy/out/e2e: it runs in the checkout, outside the sandbox, and holds
-# what the driver builds and reads.
+# listener, fixturebuckets and the NATS server with the host go, imports nats from the checkout's
+# node_modules with bun -e and claims packages/envoy/out/e2e: it runs in the checkout, outside the
+# sandbox, and holds what the driver builds and reads.
 harness_test(
     name = "e2e_local_test",
     timeout = "long",
@@ -341,21 +341,22 @@ harness_test(
     ],
 )
 
-# What e2e-local.sh builds with the host go: the listener and the NATS server.
+# What e2e-local.sh builds with the host go: the listener, fixturebuckets and the NATS server.
 go_srcs(
     name = "e2e_local_go_srcs",
     deps = [
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd",
     ],
 )
 
 # Job envoy-refill (unit envoy-refill/envoy-refill, step "Refill live proof"): `bash
 # packages/envoy/scripts/e2e-refill.sh --out "$TEST_TMPDIR/envoy-e2e-refill"`, every scenario of
-# the proof, from the root of the checkout, outside the sandbox: the script builds refillrig, the
-# listener and natsd with the host go, runs them on host ports and needs curl, flock, jq and setsid
-# on PATH. Its evidence directory, less the binaries it built, is kept in the target's undeclared
-# outputs, which the job's step uploads.
+# the proof, from the root of the checkout, outside the sandbox: the script builds refillrig,
+# fixturebuckets, the listener and natsd with the host go, runs them on host ports and needs curl,
+# flock, jq and setsid on PATH. Its evidence directory, less the binaries it built, is kept in the
+# target's undeclared outputs, which the job's step uploads.
 step_test(
     name = "e2e_refill",
     timeout = "eternal",
@@ -380,11 +381,13 @@ step_test(
     ],
 )
 
-# What e2e-refill.sh builds with the host go: the refill rig, the listener and the NATS server.
+# What e2e-refill.sh builds with the host go: the refill rig, fixturebuckets, the listener and the
+# NATS server.
 go_srcs(
     name = "e2e_refill_go_srcs",
     deps = [
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd",
         "//packages/envoy/internal/testnats/cmd/refillrig",
     ],
@@ -648,7 +651,7 @@ go_srcs(
 )
 
 # Job envoy-go (unit envoy-go/natslive-plain): callout-check.sh's proof of the hub behind the NATS
-# auth service on the local stack. dev-stack.sh builds the stack's eight commands with the host go
+# auth service on the local stack. dev-stack.sh builds the stack's nine commands with the host go
 # and runs them on the job's Postgres (LEGION_TEST_PG_DSN), on loopback ports, in the checkout:
 # no-sandbox. Its data is those commands' sources (go_srcs) and the scripts it sources.
 # keep
@@ -669,7 +672,7 @@ harness_test(
     ],
 )
 
-# The eight commands dev-stack.sh --callout builds.
+# The nine commands dev-stack.sh --callout builds.
 # keep
 go_srcs(
     name = "callout_check_go_srcs",
@@ -681,6 +684,7 @@ go_srcs(
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/natsprobe",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd",
     ],
 )
@@ -702,6 +706,7 @@ exports_files(
         "database-skips.sh",
         "dev-postgres.sh",
         "e2e-local.sh",
+        "forced-order.sh",
         "legacy-subjects-gate.sh",
         "legacy-subjects-purge.sh",
         "lib/pg-url.sh",

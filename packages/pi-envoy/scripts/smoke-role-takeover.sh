@@ -6,12 +6,10 @@
 # dispatch://INFRA-404/spec); and that once a session holding a role restarts, the role lookup
 # and the session listing name the same holder (INFRA-2747).
 #
-# It builds natsd (packages/envoy/internal/testnats/cmd/natsd) and the listener
-# (packages/envoy/cmd/listener) from this checkout with `go build`, or starts them from the
-# directory `LEGION_ENVOY_STACK_BIN` names, which the envoy-session-stall job sets (`--base-rev`
-# and `--listener-bin` still choose the listener), and runs both on loopback ports of its own,
-# exactly as packages/envoy-client/test/envoy-stack.ts does, and then drives each row with real
-# client processes:
+# It builds natsd, fixturebuckets and the listener from this checkout, or uses binaries from the
+# directory LEGION_ENVOY_STACK_BIN names. --base-rev and --listener-bin still choose the listener.
+# It starts natsd on loopback, provisions its buckets with fixturebuckets, then starts the listener
+# on loopback, as packages/envoy-client/test/envoy-stack.ts does. Real client processes drive each row:
 #
 #   - one Bun process per Oh My Pi Envoy extension instance (scripts/role-takeover/omp-client.ts),
 #     each loading this checkout's extensions/envoy.ts against the stand-in host the package's own
@@ -90,8 +88,8 @@
 # run waits out the 90 s and refuses with "the listener reported no address it serves on".
 #
 # `--listener-bin <path>` runs that built listener in place of building one, so a control can run
-# a scratch build; natsd is still built from this checkout, or started from the directory
-# `LEGION_ENVOY_STACK_BIN` names. A path that is not an executable file is refused, and so is
+# a scratch build; natsd and fixturebuckets still come from this checkout or the directory
+# LEGION_ENVOY_STACK_BIN names. A path that is not an executable file is refused, and so is
 # `--listener-bin` beside `--base-rev`, since each chooses the listener.
 #
 # SMOKE_DROP_ROLE_FROM_COPY=1 turns the INFRA-2747 row into its own control (c-live-restart of
@@ -188,8 +186,8 @@ readonly repo_root
 readonly drivers="${script_dir}/role-takeover"
 readonly channel_server="${repo_root}/packages/claude-envoy/bin/envoy-channel.ts"
 
-# The loopback stack this smoke shares with smoke-registration-stall.sh (--local-stack): the two
-# builds, what each service is run as, when it is up and the ports it reports it bound.
+# The loopback stack this smoke shares with smoke-registration-stall.sh (--local-stack): how it
+# builds the binaries, provisions natsd, starts the services and reads their bound ports.
 # shellcheck source=packages/pi-envoy/scripts/local-stack.sh
 source "${script_dir}/local-stack.sh"
 
@@ -233,7 +231,7 @@ if [[ -n "$stack_bin" ]]; then
   [[ "$stack_bin" == /* ]] ||
     refuse "LEGION_ENVOY_STACK_BIN must name an absolute directory: ${stack_bin}"
   missing_stack_bins=()
-  for binary in natsd listener; do
+  for binary in natsd fixturebuckets listener; do
     if [[ ! -f "${stack_bin}/${binary}" || ! -x "${stack_bin}/${binary}" ]]; then
       missing_stack_bins+=("$binary")
     fi
@@ -414,12 +412,15 @@ readonly listener_source
 
 if [[ -n "$stack_bin" ]]; then
   natsd_exe="${stack_bin}/natsd"
-  note "natsd is ${natsd_exe} (LEGION_ENVOY_STACK_BIN)"
+  fixturebuckets_exe="${stack_bin}/fixturebuckets"
+  note "natsd and fixturebuckets are in ${stack_bin} (LEGION_ENVOY_STACK_BIN)"
 else
   natsd_exe="${work}/bin/natsd"
-  note "building natsd from ${repo_root}/packages/envoy"
-  build_natsd "${repo_root}/packages/envoy" "$natsd_exe" ||
-    refuse "go build of natsd failed (the reason is above)"
+  fixturebuckets_exe="${work}/bin/fixturebuckets"
+  note "building natsd and fixturebuckets from ${repo_root}/packages/envoy"
+  build_natsd "${repo_root}/packages/envoy" "$natsd_exe" &&
+    build_fixturebuckets "${repo_root}/packages/envoy" "$fixturebuckets_exe" ||
+    refuse "go build of natsd or fixturebuckets failed (the reason is above)"
 fi
 if [[ -n "$listener_bin" ]]; then
   # A build made elsewhere, such as a control's scratch tree, run as it is: nothing here builds
@@ -437,7 +438,7 @@ else
   build_listener "$listener_source" "$listener_exe" ||
     refuse "go build of the listener failed (the reason is above)"
 fi
-readonly natsd_exe listener_exe listener_under_test
+readonly natsd_exe fixturebuckets_exe listener_exe listener_under_test
 ((drop_role_from_copy == 0)) ||
   note "SMOKE_DROP_ROLE_FROM_COPY=1: the live restart row drops its role from the listener's copy of the role claims"
 
@@ -457,6 +458,8 @@ fi
 readonly nats_port monitor_port
 readonly nats_url="nats://127.0.0.1:${nats_port}"
 note "natsd serves ${nats_url} (monitoring 127.0.0.1:${monitor_port})"
+provision_natsd "$fixturebuckets_exe" "$nats_url" "${work}/logs/fixturebuckets.log" ||
+  refuse "fixturebuckets could not provision natsd: $(tail -n 5 "${work}/logs/fixturebuckets.log")"
 
 # The two windows this run's listener carries are appended to the assignments local-stack.sh
 # hands out, so the two smokes that share that file are run exactly as they were.

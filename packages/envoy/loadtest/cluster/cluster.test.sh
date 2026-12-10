@@ -40,6 +40,9 @@
 # kubectl call any of them makes, the background heartbeat and sampler included, carries
 # `-n <namespace>`; every render of postgres.yaml that up and db-size apply passes the Postgres
 # container `-c jit=off`; each step and replay writes pg-stats-before.json and pg-stats-after.json;
+# up gives the copy's NATS the buckets a listener copies, on 3 replicas, through fixturebuckets
+# over a port-forward of svc/nats, after a read of the lock and before the listener starts; a
+# step's reset removes the fixture's marker stream with the buckets so that it makes them again;
 # a step's reset looks up the nats-box pod once; loadgen, envoy-dispatch and seed.json go into the
 # runner only when it does not hold them, and a step's directory is removed from the runner once
 # copied back; up builds the stored-order checker from the dispatch commit's own archive with
@@ -193,28 +196,29 @@
 # waits for each daemon it starts until that daemon writes its pidfile, however many naps a
 # loaded machine holds the daemon's start for, start_daemon ends non-zero, naming the daemon's
 # end, once a daemon has ended without writing it, and a shell with job control on starts a
-# daemon that lives; (gg) the suite's waits end at the pool's bound for the suite, which
-# envoy-go-checks' command hands it as LEGION_PROOF_DEADLINE_MS, where it is set, naming their
-# fact, and only on their fact where it is not; (hh) up labels each pod it makes (six manifests
-# applied and the runner pod created) with the first of OMP_SESSION_ID, DISPATCH_SESSION_ID and
-# PI_SESSION_ID that is set and not empty, names it in one note and records it in state.json, and
-# the pods db-size and redeploy make later carry that session whatever session runs them; with
-# none set, up says so in one note, records session null and labels no pod; and it refuses a
-# session that is no Kubernetes label value, naming the variable, before it creates or builds
-# anything; (ii) the sampler reads each container's memory.max into memory_max (digits, max, or ""
-# on an error line, which an unreadable memory.max gives), parses a block captured from the copy's
-# Dispatch into one good line of its numbers, and the quiet check reads lines with it;
-# up --dispatch-memory renders Dispatch's request and limit, state.json keeps it, redeploy renders
-# it again and a state.json without it renders 32Gi, and up refuses 0Gi, 97Gi and 21G before it
-# creates anything; drive.yaml renders; open-docs, step --open-docs and replay --open-docs run
-# loadgen open-docs in the drive's Job of the run's labels, its token on an exec's standard input,
-# its report and log copied back before the Job is deleted, its container sampled only while the
-# Job runs and only into the step's drive-cgroup.jsonl, never the run's cgroup.jsonl, so a later
-# step's cgroup-merge reads no drive; open-docs runs open-docs-series and open-docs-judge with the
-# target, writes REPORT.md and exits with the judge's status, and a step or a replay starts the
-# drive after its reset and before loadgen run and stops it after the load and before the
-# stored-order check, a miss being a step failure of kind open_docs; collect packs the phase
-# open-docs and its curves leave the drive's steps out.
+# daemon that lives; (gg) nats_provision makes its log before its port-forward starts, so its
+# first read of the forwarded port never meets a missing file; (hh) the suite's waits end at the
+# pool's bound for the suite, which envoy-go-checks' command hands it as LEGION_PROOF_DEADLINE_MS,
+# where it is set, naming their fact, and only on their fact where it is not; (ii) up labels each
+# pod it makes (six manifests applied and the runner pod created) with the first of OMP_SESSION_ID,
+# DISPATCH_SESSION_ID and PI_SESSION_ID that is set and not empty, names it in one note and records
+# it in state.json, and the pods db-size and redeploy make later carry that session whatever
+# session runs them; with none set, up says so in one note, records session null and labels no pod;
+# and it refuses a session that is no Kubernetes label value, naming the variable, before it
+# creates or builds anything; (jj) the sampler reads each container's memory.max into memory_max
+# (digits, max, or "" on an error line, which an unreadable memory.max gives), parses a block
+# captured from the copy's Dispatch into one good line of its numbers, and the quiet check reads
+# lines with it; up --dispatch-memory renders Dispatch's request and limit, state.json keeps it,
+# redeploy renders it again and a state.json without it renders 32Gi, and up refuses 0Gi, 97Gi and
+# 21G before it creates anything; drive.yaml renders; open-docs, step --open-docs and replay
+# --open-docs run loadgen open-docs in the drive's Job of the run's labels, its token on an exec's
+# standard input, its report and log copied back before the Job is deleted, its container sampled
+# only while the Job runs and only into the step's drive-cgroup.jsonl, never the run's
+# cgroup.jsonl, so a later step's cgroup-merge reads no drive; open-docs runs open-docs-series and
+# open-docs-judge with the target, writes REPORT.md and exits with the judge's status, and a step
+# or a replay starts the drive after its reset and before loadgen run and stops it after the load
+# and before the stored-order check, a miss being a step failure of kind open_docs; collect packs
+# the phase open-docs and its curves leave the drive's steps out.
 set -euo pipefail
 
 readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing open-docs checker-quota identity units daemons stops waits)
@@ -353,7 +357,7 @@ perm_bits() {
 # part's start plus its test timeout less 30 s, and each wait gives up at that moment, naming its
 # fact, before Bazel ends the part.
 # Run anywhere else, with no such deadline set, the suite has no wall-time guard: each wait ends
-# on its fact, and whoever runs the suite owns its hang guard. Case (gg) holds both. The
+# on its fact, and whoever runs the suite owns its hang guard. Case (hh) holds both. The
 # stop_watchdog guards of cases (dd) and (ee), around calls of cluster.sh's own bounded waits, end
 # at that same deadline, and there are none without it.
 work=$tmp
@@ -734,7 +738,13 @@ case $verb in
         fi
         ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 stream info "*" --json") echo '{"config":{"num_replicas":3}}' ;;
-      "nats --server nats://nats.$FAKE_NS.svc:4222 stream ls --names") echo ENVOY_NOTIFICATIONS ;;
+      # The fixture's marker stream is listed while the fake fixturebuckets has made it and no stream
+      # rm has removed it since.
+      "nats --server nats://nats.$FAKE_NS.svc:4222 stream ls --names")
+        echo ENVOY_NOTIFICATIONS
+        [ ! -f "$FAKE_DIR/fixture-marker" ] || echo ENVOY_TEST_FIXTURE
+        ;;
+      "nats --server nats://nats.$FAKE_NS.svc:4222 stream rm ENVOY_TEST_FIXTURE -f") rm -f "$FAKE_DIR/fixture-marker" ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 kv ls --names") echo interests ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 "*) ;;
       # replay-prepare's move of an older seed's id map out of the schema loadtest. With
@@ -910,6 +920,12 @@ case $verb in
     esac
     ;;
   logs) echo 'fake log line' ;;
+  # A port-forward: the lines kubectl prints once it listens, on the port this fake always takes,
+  # and then held until it is killed, as kubectl holds one.
+  port-forward)
+    printf 'Forwarding from 127.0.0.1:14222 -> 4222\nForwarding from [::1]:14222 -> 4222\n'
+    exec tail -f /dev/null
+    ;;
   cp)
     # A copy into the runner lands under FAKE_DIR/runner, where runner_has reads it, and one into
     # the drive's pod under FAKE_DIR/drive, where that pod's execs run.
@@ -1034,6 +1050,23 @@ if [ "${*: -1}" = ./loadtest/browsertype ]; then
   else
     printf '#!/usr/bin/env bash\n[ "$1" = -help ] && { echo "  -protect value"; echo "  -person string"; exit 0; }\necho "fake browsertype: $*"\n' >"$out"
   fi
+  chmod +x "$out"
+  exit 0
+fi
+if [ "${*: -1}" = ./internal/testnats/cmd/fixturebuckets ]; then
+  cat >"$out" <<'FIXTUREBUCKETS'
+#!/usr/bin/env bash
+# The fake fixturebuckets: as the real one, it leaves a server that holds the fixture's marker
+# stream (FAKE_DIR/fixture-marker, which the fake nats-box lists and removes) as it is, and on any
+# other makes the buckets and the marker. Each call is one line of FAKE_DIR/fixturebuckets.log:
+# what it did and its arguments.
+if [ -f "$FAKE_DIR/fixture-marker" ]; then
+  printf 'kept %s\n' "$*" >>"$FAKE_DIR/fixturebuckets.log"
+else
+  : >"$FAKE_DIR/fixture-marker"
+  printf 'provisioned %s\n' "$*" >>"$FAKE_DIR/fixturebuckets.log"
+fi
+FIXTUREBUCKETS
   chmod +x "$out"
   exit 0
 fi
@@ -1444,7 +1477,7 @@ unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FA
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_JUDGE_RC FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT
-# The session that runs up labels every pod of the copy (hh): none, but where a case sets one, so
+# The session that runs up labels every pod of the copy (ii): none, but where a case sets one, so
 # the session that runs this suite labels nothing.
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
@@ -1553,6 +1586,7 @@ reset_fake() {
     "$fake/sleep.log" "$fake/apply-errors" "$fake/replay-template" "$fake/restores" "$fake/pod-dump" \
     "$fake/stored-order.log" "$fake/go-dispatch.log" "$fake/go-browsertype.log" "$fake/git.log" \
     "$fake/go-dispatch-tree.log" "$fake/go-subcommands.go" "$fake/runner-exec-fail" "$fake/pg-df-started" "$fake/pg-df-go" "$fake/lock-get-started" "$fake/lock-get-go" \
+    "$fake/fixturebuckets.log" "$fake/fixture-marker" \
     "$fake/identity-probes" "$fake/identity-probe-times" "$fake/identity-answers" "$fake/mint-help.log" "$fake/clock" \
     "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases" \
     "$fake/drive-job.log" "$fake/drive-credentials" "$fake/drive-term" "$fake/drive-term-at" "$fake/drive-pod-wait-polls" \
@@ -1620,7 +1654,7 @@ logged_steps() {
 }
 
 up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy)
-# Two sessions, of the 36-character shape a session id has: the one that runs up in (e) and (hh),
+# Two sessions, of the 36-character shape a session id has: the one that runs up in (e) and (ii),
 # and another one, which no pod of that run may carry.
 readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37 other_session=0198c3a2-0000-7000-8000-000000000000
 
@@ -2046,7 +2080,7 @@ grep -q -- "pass --run $other_run" "$tmp/out" || fail "down's refusal of another
 [ -f "$fake/lock.json" ] || fail "down deleted another run's lock without --run"
 pass "down refuses another run's lock unless --run names it"
 
-# ---- prebuilt binaries: LOADTEST_CLUSTER_LOADGEN and LOADTEST_CLUSTER_CHECKER -----------------------
+# ---- prebuilt binaries: LOADTEST_CLUSTER_LOADGEN, LOADTEST_CLUSTER_CHECKER and LOADTEST_CLUSTER_FIXTUREBUCKETS ----
 
 prebuilt=$tmp/prebuilt
 mkdir -p "$prebuilt"
@@ -2057,8 +2091,11 @@ go build -o "$prebuilt/loadgen" ./loadtest
 printf '# prebuilt elsewhere\n' >>"$prebuilt/loadgen"
 chmod -x "$prebuilt/loadgen"
 printf '#!/usr/bin/env bash\necho "prebuilt checker: $*"\n' >"$prebuilt/envoy-dispatch"
+go build -o "$prebuilt/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+printf '# prebuilt elsewhere\n' >>"$prebuilt/fixturebuckets"
 reset_fake
 export LOADTEST_CLUSTER_LOADGEN=$prebuilt/loadgen LOADTEST_CLUSTER_CHECKER=$prebuilt/envoy-dispatch
+export LOADTEST_CLUSTER_FIXTUREBUCKETS=$prebuilt/fixturebuckets
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 ((RC != 0)) || fail "up accepted a LOADTEST_CLUSTER_LOADGEN that is not executable"
 grep -qF "up: LOADTEST_CLUSTER_LOADGEN='$prebuilt/loadgen' names no executable file" "$tmp/out" ||
@@ -2070,11 +2107,14 @@ chmod +x "$prebuilt/loadgen" "$prebuilt/envoy-dispatch"
 reset_fake
 rm -f -- "$fake/go.log"
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
-((RC == 0)) || fail "up with both binaries prebuilt exited $RC: $(tail -5 "$tmp/out")"
-! grep -q '^build' "$fake/go.log" 2>/dev/null || fail "up ran go build with both binaries prebuilt: $(cat "$fake/go.log")"
+((RC == 0)) || fail "up with all binaries prebuilt exited $RC: $(tail -5 "$tmp/out")"
+! grep -q '^build' "$fake/go.log" 2>/dev/null || fail "up ran go build with all binaries prebuilt: $(cat "$fake/go.log")"
 run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
 cmp -s "$prebuilt/loadgen" "$run_dir/loadgen" || fail "the run's loadgen is not the prebuilt one"
 cmp -s "$prebuilt/envoy-dispatch" "$run_dir/envoy-dispatch" || fail "the run's stored-order checker is not the prebuilt one"
+cmp -s "$prebuilt/fixturebuckets" "$run_dir/fixturebuckets" || fail "the run's fixturebuckets is not the prebuilt one"
+grep -qxF -- "provisioned -url nats://127.0.0.1:14222 -replicas 3" "$fake/fixturebuckets.log" ||
+  fail "up did not provision the copy's NATS with prebuilt fixturebuckets"
 jq -e --arg c "$commit_ok" --arg s "$(sha256sum <"$prebuilt/envoy-dispatch" | cut -d' ' -f1)" \
   '.stored_order == {dispatch_commit: $c, built_from: $c, overlay_source: null, overlay_files: [], registration: null, renderer_matches: true, sha256: $s, prebuilt: true}' \
   "$run_dir/state.json" >/dev/null || fail "state.json does not record the prebuilt checker: $(jq -c .stored_order "$run_dir/state.json")"
@@ -2086,8 +2126,8 @@ run_cluster redeploy --namespace "$ns" --dispatch-commit "$commit_ok"
 cmp -s "$prebuilt/envoy-dispatch-2" "$run_dir/envoy-dispatch" || fail "redeploy did not install the prebuilt checker"
 jq -e --arg s "$(sha256sum <"$prebuilt/envoy-dispatch-2" | cut -d' ' -f1)" '.stored_order.sha256 == $s and .stored_order.prebuilt == true and .stored_order.renderer_matches' \
   "$run_dir/state.json" >/dev/null || fail "state.json does not record redeploy's prebuilt checker: $(jq -c .stored_order "$run_dir/state.json")"
-unset LOADTEST_CLUSTER_LOADGEN LOADTEST_CLUSTER_CHECKER
-pass "up copies prebuilt loadgen and checker binaries in place of their go builds, and state.json records the checker as prebuilt; redeploy installs a prebuilt checker for the commit it deploys"
+unset LOADTEST_CLUSTER_LOADGEN LOADTEST_CLUSTER_CHECKER LOADTEST_CLUSTER_FIXTUREBUCKETS
+pass "up copies prebuilt loadgen, checker and fixturebuckets binaries without running go build, and state.json records the checker as prebuilt; redeploy installs a prebuilt checker for the commit it deploys"
 
 # The child's TMPDIR does not exist. If setup ran, mktemp would create nothing there and
 # set -e would make the child exit 1, not 2.
@@ -2171,6 +2211,18 @@ grep -qF "building the stored-order checker, envoy-dispatch (static) of dispatch
 jq -e '.browsertype == null' "$run_dir/state.json" >/dev/null || fail "state.json without --browsertype-commit does not record browsertype null"
 [ "$(grep -c -- "^-n $ns cp $run_dir/envoy-dispatch runner:/work/envoy-dispatch " "$fake/kubectl.log")" = 1 ] ||
   fail "up did not copy envoy-dispatch into the runner"
+# The buckets a listener copies, which no listener creates: fixturebuckets on this pod
+# makes them on the copy's NATS, on 3 replicas, through a port-forward of svc/nats, which comes
+# right after a read of the lock and before the listener is scaled up.
+grep -qxF -- "provisioned -url nats://127.0.0.1:14222 -replicas 3" "$fake/fixturebuckets.log" ||
+  fail "up did not make the buckets a listener copies on the copy's NATS, on 3 replicas, through the port-forward: $(cat "$fake/fixturebuckets.log" 2>/dev/null)"
+grep -qx -- "-n $ns port-forward svc/nats :4222" "$fake/kubectl.log" || fail "up did not port-forward svc/nats to a port the kernel chose"
+guarded_by_lock_read 'port-forward svc/nats' || fail "up's port-forward to the copy's NATS did not come right after a read of the lock"
+forward_at=$(grep -nF -- 'port-forward svc/nats' "$fake/kubectl.log" | cut -d: -f1 | tail -n1)
+listener_at=$(grep -nF -- 'scale deployment listener --replicas 1' "$fake/kubectl.log" | cut -d: -f1 | tail -n1)
+[ -n "$forward_at" ] && [ -n "$listener_at" ] && ((forward_at < listener_at)) ||
+  fail "up scaled the listener up (kubectl.log line ${listener_at:-none}) before it made the buckets (line ${forward_at:-none})"
+pass "up makes the buckets a listener copies on the copy's NATS, on 3 replicas, through a port-forward after a read of the lock, before it starts the listener"
 pg_password=$(jq -r .secrets.pg_password "$run_dir/state.json")
 
 # no_credential_in_args: no kubectl call and no jq call so far carries a credential of the copy
@@ -2279,6 +2331,16 @@ pass "seed's loadgen jobs read the copy's credentials from files of mode 600 the
 
 run_cluster step --namespace "$ns" smoke 1 --duration 1m
 ((RC == 0)) || fail "step exited $RC"
+# The step's reset deletes the buckets and must make them again: it removes the fixture's marker
+# with them, since fixturebuckets leaves a server that holds the marker as it is.
+[ "$(tail -n1 "$fake/fixturebuckets.log")" = "provisioned -url nats://127.0.0.1:14222 -replicas 3" ] ||
+  fail "the step's reset did not make the buckets a listener copies again: $(cat "$fake/fixturebuckets.log")"
+marker_rm_at=$(grep -nF -- 'stream rm ENVOY_TEST_FIXTURE -f' "$fake/kubectl.log" | cut -d: -f1 | tail -n1)
+forward_at=$(grep -nF -- 'port-forward svc/nats' "$fake/kubectl.log" | cut -d: -f1 | tail -n1)
+listener_at=$(grep -nF -- 'scale deployment listener --replicas 1' "$fake/kubectl.log" | cut -d: -f1 | tail -n1)
+[ -n "$marker_rm_at" ] && ((marker_rm_at < forward_at && forward_at < listener_at)) ||
+  fail "the step's reset did not remove the marker (kubectl.log line ${marker_rm_at:-none}), then make the buckets (line $forward_at), then scale the listener up (line $listener_at)"
+pass "a step's reset removes the fixture's marker with the buckets and makes them again before it scales the listener up"
 for f in reset.json copy-meta.json meta.json summary.json postgres-settings.txt containers-before.tsv containers-after.tsv pg-stats-before.json pg-stats-after.json; do
   [ -f "$run_dir/steps/smoke/$f" ] || fail "the step directory has no $f"
 done
@@ -2835,7 +2897,7 @@ pass "up --browsertype-commit builds browsertype; step and replay --typing start
 
 part_open_docs() {
 
-# ---- (ii) the open-documents drive -------------------------------------------------------------------
+# ---- (jj) the open-documents drive -------------------------------------------------------------------
 
 local mix rows run job dispatch_token mark odir sdir rdir create_line delete_line create_at delete_at
 local reset_at start_at hold_at lg_at rc_at term_at copy_at so_at start want words c writes curves s part
@@ -3771,7 +3833,7 @@ pass "db-size and redeploy refuse a run whose state.json a cluster.sh from befor
 )
 pass "every manifest renders with no placeholder left and every image by digest; a tag, a missing value, an issuer outside the namespace or of another namespace, a key or token of another shape and a session that is no label value are refused, the token redacted; the seven pods carry the session label in double quotes and no other object does, and with an empty session none does"
 
-# ---- (hh) the session label on the copy's pods ------------------------------------------------------
+# ---- (ii) the session label on the copy's pods ------------------------------------------------------
 
 # up under a session: OMP_SESSION_ID is set but empty (a host whose session has no id yet), so the
 # session is DISPATCH_SESSION_ID's, the next one, and not PI_SESSION_ID's, the last.
@@ -4322,6 +4384,8 @@ pass "a replay types into the documents with the most agent writes in its sub-wi
   { ((RC != 0)) && [ "$psql_calls" = 1 ] && [ -z "$SLEEPS" ]; } ||
     fail "a psql write was retried after a dial timeout: rc $RC, $psql_calls psql calls of $CALLS"
   NATS_BOX_POD='nats-box-7f6d'
+  # The copy's NATS before any fixturebuckets made its marker: ENVOY_NOTIFICATIONS alone.
+  rm -f "$fake/fixture-marker"
   calls_after "$dial" -- nats_box stream ls --names
   { ((RC == 0)) && ((CALLS == 2)) && [ "$(cat "$tmp/retry.out")" = ENVOY_NOTIFICATIONS ]; } || fail "a nats-box listing was not retried after a dial timeout"
   calls_after "$dial" -- nats_box kv del interests -f
@@ -5096,8 +5160,9 @@ pass "with the lock naming another run, runner_stop, runner_step_remove and typi
 # ends it).
 #
 # The guard fails closed ((aa) below), so up itself now stops at the first write into the copy
-# it cannot read the lock for -- the scale that starts Dispatch and the listener, which comes
-# after the heartbeat and before the sampler. This case takes that refusal and starts the
+# it cannot read the lock for -- the buckets it makes on the copy's NATS (nats_provision), right
+# before the scale that starts Dispatch and the listener, which comes after the heartbeat and
+# before the sampler. This case takes that refusal and starts the
 # sampler the way up starts it, the reads still failing, so that both daemons' pidfiles are
 # still proved written with no lock read of their own.
 reset_fake
@@ -6193,7 +6258,37 @@ pass "up waits for each daemon until it writes its pidfile, however many naps it
 rm -- "$bin/jq"
 hash -r
 
-# (gg) The suite's guard is the pool's bound for the suite and nothing else, which envoy-go-checks'
+# (gg) nats_provision starts its port-forward in the background, its output redirected to its log,
+# and reads the forwarded port from that log at once. The background shell opens the log only when
+# it runs, so on a loaded box the read could come first: sed found no file and exited 2, and up
+# stopped under errexit with no word of why. A DEBUG trap runs in nats_provision's own shell just
+# before the port-forward command is started (set -T carries it into the function), so it sees
+# whether the log is there at the moment the read can first race the open.
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-provision-log
+provision_seen=$tmp/provision-log-seen
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  NS=$ns
+  set_run lt-20261122t120000-f00d
+  mkdir -p "$RUN_DIR/logs"
+  write_lock "$RUN" "$(utc_now)"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$FIXTUREBUCKETS"
+  chmod +x "$FIXTUREBUCKETS"
+  : >"$provision_seen"
+  set -T
+  # shellcheck disable=SC2016 # expanded when the trap runs, inside nats_provision
+  trap '[[ $BASH_COMMAND != *" port-forward svc/nats "* ]] || { [ -e "$RUN_DIR/logs/nats-provision.log" ] && echo present || echo missing; } >>"$provision_seen"' DEBUG
+  nats_provision
+  trap - DEBUG
+  [ "$(cat "$provision_seen")" = present ] ||
+    fail "nats_provision started its port-forward when its log was '$(cat "$provision_seen")', not present: its read of the port could meet no file"
+)
+rm -f -- "$fake/lock.json"
+pass "nats_provision makes its log before it starts the port-forward, so its first read of the forwarded port never meets a missing file"
+
+# (hh) The suite's guard is the pool's bound for the suite and nothing else, which envoy-go-checks'
 # command hands it as LEGION_PROOF_DEADLINE_MS, and proof_guard_from_env makes every wait give up
 # at it; with none set, as on a person's machine, a wall-time guard of the suite's own would fail
 # a healthy run that a loaded machine only made slow, so there is none. A probe sources

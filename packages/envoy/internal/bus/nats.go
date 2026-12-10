@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +50,7 @@ type connectOpts struct {
 	keepClock                   clock.Clock
 	pullClock                   clock.Clock
 	keptBuckets                 []string
+	copiedBucketNoGrantBackoff  time.Duration
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
@@ -170,6 +172,20 @@ func connectionName(name string) string {
 	return name + " " + build
 }
 
+// CutConnectionBuild is name less the build connectionName appends after a client's name - a
+// space and a word of buildversion.ConnectionBuild's form, legion@<commit> - and whether name ended
+// with one; any other name it returns as it is. A reader of another binary's connection name that
+// holds the name to a mark of its own at its end, as the writer hold's report holds the auth
+// service's to ` hold-aware` (infra/writerhold), reads that end here first: every connection of a
+// stamped binary names its build last.
+func CutConnectionBuild(name string) (string, bool) {
+	i := strings.LastIndexByte(name, ' ')
+	if i < 0 || !buildversion.IsConnectionBuild(name[i+1:]) {
+		return name, false
+	}
+	return name[:i], true
+}
+
 // streamConfig is the stream ConnectOwningStream ensures: streamCfg at the deployment's replica
 // count and byte limit.
 func (o connectOpts) streamConfig() nats.StreamConfig {
@@ -198,8 +214,8 @@ func WithPublishAcknowledgementClock(clock AcknowledgementClock) ConnectOption {
 
 // WithReconnectErrClock overrides the clock the bus reads for the time-based parts of its
 // reconnect reporting: the throttle of the warning a failed reconnect attempt logs
-// (reconnectErrThrottle) and the stall HookStall reports, so a test can see a minute pass without
-// waiting one. nil, the default, is time.Now.
+// (reconnectErrThrottle) and the stall HookStall reports; and for the shared backoff on a
+// bucket request the server refused under the client's grant. nil, the default, is time.Now.
 func WithReconnectErrClock(now func() time.Time) DialOption {
 	return func(o *connectOpts) { o.reconnectErrClock = now }
 }
@@ -388,10 +404,13 @@ func WithWriteDeadline(d time.Duration) DialOption {
 }
 
 // WithInboxPrefix has every connection the client makes name its inboxes under prefix in place
-// of nats.go's _INBOX (nats.CustomInboxPrefix): its request replies, and every inbox named by the
-// connection's NewInbox, which is how this module names each one. An edge listener takes it
-// (cmd/listener, natsgrant.EdgeInboxPrefix), so its user may subscribe its own inboxes and no other
-// client's.
+// of nats.go's _INBOX (nats.CustomInboxPrefix): its request replies, a JetStream API call's
+// included, and every inbox named by the connection's NewInbox, which is how this module names each
+// one. A NATS user whose grant subscribes prefix.> alone can then run the client, where one granted
+// _INBOX.> would receive every other client's replies under _INBOX. The NATS auth service's own
+// connection (natscallout, through Dial) takes _INBOX_envoy_auth, and an edge listener
+// (cmd/listener, natsgrant.EdgeInboxPrefix) its own, so its user may subscribe its own inboxes and
+// no other client's.
 func WithInboxPrefix(prefix string) DialOption {
 	return func(o *connectOpts) { o.inboxPrefix = prefix }
 }
@@ -753,6 +772,22 @@ type Client struct {
 	// the same credentials. A record retention has spent and anything past publishDenialDepth are
 	// dropped when the next one is recorded, and a read takes the violation it answers with out.
 	deniedPublishes map[string][]publishViolation
+	// bucketGrantMu protects grant episodes and in-flight probes. It is never held while
+	// holding mu or calling NATS.
+	bucketGrantMu       sync.Mutex
+	bucketRefusalLogged map[bucketRequestKey]struct{}
+	// hasBucketRefusalLog is set while bucketRefusalLogged holds a refusal of a request that is not
+	// scheduled (bucketRequestKey.scheduled): any but a bucket's STREAM.INFO or STREAM.UPDATE, such
+	// as a key's read or write or a watch's consumer create. An answered key request (refusedAfter)
+	// and an answered watch create (watchRefused) read it, and build subjects to clear only while
+	// it is set. A scheduled request's answer clears its own mark without reading it
+	// (refusedByRecord). It is written under bucketGrantMu and read without it.
+	hasBucketRefusalLog        atomic.Bool
+	bucketRefusedUntil         map[bucketRequestKey]time.Time
+	bucketKeeperLogged         map[bucketRequestKey]struct{}
+	bucketProbes               map[bucketRequestKey]chan struct{}
+	keptBuckets                []string // immutable after construction
+	copiedBucketNoGrantBackoff time.Duration
 	// refusal is the channel closed when the next refusal of a publish is recorded, which every send
 	// waiting on an answer selects on beside it (refusalSignal): recordPublishDenial closes it and
 	// puts a new one in its place, so a refused send is answered as the refusal arrives rather than
@@ -853,6 +888,11 @@ type Client struct {
 	// streamConfig is the stream an owning client ensures on its first connect and on every
 	// connection event after it (ensureStreamOn); nil for a client that owns no stream.
 	streamConfig *nats.StreamConfig
+	// operatorMade is StreamsOperatorMadeEnvVar as the client's environment set it: the client's
+	// start, and every connection event after it, reads the stream and makes or changes nothing
+	// (readOperatorMadeStream), it runs no keeper, and EnsureKeyValue and SetKeyValueMaxAge on its
+	// connection make and change no bucket. Set once by the constructor, never written after.
+	operatorMade bool
 	// deployedSubjects holds the read of the deployed stream's subjects the client keeps
 	// (DeployedStreamCaptures, keepSubjects): the subjects that read answered, and when it started
 	// among the client's reads; nil until the client has kept one.
@@ -891,8 +931,8 @@ type Client struct {
 	// connection reads with a stream message get rather than a direct get (wrapKeyValue).
 	streamMessageReads bool
 	// keeperStepGuard is withKeeperStepGuard's hang guard of each keeper step, zero for the
-	// client's start's hang guard (ownStartGuard, keepPass). It is set before the keeper starts and
-	// never changed.
+	// client's start's hang guard (ownStartGuard, keeperStep). It is set before the keeper starts
+	// and never changed.
 	keeperStepGuard time.Duration
 	// startGuard is WithStartHangGuard's start's hang guard, zero or less for startHangGuard, read
 	// through ownStartGuard. It is set before the client connects and never changed.
@@ -1032,7 +1072,7 @@ func Connect(urls []string, options ...ConnectOption) (*Client, error) {
 // copies, the byte limit, the stream's id, the age, the duplicate window and discard that a
 // concurrent start or an operator took away, adds back each of this binary's subjects the stream
 // lacks that overlaps none it carries, and removes no subject (keepStream). It also raises each
-// bucket WithKeptBuckets names that has fewer copies than WithReplicas' count (raiseReplicas).
+// bucket WithKeptBuckets names that has fewer copies than WithReplicas' count (keepBuckets).
 //
 // Every process of the deployed services calls it: envoy-listener and envoy-dispatch's server.
 // It also reads the deployed stream's subjects every streamSubjectsRefresh, as Connect's client does.
@@ -1041,19 +1081,19 @@ func ConnectOwningStream(urls []string, options ...ConnectOption) (*Client, erro
 }
 
 // newClient makes the client Connect and ConnectOwningStream return, from what every try of its
-// start shares: the servers it may reach (refuseRemoteNATS), and the credential and the proxy the
-// environment names, each refused before any dial. A start in the foreground (credentialStart)
-// with WithCredentialWait waits out a refusal of the credential (waitOutCredentialRefusals), each
-// of its tries a client of its own whose start dials once (startClient) and whose check then runs
-// (WithStartCheck, checkedStart), and logs each refusal at WARN with the wait that follows it. A
-// try whose dial failed otherwise counts toward the ten tries in a row of a start without the
-// wait, whatever the bound; a try whose install (an owning client's ensure of the stream among it)
-// or start check failed otherwise ends the start at once (endsStart), as such a failure ends a
-// start without the wait: no wait repairs a stream the server will not take, and the ensure's
-// hang guard has already waited out its whole bound. Every other start in the foreground is one
-// startClient that dials up to connectTries times, connectRetryWait after each dial that fails, and
-// whose check then runs. A start in the foreground that got in reports it to WithCredentialWait's
-// admitted before newClient returns.
+// start shares: the servers it may reach (refuseRemoteNATS), and the credential, the proxy and the
+// operator-made setting (StreamsOperatorMadeEnvVar) the environment names, each refused before any
+// dial. A start in the foreground (credentialStart) with WithCredentialWait waits out a refusal of
+// the credential (waitOutCredentialRefusals), each of its tries a client of its own whose start
+// dials once (startClient) and whose check then runs (WithStartCheck, checkedStart), and logs each
+// refusal at WARN with the wait that follows it. A try whose dial failed otherwise counts toward
+// the ten tries in a row of a start without the wait, whatever the bound; a try whose install (an
+// owning client's ensure of the stream among it) or start check failed otherwise ends the start at
+// once (endsStart), as such a failure ends a start without the wait: no wait repairs a stream the
+// server will not take, and the ensure's hang guard has already waited out its whole bound. Every
+// other start in the foreground is one startClient that dials up to connectTries times,
+// connectRetryWait after each dial that fails, and whose check then runs. A start in the
+// foreground that got in reports it to WithCredentialWait's admitted before newClient returns.
 func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client, error) {
 	urls, err := checkedNATSURLs(configured)
 	if err != nil {
@@ -1070,12 +1110,17 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err != nil {
 		return nil, err
 	}
+	raw, _ := opts.environment(StreamsOperatorMadeEnvVar)
+	operatorMade, err := ParseStreamsOperatorMade(raw)
+	if err != nil {
+		return nil, err
+	}
 	settings := opts.connectionSettings(credential)
 	if opts.background {
-		client, _, err := startClient(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
+		client, _, err := startClient(urls, ownsStream, opts, settings, dialer, operatorMade, connectTries, connectRetryWait)
 		return client, err
 	}
-	client, err := credentialStart(urls, ownsStream, opts, settings, dialer)
+	client, err := credentialStart(urls, ownsStream, opts, settings, dialer, operatorMade)
 	if err == nil && opts.credentialAdmitted != nil {
 		opts.credentialAdmitted()
 	}
@@ -1085,9 +1130,9 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 // credentialStart is newClient's start in the foreground: one checkedStart of up to connectTries
 // dials without WithCredentialWait's bound, and the start that waits out refusals of the
 // credential with it.
-func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer) (*Client, error) {
+func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, operatorMade bool) (*Client, error) {
 	if opts.credentialWait <= 0 {
-		client, _, err := checkedStart(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
+		client, _, err := checkedStart(urls, ownsStream, opts, settings, dialer, operatorMade, connectTries, connectRetryWait)
 		return client, err
 	}
 	refused := func(err error, next time.Duration) {
@@ -1110,7 +1155,7 @@ func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings 
 		}
 	}
 	return waitOutCredentialRefusals(opts.credentialWait, refused, opts.startClock, func() (*Client, error) {
-		client, failedAt, err := checkedStart(urls, ownsStream, opts, settings, dialer, 1, 0)
+		client, failedAt, err := checkedStart(urls, ownsStream, opts, settings, dialer, operatorMade, 1, 0)
 		if err != nil && failedAt != stepDial && !credentialRefusal(err) {
 			return nil, endsStart{err}
 		}
@@ -1133,8 +1178,8 @@ const (
 // start or of the check and the step that failed; a client whose check failed is closed first, and
 // checkedStart returns once its close's callbacks and recovery have run, or, when one hangs, once
 // closeSettled's bound has passed and it has logged a WARN (closeFailedStart).
-func checkedStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
-	client, failedAt, err := startClient(urls, ownsStream, opts, settings, dialer, tries, wait)
+func checkedStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, operatorMade bool, tries int, wait time.Duration) (*Client, startStep, error) {
+	client, failedAt, err := startClient(urls, ownsStream, opts, settings, dialer, operatorMade, tries, wait)
 	if err != nil || opts.startCheck == nil {
 		return client, failedAt, err
 	}
@@ -1145,16 +1190,17 @@ func checkedStart(urls []string, ownsStream bool, opts connectOpts, settings nat
 	return client, stepCheck, nil
 }
 
-// startClient is one start of the client newClient returns, over the connection settings and the
-// proxy newClient read, answering the step that failed beside its error. An owning client ensures
-// the stream (ensureStreamWithConfig) and then starts its keeper (startKeeper): once install has
-// returned, or, connecting in the background (WithConnectInBackground), in the first connection's
-// reconnect hook once its ensure has succeeded (startKeeperOnce), so its keeper runs no pass
-// before that ensure. A start in the foreground dials up to tries times, waiting wait on the
-// client's dial clock (WithDialClock) after each dial that fails (connectTrying), and one that
+// startClient is one start of the client newClient returns, over the connection settings, the
+// proxy and the operator-made setting (StreamsOperatorMadeEnvVar) newClient read, answering the
+// step that failed beside its error. An owning client ensures the stream (ensureStreamWithConfig,
+// or readOperatorMadeStream beside the auth service) and then starts its keeper (startKeeper): once
+// install has returned, or, connecting in the background (WithConnectInBackground), in the first
+// connection's reconnect hook once its ensure has succeeded (startKeeperOnce), so its keeper runs
+// no pass before that ensure. A start in the foreground dials up to tries times, waiting wait on
+// the client's dial clock (WithDialClock) after each dial that fails (connectTrying), and one that
 // fails stops the client it made before it closes the connection, so nothing of a failed try runs
 // on: the next try of a start that waits out refusals makes a client afresh.
-func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
+func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, operatorMade bool, tries int, wait time.Duration) (*Client, startStep, error) {
 	c := &Client{
 		urls:                        urls,
 		name:                        connectionName(opts.name),
@@ -1176,6 +1222,8 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		startGuard:                  opts.startGuard,
 		bucketReadTimeout:           opts.bucketReadTimeout,
 		keepClock:                   opts.keepClock,
+		keptBuckets:                 slices.Clone(opts.keptBuckets),
+		copiedBucketNoGrantBackoff:  opts.copiedBucketNoGrantBackoff,
 		pullClock:                   opts.pullClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
@@ -1185,6 +1233,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
 		stopCh:                      make(chan struct{}),
+		operatorMade:                operatorMade,
 		logger:                      opts.logger,
 	}
 	stream := opts.streamConfig()
@@ -1203,7 +1252,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		// subjects. The keeper starts once the first ensure has succeeded (startKeeperOnce), not
 		// here: a pass before it could write back a subject the ensure replaced.
 		if ownsStream {
-			c.AddReconnectHook(c.startKeeperOnce(opts.keptBuckets, opts.keepInterval))
+			c.AddReconnectHook(c.startKeeperOnce(c.keptBuckets, opts.keepInterval))
 		} else {
 			c.AddReconnectHook(c.readDeployedSubjectsUntilRead)
 		}
@@ -1249,7 +1298,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		// Registered before the caller can add a hook of its own, so after a connection event the
 		// stream is ensured before the hooks that rewatch state kept on it.
 		c.AddReconnectHook(c.ensureStreamOn)
-		c.startKeeper(stream, opts.keptBuckets, opts.keepInterval)
+		c.startKeeper(stream, c.keptBuckets, opts.keepInterval)
 	} else {
 		readable = c.readDeployedSubjects(context.Background(), nc, firstStreamSubjectsRead)
 	}
@@ -1382,9 +1431,15 @@ const streamSubjectsRereadGap = 250 * time.Millisecond
 // guard bounds too (ensureStreamWithConfig); the guard is the client's (WithStartHangGuard,
 // ownStartGuard), and it and the limits of the ensure's reads run on the client's clock
 // (WithClock), each carried by ctx (withStartGuard, withWaitClock).
+// A client beside the auth service (StreamsOperatorMadeEnvVar) only reads the stream the operator
+// made (readOperatorMadeStream).
 func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, defaultsAnUnsetCap bool, at streamEnsure) error {
 	started := c.subjectsReadSeq.Add(1)
-	subjects, err := ensureStreamWithConfig(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()), c.log(), js, c.streamConfig, defaultsAnUnsetCap, at)
+	ensure := ensureStreamWithConfig
+	if c.operatorMade {
+		ensure = readOperatorMadeStream
+	}
+	subjects, err := ensure(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()), c.log(), js, c.streamConfig, defaultsAnUnsetCap, at)
 	if err != nil {
 		return err
 	}
@@ -1920,8 +1975,8 @@ func (c *Client) HookStall() (time.Duration, error) {
 	return max(c.now().Sub(c.hooksDueSince), 0), c.lastHookErr
 }
 
-// now reads the clock the client takes for its reconnect reporting (WithReconnectErrClock),
-// time.Now when it took none.
+// now reads the clock the client takes for its reconnect reporting and for the keeper's no-grant
+// backoff (WithReconnectErrClock, keepBuckets), time.Now when it took none.
 func (c *Client) now() time.Time {
 	if c.reconnectErrClock == nil {
 		return time.Now()

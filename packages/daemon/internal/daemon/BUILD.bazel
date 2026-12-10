@@ -1117,10 +1117,12 @@ go_srcs(
 
 # Two of the commands the tests build with the host go, as their sources (bazel/go:srcs.bzl):
 # cmd/legion, with `go build`, and the Envoy module's cmd/dispatch, through testbuild.EnvoyBinary.
-# The other two, the Envoy module's cmd/listener and internal/testnats/cmd/natsd, which
-# daemon_test's tests build through testbuild.EnvoyBinary, are //packages/envoy:envoy_stack_go_srcs
-# in its data, since natsd's target is visible inside that module alone. No test runs a binary
-# Bazel built, so a run of daemon_test or of a part of it compiles none of them.
+# The other three, the Envoy module's cmd/listener, internal/testnats/cmd/natsd and
+# internal/testnats/cmd/fixturebuckets, which daemon_test's tests build through
+# testbuild.EnvoyBinary and testbuild.ProvisionFixtureBuckets, are
+# //packages/envoy:envoy_stack_go_srcs in its data, since natsd's target is visible inside that
+# module alone. No test runs a binary Bazel built, so a run of daemon_test or of a part of it
+# compiles none of them.
 # keep
 go_srcs(
     name = "commands_go_srcs",

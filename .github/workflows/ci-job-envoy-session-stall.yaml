@@ -94,8 +94,8 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-envoy: the listener and natsd build below uses the same cache as envoy-e2e-local's
-      # e2e-local.sh.
+      # go-envoy: the listener, natsd and fixturebuckets build below uses the same cache as
+      # envoy-e2e-local's e2e-local.sh.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -125,15 +125,15 @@ jobs:
       - name: Build once the Go commands the suites below build
         run: go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
         working-directory: packages/envoy
-      # Link natsd and the listener once before the suites start. The four Envoy-stack suites, the
-      # newer-subject delivery suite, the role topics suite and the role takeover smoke start both
-      # binaries from the same directory.
-      # Without `LEGION_ENVOY_STACK_BIN`, each stack builds its own binaries, which takes longer
-      # and uses CPU beside rows that read real clocks (packages/envoy-client/test/envoy-stack.ts).
-      - name: Build natsd and the listener the Envoy stacks start
+      # Link the Envoy stack binaries once before the suites start. Each stack uses fixturebuckets
+      # to provision its own natsd before starting the listener. The four Envoy-stack suites, the
+      # newer-subject delivery suite, the role topics suite and the role takeover smoke start the
+      # binaries from the same directory. Without LEGION_ENVOY_STACK_BIN, each stack links its own
+      # binaries beside suites that read real clocks.
+      - name: Build the Envoy stack binaries
         env:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
-        run: go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener
+        run: go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener
         working-directory: packages/envoy
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
@@ -142,10 +142,9 @@ jobs:
           export-go-env: 'true'
       # Runs the reached session-stall Bun suites and role takeover smoke through Bazel (each
       # no-sandbox target reads the warmed Go build cache and this job's Postgres service).
-      # LEGION_ENVOY_STACK_BIN (--test_env) names the directory the step "Build natsd and the
-      # listener the Envoy stacks start" linked the two into, so the four stall suites, the
-      # newer-subject delivery suite, the role topics suite and the smoke start them and build
-      # neither.
+      # LEGION_ENVOY_STACK_BIN (--test_env) names the directory the step "Build the Envoy stack
+      # binaries" linked natsd, fixturebuckets and the listener into, so the four stall suites, the
+      # newer-subject delivery suite, the role topics suite and the smoke build none of them.
       #
       # The four stall suites' guards (envoy-client's NATS stall, the session state rig's,
       # claude-envoy's and pi-envoy's) each follow one rule: six times the worst reading, under the
