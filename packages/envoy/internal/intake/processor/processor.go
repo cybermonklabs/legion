@@ -182,6 +182,10 @@ type Config struct {
 	// Clock is the clock each copy's age, each wait before a step's next try, the fold's waits and
 	// its summary loop, each held record's next try and each object's age are read on.
 	Clock clock.Clock
+	// FaultRepositories is the allow-list of public test repositories. It never arms the fault.
+	// FaultExit defaults to os.Exit; a test may observe the exit without ending its own binary.
+	FaultRepositories []string
+	FaultExit         func(int)
 	// Logger takes the processor's lines, each one JSON line, and Metrics its metrics.
 	Logger  *logging.Logger
 	Metrics *metrics.Registry
@@ -206,11 +210,12 @@ type Processor struct {
 	// github counts the GitHub calls and the grants, recorder records each GitHub call, live reads
 	// the live grants, appGrant is the App entry's grant the sweep waits on and readGrants the read
 	// grants; live, appGrant and readGrants are nil without Config.Cipher.
-	github     *github.Metrics
-	recorder   *github.Recorder
-	live       *github.Live
-	appGrant   *github.Keeper
-	readGrants *github.ReadGrants
+	github      *github.Metrics
+	recorder    *github.Recorder
+	live        *github.Live
+	appGrant    *github.Keeper
+	readGrants  *github.ReadGrants
+	adminGitHub http.RoundTripper
 	// sweeps is the sweep of each hook on the list (sweep.Plan), none where the processor has no
 	// transport to GitHub; handover is the hand-over they, the reconcile and the reads wait for.
 	sweeps   []*sweep.Sweeper
@@ -245,6 +250,7 @@ type Processor struct {
 	// draining is closed by Drain, which stops the pulls of Run; started is closed once Run has
 	// opened the fold and started its pulls, and done once Run has returned.
 	drainOnce               sync.Once
+	fault                   atomic.Pointer[faultTarget]
 	draining, started, done chan struct{}
 	running                 atomic.Bool
 }
@@ -399,7 +405,7 @@ func (p *Processor) Run(ctx context.Context) error {
 	}()
 	settling, stopSettling := context.WithCancel(ctx)
 	defer stopSettling()
-	summary := cistore.StartSummaryLoop(settling, fold, settlements{ctx: settling, publisher: p.config.Publisher}, SummaryDebounce, SummaryTick, p.legacyHeld, p.config.Logger)
+	summary := cistore.StartSummaryLoop(settling, fold, settlements{ctx: settling, publisher: p.config.Publisher, processor: p}, SummaryDebounce, SummaryTick, p.legacyHeld, p.config.Logger)
 	var pulls, handling sync.WaitGroup
 	pulls.Go(func() { _ = p.heldTimer.Run(pulling) })
 	pulls.Go(func() { p.runReclaim(pulling) })
@@ -453,10 +459,14 @@ func (p *Processor) Drain(ctx context.Context) error {
 type settlements struct {
 	ctx       context.Context
 	publisher Publisher
+	processor *Processor
 }
 
 func (s settlements) Publish(item contracts.Envelope) error {
-	return s.publisher.PublishEachWithin(s.ctx, item, nil)
+	if err := s.publisher.PublishEachWithin(s.ctx, item, nil); err != nil {
+		return err
+	}
+	return s.processor.afterSettlement(item)
 }
 
 // TryHeld is one pass of the held records' timer (held.Timer.Pass), which Run makes each time a

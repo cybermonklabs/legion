@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/intake/github"
 	"github.com/sjawhar/envoy/internal/intake/processor"
 	"github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -95,13 +96,13 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 			failed = true
 			cancel()
 		case err := <-server.Errors():
-			logger.Error("processor metrics listener failed", "error", err)
+			logger.Error("processor HTTP listener failed", "error", err)
 			failed = true
 			cancel()
 		}
 	case <-ctx.Done():
 	case err := <-server.Errors():
-		logger.Error("processor metrics listener failed", "error", err)
+		logger.Error("processor HTTP listener failed", "error", err)
 		failed = true
 		cancel()
 	}
@@ -140,18 +141,32 @@ func open(ctx context.Context, values processor.Values, server *processor.Server
 	}
 	holder := id.New()
 	lines := logging.NewWithWriter(holder, stderr)
+	cipher, enrollment, err := processorCipher(values)
+	if err != nil {
+		return err
+	}
+	getenv := func(name string) string { value, _ := values.Lookup(name); return value }
+	credential, err := github.DispatchCredential(getenv, logger)
+	if err != nil {
+		return err
+	}
 	running, err := processor.New(processor.Config{
-		Bus:            client,
-		Publisher:      ghrename.Publishing(client, values.Renames, lines),
-		Hooks:          values.Hooks,
-		Holder:         holder,
-		VerdictAppID:   values.VerdictAppID,
-		MentionTrigger: values.MentionTrigger,
-		Verify:         values.Verify,
-		MergeWindowApp: values.MergeWindowApp,
-		Clock:          clock.Real(),
-		Logger:         lines,
-		Metrics:        registry,
+		Bus:               client,
+		Publisher:         ghrename.Publishing(client, values.Renames, lines),
+		Hooks:             values.Hooks,
+		Cipher:            cipher,
+		ReadProfile:       values.GitHubReadProfile,
+		DispatchURL:       values.DispatchURL,
+		Dispatch:          github.DispatchTransport(credential, nil),
+		FaultRepositories: values.FaultRepositories,
+		Holder:            holder,
+		VerdictAppID:      values.VerdictAppID,
+		MentionTrigger:    values.MentionTrigger,
+		Verify:            values.Verify,
+		MergeWindowApp:    values.MergeWindowApp,
+		Clock:             clock.Real(),
+		Logger:            lines,
+		Metrics:           registry,
 	})
 	if err != nil {
 		return err
@@ -159,6 +174,11 @@ func open(ctx context.Context, values processor.Values, server *processor.Server
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := server.OpenAdmin(values.AdminListen, running); err != nil {
+		return err
+	}
+	go enrollment.run(ctx, logger)
+	go github.KeepDispatchCredential(ctx, credential, logger)
 	go func() { ran <- running.Run(context.Background()) }()
 	select {
 	case <-running.Started():

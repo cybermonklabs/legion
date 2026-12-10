@@ -61,6 +61,15 @@ type Cipher struct {
 	Instance   Instance
 }
 
+// EnrollmentID reads a rotating pod enrollment when the signer supplies one. Fixed enrollments
+// keep their configured id, as sessions of a test broker do.
+func (c *Cipher) EnrollmentID() string {
+	if current, ok := c.Signer.(interface{ EnrollmentID() string }); ok {
+		return current.EnrollmentID()
+	}
+	return c.Enrollment
+}
+
 // sessionTimeout bounds one call of the session routes, past the broker's longest held read of a
 // pending request (20 seconds).
 const sessionTimeout = time.Minute
@@ -466,7 +475,7 @@ func (k *Keeper) answerLine(ctx context.Context, correlation string, ask cipherc
 		slog.String("kind", KindAnswer),
 		k.config.Cipher.Instance.attr(),
 		slog.String("profile", k.config.Entry),
-		slog.String("enrollment", k.config.Cipher.Enrollment),
+		slog.String("enrollment", k.config.Cipher.EnrollmentID()),
 		slog.Any("target", k.config.Target.value()),
 		slog.Group("correlation", slog.String("request", correlation), slog.Any("request_id", requestID), slog.Any("answer_ids", answerIDs)),
 		slog.Any("lifetime_seconds", lifetime),

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "brokercall",
@@ -6,6 +6,7 @@ go_library(
         "client.go",
         "failures.go",
         "grant.go",
+        "pod.go",
         "requests.go",
         "signer.go",
     ],
@@ -20,5 +21,15 @@ go_library(
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/serverwait",
         "//packages/envoy/internal/tlsalert",
+    ],
+)
+
+go_test(
+    name = "brokercall_test",
+    srcs = ["pod_test.go"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/ciphertest",
     ],
 )

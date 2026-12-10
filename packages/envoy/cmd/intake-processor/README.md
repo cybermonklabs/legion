@@ -98,7 +98,8 @@ The metrics port serves:
 A starting health body names NATS and the stores and durables the processor waits for.
 A lost NATS connection degrades readiness with the required gate `nats` failing.
 From the first stop signal, the required `accepting` gate fails.
-The admin port (`ENVOY_INTAKE_ADMIN_LISTEN`) is read and checked here; its server is the admin task's.
+The admin port listens on loopback alone, with no Service publishing it.
+See [Admin requests](#admin-requests) for access and the three requests.
 
 |Metric|Labels|
 |---|---|
@@ -119,6 +120,43 @@ Each run writes `intake processor started` once its metrics port listens, `intak
 A refused or failed publish writes the listener's words (`github publish refused`, `github publish failed`, `github ci record refused`, `github ci suite record refused`, `slack publish refused`, `slack publish failed`) at ERROR the first time for a delivery and at WARN after.
 A body that does not decode writes `intake delivery malformed`; a full store writes `intake store full` once; a held backlog past a minute writes `held retry late`.
 A refused setting writes `processor settings refused`, a failed start `processor start failed`, and a drain past its limit `processor stop failed`.
+
+## Admin requests
+
+Reach the processor's pod without a GitHub credential of your own:
+
+```sh
+kubectl -n envoy port-forward pod/<processor-pod> 9091:9091
+```
+
+The default address inside the pod is `127.0.0.1:9091`.
+`ENVOY_INTAKE_ADMIN_LISTEN` accepts only a loopback address.
+The port closes at shutdown before the processor drains.
+
+- `GET http://127.0.0.1:9091/admin/held` returns every held record as a JSON array.
+  Each record has `delivery` (including `Route` and `SenderID`), `reason`, `tries` and `next_try`.
+  It uses the processor's complete leader-answered listing, with no consumer, and never lists the reclaim fence.
+- `GET http://127.0.0.1:9091/admin/hooks/<webhook-id>/deliveries?per_page=100&cursor=<cursor>` requests one page through Cipher under that listed hook's profile entry, using the processor's own pod enrollment.
+  Omit `cursor` for the first page.
+  The status, body bytes (including `repository_id`) and `Link` header are GitHub's unchanged answer.
+  Follow the next link's `cursor` and `per_page` through this same admin route.
+  An unlisted webhook id gets 404; an unavailable grant gets 503.
+  The processor never follows a redirect or fetches a second page for this request.
+- `POST http://127.0.0.1:9091/admin/fault`, with JSON `{"repository":"<owner>/<repo>","sha":"<full-head-sha>"}`, arms one planted crash.
+  Success is 204; a refused target is 403.
+  The repository must be on `ENVOY_INTAKE_FAULT_REPOSITORIES`, and must not be named by a readable `envoy_private_projects` entry.
+  Until that bucket has a deployed writer, its provisional values may be repository arrays or objects with a `repositories` array.
+  Repository matching is case-insensitive.
+  An absent or inaccessible bucket names no private project; the explicit allow-list is still required.
+  No setting arms the fault, and every process starts unarmed.
+  The next successful settlement publication of that repository and SHA exits with code 3 before its mark.
+  Another repository or SHA neither fires nor disarms it.
+
+Cipher enrollment and renewal run independently of receipt processing.
+Until enrollment and the App grant are served, the hook listing answers 503.
+The enrollment key stays in memory, not on disk.
+A container restart in the same pod creates a new key; the broker can refuse it with `ALREADY_ENROLLED` until the old enrollment's lease expires.
+Held-record listing and stored-delivery processing remain available during that wait.
 
 ## Shutdown
 

@@ -1053,6 +1053,7 @@ filegroup(
         "//packages/envoy/internal/holdrecord:all_files",
         "//packages/envoy/internal/holdrecord/holdrecordtest:all_files",
         "//packages/envoy/internal/id:all_files",
+        "//packages/envoy/internal/intake/admin:all_files",
         "//packages/envoy/internal/intake/bodies:all_files",
         "//packages/envoy/internal/intake/cilane:all_files",
         "//packages/envoy/internal/intake/delivery:all_files",

@@ -12,6 +12,8 @@ import (
 // enrolment, the signers they take, their answers and refusals, and a service's grant of one
 // profile entry reached through the airlock's proxy. Each is an alias of brokercall's own, which
 // remains the one place their behaviour is described and changed.
+// SessionClient.EnrollPod logs in and enrolls a service's pod in memory with its projected token,
+// using the same pod claims and login/proof signing as the CLI.
 type (
 	SessionClient     = brokercall.Client
 	ProofSigner       = brokercall.ProofSigner

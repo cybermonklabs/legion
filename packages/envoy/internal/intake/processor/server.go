@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/intake/admin"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -34,6 +35,7 @@ const (
 // The program bounds Stop with serviceboot.Run; this type installs no signal handler.
 type Server struct {
 	http      *http.Server
+	admin     *admin.Server
 	logger    *slog.Logger
 	registry  *metrics.Registry
 	errors    chan error
@@ -147,6 +149,11 @@ func (s *Server) Stop(ctx context.Context) error {
 	s.health = listenerwire.Health{Status: listenerwire.HealthDegraded, Error: stoppingGate}
 	drain := s.drain
 	s.mu.Unlock()
+	if s.admin != nil {
+		if err := s.admin.Stop(ctx); err != nil {
+			return err
+		}
+	}
 	if drain != nil {
 		if err := drain(ctx); err != nil {
 			return err

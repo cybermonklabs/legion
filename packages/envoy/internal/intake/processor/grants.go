@@ -54,6 +54,7 @@ func (p *Processor) openGitHub(planned []hooks.Hook) (http.RoundTripper, error) 
 		}
 		p.appGrant = keeper
 		transport = p.recorder.Transport(keeper.Transport(), github.CallSweep, github.AuthAppJWT)
+		p.adminGitHub = p.recorder.Transport(keeper.Transport(), github.CallAdmin, github.AuthAppJWT)
 	}
 	if p.config.ReadProfile != "" && p.config.Covered != nil {
 		grants, err := github.NewReadGrants(github.ReadGrantsConfig{

@@ -189,7 +189,7 @@ func (l *Live) read(ctx context.Context) {
 	l.config.Logger.LogAttrs(ctx, slog.LevelInfo, GrantLine,
 		slog.String("kind", KindLive),
 		cipher.Instance.attr(),
-		slog.String("enrollment", cipher.Enrollment),
+		slog.String("enrollment", cipher.EnrollmentID()),
 		slog.Group("correlation", slog.String("answer_id", answered.ID)),
 		slog.Any("targets", targets),
 		slog.Any("ended_early", endedEarly))

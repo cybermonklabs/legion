@@ -1,0 +1,141 @@
+// Package admin serves the processor's operator requests on loopback alone. It owns no NATS
+// consumer and no GitHub credential: the processor reads held records and calls through Cipher.
+package admin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/intake/held"
+)
+
+// Processor is the three operations the admin port exposes.
+type Processor interface {
+	HeldRecords(context.Context) ([]held.Record, error)
+	HookDeliveries(context.Context, string, url.Values) (*http.Response, error)
+	ArmFault(context.Context, string, string) error
+}
+
+// Server serves one loopback listener. Open refuses wildcard, non-loopback and unresolved hosts.
+type Server struct {
+	http      *http.Server
+	processor Processor
+	listener  net.Listener
+	errors    chan error
+}
+
+func NewServer(listen string, processor Processor) *Server {
+	s := &Server{processor: processor, errors: make(chan error, 1)}
+	s.http = &http.Server{
+		Addr:              listen,
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       5 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       time.Minute,
+	}
+	return s
+}
+
+func (s *Server) Open() error {
+	host, port, err := net.SplitHostPort(s.http.Addr)
+	if err != nil {
+		return fmt.Errorf("intake admin: want a loopback host:port: %w", err)
+	}
+	// Never resolve localhost through DNS or /etc/hosts: the actual bind must remain loopback.
+	if host == "localhost" {
+		host = "127.0.0.1"
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		return errors.New("intake admin: the listen address must be loopback")
+	}
+	if s.processor == nil {
+		return errors.New("intake admin: no processor")
+	}
+	s.listener, err = net.Listen("tcp", net.JoinHostPort(host, port))
+	if err != nil {
+		return err
+	}
+	go func() {
+		defer close(s.errors)
+		if err := s.http.Serve(s.listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.errors <- err
+		}
+	}()
+	return nil
+}
+
+func (s *Server) Addr() net.Addr                 { return s.listener.Addr() }
+func (s *Server) Errors() <-chan error           { return s.errors }
+func (s *Server) Stop(ctx context.Context) error { return s.http.Shutdown(ctx) }
+
+// Handler makes exactly one upstream request for a listed hook, without following its Link or
+// redirect. GitHub's status, every body byte and every Link value are returned unchanged.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /admin/held", func(w http.ResponseWriter, r *http.Request) {
+		records, err := s.processor.HeldRecords(r.Context())
+		if err != nil {
+			http.Error(w, "could not read held records", http.StatusServiceUnavailable)
+			return
+		}
+		if records == nil {
+			records = []held.Record{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(records)
+	})
+	mux.HandleFunc("GET /admin/hooks/{hook}/deliveries", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		answer, err := s.processor.HookDeliveries(ctx, r.PathValue("hook"), r.URL.Query())
+		if errors.Is(err, ErrUnlistedHook) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			http.Error(w, "could not read the hook's delivery page", http.StatusServiceUnavailable)
+			return
+		}
+		defer answer.Body.Close()
+		for _, name := range []string{"Link", "Content-Type"} {
+			for _, value := range answer.Header.Values(name) {
+				w.Header().Add(name, value)
+			}
+		}
+		w.WriteHeader(answer.StatusCode)
+		_, _ = io.Copy(w, answer.Body)
+	})
+	mux.HandleFunc("POST /admin/fault", func(w http.ResponseWriter, r *http.Request) {
+		var target struct {
+			Repository string `json:"repository"`
+			SHA        string `json:"sha"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&target); err != nil {
+			http.Error(w, "want one JSON object with repository and sha", http.StatusBadRequest)
+			return
+		}
+		if err := decoder.Decode(new(any)); err != io.EOF {
+			http.Error(w, "want one JSON object", http.StatusBadRequest)
+			return
+		}
+		if err := s.processor.ArmFault(r.Context(), target.Repository, target.SHA); err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	return mux
+}
+
+// ErrUnlistedHook distinguishes a hook outside the configured list from an unavailable grant.
+var ErrUnlistedHook = errors.New("intake admin: hook is not on the hook list")
