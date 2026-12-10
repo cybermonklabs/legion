@@ -28,6 +28,7 @@ import {
   parseMinutesAttribute,
   validateMinutesAttribute,
 } from "./minutes-attribute.js";
+import { laterLineJudge } from "./paragraph-later-lines.js";
 import { taskContinuationLine } from "./task-continuation-line.js";
 import { markdownSource } from "./typed-block-drawing.js";
 
@@ -588,24 +589,25 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
       const start = node.position?.start;
       const end = node.position?.end;
       if (start?.offset !== undefined && end?.offset !== undefined) {
-        const taskLine = opensWithCheckbox
-          ? taskContinuationLine(source, start.offset, ancestors)
-          : undefined;
+        const taskLine = opensWithCheckbox ? taskContinuationLine(source, start.offset) : undefined;
         let lineOffset = source.at(start.offset);
-        for (const [index, line] of text
-          .slice(lineOffset, source.at(end.offset))
-          .split("\n")
-          .entries()) {
+        const paragraphEnd = source.at(end.offset);
+        const lines = text.slice(lineOffset, paragraphEnd).split("\n");
+        const laterLine =
+          lines.length > 1 || taskLine !== undefined
+            ? laterLineJudge(source, ancestors, paragraphEnd, (line) =>
+                unsupportedDirectiveReason(line, directives)
+              )
+            : undefined;
+        for (const [index, line] of lines.entries()) {
           const offset = lineOffset;
           lineOffset += line.length + 1;
           if (index === 0 && opensWithCheckbox && taskLine === undefined) continue;
-          const reason = unsupportedDirectiveReason(line.trimStart(), directives);
+          const later = index > 0 || offset === taskLine;
+          const reason =
+            (later ? laterLine?.(offset) : undefined) ??
+            unsupportedDirectiveReason(line.trimStart(), directives);
           if (reason !== undefined) throw new Error(`line ${lineNumber(text, offset)}: ${reason}`);
-        }
-        if (taskLine?.line !== undefined) {
-          const reason = unsupportedDirectiveReason(taskLine.line, directives);
-          if (reason !== undefined)
-            throw new Error(`line ${lineNumber(text, taskLine.offset)}: ${reason}`);
         }
       }
     }

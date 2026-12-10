@@ -249,14 +249,14 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     In a paragraph outside a table cell, they write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where either reader opens a block of HTML at the start of the line (micromark, or goldmark's block parser, which Go's reader keeps).
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it, except before inline HTML in a heading, where both handlers write as the defaults do.
 
-73. A task item's first paragraph and source lines.
-    `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` keeps an `ancestors` stack and calls `taskContinuationLine` from `./task-continuation-line`, Legion's own module, once for a task item's first paragraph.
+73. A paragraph's later lines, a task item's first paragraph, and source lines.
+    `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` keeps an `ancestors` stack of the nodes around each paragraph.
     It builds the document's LF view once per call with `lineFeedText` from `./line-feeds`, Legion's own module, and converts each tree offset it reads into that view with the view's `at`.
-    `taskContinuationLine` takes the view, the paragraph's tree offset and the ancestors, and returns an offset in the view.
-    Its answer decides whether to skip the paragraph's first line, which the document service reads from the checkbox, or to judge the returned line with `unsupportedDirectiveReason`.
-    The paragraph loop splits the view's text of the paragraph at LF and tracks each line's offset in the view, and the returned offset identifies the line under the checkbox.
-    Both refusals throw with the line that `lineNumber` from `./line-feeds` gives for the judged line's offset in the view.
-    They call it only when throwing, so the reported line does not depend on the task extension's line number and costs one document-prefix scan at most.
+    For a task item's first paragraph it calls `taskContinuationLine` from `./task-continuation-line`, Legion's own module, with the view and the paragraph's tree offset, and gets the offset in the view where the line under the checkbox starts, or nothing where the paragraph's first line is the checkbox's, which the document service reads from the checkbox and the loop skips.
+    The paragraph loop splits the view's text of the paragraph at LF and tracks each line's offset in the view, and judges each line with `unsupportedDirectiveReason`, past the whitespace it opens with.
+    A later line, which is each line after the first and the line under the checkbox, is also judged by `laterLineJudge` from `./paragraph-later-lines`, Legion's own module, built once for a paragraph that has one, from the view, the ancestors, the paragraph's end in the view and `unsupportedDirectiveReason`, and asked first.
+    The loop throws at the first line, in document order, that either judgment refuses, with the line that `lineNumber` from `./line-feeds` gives for that line's offset in the view.
+    It calls `lineNumber` only when throwing, so the reported line does not depend on the task extension's line number and costs one document-prefix scan at most.
     `MarkdownNode` carries the list item's `checked` to identify its first paragraph.
 
 74. `src/block-schema.ts` exports `unsupportedDirectiveReason`, the refusal of a paragraph line that `rejectUnsupportedDirectiveSyntax` throws, so that the Markdown writer's escape (`./directive-like-lines`, Legion's own) decides which lines a reader refuses through the reader's own grammar, at no directive around a line.

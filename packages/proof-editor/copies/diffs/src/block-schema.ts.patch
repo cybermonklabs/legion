@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/block-schema.ts
 +++ b/src/block-schema.ts
-@@ -1,27 +1,134 @@
+@@ -1,27 +1,135 @@
 +import type {
 +  BlockAttributeKind,
 +  BlockAttributeSchema,
@@ -35,6 +35,7 @@
 +  parseMinutesAttribute,
 +  validateMinutesAttribute,
 +} from "./minutes-attribute.js";
++import { laterLineJudge } from "./paragraph-later-lines.js";
 +import { taskContinuationLine } from "./task-continuation-line.js";
 +import { markdownSource } from "./typed-block-drawing.js";
  
@@ -153,7 +154,7 @@
  }
  
  export type HostBlockRenderer = (node: ProseMirrorNode, type: BlockTypeSchema) => DOMOutputSpec;
-@@ -31,6 +138,8 @@ type MarkdownNode = {
+@@ -31,6 +139,8 @@ type MarkdownNode = {
    name?: string;
    attributes?: Record<string, string>;
    children?: MarkdownNode[];
@@ -162,7 +163,7 @@
    position?: {
      start?: { line?: number; offset?: number };
      end?: { offset?: number };
-@@ -79,27 +188,85 @@ export function validateBlockSchema(schema: BlockSchema): void {
+@@ -79,27 +189,85 @@ export function validateBlockSchema(schema: BlockSchema): void {
            `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} enum has no choices`
          );
        }
@@ -249,7 +250,7 @@
      case "enum":
        if (!attribute.choices?.includes(value)) {
          throw new Error(
-@@ -123,29 +290,61 @@ function parseAttribute(
+@@ -123,29 +291,61 @@ function parseAttribute(
        }
        return values;
      }
@@ -319,7 +320,7 @@
    }
    for (const name of Object.keys(attrs ?? {})) {
      if (name !== "id" && name !== "className" && !(name in type.attributes)) {
-@@ -163,6 +362,18 @@ function directiveAttrs(
+@@ -163,6 +363,18 @@ function directiveAttrs(
    return parsed;
  }
  
@@ -338,7 +339,7 @@
  function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, string> {
    const attributes: Record<string, string> = {};
    const blockId = node.attrs.blockId;
-@@ -171,74 +382,178 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
+@@ -171,74 +383,178 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
    attributes.id = blockId;
    for (const [name, definition] of Object.entries(type.attributes)) {
      const value = node.attrs[name];
@@ -574,7 +575,7 @@
    }
    for (const child of node.children ?? []) visit(child, schema);
  }
-@@ -246,10 +561,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
+@@ -246,10 +562,16 @@ function visit(node: MarkdownNode, schema: BlockSchema): void {
  /** The document service's reason for refusing a paragraph line that opens with `:`
   *  (pmdoc `unsupportedDirectiveReason`), or undefined when the line is ordinary text. The
   *  parser itself only knows the `:::name{...}` container, so these lines would otherwise
@@ -594,7 +595,7 @@
      return "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
    }
    if (/^::[A-Za-z0-9_-]/.test(line)) return "leaf directives (::name) are not supported";
-@@ -259,29 +580,52 @@ function unsupportedDirectiveReason(line: string): string | undefined {
+@@ -259,29 +581,53 @@ function unsupportedDirectiveReason(line: string): string | undefined {
  }
  
  export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
@@ -609,26 +610,29 @@
        if (start?.offset !== undefined && end?.offset !== undefined) {
 -        for (const [index, line] of markdown
 -          .slice(start.offset, end.offset)
-+        const taskLine = opensWithCheckbox
-+          ? taskContinuationLine(source, start.offset, ancestors)
-+          : undefined;
-+        let lineOffset = source.at(start.offset);
-+        for (const [index, line] of text
-+          .slice(lineOffset, source.at(end.offset))
-           .split("\n")
-           .entries()) {
+-          .split("\n")
+-          .entries()) {
 -          const reason = unsupportedDirectiveReason(line.trimStart());
 -          if (reason !== undefined) throw new Error(`line ${(start.line ?? 1) + index}: ${reason}`);
++        const taskLine = opensWithCheckbox ? taskContinuationLine(source, start.offset) : undefined;
++        let lineOffset = source.at(start.offset);
++        const paragraphEnd = source.at(end.offset);
++        const lines = text.slice(lineOffset, paragraphEnd).split("\n");
++        const laterLine =
++          lines.length > 1 || taskLine !== undefined
++            ? laterLineJudge(source, ancestors, paragraphEnd, (line) =>
++                unsupportedDirectiveReason(line, directives)
++              )
++            : undefined;
++        for (const [index, line] of lines.entries()) {
 +          const offset = lineOffset;
 +          lineOffset += line.length + 1;
 +          if (index === 0 && opensWithCheckbox && taskLine === undefined) continue;
-+          const reason = unsupportedDirectiveReason(line.trimStart(), directives);
++          const later = index > 0 || offset === taskLine;
++          const reason =
++            (later ? laterLine?.(offset) : undefined) ??
++            unsupportedDirectiveReason(line.trimStart(), directives);
 +          if (reason !== undefined) throw new Error(`line ${lineNumber(text, offset)}: ${reason}`);
-+        }
-+        if (taskLine?.line !== undefined) {
-+          const reason = unsupportedDirectiveReason(taskLine.line, directives);
-+          if (reason !== undefined)
-+            throw new Error(`line ${lineNumber(text, taskLine.offset)}: ${reason}`);
          }
        }
      }
