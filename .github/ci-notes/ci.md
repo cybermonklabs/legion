@@ -1005,8 +1005,9 @@ The `selection-report` job needs `changes`, and runs only after that job succeed
 It skips a re-run attempt of a merge group, as every non-required ci.yaml job does.
 It downloads only the artifact whose ID `changes` hands on as `selection_uploaded`, never an artifact chosen by name.
 It passes the downloaded `selection.json` unchanged to `.github/actions/dispatch-results`, with `secrets.DISPATCH_RESULTS` as `config`, and makes no selection of its own.
-A re-run of only the failed jobs does not run again a `changes` that passed, so the relay it re-runs reads that earlier attempt's `selection_uploaded` and downloads that attempt's snapshot.
-Dispatch refuses that report on its attempt check, with `403 CHECK_RUN_NOT_THE_RUNS`, since the snapshot's producer ran in an earlier attempt than the relay, and stores nothing; a re-run of all jobs runs `changes` again, and its relay sends that attempt's snapshot.
+On a pull request or a scheduled run, a re-run of only the failed jobs does not run again a `changes` that passed, so the relay it re-runs reads that earlier attempt's `selection_uploaded` and downloads that attempt's snapshot.
+Dispatch refuses that report on its attempt check, with `403 CHECK_RUN_NOT_THE_RUNS`, since the snapshot's producer ran in an earlier attempt than the relay, and stores nothing.
+A re-run of all jobs there runs `changes` again, and its relay sends that attempt's snapshot.
 The report step is best effort (`continue-on-error: true`) and has a five-minute limit, which its `STEP_TIMEOUT_MINUTES` repeats.
 The reporter uses [the same deadline rule as a leg report](#why-each-bazel-test-leg-reports-its-targets-in-a-step-of-its-own).
 `TestEveryBazelTestInvocationReportsTargets` holds this step to that `STEP_TIMEOUT_MINUTES` as it holds each leg's report step.

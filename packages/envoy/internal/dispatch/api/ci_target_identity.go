@@ -84,11 +84,7 @@ func (verified *verifiedRun) header(job string) citarget.Header {
 // (.github/ci-notes/ci.md#the-selection-report-relay): changes writes the snapshot and uploads
 // it, and references no secret, since GitHub skips every output of a job that holds a value a
 // referenced secret masks; selection-report downloads the snapshot changes uploaded in its run
-// and sends it unchanged. verifiedJob's mapping (jobOfCheckRunNamed) maps the check run of each
-// to its name here, and verifyCISelectionBase and verifyCISelectionProducer compare the mapped
-// job with that name exactly: on a pull_request_review run of large-pr-lanes.yaml, whose check
-// runs of ci.yaml's jobs start with the name of the job that calls ci.yaml, the mapping removes
-// that prefix first (checkrunjob.CalledName), so that call's two jobs map to these same names.
+// and sends it unchanged.
 const (
 	selectionRelayJob    = "selection-report"
 	selectionProducerJob = "changes"
