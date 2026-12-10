@@ -117,9 +117,12 @@ bun_test(
 # orders, one after another, each a `bun test` process of its own, and takes the JUnit reporter
 # flags the runner appends: the one report it writes there holds every batch's rows. Each order
 # remains a separate row under the script's 60000 ms guard; the workflow bounds the whole Bazel
-# execution to 480 s and its runner leg to 10 minutes. The count, 9, is the targets' denominator
+# execution to 480 s and its runner leg to 10 minutes. _ORDER_SHARDS, the count of targets, is
+# each target's denominator
 # (.github/ci-notes/ci.md#the-attempt-order-covers-each-hosts-shards-one-leg-each says what sets
 # it).
+_ORDER_SHARDS = 9
+
 [
     bun_test(
         name = "bun_test_orders_pi_%d" % shard,
@@ -127,10 +130,10 @@ bun_test(
         srcs = ["test/attempt-orders-pi-transitions.ts"],
         before = GEN_API,
         data = _TEST_DATA,
-        env = {"ATTEMPT_ORDERS_SHARD": "%d/9" % shard},
+        env = {"ATTEMPT_ORDERS_SHARD": "%d/%d" % (shard, _ORDER_SHARDS)},
         script = "test:orders:pi",
     )
-    for shard in range(9)
+    for shard in range(_ORDER_SHARDS)
 ]
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): role topics across a
