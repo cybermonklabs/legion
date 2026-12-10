@@ -377,8 +377,8 @@ type Issue struct {
 	// Merge is the issue's newest merge, its merge snapshot: the pull request that merged, its final
 	// reviewed head, the merge commit, the base it merged into, the repository the merge fact named
 	// and GitHub's merged_at of that pull request. It is zero before the issue's first merge.
-	// PutMergeSnapshot sets it, save a missing head, which FillMergeHead fills, and the fields an
-	// incomplete snapshot lacks, which CompleteMergeSnapshot fills, and it replaces a snapshot only
+	// PutMergeSnapshot sets it, CompleteMergeSnapshot fills the fields an incomplete snapshot
+	// lacks, and it replaces a snapshot only
 	// with a later merge. PutIssue neither writes nor clears it, and no clear of a generation
 	// touches it, so a copy of the issue read before a merge never writes that merge away, and a
 	// next change keeps the merge it continues.
@@ -401,14 +401,37 @@ type Issue struct {
 	NextChange uint64
 	// NextChangeFollows is the number of the merged pull request the issue's newest next change
 	// started from: Merge's number at that start (workflow's StartNextChange), 0 where none
-	// started. It tells the change's own pull request from the merge it follows: Merge moves to
-	// the change's pull request when that merges, whichever phase the change stands in, and this
-	// does not.
+	// started. With NextChangeFollowsRepo beside it, it tells the change's own pull request from
+	// the merge it follows: Merge moves to the change's pull request when that merges, whichever
+	// phase the change stands in, and these two do not.
 	NextChangeFollows int
+	// NextChangeFollowsRepo is the repository of the merge the newest next change follows
+	// (NextChangeFollows): Merge's repository at that start, "" where none started. A pull request
+	// is named by its repository and its number (dispatch://INFRA-5910 D1), and the merge a change
+	// follows can be one of a pull request the issue links in another repository, whose number the
+	// change's own pull request can carry too, so the two are read together and the repository is
+	// compared without case (workflow's changeOpenedNoPullRequest). The rename pass writes a
+	// configured rename's new name over it as it does over Merge's (RenameIssueRepository).
+	NextChangeFollowsRepo string
+	// NextChangeStart is the merge the newest next change starts its branch from, in the issue's
+	// own repository: the newest merge of the run that change left whose pull request is of that
+	// repository and merged into no other issue's branch (workflow's StartNextChange, read before
+	// the start's clear deletes that run's rows), by its Number, its Base and its final Head, the
+	// only fields kept; zero where that run merged nothing there, whose change has no start at the
+	// branch and waits for no head, its branch made at the default branch only where GitHub holds
+	// none. The merge snapshot (Merge) can be a linked merge of another repository, whose
+	// base and head name another repository's branch and commit, so the branch start reads this
+	// and never the snapshot (IssueBranchOf, workflow's nextChangeStartAt).
+	// Its writers are workflow's StartNextChange, through Store.PutNextChangeStart, which replaces
+	// it whole, FillNextChangeStartHead, which fills a head it lacks, PutIssue's insert of a new
+	// record, and the backfill of the migration that added its columns (20261206031656). PutIssue's
+	// update of a recorded issue leaves it, so a copy read before a write of it never writes it back.
+	NextChangeStart Merge
 	// BranchStartedGeneration is the newest generation of the issue whose start of the working
 	// copy at the issue's branch has run (StartAt, runtime's StartAtBranch), 0 for none. Every
-	// start of a phase worker on a next change names that branch until it stands at the issue's
-	// generation (workflow's started). Only Store.MarkBranchStarted writes it, and only raises it,
+	// start of a phase worker on a next change whose start merge names a merge (NextChangeStart)
+	// names that branch until it stands at the issue's generation (workflow's started). Only
+	// Store.MarkBranchStarted writes it, and only raises it,
 	// and PutIssue keeps the stored value, as it does for claim_left: the start runs on the
 	// claim's own lane, and every write site that records the issue holds a copy read before its
 	// own fact, which would otherwise write the mark away or write an older one back.
@@ -1998,20 +2021,26 @@ func (o ReviewOrder) After(other ReviewOrder) bool {
 	return o.ID > other.ID
 }
 
-// PullRequest is the daemon's latest GitHub observation for one task's pull request.
+// PullRequest is the daemon's latest GitHub observation for one pull request of an issue: the table
+// holds one row for each pull request, keyed by its repository and its number, GitHub's own name of
+// it (store migration 20261204192929_pull_requests_by_repository_and_number), the repository
+// compared without case, and Issue is a column of the row, since a pull request belongs to one
+// issue. One branch can hold several of them, of one issue or in several repositories, and each
+// keeps its own row.
 type PullRequest struct {
 	Issue string
 	// Task is the task of Issue's plan at the issue's generation whose branch the pull request is on
-	// (StoredPlan.TaskOfBranch), "" where it is no one task's, which every pull request of an issue
-	// with no plan rows is. It is read, never stored: every read derives it from the plan's rows,
-	// and PutPullRequest writes nothing of it, so no row holds a task the branch contradicts.
+	// in Issue's repository (StoredPlan.TaskOfBranch), "" where it is no one task's, which every pull
+	// request of an issue with no plan rows and every pull request of another repository is. It is
+	// read, never stored: every read derives it from the plan's rows, and PutPullRequest writes
+	// nothing of it, so no row holds a task the branch contradicts. Several pull requests can be of
+	// one task; the task's own is the one the reads of a task's pull request choose
+	// (Store.PullRequestOfTask), and each other is another pull request of the task.
 	Task string
-	// merges says whether the pull request is a row of the issue's merge, read and never stored as
-	// Task is: a row of the task of the plan at the issue's generation that merges
-	// (StoredPlan.MergingTask), or any row of an issue with no plan rows there, whose rows are of
-	// the task "". A plan that holds no task that merges has no such row. MergePullRequest and
-	// PullRequestsOf read the first such row of the issue by branch.
-	merges bool
+	// Linked is whether Issue links the pull request in Dispatch, a link the daemon took
+	// (pull_request_links, PullRequestLink.Refused empty). It is read at each read, as Task is, and
+	// stored on no pull_requests row, so a link removed is no longer read as one.
+	Linked bool
 	Repo   string
 	Number int
 	Branch string
@@ -2085,18 +2114,21 @@ type PullRequest struct {
 	// (HeadRun.Settled), and a reopen and a new generation keep it, as the pull request's row is.
 	//
 	// The store keeps it in a table of its own, pull_request_settled_heads, one row for each head
-	// of the pull request's issue and branch (migration 20261120144241 says why, and
-	// 20261202072700 keys it by the branch), which only the whole reads load: PullRequest,
-	// PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
-	// PullRequestByNumber and PullRequestByBranch. A list read and a row read (PullRequestRow,
-	// MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch, PullRequestRowByNumber,
-	// PullRequestRowByBranch) load none of it and mark their records (readBy), which PutPullRequest
+	// of the pull request's repository and number (migration 20261120144241 says why, and
+	// 20261204192929 keys it by the repository and number), which only the whole reads load:
+	// PullRequest, PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
+	// PullRequestByNumber and OpenPullRequestsOnBranch. A list read and a row read (PullRequestRow,
+	// PullRequestRowOfTask, MergePullRequestRow, TaskPullRequestRows, TaskPullRequestRowsOf,
+	// PullRequestRowOnBranch, PullRequestRowByNumber, OpenPullRequestRowsOnBranch, LeftPullRequests,
+	// PullRequestsOf, PullRequestSetsOf, PullRequestSetsAndMergesOf, OpenPullRequests,
+	// OpenPullRequestsOnBase) load none of it and mark their records (readBy), which PutPullRequest
 	// refuses.
 	SettledHeads []Settlement
 	// readBy names the read that made the record with none of what it remembers - the list reads
-	// OpenPullRequests, OpenPullRequestsOnBase and PullRequestsOf, and the row reads
-	// PullRequestRow, MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch,
-	// PullRequestRowByNumber and PullRequestRowByBranch - and is "" for a record one of the whole
+	// OpenPullRequests, OpenPullRequestsOnBase, OpenPullRequestRowsOnBranch, PullRequestsOf,
+	// PullRequestSetsOf, PullRequestSetsAndMergesOf, TaskPullRequestRows, TaskPullRequestRowsOf and
+	// LeftPullRequests, and the row reads PullRequestRow, PullRequestRowOfTask, MergePullRequestRow,
+	// PullRequestRowOnBranch and PullRequestRowByNumber - and is "" for a record one of the whole
 	// reads made, or that no read made. Such a read loads neither SettledHeads nor HeadRun.Settled,
 	// so a write of its record would delete every remembered head: PutPullRequest refuses it,
 	// naming the read.
@@ -2126,7 +2158,13 @@ type PullRequest struct {
 	// as the pull request's record: across rounds, a reopen, and a new generation while the pull
 	// request is open; a new generation deletes one that is not.
 	ReviewSeen ReviewOrder
-	State      PullRequestState
+	// ReviewDecision is the newest deciding review of the review round for this pull request, at
+	// its head, in the shape of the reviewer's decision (PhaseRow.Decision), nil while none decided:
+	// a round over several open pull requests judges each of them by its own. The store keeps it as
+	// the jsonb of pull_requests.review_decision (migration 20261204192929), and a new generation
+	// clears it (Store.ClearGeneration), as it clears the reviewer's decision.
+	ReviewDecision *ReviewDecision
+	State          PullRequestState
 	// Mergeability is GitHub's lazily computed verdict for whether this head can be merged into
 	// its base branch without a conflict, as the daemon's own read of
 	// GitHub's /pulls/{number} last found it (daemon.readIssuePullRequest), decoding GitHub's
@@ -2319,6 +2357,49 @@ type PullRequest struct {
 	// MergedIntoIssueBase records whether the merge went into another issue's pull request branch.
 	// It is decided when the merge is recorded, not from the base's later state.
 	MergedIntoIssueBase bool
+	// MergedAsOwn records whether the merge was its task's own merge: the pull request was its
+	// task's own pull request when its merge was recorded (workflow's ownOfTask, read over the row
+	// written merged) and did not merge into another issue's branch (IssueMerged), so for the task
+	// that merges it is the issue's merge. Like MergedIntoIssueBase it is decided when the merge is
+	// recorded, not from the rows recorded later: such a row stays its task's own pull request,
+	// whatever base a pull request of its branch that opens or reopens after it targets
+	// (pickOwnRow). It is false on every other row: one not merged, a merge into another issue's
+	// branch, and the merge of another pull request of the branch while the task's own stood open.
+	// The migration that adds it (20261204192929) sets it on each merge the release before
+	// recorded, but a merge into another issue's branch: that release kept one row of a branch, its
+	// task's pull request, and took each such merge as its task's own.
+	MergedAsOwn bool
+}
+
+// ChangedAfter says whether GitHub changed pr after other, the order an issue's pull requests are
+// read newest first by where the record keeps no moment of its own: pr's HeadUpdatedAt is the later
+// (a pull request with none the oldest), or, at the same moment, pr's number is the higher.
+func (pr *PullRequest) ChangedAfter(other *PullRequest) bool {
+	return pr.HeadUpdatedAt.After(other.HeadUpdatedAt) || pr.HeadUpdatedAt.Equal(other.HeadUpdatedAt) && pr.Number > other.Number
+}
+
+// MergeMadeAt is the time by which the merges of an issue's set are ordered (CompareMergeTimes):
+// GitHub's merge time (MergedAt), which a merge event and a read of a link carry alike, and for a
+// row that holds none, one an earlier release's read of a link wrote, the moment GitHub last
+// changed the pull request as the record holds it (HeadUpdatedAt); zero where it holds neither.
+// This legacy fallback orders merges only: workflow's madeInRun places a merge in a run by
+// MergedAt alone, since the head's last update gives no merge time.
+func MergeMadeAt(pr *PullRequest) time.Time {
+	if pr.MergedAt.IsZero() {
+		return pr.HeadUpdatedAt
+	}
+	return pr.MergedAt
+}
+
+// CompareMergeTimes orders the merges of two pull requests of an issue's set by the moments GitHub
+// made them (MergeMadeAt), the one rule of the newest merge of the set (dispatch://INFRA-5910 D6):
+// negative where a merged before b, positive where a merged after b, and 0 at one moment, which
+// each reader breaks by a rule of its own and only then. The move into verifying takes by it the
+// merge it writes as the issue's merge snapshot (workflow's newestMergeOfRun), a tie going to the
+// merge the daemon applied last, and a clear the merge it keeps as the issue's snapshot
+// (clearedMerge), a tie going to the task's own pull request.
+func CompareMergeTimes(a, b *PullRequest) int {
+	return MergeMadeAt(a).Compare(MergeMadeAt(b))
 }
 
 // MergeSnapshot is the merge p records as a merged row, in the merge snapshot's fields (Merge):
@@ -2653,24 +2734,13 @@ const (
 // one open, whose work is still on its way, and one merged, whose work landed. A pull request that
 // merged into another issue's branch (PullRequest.MergedIntoIssueBase) is no merge of the issue and
 // lets nothing move, and every reader leaves it out with the list. Every place that asks the
-// question reads it from here — LetsImplementationMove for the workflow's
+// question reads it from here, through LetsImplementationMove: the workflow's
 // TriggerImplementationReady snapshot (workflow's transition), the notice that tells an architect
 // no pull request is there (workflow's pullRequestMissing), the implementer's completion of
-// implementing (api's implementationPullRequest) — and the one place that cannot call Go,
-// HandedOffWithoutOpenOrMergedPullRequest's SQL, reads the same list as the parameter of its
-// `state = any(...)` (implementationMoveSQLStates), beside the same guard on
-// merged_into_issue_base, so the query and the predicate cannot drift.
+// implementing (api's implementationPullRequest), and the store's list of the issues whose
+// completion waits for a pull request record (HandedOffWithoutOpenOrMergedPullRequest), which
+// reads each issue's task pull requests and asks it of each, so no query keeps a list of its own.
 var implementationMoveStates = []PullRequestState{PullRequestOpen, PullRequestMerged}
-
-// implementationMoveSQLStates is implementationMoveStates as the text array
-// HandedOffWithoutOpenOrMergedPullRequest passes its query, built once from that same list.
-var implementationMoveSQLStates = func() []string {
-	states := make([]string, len(implementationMoveStates))
-	for i, state := range implementationMoveStates {
-		states[i] = string(state)
-	}
-	return states
-}()
 
 // LetsImplementationMove reports whether pr lets an issue's implementation move on
 // (implementationMoveStates), which a merge into another issue's branch never does. It is
@@ -2762,6 +2832,79 @@ const (
 	HeadChecksConcluded HeadChecks = "concluded"
 )
 
+// PullRequestLink is one link of an issue to a pull request, the daemon's copy of a link Dispatch
+// holds on the issue (its external_links) whose URL names a pull request,
+// https://github.com/<owner>/<name>/pull/<number>. Dispatch is the source: each event of the issue
+// that carries its links, and the boot's read, replace the issue's links whole
+// (Store.ReplacePullRequestLinks). The store keeps the links in pull_request_links (migration
+// 20261204192929), keyed by Repo and Number, the repository compared without case, since Dispatch
+// lets one URL link one issue alone, so a pull request is linked by one issue at most.
+//
+// Refused is why the daemon took the link into no set of pull requests, "" (LinkRefusedNone) for a
+// link it took (LinkRefusal). ToldAt is when a notice to the issue's architect named the link, nil
+// while none did, so each link is told once. ClearedRead is whether a read of the link recorded
+// nothing of its pull request, which GitHub showed merged or closed, as no part of the issue's run
+// (the workflow's pullRequestLinkRead): the read a clear of the issue's generation queued (the
+// workflow's rereadLinks) that found the pull request as the clear left it (dispatch://INFRA-5910
+// D3), or a read of a pull request GitHub merged or closed before the run began (D6). The link is
+// read, and, while the record holds no row of its pull request, holds nothing of the issue's close
+// (the workflow's setHolds). No later read of a link so marked, the boot's or a link change's,
+// records its pull request while GitHub shows it merged or closed; the first read that finds it
+// open records it, and the mark weighs nothing while the record holds that row. A link that stays
+// across a replacement keeps all three, and a link removed and added again is a new link, written
+// with no mark; a new generation of the issue, and a next change, clear ToldAt and ClearedRead and
+// keep the link (Store.ClearGeneration, Store.ClearChangeGeneration), since the links are
+// Dispatch's and outlive a run, and the read the clear queues is owed until it lands.
+type PullRequestLink struct {
+	Issue       string
+	Repo        string
+	Number      int
+	Refused     LinkRefusal
+	ToldAt      *time.Time
+	ClearedRead bool
+}
+
+// LinkWithRow is a link (PullRequestLink) with what the record's row of its pull request, of the
+// link's issue, says of it: RowRepo, the repository as that row spells it, which is GitHub's own,
+// and RowBranch, its head branch; each is "" where the record holds no row of that pull request for
+// that issue.
+type LinkWithRow struct {
+	PullRequestLink
+	RowRepo, RowBranch string
+}
+
+// LinkRefusal is why the daemon took a link of an issue to a pull request into no set
+// (PullRequestLink.Refused), "" (LinkRefusedNone) for a link it took. The column's check names the
+// same values.
+type LinkRefusal string
+
+// The refusals of a link: none for a link the daemon took; the pull request's head is in a fork,
+// which is in no set (D2); the record holds the pull request for another issue, whose row stays
+// with its issue; its repository fails the checks the daemon makes of a recorded repository; and
+// GitHub answered 404 for it. A link refused as unserved or unreadable is read again at each boot
+// and at each change of the issue's links.
+const (
+	LinkRefusedNone       LinkRefusal = ""
+	LinkRefusedFork       LinkRefusal = "fork"
+	LinkRefusedOtherIssue LinkRefusal = "other-issue"
+	LinkRefusedUnserved   LinkRefusal = "unserved"
+	LinkRefusedUnreadable LinkRefusal = "unreadable"
+)
+
+// OutOfSet says whether r takes its link's pull request into no set of pull requests, a fork's or
+// another issue's: such a link holds no close, names no repository the daemon works, and stays
+// refused whatever a read of it shows.
+func (r LinkRefusal) OutOfSet() bool {
+	return r == LinkRefusedFork || r == LinkRefusedOtherIssue
+}
+
+// HoldsClose says whether r holds the close of its link's issue, a refusal whose pull request Legion
+// cannot read or see merge, unserved or unreadable: such a link is read again at each boot and at
+// each change of the issue's links.
+func (r LinkRefusal) HoldsClose() bool {
+	return r == LinkRefusedUnserved || r == LinkRefusedUnreadable
+}
+
 // ProductionCheck is the check of an issue's merge. Its recorded role drives the merged change
 // in production and reports what it saw. The record is keyed by issue and OpenedAt (ID).
 // Checks of one generation can remain open together, and each counts its looks from one, so
@@ -2832,6 +2975,30 @@ type ProductionCheck struct {
 	// names the run the check opened in. It is zero for a check an older binary opened or wrote,
 	// until RepairOpenChecks gives an open check one; a closed check of that binary keeps zero.
 	OpenedGeneration uint64
+	// OwedCloses is each close of the check whose close-wait-no-result judgement is still owed,
+	// oldest first: workflow's checkClosed appends one at each close while the check's issue waits
+	// in verifying. workflow's closeNoResultAtRead takes a close out at the first usable read made
+	// after it, in the transaction that queues its notice where one is due, and drops, unjudged, a
+	// close made in an earlier entry into verifying than the issue's newest. A further look that
+	// reopens the check (workflow's lookAfterNotRun, lookAfterNotRunRead) leaves the list as it
+	// stands, and that look's own close appends its own. An older binary names no such column: it
+	// judged each of its own closes when the close happened, its write of a check leaves the
+	// column as it stands, and a check it inserts has none.
+	OwedCloses []OwedClose
+}
+
+// OwedClose is one close of a production check whose close-wait-no-result judgement is still owed
+// (ProductionCheck.OwedCloses), with the facts that judgement reads, kept apart from the check's
+// ClosedAt and Outcome, which a further look clears: when the check closed, its outcome, and the
+// generation and merge commit it closed at, which the notice names. Entered is the issue's entry
+// into verifying the close was made in (StoredWait.Entered): only a read of that same entry
+// judges the close.
+type OwedClose struct {
+	ClosedAt   time.Time    `json:"closedAt"`
+	Outcome    CheckOutcome `json:"outcome"`
+	Generation uint64       `json:"generation"`
+	MergeSHA   string       `json:"merge,omitempty"`
+	Entered    time.Time    `json:"entered"`
 }
 
 // Open says whether the check is still open: no look has closed it.
@@ -3493,7 +3660,9 @@ type Store interface {
 	// issue's plan (Issue.ViewTask), whose phase is that task's: the workflow writes such a copy
 	// as the issue (workflow's putScope).
 	// It neither writes nor clears the merge snapshot (Issue.Merge): a whole new record of the
-	// issue keeps it.
+	// issue keeps it. It writes the start merge of a next change (Issue.NextChangeStart) only where
+	// it records a new issue, and leaves a recorded issue's to PutNextChangeStart and
+	// FillNextChangeStartHead.
 	PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error
 	// BindSlot records an effective approval, or marks that approval as owing a slot again.
 	BindSlot(ctx context.Context, tx pgx.Tx, issue string, binding SlotBinding) error
@@ -3687,43 +3856,63 @@ type Store interface {
 	// step fails the move on the primary key.
 	MovePhaseToStep(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, task string, place int) error
 	// PullRequest, PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
-	// PullRequestByBranch and PullRequestByNumber read pull requests whole, what each remembers of
-	// its settled heads with it, for a fact's handling that may write the record back or weighs a
+	// OpenPullRequestsOnBranch and PullRequestByNumber read pull requests whole, what each remembers
+	// of its settled heads with it, for a fact's handling that may write the record back or weighs a
 	// settlement against that memory.
 	//
-	// PullRequest is the issue's own pull request, its row on the issue's branch
-	// (claim.IssueBranch): the one pull request of an issue of one task. It is the read of each
-	// reader that a later part moves to the pull request of the task it must read
-	// (internal/textcheck's TestEveryReaderOfAnIssuesPullRequestNamesWhichTasksItReads).
+	// PullRequest is the issue's own pull request on the issue's branch (claim.IssueBranch), chosen
+	// by ownPullRequest where several rows stand on it.
 	PullRequest(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
-	// PullRequestOfTask is the pull request of task of issue, the one on the branch task holds
-	// (PullRequest.Task), nil for none ("" is the task of an issue with no plan rows).
+	// PullRequestOfTask is the pull request of task of issue, its own: of the pull requests on the
+	// branch task holds in the issue's repository (PullRequest.Task), linked or not, the one
+	// ownPullRequest chooses, nil for none ("" is the task of an issue with no plan rows, whose
+	// branch is the issue's own). A linked pull request that is no task's own is no task's pull
+	// request.
 	PullRequestOfTask(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error)
-	// MergePullRequest is the pull request of the task of issue that merges: the task of the plan
-	// at the issue's generation that merges (StoredPlan.MergingTask), or task "" where the issue
-	// has no plan rows at its generation; nil where that task has none, and where the plan holds no
-	// task that merges.
+	// MergePullRequest is the own pull request of the task of issue that merges: the task of the
+	// plan at the issue's generation that merges (StoredPlan.MergingTask), or task "" where the
+	// issue has no plan rows at its generation; nil where that task has none, and where the plan
+	// holds no task that merges.
 	MergePullRequest(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
-	// TaskPullRequests is each pull request of issue, by task (PullRequest.Task), those of one task
-	// by branch.
+	// TaskPullRequests is each pull request of issue that is a task's, own or other, and each in
+	// the issue's repository that no task holds and the issue does not link, as a pull request of
+	// an earlier run is, by task (PullRequest.Task), the task's own first among those of one task,
+	// then by branch and number. A pull request of another repository is none of them, nor is a
+	// linked pull request on no task's branch.
 	TaskPullRequests(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
-	// PullRequestOnBranch is the pull request of issue on branch, the table's key: the row a write
-	// of that branch's pull request replaces (PutPullRequest), nil for none.
+	// PullRequestOnBranch is the own pull request of issue on branch, nil for none.
 	PullRequestOnBranch(ctx context.Context, tx pgx.Tx, issue, branch string) (*PullRequest, error)
-	PullRequestByBranch(ctx context.Context, tx pgx.Tx, repo, branch string) (*PullRequest, error)
 	PullRequestByNumber(ctx context.Context, tx pgx.Tx, repo string, number int) (*PullRequest, error)
-	// PullRequestRow, MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch,
-	// PullRequestRowByBranch and PullRequestRowByNumber read what PullRequest, MergePullRequest,
-	// TaskPullRequests, PullRequestOnBranch, PullRequestByBranch and PullRequestByNumber read, by
-	// the same query, as each pull request's row alone: none of what it remembers of its settled
-	// heads, and a record PutPullRequest refuses, naming the read. They are the reads of every
-	// reader that never writes the record back.
+	// OpenPullRequestsOnBranch is each open pull request of repo on branch, whatever its issue, in
+	// number order, repo compared without case: a read that has only a branch, a push's, answers
+	// each open pull request on it, and none for no such row.
+	OpenPullRequestsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error)
+	// PullRequestRow, PullRequestRowOfTask, MergePullRequestRow, TaskPullRequestRows,
+	// PullRequestRowOnBranch, PullRequestRowByNumber and OpenPullRequestRowsOnBranch read what
+	// PullRequest, PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
+	// PullRequestByNumber and OpenPullRequestsOnBranch read, by the same query, as each pull
+	// request's row alone: none of what it remembers of its settled heads, and a record
+	// PutPullRequest refuses, naming the read. They are the reads of every reader that never writes
+	// the record back.
 	PullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
+	PullRequestRowOfTask(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error)
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
+	// TaskPullRequestRowsOf is TaskPullRequestRows for each of issues, by issue key, in one read
+	// whatever the number of issues. An issue the record holds no such pull request for has no entry,
+	// and no issues reads nothing. PutPullRequest refuses its records, naming the read.
+	TaskPullRequestRowsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, error)
+	// LeftPullRequests is each open pull request of issue that neither its tasks' reads
+	// (TaskPullRequests) nor its set (PullRequestSetsOf) answers: one of a repository other than
+	// the issue's own that the issue does not link, which is what a correction of the issue's
+	// repository leaves behind. PutPullRequest refuses their records, naming the read.
+	LeftPullRequests(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
 	PullRequestRowOnBranch(ctx context.Context, tx pgx.Tx, issue, branch string) (*PullRequest, error)
-	PullRequestRowByBranch(ctx context.Context, tx pgx.Tx, repo, branch string) (*PullRequest, error)
 	PullRequestRowByNumber(ctx context.Context, tx pgx.Tx, repo string, number int) (*PullRequest, error)
+	// PullRequestRepositoriesOfNumber reads repositories of issue's rows with number, in any state
+	// and regardless of its set, for workflow.endsSlotBinding's number-only approval lookup.
+	PullRequestRepositoriesOfNumber(ctx context.Context, tx pgx.Tx, issue string, number int) ([]string, error)
+	OpenPullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error)
 	// ClearedPullRequestClock is the clock (updated_at) of the newest lifecycle event pull request
 	// number of repo had applied when a new generation's clear deleted its row (ClearGeneration),
 	// repo compared without case as PullRequestByNumber compares it, and the zero time when no clear
@@ -3732,27 +3921,88 @@ type Store interface {
 	// OpenPullRequests is every open pull request of the Dispatch project key project's issues.
 	OpenPullRequests(ctx context.Context, tx pgx.Tx, project string) ([]PullRequest, error)
 	// OpenPullRequestsOnBase is every open pull request of repo recorded on the base branch base,
-	// by issue: the pull requests one push onto that branch may have taken behind or dirty.
+	// repo compared without case, by issue: the pull requests one push onto that branch may have
+	// taken behind or dirty.
 	OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
 	// PullRequestsOf is the pull request of each of issues' merge (MergePullRequest), by issue key;
 	// an issue the record holds no such pull request for has no entry, and no issues reads nothing.
 	// It is one query whatever the number of issues, for a caller that must name the pull request
-	// of every issue of a tree and may make no read per issue (admit's tellStalledTrees). It
-	// answers a merged and a closed pull request as well as an open one, which OpenPullRequests
-	// cannot: a tree that has stopped with its work merged is exactly the tree such a caller
-	// reports. It loads no settled heads, and PutPullRequest refuses its records.
+	// of every issue of a tree and may make no read per issue. It answers a merged and a closed pull
+	// request as well as an open one, which OpenPullRequests cannot. It loads no settled heads, and
+	// PutPullRequest refuses its records.
 	PullRequestsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]PullRequest, error)
-	// PutPullRequest writes pr as the pull request of its issue's branch pr.Branch, in place of the
-	// row the record holds for that branch and leaving every other branch's row as it was, what it
-	// remembers of its settled heads with it; pr.Task is read and never written (PullRequest.Task).
-	// It refuses a record that a list read or a row read made, which loads none of that memory
-	// (PullRequest.SettledHeads says why).
+	// PullRequestSetsOf is the set of pull requests of each of issues, by issue key: each pull
+	// request of a task of the issue, its own and each other on its branch, and each pull request
+	// the issue links, in any repository (dispatch://INFRA-5910 D2), in the order of their
+	// repositories, compared without case, and numbers. A pull request on no task's branch that the
+	// issue does not link is none of it. An issue whose set the record holds no row of has no
+	// entry, and no issues reads nothing. It loads no settled heads, and PutPullRequest refuses its
+	// records.
+	PullRequestSetsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, error)
+	// PullRequestSetsAndMergesOf is PullRequestSetsOf and PullRequestsOf of issues, by issue key,
+	// from one read of their rows, for a caller that serves both of every issue of a project. It
+	// loads no settled heads, and PutPullRequest refuses its records.
+	PullRequestSetsAndMergesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, map[string]PullRequest, error)
+	// PutPullRequest writes pr whole, what it remembers of its settled heads with it, as the row of
+	// its repository and number, in place of the row the record holds for them in any spelling of
+	// the repository, whose issue it keeps; pr.Task and pr.Linked are read and never written
+	// (PullRequest.Task, PullRequest.Linked). It refuses a record that a list read or a row read
+	// made, which loads none of that memory (PullRequest.SettledHeads says why).
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
-	// SetPullRequestBaseMoved writes the BaseMoved of issue's pull request on branch, the table's
-	// key, after, and no other field, so it leaves the pull request of each other task of the issue
-	// as it was: the one write a list read's record calls for (workflow's basePush), which
+	// SetPullRequestBaseMoved writes the BaseMoved of the pull request number of repo, after, and no
+	// other field: the one write a list read's record calls for (workflow's basePush), which
 	// PutPullRequest refuses.
-	SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, issue, branch, after string) error
+	SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string) error
+	// MovePullRequest writes to as the repository of the row of the pull request number of repo,
+	// repo compared without case, and no other field: the row keeps its key's number and everything
+	// it holds, and what it remembers of its settled heads follows it through their foreign key (on
+	// update cascade, migration 20261204192929). A pull request the record holds no row of moves
+	// nothing.
+	MovePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int, to string) error
+	// DeletePullRequest deletes the row of the pull request number of repo, the table's key, and
+	// what it remembers of its settled heads with it; a pull request the record holds no row of
+	// deletes nothing.
+	DeletePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int) error
+	// ClearEarlierRunPullRequest deletes issue's row of the pull request number of repo, repo
+	// compared without case, as a clear deletes a row (clearPullRequests): its clock is kept in
+	// cleared_pull_requests, so a late opened or reopen of it is fenced as after a clear, and what
+	// it remembers of its settled heads goes with it. It is a fact that finds a pull request the
+	// record holds open merged or closed before the issue's run began, which is no part of that run
+	// (dispatch://INFRA-5910 D6), linked or not: the read of its link (the workflow's
+	// pullRequestLinkRead) and its merge or close event (merged, closed, through earlierRunChange).
+	// The row is open, so no merge of it is saved as the issue's snapshot. It names issue among the
+	// writes of ctx (fact_writes.go) where it deleted a row; a pull request the record holds no row
+	// of for issue deletes nothing and keeps no mark.
+	ClearEarlierRunPullRequest(ctx context.Context, tx pgx.Tx, issue, repo string, number int) error
+	// ReplacePullRequestLinks writes links as the whole of issue's links to pull requests
+	// (PullRequestLink): a link of issue that links does not name goes, and each of links stays or
+	// is written, its Issue, Refused, ToldAt and ClearedRead ignored. A link that stays keeps its
+	// refusal and its marks; a new one is written taken, untold and unread. A link another issue
+	// holds moves to issue, taken, untold and unread again, since Dispatch lets one URL link one
+	// issue alone and its newest event says which.
+	ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue string, links []PullRequestLink) error
+	// PullRequestLinksOf is each link of issue, and PullRequestLinksWithRows each link the record
+	// holds of any issue with what the row of its pull request says of it (LinkWithRow), in one
+	// statement whatever the number of links, each in the order of their repositories, compared
+	// without case, and numbers.
+	PullRequestLinksOf(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequestLink, error)
+	PullRequestLinksWithRows(ctx context.Context, tx pgx.Tx) ([]LinkWithRow, error)
+	// PullRequestLinkOf is the link of the pull request number of repo, whichever issue holds it,
+	// repo compared without case, nil where no issue links it.
+	PullRequestLinkOf(ctx context.Context, tx pgx.Tx, repo string, number int) (*PullRequestLink, error)
+	// SetPullRequestLinkTold writes the told mark of the link of the pull request number of repo, at,
+	// nil clearing it, and SetPullRequestLinkRefused its refusal, "" taking it; a link the record
+	// does not hold writes nothing.
+	SetPullRequestLinkTold(ctx context.Context, tx pgx.Tx, repo string, number int, at *time.Time) error
+	SetPullRequestLinkRefused(ctx context.Context, tx pgx.Tx, repo string, number int, refused LinkRefusal) error
+	// MarkPullRequestLinkClearedRead marks the link of the pull request number of repo read with
+	// nothing recorded of its pull request (PullRequestLink.ClearedRead): by the read a clear queued,
+	// or by a read of its link or its merge or close event that found its pull request merged or
+	// closed before the issue's run began; a link the record does not hold writes nothing. A new
+	// generation's clear and a next change's take the mark off (ClearGeneration,
+	// ClearChangeGeneration), and a link written anew, or moved to another issue, carries none
+	// (ReplacePullRequestLinks).
+	MarkPullRequestLinkClearedRead(ctx context.Context, tx pgx.Tx, repo string, number int) error
 	// SetStackedCheckWait records on issue's pull request on branch, the table's key, the next base
 	// branch its close waits for, and the merge time that branch must follow, so the pull request of
 	// each other task of the issue is left as it was: the wait is the merged row's alone, which
@@ -3789,11 +4039,15 @@ type Store interface {
 	OpenProductionChecksOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]ProductionCheck, error)
 	// MarkRunStarted records that the run (issue, generation) of tree started at at, keeping the
 	// earliest start the row holds: the one write of RunRetro.StartedAt, made where an issue's
-	// first phase starts and for each issue above it. MarkRetroStarted records the start of a
-	// retro step of the run in the transaction that writes the step's start, keeping the first
-	// (RunRetro.RetroStartedAt). Both are what the close reads to decide whether a retro is owed.
-	MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error
-	MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error
+	// first phase starts and for each issue above it, and where a retro step of a run the record
+	// holds no row of starts, at a start at which each merge of the issue's set the record holds
+	// then counts (workflow's runStart). The row it inserts walks the line besideMerge names
+	// (RunRetro.RetroBesideMerge), and a row it finds keeps its line. MarkRetroStarted records the
+	// start of a retro step of the run in the transaction that writes the step's start, keeping the
+	// first (RunRetro.RetroStartedAt), and refuses a run with no row. Both are what the close reads
+	// to decide whether a retro is owed.
+	MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time, besideMerge bool) error
+	MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error
 	// OpenRetroAfterClose opens the retro Legion runs after the issue's close or beside its merge
 	// on the run's row (openedAt, the bound it ends at, its agent's claim token, and the entry of a
 	// retro already running at the close), and refuses a run with no row or one whose retro of no
@@ -3859,25 +4113,19 @@ type Store interface {
 	// whose claim has no row and an empty session answer false. It reads the hold by
 	// claim_sessions' primary key and the claim by claims' own.
 	SessionClaim(ctx context.Context, tx pgx.Tx, project, session string) (SessionClaim, bool, error)
-	// ProjectClaims is every claim of the project that stands on an issue, as the quiet measure
-	// reads one (TreeClaim): the issue, the claim's state and its two step times, in no order. It
-	// is what the admission pass's own measure reads (admit's quietTrees) — one read of what the
-	// agents of every tree are doing, for a pass that judges every tree of the project and may
-	// make no read per tree.
-	//
-	// It exists because no read of this shape does. The claims of a whole project are read in
-	// exactly one other place, the claim store's ClaimsTx (internal/store), which reads every
-	// claim of the database with no `where` clause at all and decodes every column of each,
-	// locators included — the state report's read, shared with it by the daemon alone. Every
-	// other claim read of this record is by token (RoleClaims) or by issue, and a pass that asked
-	// one of them per issue would make a query per issue of the project.
+	// ProjectClaims is every claim of the named issues of the project, as the quiet measure reads
+	// one (TreeClaim): the issue, the claim's state and its two step times, in no order. It is what
+	// the admission pass's own measure reads (admit's quietTrees), handed the member issues of the
+	// trees the pass measures (TreeMember) — one read of what the agents of every tree are doing,
+	// for a pass that judges every tree of the project and may make no read per tree. A claim of an
+	// issue that is no member moves no tree (QuietTrees), so it is not read: a done child's
+	// retired claims, kept for ever, stay out of every pass.
 	//
 	// project is the claim project token (claim.ProjectToken): `claims.project` holds the token,
 	// lowercased and alphanumeric, not the Dispatch project key the issue records carry (the
 	// claim store's IssueRunsElsewhere reads the same column the same way), so the caller
-	// converts. A claim on no issue — the project's own controller holds one — is left out by the
-	// query, since it stands in no tree and the measure could place it nowhere.
-	ProjectClaims(ctx context.Context, tx pgx.Tx, project string) ([]TreeClaim, error)
+	// converts. The read is through claims_issue, on (issue, project).
+	ProjectClaims(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]TreeClaim, error)
 	// HolderClaims is every role of the project's issues holding a slot, as a slot holder's
 	// state reads one (HolderClaim), in no order and never nil: each claim of the project on
 	// such an issue, with the oldest start of its role the outbox holds and the wake of a
@@ -3888,6 +4136,10 @@ type Store interface {
 	// caller's transaction holds. project is the claim project token (claim.ProjectToken), as
 	// ProjectClaims takes it.
 	HolderClaims(ctx context.Context, tx pgx.Tx, project string) ([]HolderClaim, error)
+	// HolderClaimsOfIssue is HolderClaims for one issue: its claims and its start-only claims where
+	// it holds a slot, and nothing where it holds none. One issue's record reads it (the record
+	// route), so it reads no claim of another slot holder.
+	HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, project, issue string) ([]HolderClaim, error)
 	// AddParkedDecision keeps a relayed decision under the issue it was decided on, for the next
 	// start or catch-up of the tree that issue stands in. A ref that issue already keeps keeps its
 	// newest decision: a later one, by At, replaces it, KEPT again, so a changes request the
@@ -3946,7 +4198,10 @@ type Store interface {
 	// ArchitectLaunches is the launch each tree's root architect claim stands at now, by tree, for
 	// the trees that have one: what a catch-up queued to another tree's architect is written for
 	// (record.CatchUp.Launch), so a failed forward of an older one is not queued again behind it.
-	ArchitectLaunches(ctx context.Context, tx pgx.Tx, trees []string) (map[string]uint64, error)
+	// project is the reading daemon's claim project token: where two claim projects hold a root
+	// architect claim of one root, as an operator's spawn can make, that project's claim answers,
+	// then the lowest token in byte order. It reads through claims_issue.
+	ArchitectLaunches(ctx context.Context, tx pgx.Tx, project string, trees []string) (map[string]uint64, error)
 	// ArchitectServed is what the root architect claim of tree has served: the issue generation
 	// of the last confirmed delivery carrying one that the claim retired, and the phase entry of
 	// the last confirmed delivery carrying one (supervise.Claim.ServingGeneration and
@@ -3954,8 +4209,9 @@ type Store interface {
 	// confirmed task carrying one. It is what tells a tree whose architect ran before
 	// (workflow.ArchitectStartTask's fourth rule). The launch ArchitectLaunches reads cannot tell
 	// it: claims.generation counts the claim's launches, and the claim is kept from one run to
-	// the next.
-	ArchitectServed(ctx context.Context, tx pgx.Tx, tree string) (uint64, int64, error)
+	// the next. project is the reading daemon's claim project token, which decides between two
+	// claim projects' root architect claims as ArchitectLaunches does.
+	ArchitectServed(ctx context.Context, tx pgx.Tx, project, tree string) (uint64, int64, error)
 	// TreeMembersRun is whether an issue of tree other than its root stands past
 	// phase.Admitted in the workflow (InWorkflow): its status is none of OutOfWorkflowStatuses
 	// and its phase is neither admitted nor done. Those are the members a re-admitted tree's first
@@ -4078,8 +4334,8 @@ type Store interface {
 	// issue.
 	ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// PutMergeSnapshot records merge as issue's newest merge (Issue.Merge), in this transaction. It
-	// is the one writer that replaces a snapshot: FillMergeHead fills a missing head alone, and
-	// CompleteMergeSnapshot only the fields that name nothing, the whole merge where no snapshot
+	// is the one writer that replaces a snapshot: CompleteMergeSnapshot fills only the fields that
+	// name nothing, the whole merge where no snapshot
 	// stands. Where one stands, merge replaces it if its merged_at is known and later than the
 	// stored one, or the stored one is unknown, and also, whatever its time, where merge is of one
 	// of the issue's pull request rows, the one its number names, in state merged, and the stored
@@ -4088,15 +4344,23 @@ type Store interface {
 	// never-merged confirmation is taken all the same. A merge that names no pull request is
 	// refused.
 	PutMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (bool, error)
-	// FillMergeHead writes head, the final head a read of pull request number answered, as the
-	// head of issue's merge snapshot (Issue.Merge.Head), in this transaction, and answers whether
-	// it wrote. It writes the head alone, and only where the snapshot names number and no head: a
-	// snapshot whose number changed since the read is of another pull request, and one that names
-	// a head already holds what its merge gave, so either is left as it is
-	// (Postgres.FillMergeHead). An empty head or a number below 1 is refused, and nothing is
-	// written. The outbox's start of a next change writes the head GitHub answered with it
-	// (internal/daemon's startMergedHead), so the record names that head from then on.
-	FillMergeHead(ctx context.Context, tx pgx.Tx, issue string, number int, head string) (bool, error)
+	// PutNextChangeStart writes start as the merge issue's next change starts its branch from
+	// (Issue.NextChangeStart), in this transaction, whole: a start whose Number is 0 names no merge,
+	// and the record then names none, and an empty Base or Head leaves that field empty. It writes
+	// those three fields alone, and refuses an issue with no record (Postgres.PutNextChangeStart).
+	// PutIssue writes them only where it records a new issue, so a copy read before this write
+	// never writes them back. workflow's StartNextChange writes each next change's start merge here.
+	PutNextChangeStart(ctx context.Context, tx pgx.Tx, issue string, start Merge) error
+	// FillNextChangeStartHead writes head, the final head a read of pull request number answered,
+	// as the head of the merge issue's next change starts its branch from
+	// (Issue.NextChangeStart.Head), in this transaction, and answers whether it wrote. It writes the
+	// head alone, and only where that start merge names number and no head: a start merge whose
+	// number changed since the read is of another pull request, and one that names a head already
+	// holds what its merge gave, so either is left as it is (Postgres.FillNextChangeStartHead). An
+	// empty head or a number below 1 is refused, and nothing is written. The outbox's start of a
+	// next change writes the head GitHub answered with it (internal/daemon's startMergedHead), so
+	// the record names that head from then on.
+	FillNextChangeStartHead(ctx context.Context, tx pgx.Tx, issue string, number int, head string) (bool, error)
 	// CompleteMergeSnapshot fills each field of issue's merge snapshot (Issue.Merge) that names
 	// nothing with merge's value of it, in this transaction, and answers the snapshot as the record
 	// holds it after the write and whether it wrote. It never replaces a field the snapshot names,
@@ -4204,10 +4468,11 @@ type Store interface {
 	// OpenStep is the open run of a step of issue whose start wrote the latest moment, of the
 	// several an issue can have open (Postgres.OpenStep), and the zero StepEntry where none is open.
 	OpenStep(ctx context.Context, tx pgx.Tx, issue string) (StepEntry, error)
-	// EndStepStart marks the open run of place on issue ended and answers its start and true, in
-	// the transaction that writes the run's end (workflow's endRun); false where that run has its
-	// end already, so one run gets one end.
-	EndStepStart(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (StepStart, bool, error)
+	// EndStepStart marks the open run of place on issue ended at endCommit, the commit its end
+	// names ("" for none), and answers its start and true, in the transaction that writes the
+	// run's end (workflow's endRun); false where that run has its end already, so one run gets one
+	// end.
+	EndStepStart(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, endCommit string) (StepStart, bool, error)
 	// OpenUncountedStep marks open, at the daemon's boot, the row of a run at place that no start
 	// of this release counted — at the count 0 for a place with no row, the next count for one
 	// that reads RunUncounted — keeping the write run builds from that count as a start keeps its
@@ -4975,14 +5240,17 @@ type QueuedSupervise struct {
 // (last_ready), its handshake of the last entry it was queued a task of (handshake_entry,
 // handshake_generation, handshake_queued_at, handshake_confirmed_at), the moment its agent last
 // stepped (step_at, turn_started_at), what its own session last reported it was doing
-// (activity_at, activity_background, activity_next_reminder_at), and the task it holds, nil for
-// none, with the task's delivery id, generation, phase, entry, the moments it was queued and
-// confirmed, whether a let-go took it back from a turn (interrupted), and the production check
-// look it was queued for with that look's id (check_look, check_opened_at, look_id). The
-// delivery id is what says the task is the daemon's own delivery of a relaunch's record
-// (supervise.Delivery.Relaunch), which a reader of a run reads as no work of the claim's
-// (supervise.HoldsTask: workflow's owed and readyWorkerTask), and the look and its id are what say
-// a look's task whose look no longer holds is no work either (LookHolds: readyWorkerTask).
+// (activity_at, activity_background, activity_next_reminder_at), the retro run and the production
+// check look it was left serving (serving_retro_run, serving_check_look, serving_check_opened_at),
+// and the task it holds, nil for none, with the task's delivery id, generation, phase, entry, the
+// moments it was queued and confirmed, whether a let-go took it back from a turn (interrupted),
+// the production check look it was queued for with that look's id (check_look, check_opened_at,
+// look_id), and the retro run it is of (retro_run). The delivery id is what says the task is the
+// daemon's own delivery of a relaunch's record (supervise.Delivery.Relaunch), which a reader of a
+// run reads as no work of the claim's (supervise.HoldsTask: workflow's owed and readyWorkerTask),
+// and the look and its id are what say a look's task whose look no longer holds is no work either
+// (LookHolds: readyWorkerTask). The two served values and the task's retro run are what say a
+// turn is a retro's or a look's rather than its phase's (workflow's phaseTurn).
 type RoleClaim struct {
 	State supervise.ClaimState
 	// Launch is the claim's launch (claims.generation, supervise.Claim.Generation). Its one reader
@@ -5070,7 +5338,14 @@ type RoleClaim struct {
 	// architectSlowBeforeGate), which counts its bound from no earlier than that first
 	// confirmation where there is one.
 	Handshake supervise.EntryHandshake
-	Pending   *supervise.Delivery
+	// ServingRetroRun and ServingCheckLook are what the claim was left serving when it retired its
+	// last confirmed task (supervise.Claim.ServingRetroRun and ServingCheckLook): the retro of no
+	// phase and the production check look a turn with no task of its own behind it still works,
+	// zero for none. Their one reader is the close's notice to a kept turn, which tells no turn of
+	// a retro or of an open look that its phase work stops (workflow's phaseTurn).
+	ServingRetroRun  supervise.RetroRun
+	ServingCheckLook supervise.CheckLook
+	Pending          *supervise.Delivery
 }
 
 // TreeLingers says whether tree lingers after its close: its root is recorded with a linger
