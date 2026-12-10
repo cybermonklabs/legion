@@ -189,13 +189,11 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/issues/{key}/subscribers": {target: "/api/v1/issues/$issue/subscribers",
 		fromMemory: "it lists the listener's interests and sessions, and reads no row"},
 	"GET /api/v1/issues/{key}/artifacts": {target: "/api/v1/issues/$issue/artifacts", statement: statementOf(`\bfrom\s+artifacts\s+where\s+issue_key\s*=\s*\$1\s+and\s+not\s+exists\s*\(\s*select\s+1\s+from\s+artifact_retirements\b`)},
-	// The after_merge and default_branch checks' read of whether a commit is on their branch.
-	"GET /api/v1/issues/{key}/results": {target: "/api/v1/issues/$issue/results", statement: statementOf(`\bfrom\s+branch_commits\s+where\s+repo\b`),
-		volatile: []volatileMember{
-			{"checks.*.compared_with.*.learned_at.at", "the moment the read learned a pull request's head from GitHub, its own clock: the read-only read stores nothing and keeps nothing after its request, so its writer's read asks GitHub again"},
-			{"checks.*.results.*.commit_stands.basis.learned_at.at", "the same moment, on the basis each result stands at"},
-			{"checks.*.pass_stands.subjects.*.basis.learned_at.at", "the same moment, on the basis each subject's pass stands at"},
-		}},
+	// The after_merge and default_branch checks' read of the stored answer to whether a commit is
+	// on their branch (delivery.ReadStoredCommitOnBranch). The read answers from stored rows
+	// alone, so a read-only caller's answer is its writer's, whole.
+	"GET /api/v1/issues/{key}/results": {target: "/api/v1/issues/$issue/results",
+		statement: statementOf(`\bleft\s+join\s+branch_commits\s+c\s+on\s+c\.repo\s*=\s*asked\.repo\b`)},
 	"GET /api/v1/issues/{key}/coverage":      {target: "/api/v1/issues/$issue/coverage", statement: statementOf(`\bt\.type\s*=\s*'requirement'`)},
 	"GET /api/v1/issues/{key}/messages":      {target: "/api/v1/issues/$issue/messages", statement: statementOf(`\bfrom\s+messages\s+where\s+issue_key\s*=\s*\$1\s+and\s+in_reply_to\s+is\s+null\b`)},
 	"GET /api/v1/issues/{key}/messages/{id}": {target: "/api/v1/issues/$issue/messages/$message", statement: statementOf(`\bfrom\s+messages\s+where\s+id\s*=\s*\$1\s+and\s+issue_key\s*=\s*\$2\b`)},

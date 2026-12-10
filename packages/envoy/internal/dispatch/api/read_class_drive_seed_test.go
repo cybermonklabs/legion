@@ -533,6 +533,13 @@ func (w *driveWorld) seed(t *testing.T) {
 		}
 		return "diverged"
 	})
+	// driveRepo's default branch, main, which the App can read, stored as the delivery reconcile
+	// stores GitHub's answer (storeDefaultBranch): the default_branch check's read walks main and
+	// reads the stored answer to whether main carries its result's commit. It is stamped at the
+	// end of the run (runLeft), since the results read holds a default branch read more than
+	// delivery.BranchCommitStaleAfter ago as stale, so it stands fresh however late in the run the
+	// drive reads it.
+	storeDefaultBranch(t, w.raw, driveRepo, "main", time.Now().Add(runLeft(t)))
 
 	// The delivery and going state the GETs that write read (seedWrites), and the session answers
 	// row's window, which starts at a moment fixed here, an hour back on the database's clock, the

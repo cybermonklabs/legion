@@ -104,7 +104,7 @@ func TestAFailedReadOfTheIssuesOwnRepositoryStillReadsTheLinks(t *testing.T) {
 			toolsAsksAfter-toolsAsks, widgetsAsksAfter-widgetsAsks)
 	}
 
-	stands := standsAt(t, readResults(t, handler, issue), "k4", atLinked.ID,
+	stands := standsAt(t, readResultsAfterDrain(t, handler, issue), "k4", atLinked.ID,
 		"an after_merge result at the linked merge commit recorded while the issue's own repository could not be read",
 		model.CommitAtBasis, false)
 	if basis := stands.Basis; basis == nil || basis.Branch != "main" || basis.Repo != "acme/tools" {
@@ -112,13 +112,10 @@ func TestAFailedReadOfTheIssuesOwnRepositoryStillReadsTheLinks(t *testing.T) {
 	}
 }
 
-// A `before_merge` result whose commit only a linked repository holds is read through that
-// repository when the results are read, as the record reads it through. A pull request the
-// issue links there that opens at that commit after the record, with no event reaching Dispatch
-// for it, is learned at the next read, and the result stands at its head, which names the linked
-// repository; the issue's own pull request names none. Asked of the issue's own repository, the
-// read would name no pull request for such a commit on any read, and the result would stand at
-// another commit for good.
+// A before_merge result whose commit only a linked repository holds owes its commit-pulls read
+// in that repository. When the linked pull request opens at that commit after the record, the
+// first read is unknown; the delivery reconcile learns its head and the next read places the
+// result there. Asking the issue's own repository could never learn that linked head.
 func TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository(t *testing.T) {
 	t.Parallel()
 	// pushedCommit is a commit acme/tools holds and acme/widgets does not.
@@ -147,7 +144,15 @@ func TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository(t *testing
 	_, toolsAsksBefore := linked.counts("acme/tools")
 	_, widgetsAsksBefore := linked.counts("acme/widgets")
 
-	read := readResults(t, handler, issue)
+	before := len(linked.requests())
+	first := readResults(t, handler, issue)
+	if stands := standsAt(t, first, "k1", result.ID, "the linked commit before its owed read", model.CommitUnknown, false); stands.Reason != model.ReasonReadFailed {
+		t.Fatalf("the unread linked commit stands %+v, want read_failed", stands)
+	}
+	if sent := len(linked.requests()) - before; sent != 0 {
+		t.Fatalf("the first request sent GitHub %d requests, want none", sent)
+	}
+	read := readResultsAfterDrain(t, handler, issue)
 	stands := standsAt(t, read, "k1", result.ID,
 		"a before_merge result at a commit the linked pull request's head reached after the record",
 		model.CommitAtBasis, false)
@@ -158,7 +163,7 @@ func TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository(t *testing
 	_, toolsAsks := linked.counts("acme/tools")
 	_, widgetsAsks := linked.counts("acme/widgets")
 	if toolsAsks-toolsAsksBefore != 1 || widgetsAsks-widgetsAsksBefore != 0 {
-		t.Errorf("the read read the commit's pull requests through acme/tools %d times and acme/widgets %d times, want once and never",
+		t.Errorf("the delivery reconcile read the commit's pull requests through acme/tools %d times and acme/widgets %d times, want once and never",
 			toolsAsks-toolsAsksBefore, widgetsAsks-widgetsAsksBefore)
 	}
 	for _, basis := range checkOf(t, read, "k1").ComparedWith {
@@ -168,12 +173,10 @@ func TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository(t *testing
 	}
 }
 
-// A `before_merge` result whose commit a linked repository holds is decided by that repository
-// when it heads none of the pull requests compared with, as its record and its read-through are:
-// the read asked acme/tools for the commit's pull requests and GitHub named none, so the result
-// is at another commit. The issue's own repository, which the App cannot read, has nothing to
-// say about a commit of acme/tools, and read through it the result would stand unknown, with the
-// reason that Dispatch cannot read the repository, for good.
+// A before_merge result at a linked commit is decided by that repository. The first read owes
+// its missing answers; after the delivery reconcile reads acme/tools and GitHub names no pull
+// request, the result is at another commit. The unreadable issue repository says nothing about a
+// commit of acme/tools.
 func TestABeforeMergeResultAtALinkedCommitIsDecidedByThatRepository(t *testing.T) {
 	t.Parallel()
 	// oldCommit is a commit acme/tools holds that no pull request heads any longer.
@@ -195,7 +198,7 @@ func TestABeforeMergeResultAtALinkedCommitIsDecidedByThatRepository(t *testing.T
 		t.Fatalf("the result at a commit only acme/tools holds stored commit_repo %v, want acme/tools", repo)
 	}
 
-	stands := standsAt(t, readResults(t, handler, issue), "k1", result.ID,
+	stands := standsAt(t, readResultsAfterDrain(t, handler, issue), "k1", result.ID,
 		"a before_merge result at a commit of the linked repository that heads no pull request",
 		model.CommitOtherCommit, false)
 	if stands.Reason != "" {

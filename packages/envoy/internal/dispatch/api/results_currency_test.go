@@ -115,6 +115,11 @@ func TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract(t *test
 	moved := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k1", "pass", newHeadCommit, nil)))
 	failed := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key,
 		resultBody("k3", "fail", newHeadCommit, map[string]any{"failed": 1})))
+	// The superseded commit's pull requests have no stored answer yet. It has no compatibility
+	// currency until the background pass reads the owe; afterward the old client prints older.
+	currencyIs(t, readRawResults(t, handler, issue.Key, noCommitNamed), "k1", first.Result.ID,
+		"the superseded commit before its owed read", model.CommitUnknown, false, false, "")
+	readResultsAfterDrain(t, handler, issue.Key)
 	read := readRawResults(t, handler, issue.Key, noCommitNamed)
 	currencyIs(t, read, "k1", first.Result.ID,
 		"a result at the head a push replaced", model.CommitOtherCommit, false, false, "older")
@@ -307,6 +312,8 @@ func TestTheClientBeforeTheResultsContractPrintsCurrentAndOlder(t *testing.T) {
 	writeHead(t, database, "acme/widgets", 7, newHeadCommit, "open", issue.Key)
 	recordResult(t, handler, issue.Key, resultBody("k1", "pass", newHeadCommit, nil))
 
+	// The request no longer learns the superseded commit's pull requests itself.
+	readResultsAfterDrain(t, handler, issue.Key)
 	read := readRawResults(t, handler, issue.Key, noCommitNamed)
 	printed := oldClientResults(t, read)
 	texts := map[string]string{}

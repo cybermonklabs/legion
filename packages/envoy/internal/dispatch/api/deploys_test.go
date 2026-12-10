@@ -142,8 +142,13 @@ type liveCheckAnswer struct {
 	} `json:"results"`
 }
 
+// readLiveCheck reads after the fixture's background comparison reads have completed. A named
+// commit needs no comparison reads; handlers with no GitHub fixture read their stored rows alone.
 func readLiveCheck(t *testing.T, handler http.Handler, issue, query string) liveCheckAnswer {
 	t.Helper()
+	if _, fixture := handler.(comparisonTestHandler); fixture && query == "" {
+		readResultsAfterDrain(t, handler, issue)
+	}
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results"+query, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read live results: %d %s", response.Code, response.Body)

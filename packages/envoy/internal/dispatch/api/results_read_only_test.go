@@ -148,7 +148,14 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		{name: "15 a merged branch still answers with no stored default branch", verification: parityAfterMergeCheck, check: "m1",
 			commits: []string{baseMergeCommit}, before: []string{atMain + fmt.Sprintf(" holding merge %.7s", baseMergeCommit)},
 			missingDefault: true, owes: []owedRead{{kind: "default_branch", repo: parityRepo}},
-			seed: func(t *testing.T, p *parityPair, issue string) { merge(t, p, issue, "main") }},
+			// The merge recorded main as carrying its own merge commit, kept for good
+			// (delivery.UpsertPullRequestHead): the stored yes the branch answers from.
+			seed: func(t *testing.T, p *parityPair, issue string) {
+				merge(t, p, issue, "main")
+				p.each(func(s *parityStack) {
+					writeBranchAnswer(t, s.rig.database, parityRepo, "main", baseMergeCommit, true)
+				})
+			}},
 		{name: "16 CI reads the head only after the owed read learns it", verification: ciCheckBlock("c1", ciCheckKept) + "\n" + parityBeforeMergeCheck,
 			check: "k1", commits: []string{headCommit}, before: []string{unknown}, after: []string{atPull}, owes: []owedRead{pulls(headCommit)}, ci: true,
 			github: func(p *parityPair, issue string) {

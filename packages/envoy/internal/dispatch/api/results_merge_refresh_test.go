@@ -34,42 +34,9 @@ func (s parityScript) answersDetail(number int, detail string) {
 	})
 }
 
-// The first head read learns the merge. The later, unreadable detail read must stamp that
-// request's current head, not replay the old physical row over it.
-func TestAnUnreadableMergeRefreshKeepsTheRequestsLearnedHead(t *testing.T) {
-	t.Parallel()
-	pair := mergeRefreshParityPair(t)
-	issue := pair.issue(t, "RRA", parityAfterMergeCheck+"\n"+parityBeforeMergeCheck)
-	learned := pair.clock.now().Add(-time.Hour)
-	pair.each(func(stack *parityStack) {
-		storeParityHead(t, stack.rig.database, 91, newHeadCommit, issue, learned)
-		if _, err := stack.rig.database.Pool.Exec(context.Background(), `
-			update pull_request_heads set event_at = null where repo = $1 and number = 91
-		`, parityRepo); err != nil {
-			t.Fatalf("make the old open row eventless: %v", err)
-		}
-	})
-	pair.record(t, issue, "k1", headCommit)
-	pair.github.answersPulls(func(sha string) string {
-		if sha != headCommit {
-			return `[]`
-		}
-		return fmt.Sprintf(`[{"number":91,"title":%q,"body":"","html_url":"https://github.com/%s/pull/91",
-			"state":"closed","merged":true,"merged_at":null,"merge_commit_sha":null,
-			"head":{"ref":"legion/work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"integration/x"}}]`,
-			issue+" the work", parityRepo, headCommit, parityRepo)
-	})
-	// No detail is scripted, so the real refresh route answers 404 after that successful read-through.
-	read := pair.read(t, issue, "learn the merge, then refresh its unreadable detail")
-	read.calls(t, parityPull, 1)
-	before := checkOf(t, read.writer, "k1")
-	if len(before.ComparedWith) != 1 || before.ComparedWith[0].Commit != headCommit || !before.ComparedWith[0].Merged {
-		t.Fatalf("the writer's current head is %+v, want the newly learned merged head %s", before.ComparedWith, headCommit)
-	}
-}
-
-// A rule refresh can move the newest merge to another issue. The subject snapshot and the CI
-// derivation must both use the remaining attributed head, including in a read-only request.
+// A background rule refresh can move the newest merge to another issue. Before the refresh,
+// both callers answer the unordered stored rows; afterward the subject snapshot and CI use the
+// remaining attributed head.
 func TestMergeRefreshReattributionChangesBothSubjectsAndCI(t *testing.T) {
 	t.Parallel()
 	pair := mergeRefreshParityPair(t)
@@ -96,8 +63,17 @@ func TestMergeRefreshReattributionChangesBothSubjectsAndCI(t *testing.T) {
 	pair.github.answersDetail(5, detail(5, headCommit, issue, mergeCommit, learned.Add(time.Minute)))
 	pair.github.answersDetail(6, detail(6, newHeadCommit, other, baseMergeCommit, learned.Add(time.Hour)))
 	pair.github.listsRuns(headCommit, completedRun(11, ciCheckRun, "success"))
-	read := pair.read(t, issue, "refresh both legacy merges before choosing a CI subject")
-	read.calls(t, parityPull, 2)
+	first := pair.read(t, issue, "legacy merges before their owed reads")
+	first.callsNone(t)
+	if check := checkOf(t, first.writer, "c1"); check.PassStands.Answer != model.PassStandsUnknown || check.CI.Case != model.ReasonReadFailed {
+		t.Fatalf("before the merge times are read, c1 is %+v, want unknown for read_failed", check)
+	}
+	// Ordering stops at the first missing merge time. Its refresh moves #6 to the other issue,
+	// leaving #5 as the only merged head, which needs no time comparison.
+	pair.drain(t)
+	read := pair.read(t, issue, "CI after the background refresh reattributed the newest merge")
+	read.calls(t, parityPull, 0)
+	read.calls(t, parityCheckRuns, 1)
 	check := checkOf(t, read.writer, "c1")
 	if len(check.ComparedWith) != 1 || check.ComparedWith[0].PullRequest == nil || *check.ComparedWith[0].PullRequest != 5 {
 		t.Fatalf("comparison retained a reattributed merge: %+v; want only pull request 5", check.ComparedWith)

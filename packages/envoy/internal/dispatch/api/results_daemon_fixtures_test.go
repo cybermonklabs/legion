@@ -287,10 +287,14 @@ func TestTheResultsReadOfEachLiveState(t *testing.T) {
 	}
 }
 
-// wantResultsAnswer reads issue's results through handler (with query) and fails t unless check
-// answers answer for reason, and answers the body.
+// wantResultsAnswer reads issue's results once the background passes have stored its missing
+// comparison answers. Named-commit reads need no comparison read and run directly. It fails unless
+// check answers answer for reason, and returns the body without changing the committed fixture.
 func wantResultsAnswer(t *testing.T, handler http.Handler, issue, query, check, answer, reason string) []byte {
 	t.Helper()
+	if query == "" {
+		readResultsAfterDrain(t, handler, issue)
+	}
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results"+query, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s%s: status=%d body=%s", issue, query, response.Code, response.Body.String())
