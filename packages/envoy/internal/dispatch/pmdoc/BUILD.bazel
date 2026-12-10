@@ -147,6 +147,7 @@ go_test(
         "differential_gate_test.go",
         "differential_test.go",
         "directive_fence_test.go",
+        "directive_like_text_test.go",
         "display_body_test.go",
         "display_bytes_test.go",
         "display_cache_heap_test.go",
@@ -411,12 +412,14 @@ filegroup(
 )
 
 # The files the Bun tests of //packages/proof-editor read by relative path, named in their data:
-# the schema files, the fixture table for tests/live-headless-parity.test.ts, and the hard-break
-# grid for tests/hard-break-before-html.test.ts.
+# the schema files, the fixture table for tests/live-headless-parity.test.ts, the hard-break
+# grid for tests/hard-break-before-html.test.ts, and the directive-like text table for
+# tests/directive-like-text.test.ts.
 # keep
 filegroup(
     name = "reads_proof_editor",
     srcs = glob(["schema/**"]) + [
+        "testdata/directive-like-text.json",
         "testdata/fixtures.json",
         "testdata/hard-break-before-html-grid.json",
     ],

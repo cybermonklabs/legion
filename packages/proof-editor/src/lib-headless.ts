@@ -202,8 +202,8 @@ export async function createHeadlessProof(
     }
   };
 
-  // The list's extensions of the Markdown syntax, in its order, since the writer writes what they
-  // read.
+  // The list's extensions of the Markdown syntax and of how it is written, in its order, since the
+  // writer writes what they read.
   const serializeProcessor = applySerializerRemarkPlugins(unified())
     .use(remarkStringify, {
       handlers: {
