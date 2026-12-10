@@ -172,22 +172,51 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		goAhead()
 		load.Wait()
 	})
+	// Each process's project and issues are its own, so the processes make them at once, one
+	// goroutine each. A goroutine may not end the test, so each keeps its first error, and the test
+	// fails on the first process's error once every goroutine has returned.
+	type httpFixture struct {
+		keys, artifacts []string
+		took            time.Duration
+		err             error
+	}
+	fixtures := make([]httpFixture, len(processes))
+	var making sync.WaitGroup
 	for i, process := range processes {
-		preparing := time.Now()
-		project := fmt.Sprintf("BUDGET%d", i)
-		process.createProject(t, project, "Budget")
-		keys := make([]string, 4)
-		artifacts := make([]string, len(keys))
-		for k := range keys {
-			keys[k], artifacts[k] = process.createIssueIn(t, project, fmt.Sprintf("Budget %d", k), "before")
+		making.Go(func() {
+			fixture := &fixtures[i]
+			started := time.Now()
+			defer func() { fixture.took = time.Since(started) }()
+			project := fmt.Sprintf("BUDGET%d", i)
+			if fixture.err = process.tryCreateProject(project, "Budget"); fixture.err != nil {
+				return
+			}
+			fixture.keys = make([]string, 4)
+			fixture.artifacts = make([]string, len(fixture.keys))
+			for k := range fixture.keys {
+				fixture.keys[k], fixture.artifacts[k], fixture.err = process.tryCreateIssueIn(project, fmt.Sprintf("Budget %d", k), "before")
+				if fixture.err != nil {
+					return
+				}
+			}
+		})
+	}
+	making.Wait()
+	t.Logf("all %d processes' HTTP fixtures made at once in %v", len(processes), time.Since(phase).Round(time.Millisecond))
+	for i, fixture := range fixtures {
+		if fixture.err != nil {
+			t.Fatalf("process %d could not make its project and issues: %v", i, fixture.err)
 		}
-		httpReady := time.Now()
+	}
+	for i, process := range processes {
+		keys, artifacts := fixtures[i].keys, fixtures[i].artifacts
+		feedOpening := time.Now()
 		process.openLiveEvents(t)
 		feedReady := time.Now()
 		editor := process.openEditor(t, artifacts[0], "before\n")
 		replaceText(t, editor, "before", "typed")
 		t.Logf("process %d fixtures: HTTP %v, live event feed %v, editor open and edit %v", i,
-			httpReady.Sub(preparing).Round(time.Millisecond), feedReady.Sub(httpReady).Round(time.Millisecond), time.Since(feedReady).Round(time.Millisecond))
+			fixtures[i].took.Round(time.Millisecond), feedReady.Sub(feedOpening).Round(time.Millisecond), time.Since(feedReady).Round(time.Millisecond))
 		const workers, rounds = 16, 8
 		for worker := range workers {
 			load.Go(func() {

@@ -68,8 +68,8 @@ type groupCancelKeys struct {
 }
 
 // groupCancelKeyPair caches the two Apps' immutable key and PEM data, including any generation
-// error. startDispatchEarlyBuilds starts it before the selected tests. Each test still creates
-// its own fake GitHub, clients and mutable state.
+// error. startDispatchEarlyBuilds starts it before the selected tests. Each test creates its own
+// fake GitHub, clients and mutable state.
 var groupCancelKeyPair = sync.OnceValues(func() (groupCancelKeys, error) {
 	encode := func(key *rsa.PrivateKey) string {
 		return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))

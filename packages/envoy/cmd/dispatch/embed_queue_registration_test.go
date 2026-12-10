@@ -72,6 +72,10 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	// Not parallel: both refusals must be observed and the peer deleted before either process
 	// gives up admission, processes.LiveWindow and one processes.HeartbeatInterval after its
 	// first refusal, on the wall clock.
+	//
+	// Both processes run at once, so the test reserves both slots before its first start, and
+	// neither start sets requireRunsAlone's marker in the environment cmdtest.Build's memo key holds.
+	dispatchSlots.reserve(t, 2)
 	database := storetest.Open(t)
 	fake := startAzureEmbeddingsFake(t)
 	ctx := context.Background()
@@ -99,8 +103,8 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	}
 	names := []string{"A", "B"}
 
-	// Wait for both positive refusals, then delete the peer immediately. The synchronous
-	// queue-launch lines show an early launch even if neither queue goroutine runs here.
+	// The synchronous queue-launch lines show an early launch even if neither queue goroutine
+	// runs here.
 	for _, name := range names {
 		named[name].awaitLog(t, registryRefusalLine)
 	}
