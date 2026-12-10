@@ -82,7 +82,8 @@ func workerBackgroundEventID(token claim.Token, generation uint64, reported time
 // fact's run is the claim's ServingRun, the issue generation its task came from, and not its
 // Generation, which counts launches and goes into the id instead.
 //
-// An architect's silence is an owner's when its issue has an open owner-keyed step:
+// An architect's silence is an owner's when its issue has an open step the owner works
+// (record.OwnerWorksPlace):
 // it is minted only over a run of its issue that started and has not ended (openRuns), once the
 // owner's silence over that run is past the bound (workflow.OwnerSilentSince, OwnerSilentPast:
 // from its last step, the run's start or the end of the run's last owner-step, whichever is

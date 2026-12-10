@@ -33,15 +33,17 @@ func ownerStepWaitRefusal(s TaskScope, pr *record.PullRequest) *intake.Refusal {
 	owner, err := record.OwnerClaim(s.issue)
 	m := pr.MergeForward
 	if err == nil && m.Agent == owner && !m.Own && record.MergeForwardOwedAt(*m, s.issue, s.standsAt()) && s.walk.Place.Kind != record.PlaceRetro {
-		return &intake.Refusal{Status: 409, Code: "OWNER_STEP_WAITS_FOR_MERGE_FORWARD", Message: "your step waits while your slot acts for the open forward merge; finish the merge and report after Legion tells the step again; nothing was recorded"}
+		return refused("OWNER_STEP_WAITS_FOR_MERGE_FORWARD", "your step waits while your slot acts for the open forward merge; finish the merge and report after Legion tells the step again; nothing was recorded").Refusal
 	}
 	return nil
 }
 
-// ownersReviewedCommit is the commit an end of the owner's review step on s records as its reviewed
-// commit, or a refusal that records nothing. It first refuses an end while the owner's own merge
-// forward holds the step (ownerStepWaitRefusal). A place with no step, or a step of another type,
-// returns no review commit. The record's merge forward has landed where landingOf answers a head:
+// reviewedCommit is the commit an end of a review step that its verdict ends on s records as its
+// reviewed commit - the owner's review step, the fresh agent of acceptance, or the reviewer of a
+// task with no pull request - or a refusal that records nothing. It first refuses an end while the
+// owner's own merge forward holds the step (ownerStepWaitRefusal). A place with no step, or a step
+// of another type, returns no review commit. The record's merge forward has landed where landingOf
+// answers a head:
 // the landing a synchronize read, or the head the pull request merged at past the head asked. An
 // explicit commit is kept as named unless that landing, or one of the record's earlier landings,
 // replaced that head (replacedOwnerHead).
@@ -53,7 +55,7 @@ func ownerStepWaitRefusal(s TaskScope, pr *record.PullRequest) *intake.Refusal {
 // which head it read. An older caller is taken as before; after a landing its omitted commit
 // records the pull request's current head. The sign-off (signOff, after every hold of the
 // acceptance) and both direct moves read this before recording the review.
-func (e *Engine) ownersReviewedCommit(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, commit string, direct, required bool) (string, *intake.Refusal, error) {
+func (e *Engine) reviewedCommit(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, commit string, direct, required bool) (string, *intake.Refusal, error) {
 	if refusal := ownerStepWaitRefusal(s, pr); refusal != nil {
 		return "", refusal, nil
 	}
@@ -61,10 +63,7 @@ func (e *Engine) ownersReviewedCommit(ctx context.Context, tx pgx.Tx, s TaskScop
 	if !found || step.Type != plan.TypeReview {
 		return "", nil, nil
 	}
-	landing := ""
-	if pr != nil && pr.MergeForward != nil {
-		landing = landingOf(pr.MergeForward.Head, pr)
-	}
+	landing := landingOf(pr)
 	landed := landing != ""
 	if landed && commit != "" {
 		m := pr.MergeForward
@@ -88,7 +87,7 @@ func (e *Engine) ownersReviewedCommit(ctx context.Context, tx pgx.Tx, s TaskScop
 			if landed {
 				message = "the forward merge landed at " + landing + "; " + message
 			}
-			return "", &intake.Refusal{Status: 409, Code: "OWNER_COMMIT_REQUIRED", Message: message}, nil
+			return "", refused("OWNER_COMMIT_REQUIRED", message).Refusal, nil
 		}
 		if landed && !required {
 			commit = pr.HeadSHA
@@ -116,14 +115,14 @@ func ownersReadCommit(w Walk, rows []record.PhaseRow, place int) string {
 // replacedOwnerHead is the refusal of a report at head, which the merge forward replaced with
 // landed: HANDOFF_HEAD_MERGED_FORWARD, naming the head the caller must read before reporting again.
 func replacedOwnerHead(head, landed string) *intake.Refusal {
-	return &intake.Refusal{Status: 409, Code: "HANDOFF_HEAD_MERGED_FORWARD", Message: fmt.Sprintf(
-		"the forward merge replaced %s with %s; read and report the landed head; nothing was recorded", head, landed)}
+	return refused("HANDOFF_HEAD_MERGED_FORWARD", fmt.Sprintf(
+		"the forward merge replaced %s with %s; read and report the landed head; nothing was recorded", head, landed)).Refusal
 }
 
 // recordOwnersReview writes commit, the commit the owner's review step on s read, onto that
 // step's row as both its reviewed head (recordReview), which its next run is told
 // (namingTheReviewRound), and the commit its report carries (HandoffCommit), which the next step
-// reads. Its caller has already judged that commit (ownersReviewedCommit). Only a commit spelled
+// reads. Its caller has already judged that commit (reviewedCommit). Only a commit spelled
 // as a head is (reviewround.IsHead) is written; another spelling leaves the row's commit unchanged.
 // The row names the owner's architect claim, and keeps verdict and summary, with CompletedAt set
 // only where either is given. The write runs in the move's transaction before its transition, so
@@ -157,11 +156,12 @@ func (e *Engine) recordOwnersReview(ctx context.Context, tx pgx.Tx, s TaskScope,
 }
 
 // ownerReviewTask gives work the review-round history of the owner's review step on s: the row
-// and entry of its own run (phaseRowOn, entryRunOn), and the other agent's review that this round
+// and entry of its own run (phaseRowIn, entryRunOn), and the other agent's review that this round
 // reads (otherReviewForRound), passed through the same namingTheReviewRound as a worker's start.
 // It changes nothing at a step not done by the owner, or at a step of another type. A later plan's
-// row or another agent's history never stands in for the owner's own run.
-func (e *Engine) ownerReviewTask(ctx context.Context, tx pgx.Tx, s TaskScope, work string) (string, error) {
+// row or another agent's history never stands in for the owner's own run. rows is the issue's
+// phases rows where the caller read them in this transaction, nil for none, which it reads then.
+func (e *Engine) ownerReviewTask(ctx context.Context, tx pgx.Tx, s TaskScope, work string, rows []record.PhaseRow) (string, error) {
 	if !ownerOfStep(s) {
 		return work, nil
 	}
@@ -170,14 +170,13 @@ func (e *Engine) ownerReviewTask(ctx context.Context, tx pgx.Tx, s TaskScope, wo
 		return work, nil
 	}
 	role := claim.Role(step.Role)
-	rows, err := e.store.Phases(ctx, tx, s.issue.Key)
-	if err != nil {
-		return "", err
+	if rows == nil {
+		var err error
+		if rows, err = e.store.Phases(ctx, tx, s.issue.Key); err != nil {
+			return "", err
+		}
 	}
-	row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, role)
-	if err != nil {
-		return "", err
-	}
+	row := phaseRowIn(rows, s.issue, s.walk, role)
 	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, role)
 	if err != nil {
 		return "", err

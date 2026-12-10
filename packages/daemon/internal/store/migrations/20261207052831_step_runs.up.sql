@@ -256,6 +256,12 @@
 -- from ended uncounted runs, so they remain runs. The way back restores the per-place markers
 -- and writes a marked count-0 ended placeholder only where no real run remains.
 --
+-- The way back drops what 20261208192307_owner_steps adds, step_starts.passed_with_pull_request
+-- and the last-pass pointer of plan_tasks with its check, and deletes that migration's version,
+-- so the roll forward runs it again after this one: that migration writes the body of
+-- step_run_role that gives the owner's steps and retros to the architect, and this way back drops
+-- the function, which this migration then writes again without that rule.
+--
 -- begin;
 -- do $$ begin
 --   if exists (select 1 from information_schema.columns where table_schema = current_schema() and table_name = 'step_starts'
@@ -369,6 +375,10 @@
 -- end $$;
 -- drop table if exists step_sign_offs;
 -- delete from schema_version where version = 20261207052831;
+-- alter table step_starts drop column if exists passed_with_pull_request;
+-- alter table plan_tasks drop constraint if exists plan_tasks_last_pass_shape, drop column if exists last_pass_generation,
+--   drop column if exists last_pass_place, drop column if exists last_pass_starts;
+-- delete from schema_version where version = 20261208192307;
 -- commit;
 create table if not exists step_sign_offs (
   issue text not null,

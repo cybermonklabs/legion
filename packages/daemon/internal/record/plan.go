@@ -947,6 +947,41 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 	return plan, nil
 }
 
+// FirstPlanRows is, for each of issues whose own generation holds plan rows, the newest version of
+// that generation's plan, as Plan reads it, and the role of the first step of the first task with no
+// needs and a step, in Plan's order of tasks and of their steps (FirstPlanRow), by issue key, in one
+// statement; an issue whose generation holds none has no entry.
+func (s *Postgres) FirstPlanRows(ctx context.Context, tx pgx.Tx, issues []Issue) (map[string]FirstPlanRow, error) {
+	keys := make([]string, len(issues))
+	generations := make([]int64, len(issues))
+	for i, issue := range issues {
+		keys[i], generations[i] = issue.Key, int64(issue.Generation)
+	}
+	rows, err := tx.Query(ctx, `select v.*, coalesce((select s.role from plan_tasks t
+			join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task
+			where t.issue = v.issue and t.generation = v.generation and cardinality(t.needs) = 0
+			order by t.task, s.position limit 1), '')
+		from unnest($1::text[], $2::bigint[]) as wanted(key, gen)
+		cross join lateral (select `+planVersionColumns+` from issue_plans
+			where issue = wanted.key and generation = wanted.gen order by version desc limit 1) v`, keys, generations)
+	if err != nil {
+		return nil, fmt.Errorf("read the first plan rows of %d issues: %w", len(issues), err)
+	}
+	defer rows.Close()
+	found := make(map[string]FirstPlanRow, len(issues))
+	for rows.Next() {
+		var row FirstPlanRow
+		if row.Version, err = scanPlanVersion(rows, &row.FirstRole); err != nil {
+			return nil, fmt.Errorf("read the first plan rows of %d issues: %w", len(issues), err)
+		}
+		found[row.Version.Issue] = row
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the first plan rows of %d issues: %w", len(issues), err)
+	}
+	return found, nil
+}
+
 // PlanStepsOf is every plan_steps row of issue, of every generation, each with the name of its agent,
 // ordered by generation, task and place: what NameAgents reads as earlier before a version's steps
 // are written (PutPlan deletes the steps of each task it gives), so a step keeps the name an earlier

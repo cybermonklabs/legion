@@ -52,7 +52,8 @@ func (e *Engine) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Is
 		return fmt.Errorf("clear the generation of %s: %w", issue.Key, err)
 	}
 	for i := range before {
-		if before[i].MergeForward == nil {
+		// ownerMergeWritten writes nothing for a record whose ask was not open.
+		if !before[i].MergeForwardOpen() {
 			continue
 		}
 		after, err := e.store.PullRequestRowByNumber(ctx, tx, before[i].Repo, before[i].Number)

@@ -31,7 +31,9 @@ var (
 // be read, the floor, a repository the issue's record has left and a pod made below
 // the workspace-merged-heads entry whose issue's record names a merged head break. The roles a
 // pod was built without and a launcher without credential checks are the two kinds a start or
-// an owner's act waits on: the new role cannot start, or the owner's new App cannot be confirmed.
+// an owner's act waits on: a role of the deployment defined since cannot start in the pod, nor
+// can a start on a task's own branch in a pod that lacks task-branch adoption, whose reason is of
+// the roles' kind too, and the owner's new App cannot be confirmed in its slot.
 // They open a round at once (DriftReasons.OpensRound) though they drain, and that round's read
 // keeps a pod that holds work.
 // A kind no declaration names breaks, and no start waits on it, since nothing shows its roles can

@@ -152,14 +152,20 @@ export type HandoffRecordFields = Pick<
   "phase" | "completionPhase" | "stepRole" | "pullRequest"
 >;
 
-/** Resolves captured evidence using the daemon's authoritative completion phase. */
+/** The second stage of a `HandoffReporter`: the report for the daemon's record of the issue and
+ * the role. */
 export type HandoffReportResolver = (
   issue: HandoffRecordFields,
   role: LegionStepRole
 ) => Promise<HandoffReport>;
 
-/** Captures raw evidence before the first daemon read. A known role narrows
- * possible writers, never the completion phase. A supplied record resolves at once. */
+/** What a completion reports, in two stages, so that Dispatch and the workspace are read before
+ * the daemon is. The call reads, before any read of the daemon, every handoff record and every jj
+ * read of the workspace the report can use, or with `role` only those of that role's report, and
+ * keeps each read's answer or failure. The function it answers takes the daemon's record of the
+ * issue and the role, and answers what `findHandoffReport` reports for them from those reads,
+ * throwing a read's failure only where that report uses the read. Given `record` and `role`, the
+ * call reads that report at once, and the function answers it. */
 export type HandoffReporter = (
   role?: LegionStepRole,
   record?: HandoffRecordFields
@@ -241,10 +247,9 @@ export function paneLatestHandoff(
   };
 }
 
-/** What a completion by `role` reports in the pane, read from `issue`, the daemon's record of the
- * issue for the claim (`findHandoffReport` with the pane's environment `env` and its Dispatch,
- * `paneLatestHandoff(file, env, cwd, session, userAgent)`), as each harness's `legion` tool asks
- * it. */
+/** The pane's `HandoffReporter`: `captureHandoffReport` with the pane's environment `env` and its
+ * Dispatch, `paneLatestHandoff(file, env, cwd, session, userAgent)`, as each harness's `legion`
+ * tool asks it. */
 export function paneHandoffReport(
   file: SessionConfigFile,
   env: NodeJS.ProcessEnv,
@@ -292,10 +297,16 @@ function pushedBranch(bookmark: string): string {
   return `remote_bookmarks(exact:${JSON.stringify(bookmark)}, exact:"origin")`;
 }
 
+/** The jj command that answers the head of `<bookmark>@origin`, and `""` when the branch is not on
+ * the remote at all: the capture reads it under the same arguments `findHandoffReport` asks for. */
+function pushedBranchHead(bookmark: string): readonly string[] {
+  return ["log", "-r", pushedBranch(bookmark), "--no-graph", "-T", "commit_id"];
+}
+
 /** The head of `<bookmark>@origin` as the pane's jj reads it in `workspace`, and `""` when the
  * branch is not on the remote at all. */
 function readPushedBranch(jj: JjRunner, bookmark: string, workspace: string): Promise<string> {
-  return jj(["log", "-r", pushedBranch(bookmark), "--no-graph", "-T", "commit_id"], workspace);
+  return jj(pushedBranchHead(bookmark), workspace);
 }
 
 /** The jj command that answers the commit the workspace stands on, `@-`. */
@@ -320,8 +331,7 @@ function carriedBranch(bookmark: string, stands: string): readonly string[] {
   return ["log", "-r", `${pushedBranch(bookmark)} & ${stands}::`, "--no-graph", "-T", "commit_id"];
 }
 
-/** Captures every input a later authoritative phase may select. Unused read
- * errors stay unused. A record supplied by a rated call keeps record-first behavior. */
+/** The `HandoffReporter` over `input`'s environment, Dispatch and jj. */
 export async function captureHandoffReport(
   input: Pick<HandoffReportInput, "env" | "latestHandoff" | "jj">,
   role?: LegionStepRole,
@@ -334,15 +344,23 @@ export async function captureHandoffReport(
   const { LEGION_ISSUE, LEGION_WORKSPACE } = input.env;
   const env = { LEGION_ISSUE, LEGION_WORKSPACE };
   const jj = input.jj ?? pathJj;
-  const records = new Map<string, Captured<LatestHandoffRecord>>();
-  for (const handoff of Object.values(FILE_BACKED)) {
-    if (role !== undefined && handoff.role !== role) continue;
-    records.set(handoff.word, await captureRead(async () => {
-      const { issue } = issueBranch(env, FOR_HANDOFF);
-      const record = await input.latestHandoff(issue, handoff.word);
-      return { id: record.id, version: record.version, body: record.body };
-    }));
-  }
+  // The Dispatch reads run beside the jj reads below, which wait for none of them: `captureRead`
+  // never rejects, so no rejection is left unhandled while the jj reads run.
+  const recordReads = Promise.all(
+    Object.values(FILE_BACKED)
+      .filter((handoff) => role === undefined || handoff.role === role)
+      .map(
+        async (handoff) =>
+          [
+            handoff.word,
+            await captureRead(async () => {
+              const { issue } = issueBranch(env, FOR_HANDOFF);
+              const record = await input.latestHandoff(issue, handoff.word);
+              return { id: record.id, version: record.version, body: record.body };
+            }),
+          ] as const
+      )
+  );
   const workspaceReads = new Map<string, Captured<string>>();
   const readJj = async (args: readonly string[]) => {
     const read = await captureRead(() =>
@@ -351,31 +369,36 @@ export async function captureHandoffReport(
     workspaceReads.set(JSON.stringify(args), read);
     return read;
   };
+  // The jj reads run one after another: each asks what the one before answered, and two jj
+  // processes at once on one workspace race on its working-copy snapshot.
   const standing = await readJj(STANDING);
   if ((role === undefined || role === FILE_BACKED.implementing?.role) && "value" in standing) {
     const branch = await captureRead(async () => issueBranch(env, FOR_HANDOFF).bookmark);
     if ("value" in branch) {
       const carried = await readJj(carriedBranch(branch.value, standing.value));
       if ("value" in carried && carried.value === "") {
-        await readJj(["log", "-r", pushedBranch(branch.value), "--no-graph", "-T", "commit_id"]);
+        await readJj(pushedBranchHead(branch.value));
       }
     }
   }
-  return (issue, actedRole) => findHandoffReport({
-    ...issue,
-    role: actedRole,
-    env,
-    latestHandoff: async (_issue, word) => {
-      const read = records.get(word);
-      if (read === undefined) throw new Error(`handoff evidence was not captured for ${word}`);
-      return capturedValue(read);
-    },
-    jj: async (args) => {
-      const read = workspaceReads.get(JSON.stringify(args));
-      if (read === undefined) throw new Error(`workspace evidence was not captured for jj ${args.join(" ")}`);
-      return capturedValue(read);
-    },
-  });
+  const records = new Map(await recordReads);
+  return (issue, actedRole) =>
+    findHandoffReport({
+      ...issue,
+      role: actedRole,
+      env,
+      latestHandoff: async (_issue, word) => {
+        const read = records.get(word);
+        if (read === undefined) throw new Error(`handoff evidence was not captured for ${word}`);
+        return capturedValue(read);
+      },
+      jj: async (args) => {
+        const read = workspaceReads.get(JSON.stringify(args));
+        if (read === undefined)
+          throw new Error(`workspace evidence was not captured for jj ${args.join(" ")}`);
+        return capturedValue(read);
+      },
+    });
 }
 
 /** A commit as a handoff record names it: 40 lower-case hexadecimal characters, the shape every

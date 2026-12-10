@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,29 +17,49 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// ownerStepsOfAnyRoleExtract is this package's copy of the queued-row block the rollback guide
+// gives under "Rolling back the release whose owner does a step of any role".
 const ownerStepsOfAnyRoleExtract = "owner_steps_way_back_extract.txt"
 
-func ownerStepsOfAnyRoleWayBack(t *testing.T) string {
+// readBefore is row's payload as the prior release's reader decodes it: a merge-forward message by
+// its fields' names, which reads a cover this release no longer writes (the review's cover of the
+// landed, which record.DecodeOutboxPayload refuses), and every other row by this release's decode.
+func readBefore(t *testing.T, row record.OutboxRow) record.OutboxPayload {
 	t.Helper()
-	text, err := os.ReadFile(ownerStepsOfAnyRoleExtract)
+	if row.Kind != record.OutboxKindMergeForward {
+		return decodedRow(t, row)
+	}
+	var message record.MergeForwardMessage
+	if err := json.Unmarshal(row.Payload, &message); err != nil {
+		t.Fatalf("decode merge-forward row %d: %v", row.ID, err)
+	}
+	return message
+}
+
+// queuedAs is payload queued on issue at at: as this release queues it (record.NewOutboxRow), or,
+// for a review that covers the landed, which no writer of this release makes and its
+// NewOutboxRow refuses, as an earlier release queued it, its JSON alone. The way back strips the
+// cover from such a row as it strips every cover.
+func queuedAs(t *testing.T, issue string, payload record.OutboxPayload, at time.Time) record.OutboxRow {
+	t.Helper()
+	if message, ok := payload.(record.MergeForwardMessage); ok && message.Step == record.MergeForwardReview && message.Covers == record.MergeForwardLanded {
+		encoded, err := json.Marshal(message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return record.OutboxRow{Kind: record.OutboxKindMergeForward, Issue: issue, Payload: encoded, NextAt: at}
+	}
+	row, err := record.NewOutboxRow(issue, payload, at)
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := string(text)
-	for strings.HasPrefix(body, "#") {
-		_, body, _ = strings.Cut(body, "\n")
-	}
-	body, ended := strings.CutPrefix(body, "\n")
-	if !ended || strings.TrimSpace(body) == "" {
-		t.Fatalf("%s has no block after its header", ownerStepsOfAnyRoleExtract)
-	}
-	return strings.TrimRight(body, "\n")
+	return row
 }
 
 // This is the prior release's strict reader, not a claim that its binary ran.
 func refusedBeforeOwnerStepsOfAnyRole(t *testing.T, row record.OutboxRow) string {
 	t.Helper()
-	switch value := decodedRow(t, row).(type) {
+	switch value := readBefore(t, row).(type) {
 	case record.SuperviseRequest:
 		if !slices.Contains([]record.SuperviseOp{"start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop"}, value.Op) {
 			return fmt.Sprintf("unknown supervise operation %q", value.Op)
@@ -109,7 +128,7 @@ func TestTheOwnerDoesAStepWayBackLeavesItsProjectOnlyRowsTheReleaseBeforeReads(t
 			{"acceptance hold", record.MergeForwardMessage{Role: claim.RoleAcceptance, Claim: token(claim.RoleArchitect), Step: record.MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Accepting, PullRequest: 42, Why: record.ConflictCheckNotGreen}, drop},
 		}
 	}
-	scoped := ownerStepsOfAnyRoleWayBack(t)
+	scoped := extractBlock(t, ownerStepsOfAnyRoleExtract)
 	unscoped := strings.ReplaceAll(scoped, ownerStepsProjectPredicate, "")
 	if unscoped == scoped {
 		t.Fatal("rollback has no project predicate for its control")
@@ -127,10 +146,7 @@ func TestTheOwnerDoesAStepWayBackLeavesItsProjectOnlyRowsTheReleaseBeforeReads(t
 			var rows []stored
 			for _, project := range []string{"LEGION", "OTHER"} {
 				for _, q := range rowsOf(project) {
-					row, err := record.NewOutboxRow(project+"-208", q.payload, at)
-					if err != nil {
-						t.Fatal(err)
-					}
+					row := queuedAs(t, project+"-208", q.payload, at)
 					if refused := refusedBeforeOwnerStepsOfAnyRole(t, row); (refused != "") != (q.action != keep) {
 						t.Fatalf("prior reader of %s = %q", q.name, refused)
 					}
@@ -169,11 +185,8 @@ func TestTheOwnerDoesAStepWayBackLeavesItsProjectOnlyRowsTheReleaseBeforeReads(t
 					message.Covers = ""
 					want = message
 				}
-				before, err := record.NewOutboxRow(row.Issue, want, at)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !reflect.DeepEqual(decodedRow(t, row), decodedRow(t, before)) {
+				before := queuedAs(t, row.Issue, want, at)
+				if !reflect.DeepEqual(readBefore(t, row), readBefore(t, before)) {
 					t.Errorf("%s of %s changed payload to %s, want %+v", q.name, q.project, payload, want)
 				}
 				if refused := refusedBeforeOwnerStepsOfAnyRole(t, row); rolledBack && refused != "" {

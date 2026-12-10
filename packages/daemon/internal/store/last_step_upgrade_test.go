@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -19,46 +18,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-const lastStepMigration = 20261208192307
 const retroHead = "1111111111111111111111111111111111111111"
 
 type lastStepRig struct {
-	t       *testing.T
-	st      *store.Store
-	records *record.Postgres
-	engine  *workflow.Engine
-	booted  bool
+	storeRig
+	engine *workflow.Engine
+	booted bool
 }
 
 func releaseBeforeLastStep(t *testing.T) *lastStepRig {
 	t.Helper()
-	st, err := store.Open(t.Context(), testdb.Database(t, "legion_last_step_upgrade"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
-	if _, err := st.Migrate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	records := record.NewStore()
-	return &lastStepRig{t: t, st: st, records: records, engine: workflow.New(records, workflow.Config{Project: "LEGION", Repositories: refusedRepositories{}, Steps: config.DesignGateRootIssues.Steps(), Clock: time.Now, ProductionCheckRole: claim.RoleTester, ProductionCheckBound: time.Hour}, slog.New(slog.DiscardHandler))}
-}
-func (r *lastStepRig) exec(sql string, args ...any) {
-	r.t.Helper()
-	if _, err := r.st.Pool().Exec(r.t.Context(), sql, args...); err != nil {
-		r.t.Fatalf("%s: %v", sql, err)
-	}
-}
-func (r *lastStepRig) write(what string, put func(context.Context, pgx.Tx) error) {
-	r.t.Helper()
-	if err := store.Transact(r.t.Context(), r.st.Pool(), put); err != nil {
-		r.t.Fatalf("%s: %v", what, err)
-	}
+	base := newStoreRig(t)
+	return &lastStepRig{storeRig: base, engine: workflow.New(base.records, workflow.Config{Project: "LEGION", Repositories: refusedRepositories{}, Steps: config.DesignGateRootIssues.Steps(), Clock: time.Now, ProductionCheckRole: claim.RoleTester, ProductionCheckBound: time.Hour}, slog.New(slog.DiscardHandler))}
 }
 func (r *lastStepRig) issue(key, parent string, at phase.Phase, hold *record.Hold) {
 	r.t.Helper()
@@ -186,9 +161,9 @@ func (r *lastStepRig) dropPullRequest(key string) {
 	r.exec(`delete from pull_requests where issue=$1`, key)
 }
 
-// Seed through the current prerequisite's real helpers, then remove only this
-// migration's nullable additions and version before its first boot. The seeded
-// tasks and runs are as the schema before this migration holds them, converted defaults among them.
+// boot seeds the rows, then, before the first boot, drops what migration 20261208192307 adds and
+// its schema_version row, so the boot migrates over the schema before that migration. The seeded
+// tasks and runs are as that schema holds them, converted defaults among them.
 func (r *lastStepRig) boot() int {
 	r.t.Helper()
 	if !r.booted {
@@ -206,15 +181,7 @@ func (r *lastStepRig) boot() int {
 }
 func (r *lastStepRig) wayBack() {
 	r.t.Helper()
-	raw, err := os.ReadFile("owner_steps_way_back_extract.txt")
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	body := string(raw)
-	for strings.HasPrefix(body, "#") {
-		_, body, _ = strings.Cut(body, "\n")
-	}
-	r.exec(strings.ReplaceAll(body, "<PROJECT>", "LEGION"))
+	r.exec(strings.ReplaceAll(store.ExtractBlock(r.t, "owner_steps_way_back_extract.txt"), "<PROJECT>", "LEGION"))
 }
 func (r *lastStepRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()

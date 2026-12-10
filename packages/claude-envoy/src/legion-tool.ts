@@ -45,8 +45,7 @@ export interface LegionToolRuntime {
   readonly daemon: LegionDaemonClient
   /** The pane's registered claim, or undefined while its boot is still registering. */
   readonly claim: () => ClaimCapability | undefined
-  /** Captures evidence before the first daemon request. The shared resolver
-   * selects its authoritative completion phase and preserves evidence on retry. */
+  /** The pane's `HandoffReporter` (`paneHandoffReport`). */
   readonly handoffReport: HandoffReporter
   /** The head of `legion/<issue>@origin` a `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. */

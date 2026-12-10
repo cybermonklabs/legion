@@ -68,20 +68,23 @@ func seedRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, ta
 	at := stepClock
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
-		id := storedTaskID(t, tx, records, key, generation, task)
 		stored, err := records.Plan(t.Context(), tx, key, generation)
 		if err != nil {
 			return err
 		}
+		if stored == nil {
+			t.Fatalf("%s holds no plan at generation %d", key, generation)
+		}
+		planned, ok := stored.TaskOf(task)
+		if !ok {
+			t.Fatalf("the plan of %s at generation %d holds no task %s", key, generation, task)
+		}
 		// The kept record names the step's work role and type, as every start writes it
 		// (stepWrite), so a run under the owner's claim says which step's work it does.
-		var steps []record.PlanStep
-		if stored != nil {
-			steps = stored.Steps[task]
-		}
-		placed := record.TaskPlace{Kind: record.PlaceStep, Position: position}
+		steps := stored.Steps[task]
+		placed := stepPlace(position)
 		step, _ := record.StepAt(steps, placed)
-		run, err := records.StartRun(t.Context(), tx, id, stepPlace(position), record.RunStart{Claim: token,
+		run, err := records.StartRun(t.Context(), tx, planned.ID, placed, record.RunStart{Claim: token,
 			StartedAt: at, Record: func(ref record.StepRef) record.StepRecord {
 				return record.StepRecord{ID: StepID(key, generation, ref.Place(), ref.Starts()), Task: task, Step: position, Kind: record.PlaceStep,
 					Role: string(record.ReportRole(steps, placed)), Type: string(step.Type), Agent: string(token), Generation: generation, StartedAt: &at}

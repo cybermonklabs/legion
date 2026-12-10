@@ -1,11 +1,9 @@
 package workflow
 
 import (
-	"context"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -22,9 +20,7 @@ func freshAgentAccepting(t *testing.T, pool *pgxpool.Pool, engine *Engine) recor
 	t.Helper()
 	root := stepRoot(t, pool, phase.Reviewing)
 	seedStepsAt(t, pool, root.Key, root.Generation, 2, nil, "implementer", "reviewer", "acceptance")
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.markRunStarted(ctx, tx, root)
-	})
+	markedRunStarted(t, pool, engine, root)
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Accepting, stepPlace(3))
 	if starts := roleStartsOf(t, pool, root.Key, claim.RoleAcceptance); len(starts) != 1 {
@@ -55,8 +51,8 @@ func acceptanceVerdict(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, ve
 // report, applied once the issue beneath has left, starts the merge beside the retro. A fail at X
 // followed by a push to Y gives the acceptance's next run a task that names the commit its run
 // before read, ` Last reviewed commit: X.`; the reviewed commit cleared between runs fails that
-// row. The existing no-PR fail/pass sequence and refusal of an owner's sign-off of a fresh
-// acceptance stay as another row.
+// row. Another row holds the no-PR fail and pass in turn, and the refusal of an owner's sign-off of
+// a fresh acceptance.
 func TestAFreshAgentOfAcceptanceEndsByItsVerdict(t *testing.T) {
 	t.Parallel()
 	t.Run("the fail returns the work to step 1", func(t *testing.T) {
@@ -83,8 +79,9 @@ func TestAFreshAgentOfAcceptanceEndsByItsVerdict(t *testing.T) {
 		ownerStepAgain(t, pool, engine, root.Key, "head-2")
 		move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, stepPlace(3))
-		if line := reviewround.CommitLabel + ": " + reportedCommit + "."; !strings.Contains(lastStartOf(t, pool, root.Key, claim.RoleAcceptance).Task, line) {
-			t.Fatalf("the acceptance's next run's task = %q, want it to hold %q", lastStartOf(t, pool, root.Key, claim.RoleAcceptance).Task, line)
+		next := lastStartOf(t, pool, root.Key, claim.RoleAcceptance)
+		if line := reviewround.CommitLabel + ": " + reportedCommit + "."; !strings.Contains(next.Task, line) {
+			t.Fatalf("the acceptance's next run's task = %q, want it to hold %q", next.Task, line)
 		}
 	})
 	t.Run("the pass starts the retro beside the merge", func(t *testing.T) {
@@ -138,11 +135,11 @@ func TestAFreshAgentOfAcceptanceEndsByItsVerdict(t *testing.T) {
 		// The outbox keeps one queued start of a phase worker per wait (record.Store.EnqueueStart
 		// takes the undelivered one out), so the fresh agent's next run is the newest start: its
 		// entry 2, naming the commit the failed run reviewed.
-		starts := roleStartsOf(t, pool, root.Key, claim.RoleAcceptance)
-		if len(starts) == 0 || starts[len(starts)-1].Entry != 2 || !strings.Contains(starts[len(starts)-1].Task, "Last reviewed commit: "+stepHead+".") {
-			t.Fatalf("fresh acceptance next task = %+v", starts)
+		next := lastStartOf(t, pool, root.Key, claim.RoleAcceptance)
+		if next.Entry != 2 || !strings.Contains(next.Task, reviewround.CommitLabel+": "+stepHead+".") {
+			t.Fatalf("fresh acceptance next task = %+v", next)
 		}
 		mustTake(t, "fresh pass", featureReport(t, pool, engine, "fresh-pass", root.Key, "a", claim.RoleAcceptance, 2, "pass", stepHead))
-		assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.ReportedPlace(0))
+		assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 	})
 }

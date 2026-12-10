@@ -8,14 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// toldMark is the mark of whom a merge-forward ask reached, as the record of the pull request holds
-// it (record.MergeForward.Told): the launch and the session of the owner's claim, the one rule of
-// told an owner-step's run holds too (record.OwnerTold).
-type toldMark struct {
-	Launch  uint64 `json:"launch"`
-	Session string `json:"session"`
-}
-
 // An ask delivered to the owner records whom it reached by the one rule an owner-step's run records
 // it by: the launch and the session of the owner's claim as it was read before the publish. On
 // `implementer:owner reviewer` the reviewer reports at the conflicting head with no decision and
@@ -29,10 +21,10 @@ func TestAnAskToTheOwnerRecordsWhomItReachedAsAnOwnerStepDoes(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		session string
-		want    toldMark
+		want    record.OwnerTold
 	}{
-		{name: "a claim that runs in a session", session: ownerHoldSession, want: toldMark{Launch: ownerHoldLaunch, Session: ownerHoldSession}},
-		{name: "a claim that recorded no session", want: toldMark{Launch: ownerHoldLaunch}},
+		{name: "a claim that runs in a session", session: ownerHoldSession, want: record.OwnerTold{Launch: ownerHoldLaunch, Session: ownerHoldSession}},
+		{name: "a claim that recorded no session", want: record.OwnerTold{Launch: ownerHoldLaunch}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -48,7 +40,7 @@ func TestAnAskToTheOwnerRecordsWhomItReachedAsAnOwnerStepDoes(t *testing.T) {
 			if err := r.pool.QueryRow(context.Background(), "select coalesce(merge_forward->'told', 'null'::jsonb) from pull_requests where issue = 'LEGION-1'").Scan(&raw); err != nil {
 				t.Fatalf("read the told mark of LEGION-1's merge forward: %v", err)
 			}
-			var got toldMark
+			var got record.OwnerTold
 			if err := json.Unmarshal(raw, &got); err != nil || got != tc.want {
 				t.Fatalf("the merge forward's told mark is %s (%v), want %+v", raw, err, tc.want)
 			}

@@ -473,7 +473,7 @@ func (e *Engine) CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, trees []str
 		if err := QueueCatchUp(ctx, tx, e.store, e.cfg.Steps, *root, launches[key], "", now); err != nil {
 			return err
 		}
-		if err := e.tellOwedAfterCatchUp(ctx, tx, *root, launches[key], toldByTreeCatchUp); err != nil {
+		if err := e.tellOwedAfterCatchUp(ctx, tx, *root, nil, launches[key], toldByTreeCatchUp); err != nil {
 			return err
 		}
 	}

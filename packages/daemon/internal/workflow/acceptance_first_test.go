@@ -20,7 +20,7 @@ func acceptingFirst(t *testing.T, pool *pgxpool.Pool, engine *Engine, words ...s
 	return root
 }
 
-// assertStoppedAtTheAcceptance fails unless key's task a stopped at step 1, the acceptance that
+// assertStoppedAtTheAcceptance fails unless key's task a is stopped at step 1, the acceptance that
 // failed, held task-stopped from accepting, with one task-stopped notice of that step's role and
 // phase.
 func assertStoppedAtTheAcceptance(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
@@ -46,9 +46,9 @@ func assertStoppedAtTheAcceptance(t *testing.T, pool *pgxpool.Pool, engine *Engi
 // agent of acceptance (acceptance).
 //
 // The control is the acceptance read as accepting the step before its place alone: the pass of
-// either fails as an error on every retry, and the task never leaves step 1. The existing
-// single-step fresh acceptance rows also stay: its pass starts its no-PR retro, its fail stops at
-// the same place, and its stored run and start name a fresh acceptance claim, never the owner.
+// either fails as an error on every retry, and the task never leaves step 1. The fresh agent's
+// single-step acceptance: its pass starts its no-PR retro, its fail stops at the same place, and its
+// stored run and start name a fresh acceptance claim, never the owner.
 func TestAnAcceptanceWithNoStepBeforeItPassesAndFails(t *testing.T) {
 	t.Parallel()
 	t.Run("the owner's pass moves on to step 2", func(t *testing.T) {
@@ -103,7 +103,7 @@ func TestAnAcceptanceWithNoStepBeforeItPassesAndFails(t *testing.T) {
 			}
 			mustTake(t, "first acceptance verdict", featureReport(t, pool, engine, "accepted-"+verdict, root.Key, "a", claim.RoleAcceptance, 1, verdict, stepHead))
 			if verdict == "pass" {
-				assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.ReportedPlace(0))
+				assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 			} else {
 				assertStoppedAtTheAcceptance(t, pool, engine, root.Key)
 			}

@@ -89,6 +89,11 @@ type workflowRuntime struct {
 	// through the engine (workflow.Engine.CatchUpTheTreesOwed) and is composed under the engine's
 	// own steps, not these. The empty list gates no step (config.Gates.Steps).
 	gatedSteps []record.DesignStep
+	// firstSteps is how the controller tick's judgement of the line predicts where each admitted
+	// issue's first step starts (blockers.WaitedOn): the engine's own (workflow.Engine.FirstSteps),
+	// so the tick, the admission pass and the state judge one first phase of each issue. The zero
+	// value, a runtime a test builds by hand, predicts none.
+	firstSteps record.FirstSteps
 	// bootRecord is this boot's daemon_boot row, which openWorkflow writes in bootStore before any
 	// fact, in the transaction of the reset after an earlier release's boot (recordBoot). While it
 	// is set the runtime answers for the row's stamp: a boot that returns before run takes the row
@@ -969,7 +974,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// already seen (Engine.dispatchIssue), which is exactly the blocked-by-only edit the mirror
 	// exists for, and admission runs second in any case.
 	w.handlers, w.reviewAppLogin = admit.Handlers(w.records, cfg.Project, w.engine, w.admission), reviewAppLogin
-	w.gatedSteps = cfg.Gates.Steps()
+	w.gatedSteps, w.firstSteps = cfg.Gates.Steps(), w.engine.FirstSteps()
 	// The boot records itself, with the reset after an earlier release's boot, before its first
 	// write of a record and before any fact (recordBoot). A step after it that fails stamps the row
 	// it recorded, as the runtime's stop does on a failure after openWorkflow returns
@@ -2916,9 +2921,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.workspaceHeld = workspaceHeldBy(supervision.supervisor.deps.Runtime, w.stateDir)
 }
 
-// openRuns is, for each of issues that holds one, the run of a step that started and has not
-// ended whose start wrote the latest moment, read in one read-only transaction: what the silence
-// sweep keys an idle owner's fact on (supervision.openRuns, ownersSilent).
+// openRuns is, for each of issues that holds one, the open run of the issue's architect whose start
+// wrote the latest moment, read in one read-only transaction: what the silence sweep keys an idle
+// owner's fact on (supervision.openRuns, ownersSilent).
 func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[string]record.Run, error) {
 	open := make(map[string]record.Run, len(issues))
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

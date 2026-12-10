@@ -41,43 +41,26 @@ func ownerFailed(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, n
 }
 func startsRan(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
-	if _, err := pool.Exec(t.Context(), `delete from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'start'`, key); err != nil {
-		t.Fatal(err)
-	}
-}
-func controllerWorkerDied(t *testing.T, pool *pgxpool.Pool, key string) int {
-	t.Helper()
-	var count int
-	if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'worker-died'`, string(record.OutboxKindControllerNotice), key).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	return count
+	execSQL(t, pool, `delete from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'start'`, key)
 }
 
 // controllerWorkerDiedReasons is the reason of each worker-died the controller's outbox holds for
 // key, oldest first.
 func controllerWorkerDiedReasons(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select payload->>'reason' from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'worker-died' order by id`,
-		string(record.OutboxKindControllerNotice), key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reasons, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	return reasons
+	return outboxStrings(t, pool, `select payload->>'reason' from outbox where kind = 'controller_notice' and issue = $1 and payload->>'kind' = 'worker-died' order by id`, key)
 }
+
 func ownerReportsStep1(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
-	owner := claim.Token(treeRoleToken(t, key, claim.RoleArchitect))
+	owner := subArchitect(t, key)
 	mustTake(t, "owner implementation", applyFacts(t, pool, engine)("owner-step-1", ownerReportAt(t, pool, engine, key, owner, claim.RoleImplementer, 1, "implement-"+key)))
 }
 
 func TestAChildsOwnArchitectThatFailsAtItsOwnStepIsStartedAgainAndToldTheStep(t *testing.T) {
 	t.Parallel()
 	t.Run("at its own step", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		engine := returnEngine()
 		child := ownerAtItsStep(t, pool, engine)
@@ -95,6 +78,7 @@ func TestAChildsOwnArchitectThatFailsAtItsOwnStepIsStartedAgainAndToldTheStep(t 
 		}
 	})
 	t.Run("control: another worker's step", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		engine := returnEngine()
 		stepRoot(t, pool, phase.Implementing)
@@ -115,6 +99,7 @@ func TestAnOwnerThatFailsAgainAtItsOwnStepIsStartedAgainEachTime(t *testing.T) {
 	t.Parallel()
 	for _, rootOwner := range []bool{false, true} {
 		t.Run(fmt.Sprint("root: ", rootOwner), func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
 			engine := returnEngine()
 			var issue record.Issue
@@ -149,8 +134,8 @@ func TestAnOwnerThatFailsAgainAtItsOwnStepIsStartedAgainEachTime(t *testing.T) {
 					wantCopies = n
 				}
 				reasons := controllerWorkerDiedReasons(t, pool, issue.Key)
-				if copies := controllerWorkerDied(t, pool, issue.Key); copies != wantCopies || len(reasons) != wantCopies {
-					t.Fatalf("failure %d controller copies = %d, want %d", n, copies, wantCopies)
+				if len(reasons) != wantCopies {
+					t.Fatalf("failure %d controller copies = %d, want %d", n, len(reasons), wantCopies)
 				}
 				for _, reason := range reasons {
 					if !strings.Contains(reason, "It is the owner of LEGION-208's step at its own step, which only it is told") || !strings.Contains(reason, "ask whether to park LEGION-208") {
@@ -175,7 +160,7 @@ func TestTheOperatorsRetryOfAnOwnerWhoseStepIsStillQueuedTellsNothingMore(t *tes
 	if len(told) != 1 {
 		t.Fatalf("initial queued owner notice = %+v", told)
 	}
-	token := claim.Token(treeRoleToken(t, child.Key, claim.RoleArchitect))
+	token := subArchitect(t, child.Key)
 	mustTake(t, "operator retry", applyOwned(t, pool, engine, "operator-retry", intake.RestartPhase{Issue: child.Key, Role: claim.RoleArchitect, Claim: token}))
 	if again := ownerSteps(t, pool, child.Key); len(again) != 1 || again[0].Reason != told[0].Reason {
 		t.Fatalf("retry doubled notice: %+v", again)
@@ -186,6 +171,7 @@ func TestAStaleOwnerStepOfAnotherRunHoldsBackNoTellingOfTheOpenRun(t *testing.T)
 	t.Parallel()
 	for _, retry := range []bool{false, true} {
 		t.Run(fmt.Sprint("operator retry: ", retry), func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
 			engine := returnEngine()
 			child := ownerAtItsStep(t, pool, engine)
@@ -193,7 +179,7 @@ func TestAStaleOwnerStepOfAnotherRunHoldsBackNoTellingOfTheOpenRun(t *testing.T)
 				return engine.notice(ctx, tx, child.Key, record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleImplementer, Phase: phase.Implementing, Reason: "earlier run", OwnerStep: &record.NoticeStep{Task: "a", Kind: record.PlaceStep, Place: 1, Starts: 0}})
 			})
 			if retry {
-				token := claim.Token(treeRoleToken(t, child.Key, claim.RoleArchitect))
+				token := subArchitect(t, child.Key)
 				mustTake(t, "operator retry", applyOwned(t, pool, engine, "operator-retry", intake.RestartPhase{Issue: child.Key, Role: claim.RoleArchitect, Claim: token}))
 			} else {
 				claimReady(t, pool, engine, child.Key, claim.RoleArchitect, 2)
@@ -203,5 +189,28 @@ func TestAStaleOwnerStepOfAnotherRunHoldsBackNoTellingOfTheOpenRun(t *testing.T)
 				t.Fatalf("stale notice suppressed current run: %+v", told)
 			}
 		})
+	}
+}
+
+// A failed owner's restart counts a start of its claim already queued for the phase its issue
+// stands in (record.StandsAt), as a re-admission queues one for the architect of a child in the
+// middle of a phase (admit's startMidPhaseMembers), so it queues no second start beside it:
+// LEGION-209's own architect fails at its own step, `implementer:owner` in implementing, with one
+// start of its claim queued for implementing and none other.
+//
+// The control: the restart that counted a queued start of accepting alone queued a plain start
+// beside the one for implementing.
+func TestAFailedOwnerAtItsStepCountsTheStartQueuedForItsPhase(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	child := ownerAtItsStep(t, pool, engine)
+	startsRan(t, pool, child.Key)
+	queued := record.SuperviseRequest{Op: "start", Tree: child.Tree, Role: claim.RoleArchitect,
+		Generation: child.GenerationOf("start", claim.RoleArchitect), Phase: phase.Implementing}
+	seedRecord(t, pool, func(tx pgx.Tx) error { return engine.enqueue(context.Background(), tx, child.Key, queued) })
+	ownerFailed(t, pool, engine, child.Key, 1)
+	if got := architectStartsOf(t, pool, child.Key); len(got) != 1 || got[0].Phase != phase.Implementing {
+		t.Fatalf("the restart left the architect's starts %+v, want the one queued for implementing alone", got)
 	}
 }

@@ -16,6 +16,9 @@ import {
   LEGION_HELD_REASONS,
   LEGION_PHASE_BACKWARD_TARGETS,
   LEGION_PHASES,
+  LEGION_PLAN_RATING_LEAST,
+  LEGION_PLAN_RATING_MOST,
+  LEGION_PLAN_REASON_MAX,
   LEGION_WORKFLOW_PHASES,
   LegionActivityRequest,
   LegionAgentActionResponse,
@@ -87,9 +90,6 @@ import {
 import { DISPATCH_KEY_PATTERN, isStepRole, LEGION_ROLES, roleToken } from "./legion-roles";
 import { PlanRatingCases } from "./plan-rating-cases";
 
-
-// The named Legion API check also runs the owner-step request inventory.
-import "./owner-steps.test";
 test("a look's report names its check and carries no step's record or commit", () => {
   const report = {
     grantId: "grant",
@@ -2470,7 +2470,19 @@ test("a backward move may name its issue", () => {
 // of any other shape is refused, as the daemon refuses it (`INVALID_COMMIT`).
 test("sign_off and request_backward_move take an optional commit spelled as a head", () => {
   const head = "c0ffee".padEnd(40, "0");
-  const malformed = ["", head.slice(1), head.toUpperCase(), `${head}0`, "g".repeat(40), 40];
+  const malformed = [
+    "",
+    head.slice(1),
+    head.slice(0, 12),
+    head.slice(0, 39),
+    head.toUpperCase(),
+    `${head}0`,
+    ` ${head}`,
+    "g".repeat(40),
+    40,
+    1,
+    null,
+  ];
   const move = {
     grantId: "grant-208",
     to: "implementing",
@@ -2487,6 +2499,15 @@ test("sign_off and request_backward_move take an optional commit spelled as a he
   expect(LegionSignOffRequest.safeParse({ ...signOff, commit: head }).success).toBeTrue();
   for (const commit of malformed) {
     expect(LegionSignOffRequest.safeParse({ ...signOff, commit }).success).toBeFalse();
+  }
+  for (const [schema, base] of [
+    [LegionPhaseBackwardRequest, move],
+    [LegionSignOffRequest, signOff],
+  ] as const) {
+    expect(schema.parse(base)).toEqual(base);
+    for (const commit of [head, "0".repeat(40)]) {
+      expect(schema.parse({ ...base, commit })).toEqual({ ...base, commit });
+    }
   }
 });
 
@@ -2798,6 +2819,125 @@ test("the owner's report of its step names its grant, issue, step, task, run and
       LegionCompleteStepRequest.safeParse(refused).success,
       JSON.stringify(refused)
     ).toBeFalse();
+  }
+  // Each value of the report's shape parses to itself, and each value of another shape is refused.
+  const required = {
+    grantId: "grant-208",
+    issue: "LEGION-208",
+    step: 2,
+    task: "a",
+    run: 1,
+    summary: "Reported the owner's step.",
+  };
+  expect(LegionCompleteStepRequest.parse(required)).toEqual(required);
+  expect(LegionCompleteStepRequest.parse({ ...required, run: 0 })).toEqual({ ...required, run: 0 });
+  for (const field of ["step", "run"] as const) {
+    for (const value of [-1, 1.5, "1", null, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(
+        LegionCompleteStepRequest.safeParse({ ...required, [field]: value }).success,
+        `${field}: ${String(value)}`
+      ).toBeFalse();
+    }
+  }
+  for (const field of ["grantId", "task", "summary", "handoffId"] as const) {
+    for (const value of ["", 1, null]) {
+      expect(
+        LegionCompleteStepRequest.safeParse({ ...required, [field]: value }).success,
+        `${field}: ${String(value)}`
+      ).toBeFalse();
+    }
+  }
+  for (const issue of ["", "not-an-issue", 208, null]) {
+    expect(LegionCompleteStepRequest.safeParse({ ...required, issue }).success).toBeFalse();
+  }
+  const head = "abcdef0123".repeat(4);
+  const reported = {
+    ...required,
+    verdict: "fail" as const,
+    commit: head,
+    handoffId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b",
+    handoffVersion: 1,
+    returnTo: 2,
+    planRating: 3,
+    planReason: "The tester found the case the plan omitted.",
+  };
+  expect(LegionCompleteStepRequest.parse(reported)).toEqual(reported);
+  for (const commit of [
+    "",
+    head.slice(0, 12),
+    head.toUpperCase(),
+    "g".repeat(40),
+    `${head}0`,
+    1,
+    null,
+  ]) {
+    expect(LegionCompleteStepRequest.safeParse({ ...reported, commit }).success).toBeFalse();
+  }
+  for (const verdict of ["pass", "fail"] as const) {
+    expect(LegionCompleteStepRequest.parse({ ...required, verdict })).toEqual({
+      ...required,
+      verdict,
+    });
+  }
+  for (const verdict of ["", "pending", "approved", null]) {
+    expect(LegionCompleteStepRequest.safeParse({ ...required, verdict }).success).toBeFalse();
+  }
+  for (const field of ["handoffVersion", "returnTo"] as const) {
+    expect(LegionCompleteStepRequest.parse({ ...reported, [field]: 1 })).toEqual({
+      ...reported,
+      [field]: 1,
+    });
+    for (const value of [0, -1, 1.5, "1", null]) {
+      expect(
+        LegionCompleteStepRequest.safeParse({ ...reported, [field]: value }).success
+      ).toBeFalse();
+    }
+  }
+  for (const verdict of [undefined, "pass"]) {
+    expect(
+      LegionCompleteStepRequest.safeParse({ ...required, verdict, returnTo: 1 }).success
+    ).toBeFalse();
+  }
+  const rated = { ...required, step: 0, planRating: 3, planReason: "The plan covered the work." };
+  expect(LegionCompleteStepRequest.parse(rated)).toEqual(rated);
+  for (const planRating of [LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST]) {
+    expect(LegionCompleteStepRequest.parse({ ...rated, planRating })).toEqual({
+      ...rated,
+      planRating,
+    });
+  }
+  for (const planRating of [
+    LEGION_PLAN_RATING_LEAST - 1,
+    LEGION_PLAN_RATING_MOST + 1,
+    -1,
+    1.5,
+    "3",
+    null,
+  ]) {
+    expect(LegionCompleteStepRequest.safeParse({ ...rated, planRating }).success).toBeFalse();
+  }
+  for (const planReason of [
+    "r",
+    "a".repeat(LEGION_PLAN_REASON_MAX),
+    "😀".repeat(LEGION_PLAN_REASON_MAX),
+  ]) {
+    expect(LegionCompleteStepRequest.parse({ ...rated, planReason })).toEqual({
+      ...rated,
+      planReason,
+    });
+  }
+  for (const planReason of [
+    "",
+    " \t\n",
+    "a".repeat(LEGION_PLAN_REASON_MAX + 1),
+    "😀".repeat(LEGION_PLAN_REASON_MAX + 1),
+    1,
+    null,
+  ]) {
+    expect(LegionCompleteStepRequest.safeParse({ ...rated, planReason }).success).toBeFalse();
+  }
+  for (const rating of [{ planRating: 3 }, { planReason: "The plan covered the work." }]) {
+    expect(LegionCompleteStepRequest.safeParse({ ...required, ...rating }).success).toBeFalse();
   }
 });
 
@@ -4021,7 +4161,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // (`withoutPodHold`); contract 250's, which takes `priority` off each issue and off its
   // `waitingLine`; contract 256's, which takes `lastDeathAt` and `lastStartFailureAt` off each
   // claim view; and contract 275's, which takes `dispatchCredential` off the state. Above them
-  // stand nine entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
+  // stand ten entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
   // the `gatedSteps` of each issue with a step on an ancestor's basis (`api`'s `withoutGateBasis`);
   // the state-seq entry's, entry 20261125174131's (dispatch://INFRA-3931), which takes `stateSeq`,
   // `stateId` and `stateRun` off the daemon block; the P0 start's, entry 20261125181047's, which
@@ -4037,8 +4177,9 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // reads them (`belowDeploymentRoles`); the start-wait token's, entry 20261203092931's
   // (`startWaitTokenContract`), which serves each issue's `startWaitsForPod` as the roles of its
   // starts (`withoutStartWaitTokens`), a list the start-waits-for-pod entry's band already leaves off
-  // below this caller; and the slots-reading entry's, which takes off `admission.slots`, `rank`,
-  // `rootRank`, and each slot's `state` and `since`.
+  // below this caller; the place-role entry's, entry 20261208191456's (`placeRoleContract`), which
+  // serves each issue without its `placeRole` (`withoutPlaceRole`); and the slots-reading entry's,
+  // which takes off `admission.slots`, `rank`, `rootRank`, and each slot's `state` and `since`.
   // So the golden's issues, rows, claim views and daemon block are compared without them. One
   // value strip stands above 199 as well: `caches`, the source of the repository-cache-room row,
   // arrived at contract 213, so that row is served here without its `source`, every other field of
@@ -4093,7 +4234,8 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       // added (the daemon's `withoutResolvedPriority`), a caller below the repository correction's
       // entry without the four it added, a caller below the claim-left entry without its
       // `claimLeft` (the daemon's `withoutClaimLeft`), a caller below start-waits-for-pod without
-      // `startWaitsForPod`, and a caller below production-checks without its two lists.
+      // `startWaitsForPod`, a caller below production-checks without its two lists, and a caller
+      // below the place-role entry without its `placeRole` (the daemon's `withoutPlaceRole`).
       const {
         podHold: _podHold,
         priority: _priority,
@@ -4105,6 +4247,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         repoChangeReason: _repoChangeReason,
         claimLeft: _claimLeft,
         productionChecks: _productionChecks,
+        placeRole: _placeRole,
         startWaitsForPod: _startWaitsForPod,
         ...kept
       } = issue;

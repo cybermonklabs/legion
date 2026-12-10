@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,7 +14,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -37,14 +37,7 @@ func slotHoldsOneApp(t *testing.T, r *retroOutboxRig, held *atomic.Value) {
 
 // published is every topic the rig's publisher was given a publish for, in order.
 func (r *retroOutboxRig) published() []string {
-	publisher := r.runner.notices.(*outboxPublisher)
-	publisher.mu.Lock()
-	defer publisher.mu.Unlock()
-	var topics []string
-	for _, published := range publisher.publish {
-		topics = append(topics, published.topic)
-	}
-	return topics
+	return r.runner.notices.(*outboxPublisher).topics()
 }
 
 // The owner's retro after a close of a run whose last step of the type implementation was the
@@ -95,7 +88,7 @@ func TestTheOwnersRetroAfterACloseIsToldOnceItsSlotHoldsTheImplementApp(t *testi
 			stood.Generation = tc.run
 			r.seedRetroPlan(stood, owner, "implementer:owner reviewer")
 			if tc.closedAt != tc.run {
-				r.registerPlan(closed, "tester")
+				r.putWaitingPlan(closed, "tester")
 			}
 			run := r.openRetroAfterClose(stood, owner)
 			var held atomic.Value
@@ -131,7 +124,7 @@ func TestTheOwnersRetroAfterACloseIsToldOnceItsSlotHoldsTheImplementApp(t *testi
 			if got := r.published(); len(got) != 0 {
 				t.Fatalf("the retro's owner-step published %v while the owner's slot holds the review App, want nothing", got)
 			}
-			if got := slotCalls(r.rt, owner); strings.Join(got, ",") != "WriteSlotCredential,SlotHoldsCredential implementer" {
+			if got := slotCalls(r.rt, owner); !slices.Equal(got, []string{"WriteSlotCredential", "SlotHoldsCredential implementer"}) {
 				t.Fatalf("the retro's owner-step asked the runtime %q of the owner's slot, want the write and the ask of the implement App", got)
 			}
 
@@ -179,22 +172,16 @@ func TestTheOwnersRetroAfterACloseIsToldOnceItsSlotHoldsTheImplementApp(t *testi
 	}
 }
 
-// registerPlan writes words as the plan of issue's run, at the issue's generation, registered and
-// not started: its task a waiting, each step's agent named as the daemon names it.
-func (r *retroOutboxRig) registerPlan(issue record.Issue, words ...string) {
+// putWaitingPlan writes words as the plan of issue's run, at the issue's generation, through the
+// store and not started: its task a waiting, each step's agent named as the daemon names it.
+func (r *retroOutboxRig) putWaitingPlan(issue record.Issue, words string) {
 	r.t.Helper()
 	v := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact-next", Source: record.PlanSourceOwner,
 		GivenBy: mustClaimToken(r.t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Test the widget.", State: record.TaskWaiting}
-	builtin := planwords.BuiltinRoles()
-	steps := make([]record.PlanStep, 0, len(words))
-	for i, word := range words {
-		steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: i + 1, Role: word,
-			Type: builtin[word].Type})
-	}
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
+		return r.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, plannedSteps(issue, strings.Fields(words))))
 	}); err != nil {
-		r.t.Fatalf("register the plan %q of %s: %v", words, issue.Key, err)
+		r.t.Fatalf("put the plan %q of %s: %v", words, issue.Key, err)
 	}
 }

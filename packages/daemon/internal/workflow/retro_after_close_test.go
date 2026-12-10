@@ -182,8 +182,14 @@ func (r *retroRig) seedOwner(t *testing.T) {
 // generation, with a rating of the plan: the fact the completion route applies (intake.RetroReport).
 func (r *retroRig) report(t *testing.T, key string, generation uint64) intake.Result {
 	t.Helper()
+	return r.reportAs(t, key, generation, claim.RoleImplementer)
+}
+
+// reportAs is report from the claim of key's role.
+func (r *retroRig) reportAs(t *testing.T, key string, generation uint64, role claim.Role) intake.Result {
+	t.Helper()
 	return r.apply(fmt.Sprintf("retro-after-close:%s:%d", key, generation), intake.RetroReport{Issue: key,
-		Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)), Generation: generation,
+		Claim: claim.Token(treeRoleToken(t, key, role)), Generation: generation,
 		PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}})
 }
 
@@ -681,13 +687,21 @@ func (r *retroRig) plannedReplaced(t *testing.T, child bool, first, then []strin
 	key, generation := r.seeded(t, child)
 	roles := plan.BuiltinRoles()
 	earlier := record.NameAgents(nil, nil, nil, stepsOfWords(key, generation, roles, first))
-	seedPlanSteps(t, r.pool, key, generation, earlier)
 	named := record.NameAgents(earlier, nil, nil, stepsOfWords(key, generation, roles, then))
-	v := record.PlanVersion{Issue: key, Generation: generation, Version: 3, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
-		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
-	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 3, BlockText: "Build the widget.", State: record.TaskWaiting}
 	seedRecord(t, r.pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, named)
+		records := record.NewStore()
+		for _, version := range []struct {
+			number int
+			steps  []record.PlanStep
+		}{{2, earlier}, {3, named}} {
+			v := record.PlanVersion{Issue: key, Generation: generation, Version: version.number, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+				GivenBy: subArchitect(t, key), GivenAt: stepClock}
+			task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: version.number, BlockText: "Build the widget.", State: record.TaskWaiting}
+			if err := records.PutPlan(t.Context(), tx, v, []record.PlanTask{task}, version.steps); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	firstStep(t, r.pool, r.engine, key)
 	return key, generation, named
@@ -1172,8 +1186,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 	// the retro as one owner-step and keeps its claim, and the owner's rated report, the fact
 	// complete_step builds from that owner-step's fields, is taken on the done issue. The rows of the
 	// group owner-alone seed no plan rows: their run walks the plan Legion writes for that group,
-	// whose one step is the owner's (dispatch://INFRA-4360/artifact/verification-md, check
-	// v-owner-alone-retro-after-close), and their close, which ends the owner's implementer:owner
+	// whose one step is the owner's, and their close, which ends the owner's implementer:owner
 	// step, writes the owner's slot back to its own App once. Every other row gives its plan before
 	// the run's first step as register_plan's fact records it, through the store's plan writer
 	// (planned, whose file says why not through the route).
@@ -1202,7 +1215,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 					StepTask: "a", StepPlace: 1})
 				move(t, r.pool, r.engine, key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 				issueStandsIn(t, r.pool, key, phase.Retro)
-				if queued := ownerStepsSince(t, r, key, 0); len(queued) != 1 || queued[0].Phase != phase.Retro {
+				if queued := ownerSteps(t, r.pool, key); len(queued) != 1 || queued[0].Phase != phase.Retro {
 					t.Fatalf("the owner-steps of %s in its retro = %+v, want the one its move into the retro queued", key, queued)
 				}
 				mark := r.mark(t)

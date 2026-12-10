@@ -656,7 +656,7 @@ func TestTheOwningArchitectsMoveEndsTheWaitOfAMergedAncestor(t *testing.T) {
 			if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Verifying {
 				t.Fatalf("%s after the last issue under it left = phase %s, want verifying until the read after the leave", ownerChild, got.Phase)
 			}
-			rig.readPasses(ownerChild, 42)
+			readChecksPass(t, rig.pool, rig.engine, rig.admission, ownerChild, 42)
 			if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus {
 				t.Fatalf("%s at the read after the last issue under it left = phase %s, status %s, want it closed at done", ownerChild, got.Phase, got.Status)
 			}
@@ -664,16 +664,9 @@ func TestTheOwningArchitectsMoveEndsTheWaitOfAMergedAncestor(t *testing.T) {
 	}
 }
 
-// readPasses records key's production check of its generation as recorded on its merged pull
+// readChecksPass records key's production check of its generation as recorded on its merged pull
 // request number, as Legion's check in verifying would, and applies the read of key's checks,
 // whose Verification document holds none: the close then waits for nothing the read decides.
-func (r *ownerRig) readPasses(key string, number int) {
-	r.t.Helper()
-	readChecksPass(r.t, r.pool, r.engine, r.admission, key, number)
-}
-
-// readChecksPass is readPasses for any rig: the recorded production check of key's generation on
-// its merged pull request number, then the read of key's checks, which names none.
 func readChecksPass(t *testing.T, pool *pgxpool.Pool, engine *workflow.Engine, admission *Admission, key string, number int) {
 	t.Helper()
 	recorded := issue(t, pool, key)

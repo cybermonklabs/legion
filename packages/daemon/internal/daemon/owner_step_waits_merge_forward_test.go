@@ -36,8 +36,8 @@ const (
 // its task (role `role`, in phase at), the steps before it ended, the implementer's report at
 // waitedHead on the implementer's row, and pull request #42 open at waitedHead, whose conflict with
 // main the record holds confirmed. The owner's claim runs at launch ownerHoldLaunch in session
-// ownerHoldSession. app is the role whose App the owner's slot holds for the step
-// (record.OwnerActOfRun), the step's role. At an owner's step (newStepWaitRig) the owner's run of
+// ownerHoldSession. The owner's slot holds the App of the step's role for the step
+// (record.OwnerActOfRun). At an owner's step (newStepWaitRig) the owner's run of
 // the step is open at its first start with the entry 1 its start raised, holding the task its start
 // told (startTask); the entry is the run's (record.RunStart.Entry), where every reader of a step's
 // entry reads it, and the phases rows hold each step's report. At the ordinary reviewer's step
@@ -47,7 +47,6 @@ type stepWaitRig struct {
 	engine      *workflow.Engine
 	at          phase.Phase
 	role        claim.Role
-	app         claim.Role
 	place       record.StepPlace
 	steps       int
 	implementer claim.Token
@@ -76,7 +75,7 @@ func newStepWaitRig(t *testing.T, at phase.Phase, step int, words ...string) *st
 	t.Helper()
 	role, _, _ := strings.Cut(words[step-1], ":")
 	r := &stepWaitRig{ownerHoldRig: newOwnerHoldRig(t, at, record.TaskPlace{Kind: record.PlaceStep, Position: step}, words...), at: at,
-		role: claim.Role(role), app: claim.Role(role), place: record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: step},
+		role: claim.Role(role), place: record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: step},
 		steps: len(words), implementer: mustClaimToken(t, "LEGION-1", claim.RoleImplementer)}
 	r.withEngine()
 	if words[0] == "implementer:owner" {
@@ -112,7 +111,7 @@ func newReviewRig(t *testing.T, words ...string) *stepWaitRig {
 		}
 	}
 	r := &stepWaitRig{ownerHoldRig: newOwnerHoldRig(t, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: reviewer}, words...),
-		at: phase.Reviewing, role: claim.RoleReviewer, app: claim.RoleReviewer, place: record.StepPlace{Task: task, Kind: record.PlaceStep, Place: reviewer},
+		at: phase.Reviewing, role: claim.RoleReviewer, place: record.StepPlace{Task: task, Kind: record.PlaceStep, Place: reviewer},
 		steps: steps, implementer: mustClaimToken(t, "LEGION-1", claim.RoleImplementer)}
 	r.withEngine()
 	if len(words) > 0 && words[0] == "implementer:owner" {
@@ -193,7 +192,7 @@ func (r *stepWaitRig) ranAs(t *testing.T, at int, agent claim.Token, entry recor
 		kept.Role, kept.Type = step.Role, string(step.Type)
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		run, err := r.records.StartRun(ctx, tx, r.taskA(t, ctx, tx), place, record.RunStart{Claim: agent, StartedAt: r.now, Entry: entry,
+		run, err := r.records.StartRun(ctx, tx, storedTaskID(t, tx, r.records, "LEGION-1", 1, "a"), place, record.RunStart{Claim: agent, StartedAt: r.now, Entry: entry,
 			Record: func(record.StepRef) record.StepRecord { return kept }})
 		if err != nil || !ended {
 			return err
@@ -230,7 +229,7 @@ func isOwnerStep(payload record.OutboxPayload) bool {
 // owedOwnersStep), and the outbox delivers it.
 func (r *stepWaitRig) toldItsStep(t *testing.T) {
 	t.Helper()
-	r.actsAs(t, r.app, "while its step runs, before any merge forward")
+	r.actsAs(t, r.role, "while its step runs, before any merge forward")
 	r.ready(t, "ready-before-the-merge-forward", ownerHoldLaunch, false)
 	if told := r.delivered(t); len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != *r.stepNotice(1, "").OwnerStep ||
 		told[0].Reason != r.startTask() {
@@ -316,7 +315,7 @@ func (r *stepWaitRig) approved(t *testing.T, next phase.Phase, role claim.Role) 
 	if at := r.issue(t).Phase; at != next {
 		t.Fatalf("after the reviewer's approval LEGION-1 stands in %s, want %s", at, next)
 	}
-	r.at, r.role, r.app, r.place.Place = next, role, role, r.place.Place+1
+	r.at, r.role, r.place.Place = next, role, r.place.Place+1
 }
 
 // carried fails the test unless the ask of path R is still open and owed, made in reviewing, once
@@ -594,7 +593,7 @@ func (r *stepWaitRig) queuedRows(t *testing.T) []record.OutboxRow {
 }
 
 // ownerStepsOut is every owner-step the outbox has published, in order.
-func (r *stepWaitRig) ownerStepsOut() []record.Notice {
+func (r *ownerHoldRig) ownerStepsOut() []record.Notice {
 	_, delivered := r.pub.snapshot()
 	var told []record.Notice
 	for _, d := range delivered {
@@ -737,13 +736,7 @@ func TestAnOwnersStepToldBeforeAMergeForwardWaitsForIt(t *testing.T) {
 		r.conflicts(t)
 		r.actsAs(t, claim.RoleImplementer, "while the merge forward asked of the owner is open")
 		var ask record.MergeForwardMessage
-		r.queuedRow(t, "the ask of the owner", func(payload record.OutboxPayload) bool {
-			message, ok := payload.(record.MergeForwardMessage)
-			if ok && message.Step == record.MergeForwardAsk {
-				ask = message
-			}
-			return ok && message.Step == record.MergeForwardAsk
-		})
+		r.queuedRow(t, "the ask of the owner", mergeForwardStep(record.MergeForwardAsk, &ask))
 		if words := ask.Message("LEGION-1", r.pullRequest(t)); ask.Claim != r.owner || ask.Covers != record.MergeForwardHold ||
 			!strings.Contains(words, record.OwnersStepWaits(phase.Accepting)) {
 			t.Fatalf("the ask %+v says %q, want it to the owner, covering the hold, saying its acceptance waits", ask, words)
@@ -841,7 +834,7 @@ func TestAnOwnersStepToldBeforeAMergeForwardWaitsForIt(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
 		r := newStepWaitRig(t, phase.Accepting, 2, "implementer", "acceptance:owner", "tester")
-		r.actsAs(t, r.app, "while its step runs, before any merge forward")
+		r.actsAs(t, r.role, "while its step runs, before any merge forward")
 		r.conflicts(t)
 		// The owner's ready queues the owed owner-step of the acceptance, naming X; its executor
 		// reads its lease and pauses at the publish, after the outbox delivered the rows before it.
@@ -851,6 +844,9 @@ func TestAnOwnersStepToldBeforeAMergeForwardWaitsForIt(t *testing.T) {
 			t.Fatalf("the rows before the owner-step told the owner the owner-steps %+v, want none", told)
 		}
 		paused := newGate()
+		// A failure before the gate opens leaves the executor's goroutine at the gate, which waits
+		// on nothing else, so the test opens it at its end whatever happened (open runs once).
+		t.Cleanup(paused.open)
 		r.runner.notices = &gatedPublisher{holderPublisher: r.pub, gate: paused}
 		done := make(chan error, 1)
 		go func() { done <- r.runner.execute(ctx, inFlight) }()
@@ -926,7 +922,7 @@ func TestAnOwnersStepToldBeforeAMergeForwardWaitsForIt(t *testing.T) {
 		r.reviewedAtTheConflict(t)
 		r.approved(t, phase.Accepting, claim.RoleAcceptance)
 		r.carried(t)
-		r.actsAs(t, r.app, "while the merge forward asked of the implementer is open")
+		r.actsAs(t, r.role, "while the merge forward asked of the implementer is open")
 		if told := r.delivered(t); len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != *r.stepNotice(1, "").OwnerStep {
 			t.Fatalf("the move into the acceptance told the owner the owner-steps %+v, want the acceptance's one", told)
 		}

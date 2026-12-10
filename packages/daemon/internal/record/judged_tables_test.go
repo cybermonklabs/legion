@@ -160,7 +160,7 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the slots: %v", err)
 	}
-	judged, err := blockers.JudgeAdmission(ctx, tx, records, "LEGION", []record.DesignStep{record.DesignStepSpec}, slots, 3, now)
+	judged, err := blockers.JudgeAdmission(ctx, tx, records, "LEGION", []record.DesignStep{record.DesignStepSpec}, record.FirstSteps{}, slots, 3, now)
 	if err != nil {
 		t.Fatalf("judge the admission: %v", err)
 	}

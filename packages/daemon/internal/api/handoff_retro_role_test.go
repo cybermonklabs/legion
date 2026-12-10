@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -56,7 +55,10 @@ func seedCoderAt(t *testing.T, h *harness, key string, at phase.Phase) {
 	}
 }
 
-// A surviving sequential retro is still read from the kept actual run after an upgrade.
+// The retro of a task whose step of the type implementation is a role of the deployment is that
+// role's: on `coder checker` standing at the retro, the coder's rated retro is taken and moves the
+// issue to merging; the coder's verdict `pass` on its retro is refused VERDICT_ROLE_FORBIDDEN; and
+// an implementer, which works no step of this task, reports nothing, so the issue stays in retro.
 func TestTheRetroOfARoleOfTheDeploymentIsReported(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -84,12 +86,7 @@ func TestTheRetroOfARoleOfTheDeploymentIsReported(t *testing.T) {
 			rating, reason := 4, "the steps fit the work"
 			answer := h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "retro done", Commit: headSHA, Verdict: tc.verdict,
 				PlanRating: &rating, PlanReason: &reason})
-			var taken []intake.HandoffComplete
-			for _, fact := range facts.recorded() {
-				if completed, ok := fact.(intake.HandoffComplete); ok && completed.Role == tc.role {
-					taken = append(taken, completed)
-				}
-			}
+			taken := completionsOf(facts, tc.role)
 			switch {
 			case tc.code != "":
 				refused(t, answer, http.StatusBadRequest, tc.code)
@@ -97,9 +94,7 @@ func TestTheRetroOfARoleOfTheDeploymentIsReported(t *testing.T) {
 					t.Fatalf("refused completion recorded %+v", taken)
 				}
 			case tc.after == phase.Retro:
-				if answer.Code == http.StatusOK {
-					t.Fatalf("unrelated implementer completed the coder's retro: %s", answer.Body)
-				}
+				refused(t, answer, http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
 				// The route hands the fact on and the workflow refuses it (TaskScope.stepIsOf, the
 				// retro's report role), so the recorder before the engine holds it; what the
 				// workflow took is the row, which holds no completion of the implementer.

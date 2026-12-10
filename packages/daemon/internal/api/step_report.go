@@ -40,17 +40,16 @@ import (
 //     the owner's step, which no review on GitHub ends.
 //   - VERDICT_ROLE_FORBIDDEN: any other report names no verdict.
 func stepReportRefusal(role claim.Role, retro, reviewByVerdict, noImplementation bool, verdict, commit, issue string) *intake.Refusal {
-	deployment := claim.IsDeploymentRole(role)
-	verdictStep := !retro && (deployment || role == claim.RoleAcceptance || role == claim.RoleReviewer && reviewByVerdict)
-	readsAhead := !retro && noImplementation && (role == claim.RoleTester || role == claim.RolePlanner)
-	if !retro && (role == claim.RoleImplementer || role == claim.RoleMerger || deployment || verdictStep || readsAhead) && strings.TrimSpace(commit) == "" {
-		return &intake.Refusal{Status: 400, Code: "MISSING_FIELD", Message: "commit is required"}
-	}
 	if retro {
 		if verdict != "" {
 			return &intake.Refusal{Status: 400, Code: "VERDICT_ROLE_FORBIDDEN", Message: fmt.Sprintf("the retro of %s rates its plan and reports no verdict; nothing was recorded", issue)}
 		}
 		return nil
+	}
+	verdictStep := claim.IsDeploymentRole(role) || role == claim.RoleAcceptance || role == claim.RoleReviewer && reviewByVerdict
+	readsAhead := noImplementation && (role == claim.RoleTester || role == claim.RolePlanner)
+	if (role == claim.RoleImplementer || role == claim.RoleMerger || verdictStep || readsAhead) && strings.TrimSpace(commit) == "" {
+		return &intake.Refusal{Status: 400, Code: "MISSING_FIELD", Message: "commit is required"}
 	}
 	valid := verdict == "pass" || verdict == "fail"
 	switch {
@@ -93,7 +92,7 @@ func (s *server) namedCommit(w http.ResponseWriter, r *http.Request, commit *str
 // or above reviewCommitContract's entry, whose plugin sends `commit`: an owner's sign_off or
 // request_backward_move that names none where its step waited for a merge forward that landed is
 // refused OWNER_COMMIT_REQUIRED for such a caller alone (the fact's CommitRequired, which
-// workflow's ownersReviewedCommit reads), since a plugin
+// workflow's reviewedCommit reads), since a plugin
 // below the entry cannot send the field. A claim the daemon supervises no machine of records no
 // contract, and is read as below it.
 func (s *server) commitRequired(token claim.Token) bool {

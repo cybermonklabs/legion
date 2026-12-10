@@ -580,7 +580,6 @@ go_test(
         "owner_step_credential_test.go",
         "owner_step_hold_test.go",
         "owner_step_may_be_stored_test.go",
-        "owner_step_notices_test.go",
         "owner_step_told_again_test.go",
         "owner_step_told_test.go",
         "owner_step_waits_merge_forward_test.go",

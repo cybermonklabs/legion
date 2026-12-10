@@ -2,16 +2,15 @@ import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import type { LegionRole, LegionStepRole } from "@legion/contracts";
-import type { LegionPhase } from "@legion/contracts/legion-api";
+import type { LegionRole } from "@legion/contracts";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
-import { renderInbound } from "@legion/envoy-client/delivery";
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import { captureHandoffReport, type HandoffReporter } from "@legion/pi-shared/handoff-record";
 import type { PiApi, RegisteredTool, SessionContext } from "@legion/pi-shared/pi-types";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { z } from "zod";
+import { contextShown, ownerStepEntry } from "../test/owner-step-cards";
 import { createLegionTool } from "./tools";
 
 /** A contract the test's client states on every request. */
@@ -148,7 +147,12 @@ function toolFor(
   role: LegionRole,
   client: LegionDaemonClient,
   clock: { readonly now: () => number; readonly sleep: (ms: number) => Promise<void> },
-  tree = role === "architect" ? "LEGION-207" : "LEGION-208"
+  tree = role === "architect" ? "LEGION-207" : "LEGION-208",
+  handoffReport: HandoffReporter = async () => async () => ({
+    handoffId: HANDOFF_ID,
+    handoffVersion: 1,
+    commit: COMMIT,
+  })
 ) {
   return createLegionTool({
     pi,
@@ -167,7 +171,7 @@ function toolFor(
       throw new Error("no controller grant expected");
     },
     onUpdateAnswered: () => undefined,
-    handoffReport: async () => async () => ({ handoffId: HANDOFF_ID, handoffVersion: 1, commit: COMMIT }),
+    handoffReport,
     branchHead: async () => "",
     dispatch: async () => {
       throw new Error("no Dispatch read expected");
@@ -467,26 +471,13 @@ const AT_CALL = "3".repeat(40);
 const MOVED_ON = "4".repeat(40);
 const REVIEWED = "5".repeat(40);
 
-function ownerStepShown(role: LegionStepRole = "implementer", phase: LegionPhase = "implementing") {
-  return {
-    type: "custom_message", customType: "envoy-message", display: true,
-    content: renderInbound(JSON.stringify({
-      event_id: "owner-step-a-1-2", source: "agent", source_event_id: "agent.owner-step-a-1-2",
-      topic: "notifications.role.legion-omp-legion-208-architect", dedupe_key: "outbox:2",
-      issued_at: Date.parse("2026-11-29T08:00:00Z"), payload_summary: "owner-step on LEGION-208",
-      payload: JSON.stringify({ kind: "owner-step", role, phase, reason: "Build the widget.",
-        ownerStep: { task: "a", kind: "step", place: 1, starts: 2 } }),
-    }), "ses_208").content,
-    timestamp: "2026-11-29T08:00:00.000Z",
-  };
-}
-
 function reportingDaemon(record?: Record<string, unknown>) {
   const reports: unknown[] = [];
   const answered: string[] = [];
   const claims: Array<string | null> = [];
   const server = Bun.serve({
-    port: 0, hostname: "127.0.0.1",
+    port: 0,
+    hostname: "127.0.0.1",
     fetch: async (request) => {
       const route = new URL(request.url).pathname;
       answered.push(route);
@@ -494,10 +485,15 @@ function reportingDaemon(record?: Record<string, unknown>) {
         claims.push(new URL(request.url).searchParams.get("claim"));
         return Response.json({ ...JSON.parse(daemonFixture("issue-record.json")), ...record });
       }
-      if (route === "/legion/v1/grants") return new Response(daemonFixture("grant.json"), { headers: { "Content-Type": "application/json" } });
+      if (route === "/legion/v1/grants")
+        return new Response(daemonFixture("grant.json"), {
+          headers: { "Content-Type": "application/json" },
+        });
       if (route === "/legion/v1/steps/complete") {
         reports.push(await request.json());
-        return Response.json({});
+        return new Response(daemonFixture("step-complete.json"), {
+          headers: { "Content-Type": "application/json" },
+        });
       }
       return new Response("no route", { status: 404 });
     },
@@ -508,7 +504,11 @@ function reportingDaemon(record?: Record<string, unknown>) {
 
 // Allocate the refusing port only after all evidence servers exist. A later
 // Bun.serve cannot reuse it and accidentally answer the first failed request.
-function ownerOutage(live: string, transport: "refused" | "closed", failing: (url: string) => boolean) {
+function ownerOutage(
+  live: string,
+  transport: "refused" | "closed",
+  failing: (url: string) => boolean
+) {
   let failed = false;
   const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
@@ -519,81 +519,135 @@ function ownerOutage(live: string, transport: "refused" | "closed", failing: (ur
     }
     return fetch(url, init);
   }) as typeof fetch;
-  return { client: createLegionDaemonClient(live, { pluginContract: CONTRACT, fetch: fetchFn }), moved: () => failed };
+  return {
+    client: createLegionDaemonClient(live, { pluginContract: CONTRACT, fetch: fetchFn }),
+    moved: () => failed,
+  };
 }
 
-function ownersTool(client: LegionDaemonClient, moved: () => boolean,
+function ownersTool(
+  client: LegionDaemonClient,
+  moved: () => boolean,
   clock: { readonly now: () => number; readonly sleep: (ms: number) => Promise<void> },
-  reporter?: HandoffReporter, shown = [ownerStepShown()]) {
+  reporter?: HandoffReporter,
+  shown = [ownerStepEntry(1, 2, "implementing", "implementer")]
+) {
   let reportReads = 0;
-  const tool = createLegionTool({
-    pi, daemon: () => client,
-    session: () => ({ kind: "architect", role: "architect", sessionID: "ses_208", tree: "LEGION-208", issue: "LEGION-208",
-      secret: CLAIM_SECRET, claimToken: "legion-omp-legion-208-architect", generation: 1 }),
-    controllerGrant: async () => { throw new Error("no controller grant expected"); },
-    onUpdateAnswered: () => undefined,
-    handoffReport: reporter ?? (async () => {
-      reportReads++;
-      const report = { handoffId: HANDOFF_ID, handoffVersion: 1, commit: moved() ? MOVED_ON : AT_CALL };
-      return async () => report;
-    }),
-    branchHead: async () => "",
-    dispatch: async () => { throw new Error("no Dispatch read expected"); },
-    restartClock: { now: clock.now, sleep: clock.sleep },
-  });
-  const shownContext: SessionContext = { ...context, sessionManager: {
-    ...context.sessionManager, getBranch: () => shown, getEntries: () => shown,
-  } };
-  return { tool, shownContext, reportReads: () => reportReads };
+  const tool = toolFor(
+    "architect",
+    client,
+    clock,
+    "LEGION-208",
+    reporter ??
+      (async () => {
+        reportReads++;
+        const report = {
+          handoffId: HANDOFF_ID,
+          handoffVersion: 1,
+          commit: moved() ? MOVED_ON : AT_CALL,
+        };
+        return async () => report;
+      })
+  );
+  return { tool, shownContext: contextShown(context, shown), reportReads: () => reportReads };
 }
 
+// The owner's report of its implementer step at implementing reads the issue's record once, after
+// the report's evidence was captured, for the pull request it holds; a restart then fails the
+// report's request or the grant's, and the retry carries the report built at the call.
 test("complete_step's retry after the daemon restarts carries the report it built at the call", async () => {
   for (const first of ["report", "grant"] as const) {
     const live = reportingDaemon();
-    const outage = ownerOutage(live.url, first === "report" ? "closed" : "refused",
-      first === "report" ? (url) => url.endsWith("/legion/v1/steps/complete") : () => true);
+    const outage = ownerOutage(
+      live.url,
+      first === "report" ? "closed" : "refused",
+      first === "report"
+        ? (url) => url.endsWith("/legion/v1/steps/complete")
+        : (url) => url.endsWith("/legion/v1/grants")
+    );
     const clock = virtualClock();
     const owner = ownersTool(outage.client, outage.moved, clock);
-    const result = await owner.tool.execute("", { op: "complete_step", issue: "LEGION-208", step: 1, summary: "Built the widget." },
-      undefined, undefined, owner.shownContext);
+    const result = await owner.tool.execute(
+      "",
+      { op: "complete_step", issue: "LEGION-208", step: 1, summary: "Built the widget." },
+      undefined,
+      undefined,
+      owner.shownContext
+    );
     expect(result.isError).toBeUndefined();
     expect(outage.moved()).toBeTrue();
     expect(owner.reportReads()).toBe(1);
-    expect(live.reports).toEqual([{ grantId: expect.any(String), issue: "LEGION-208", task: "a", step: 1, run: 2,
-      summary: "Built the widget.", commit: AT_CALL, handoffId: HANDOFF_ID, handoffVersion: 1 }]);
-    expect(live.answered.filter((route) => route === "/legion/v1/grants")).toHaveLength(first === "report" ? 2 : 1);
-    expect(live.answered.filter((route) => route.endsWith("/record"))).toEqual([]);
+    expect(live.reports).toEqual([
+      {
+        grantId: expect.any(String),
+        issue: "LEGION-208",
+        task: "a",
+        step: 1,
+        run: 2,
+        summary: "Built the widget.",
+        commit: AT_CALL,
+        handoffId: HANDOFF_ID,
+        handoffVersion: 1,
+      },
+    ]);
+    expect(live.answered.filter((route) => route === "/legion/v1/grants")).toHaveLength(
+      first === "report" ? 2 : 1
+    );
+    expect(live.answered.filter((route) => route.endsWith("/record"))).toHaveLength(1);
     expect(clock.waits).toEqual([500]);
   }
 });
 
 const CAPTURE_RECORDS: Readonly<Record<string, string>> = {
-  plan: "10000000-0000-4000-8000-000000000001", implement: HANDOFF_ID,
-  test: "20000000-0000-4000-8000-000000000002", review: "30000000-0000-4000-8000-000000000003",
+  plan: "10000000-0000-4000-8000-000000000001",
+  implement: HANDOFF_ID,
+  test: "20000000-0000-4000-8000-000000000002",
+  review: "30000000-0000-4000-8000-000000000003",
 };
 
 function reportingPane(moved: () => boolean, deleted = false) {
   const reads: boolean[] = [];
   const workspace: boolean[] = [];
   const server = Bun.serve({
-    port: 0, hostname: "127.0.0.1",
+    port: 0,
+    hostname: "127.0.0.1",
     fetch: (request) => {
-      const word = /^\/api\/v1\/issues\/LEGION-208\/handoffs\/([^/]+)\/latest$/.exec(new URL(request.url).pathname)?.[1];
+      const word = /^\/api\/v1\/issues\/LEGION-208\/handoffs\/([^/]+)\/latest$/.exec(
+        new URL(request.url).pathname
+      )?.[1];
       const id = word === undefined ? undefined : CAPTURE_RECORDS[word];
-      if (id === undefined || word === undefined) return new Response("no handoff", { status: 404 });
+      if (id === undefined || word === undefined)
+        return new Response("no handoff", { status: 404 });
       reads.push(moved());
-      return Response.json({ id, version: moved() ? 2 : 1, issue_key: "LEGION-208", phase: word,
-        author: { kind: "agent", session_id: "ses_208" }, created_at: "2026-12-08T20:00:00Z",
-        body: JSON.stringify({ head: moved() ? MOVED_ON : AT_CALL }) });
+      return Response.json({
+        id,
+        version: moved() ? 2 : 1,
+        issue_key: "LEGION-208",
+        phase: word,
+        author: { kind: "agent", session_id: "ses_208" },
+        created_at: "2026-12-08T20:00:00Z",
+        body: JSON.stringify({ head: moved() ? MOVED_ON : AT_CALL }),
+      });
     },
   });
   stops.push(() => server.stop(true));
-  const dispatch = new DispatchClient(`http://127.0.0.1:${server.port}`, bearerCredential(fixtureSecret("dispatch")));
-  const reporter: HandoffReporter = (role, record) => captureHandoffReport({
-    env: { LEGION_ISSUE: "LEGION-208", LEGION_WORKSPACE: "/workspace" },
-    latestHandoff: (issue, word) => dispatch.latestHandoff(issue, word),
-    jj: async (args) => { workspace.push(moved()); return deleted && args[2] !== "@-" ? "" : moved() ? MOVED_ON : AT_CALL; },
-  }, role, record);
+  const dispatch = new DispatchClient(
+    `http://127.0.0.1:${server.port}`,
+    bearerCredential(fixtureSecret("dispatch"))
+  );
+  const reporter: HandoffReporter = (role, record) =>
+    captureHandoffReport(
+      {
+        env: { LEGION_ISSUE: "LEGION-208", LEGION_WORKSPACE: "/workspace" },
+        latestHandoff: (issue, word) => dispatch.latestHandoff(issue, word),
+        jj: async (args) => {
+          workspace.push(moved());
+          return deleted && args[2] !== "@-" ? "" : moved() ? MOVED_ON : AT_CALL;
+        },
+      },
+      role,
+      record
+    );
   return { reporter, reads, workspace };
 }
 
@@ -607,18 +661,50 @@ for (const transport of ["refused", "closed"] as const) {
     { phase: "step", aggregate: "implementing", word: undefined, deleted: false },
   ] as const) {
     test(`call-time capture: owner without notice keeps ${row.phase} after first record connection is ${transport}${row.deleted ? " with a deleted branch" : ""}`, async () => {
-      const live = reportingDaemon({ phase: row.aggregate, completionPhase: row.phase,
+      const live = reportingDaemon({
+        phase: row.aggregate,
+        completionPhase: row.phase,
         ...(row.phase === "step" ? { stepRole: "checker" } : {}),
-        ...(row.deleted ? { pullRequest: { repo: "acme/widgets", number: 1247, state: "merged", head: AT_CALL } } : {}) });
-      const outage = ownerOutage(live.url, transport, (url) => new URL(url).pathname.endsWith("/record"));
+        ...(row.deleted
+          ? { pullRequest: { repo: "acme/widgets", number: 1247, state: "merged", head: AT_CALL } }
+          : {}),
+      });
+      const outage = ownerOutage(live.url, transport, (url) =>
+        new URL(url).pathname.endsWith("/record")
+      );
       const pane = reportingPane(outage.moved, row.deleted);
       const owner = ownersTool(outage.client, outage.moved, virtualClock(), pane.reporter, []);
-      const result = await owner.tool.execute("", { op: "complete_step", issue: "LEGION-208", task: "explicit-task", step: 3, run: 7,
-        summary: "Reported original work.", verdict: "pass", ...(row.phase === "reviewing" ? { commit: REVIEWED } : {}) },
-        undefined, undefined, owner.shownContext);
-      expect(live.reports).toEqual([{ grantId: expect.any(String), issue: "LEGION-208", task: "explicit-task", step: 3, run: 7,
-        summary: "Reported original work.", verdict: "pass", commit: row.phase === "reviewing" ? REVIEWED : AT_CALL,
-        ...(row.word === undefined ? {} : { handoffId: CAPTURE_RECORDS[row.word], handoffVersion: 1 }) }]);
+      const result = await owner.tool.execute(
+        "",
+        {
+          op: "complete_step",
+          issue: "LEGION-208",
+          task: "explicit-task",
+          step: 3,
+          run: 7,
+          summary: "Reported original work.",
+          verdict: "pass",
+          ...(row.phase === "reviewing" ? { commit: REVIEWED } : {}),
+        },
+        undefined,
+        undefined,
+        owner.shownContext
+      );
+      expect(live.reports).toEqual([
+        {
+          grantId: expect.any(String),
+          issue: "LEGION-208",
+          task: "explicit-task",
+          step: 3,
+          run: 7,
+          summary: "Reported original work.",
+          verdict: "pass",
+          commit: row.phase === "reviewing" ? REVIEWED : AT_CALL,
+          ...(row.word === undefined
+            ? {}
+            : { handoffId: CAPTURE_RECORDS[row.word], handoffVersion: 1 }),
+        },
+      ]);
       expect(result.isError).toBeUndefined();
       expect(pane.reads.every((afterFailure) => !afterFailure)).toBeTrue();
       expect(pane.workspace.every((afterFailure) => !afterFailure)).toBeTrue();
@@ -628,50 +714,174 @@ for (const transport of ["refused", "closed"] as const) {
   }
   test(`call-time capture: rendered owner notice keeps its report across a ${transport} report connection`, async () => {
     const live = reportingDaemon();
-    const outage = ownerOutage(live.url, transport, (url) => url.endsWith("/legion/v1/steps/complete"));
+    const outage = ownerOutage(live.url, transport, (url) =>
+      url.endsWith("/legion/v1/steps/complete")
+    );
     const pane = reportingPane(outage.moved);
     const owner = ownersTool(outage.client, outage.moved, virtualClock(), pane.reporter);
-    const result = await owner.tool.execute("", { op: "complete_step", issue: "LEGION-208", step: 1, summary: "Built X." },
-      undefined, undefined, owner.shownContext);
+    const result = await owner.tool.execute(
+      "",
+      { op: "complete_step", issue: "LEGION-208", step: 1, summary: "Built X." },
+      undefined,
+      undefined,
+      owner.shownContext
+    );
     expect(result.isError).toBeUndefined();
-    expect(live.reports).toEqual([{ grantId: expect.any(String), issue: "LEGION-208", task: "a", step: 1, run: 2,
-      summary: "Built X.", handoffId: HANDOFF_ID, handoffVersion: 1, commit: AT_CALL }]);
-    expect(live.claims).toEqual([]);
+    expect(live.reports).toEqual([
+      {
+        grantId: expect.any(String),
+        issue: "LEGION-208",
+        task: "a",
+        step: 1,
+        run: 2,
+        summary: "Built X.",
+        handoffId: HANDOFF_ID,
+        handoffVersion: 1,
+        commit: AT_CALL,
+      },
+    ]);
+    expect(live.claims).toEqual(["legion-omp-legion-208-architect"]);
     expect(pane.reads.every((afterFailure) => !afterFailure)).toBeTrue();
     expect(pane.workspace.every((afterFailure) => !afterFailure)).toBeTrue();
     expect(live.answered.filter((route) => route === "/legion/v1/grants")).toHaveLength(2);
   });
 }
 
+// The owner's implementer step at implementing, shown its notice, on a pull request GitHub merged
+// and whose branch it deleted, with the workspace at the merged head: the report reads the pull
+// request from the issue's record, so the merged head is the round's commit (handoff-record's
+// deleted-branch exception) and the report is sent, with no push asked for.
+test("call-time capture: rendered owner notice at implementing reports the merged head of a deleted branch", async () => {
+  const live = reportingDaemon({
+    pullRequest: { repo: "acme/widgets", number: 1247, state: "merged", head: AT_CALL },
+  });
+  const pane = reportingPane(() => false, true);
+  const owner = ownersTool(
+    createLegionDaemonClient(live.url, { pluginContract: CONTRACT }),
+    () => false,
+    virtualClock(),
+    pane.reporter
+  );
+  const result = await owner.tool.execute(
+    "",
+    { op: "complete_step", issue: "LEGION-208", step: 1, summary: "Built X." },
+    undefined,
+    undefined,
+    owner.shownContext
+  );
+  expect(result.isError, JSON.stringify(result.content)).toBeUndefined();
+  expect(live.reports).toEqual([
+    {
+      grantId: expect.any(String),
+      issue: "LEGION-208",
+      task: "a",
+      step: 1,
+      run: 2,
+      summary: "Built X.",
+      handoffId: HANDOFF_ID,
+      handoffVersion: 1,
+      commit: AT_CALL,
+    },
+  ]);
+  expect(live.claims).toEqual(["legion-omp-legion-208-architect"]);
+});
+
 test("call-time capture: owner step 0 reads no daemon record, handoff or workspace", async () => {
   const live = reportingDaemon();
   const pane = reportingPane(() => false);
-  const owner = ownersTool(createLegionDaemonClient(live.url, { pluginContract: CONTRACT }), () => false, virtualClock(), pane.reporter, []);
-  const result = await owner.tool.execute("", { op: "complete_step", issue: "LEGION-208", task: "retro-task", run: 4, step: 0,
-    summary: "Retro done.", plan_rating: 5, plan_reason: "The plan covered the work." }, undefined, undefined, owner.shownContext);
+  const owner = ownersTool(
+    createLegionDaemonClient(live.url, { pluginContract: CONTRACT }),
+    () => false,
+    virtualClock(),
+    pane.reporter,
+    []
+  );
+  const result = await owner.tool.execute(
+    "",
+    {
+      op: "complete_step",
+      issue: "LEGION-208",
+      task: "retro-task",
+      run: 4,
+      step: 0,
+      summary: "Retro done.",
+      plan_rating: 5,
+      plan_reason: "The plan covered the work.",
+    },
+    undefined,
+    undefined,
+    owner.shownContext
+  );
   expect(result.isError).toBeUndefined();
-  expect(live.reports).toEqual([{ grantId: expect.any(String), issue: "LEGION-208", task: "retro-task", run: 4, step: 0,
-    summary: "Retro done.", planRating: 5, planReason: "The plan covered the work." }]);
+  expect(live.reports).toEqual([
+    {
+      grantId: expect.any(String),
+      issue: "LEGION-208",
+      task: "retro-task",
+      run: 4,
+      step: 0,
+      summary: "Retro done.",
+      planRating: 5,
+      planReason: "The plan covered the work.",
+    },
+  ]);
   expect(live.claims).toEqual([]);
   expect(pane.reads).toEqual([]);
   expect(pane.workspace).toEqual([]);
 });
 
 test("call-time capture: owner review reports only the explicit reviewed commit and refuses its omission", async () => {
-  for (const [phase, role] of [["reviewing", "reviewer"], ["accepting", "acceptance"]] as const) {
+  for (const [phase, role] of [
+    ["reviewing", "reviewer"],
+    ["accepting", "acceptance"],
+  ] as const) {
     const live = reportingDaemon();
     const pane = reportingPane(() => true);
-    const owner = ownersTool(createLegionDaemonClient(live.url, { pluginContract: CONTRACT }), () => true, virtualClock(), pane.reporter, [ownerStepShown(role, phase)]);
-    const input = { op: "complete_step", issue: "LEGION-208", step: 1, summary: "Reviewed X.", verdict: "pass" };
-    expect((await owner.tool.execute("", input, undefined, undefined, owner.shownContext)).isError).toBeTrue();
+    const owner = ownersTool(
+      createLegionDaemonClient(live.url, { pluginContract: CONTRACT }),
+      () => true,
+      virtualClock(),
+      pane.reporter,
+      [ownerStepEntry(1, 2, phase, role)]
+    );
+    const input = {
+      op: "complete_step",
+      issue: "LEGION-208",
+      step: 1,
+      summary: "Reviewed X.",
+      verdict: "pass",
+    };
+    expect(
+      (await owner.tool.execute("", input, undefined, undefined, owner.shownContext)).isError
+    ).toBeTrue();
     expect(live.reports).toEqual([]);
     expect(live.answered).toEqual([]);
     expect(pane.reads).toEqual([]);
     expect(pane.workspace).toEqual([]);
-    expect((await owner.tool.execute("", { ...input, commit: REVIEWED }, undefined, undefined, owner.shownContext)).isError).toBeUndefined();
-    expect(live.reports).toEqual([{ grantId: expect.any(String), issue: "LEGION-208", task: "a", step: 1, run: 2,
-      summary: "Reviewed X.", verdict: "pass", commit: REVIEWED,
-      ...(phase === "reviewing" ? { handoffId: CAPTURE_RECORDS.review, handoffVersion: 2 } : {}) }]);
+    expect(
+      (
+        await owner.tool.execute(
+          "",
+          { ...input, commit: REVIEWED },
+          undefined,
+          undefined,
+          owner.shownContext
+        )
+      ).isError
+    ).toBeUndefined();
+    expect(live.reports).toEqual([
+      {
+        grantId: expect.any(String),
+        issue: "LEGION-208",
+        task: "a",
+        step: 1,
+        run: 2,
+        summary: "Reviewed X.",
+        verdict: "pass",
+        commit: REVIEWED,
+        ...(phase === "reviewing" ? { handoffId: CAPTURE_RECORDS.review, handoffVersion: 2 } : {}),
+      },
+    ]);
     expect(live.claims).toEqual([]);
   }
 });
@@ -679,10 +889,63 @@ test("call-time capture: owner review reports only the explicit reviewed commit 
 test("call-time capture: owner pre-read refusals perform no record, handoff or workspace lookup", async () => {
   const live = reportingDaemon();
   const pane = reportingPane(() => false);
-  const owner = ownersTool(createLegionDaemonClient(live.url, { pluginContract: CONTRACT }), () => false, virtualClock(), pane.reporter, []);
-  const input = { op: "complete_step", issue: "LEGION-208", task: "explicit-task", run: 7, step: 3, summary: "Reported original work." };
-  for (const fields of [{ issue: "LEGION-209" }, { step: -1 }, { step: 1.5 }, { task: "" }, { run: -1 }, { task: undefined }, { run: undefined }, { commit: "not-a-commit" }]) {
-    expect((await owner.tool.execute("", { ...input, ...fields }, undefined, undefined, owner.shownContext)).isError).toBeTrue();
+  const owner = ownersTool(
+    createLegionDaemonClient(live.url, { pluginContract: CONTRACT }),
+    () => false,
+    virtualClock(),
+    pane.reporter,
+    []
+  );
+  const input = {
+    op: "complete_step",
+    issue: "LEGION-208",
+    task: "explicit-task",
+    run: 7,
+    step: 3,
+    summary: "Reported original work.",
+  };
+  for (const fields of [
+    { issue: "LEGION-209" },
+    { step: -1 },
+    { step: 1.5 },
+    { task: "" },
+    { run: -1 },
+    { task: undefined },
+    { run: undefined },
+    { commit: "not-a-commit" },
+  ]) {
+    expect(
+      (
+        await owner.tool.execute(
+          "",
+          { ...input, ...fields },
+          undefined,
+          undefined,
+          owner.shownContext
+        )
+      ).isError
+    ).toBeTrue();
+  }
+  expect(live.reports).toEqual([]);
+  expect(live.answered).toEqual([]);
+  expect(pane.reads).toEqual([]);
+  expect(pane.workspace).toEqual([]);
+  // A report with no summary, or with a verdict other than pass or fail, is refused naming the
+  // field, before any read.
+  for (const [fields, refusal] of [
+    [{ summary: undefined }, "complete_step requires summary"],
+    [{ summary: "" }, "complete_step requires summary"],
+    [{ verdict: "pending" }, "complete_step's verdict is pass or fail"],
+  ] as const) {
+    const result = await owner.tool.execute(
+      "",
+      { ...input, ...fields },
+      undefined,
+      undefined,
+      owner.shownContext
+    );
+    expect(result.isError, refusal).toBeTrue();
+    expect(result.content).toEqual([{ type: "text", text: expect.stringContaining(refusal) }]);
   }
   expect(live.reports).toEqual([]);
   expect(live.answered).toEqual([]);

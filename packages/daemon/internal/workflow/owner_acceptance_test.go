@@ -40,15 +40,21 @@ func engineAt(now time.Time) *Engine {
 // owner-step reached no turn of.
 func seedIdleOwner(t *testing.T, pool *pgxpool.Pool, key, tree string, reminder time.Time) {
 	t.Helper()
+	seedIdleOwnerAt(t, pool, key, tree, 1, reminder)
+}
+
+// seedIdleOwnerAt is seedIdleOwner at the launch generation.
+func seedIdleOwnerAt(t *testing.T, pool *pgxpool.Pool, key, tree string, generation uint64, reminder time.Time) {
+	t.Helper()
 	var next *time.Time
 	if !reminder.IsZero() {
 		next = &reminder
 	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, step_at, activity_next_reminder_at, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $3, 'architect', 1, 'ses', '/sessions/ses.jsonl', 'idle', $4, $5, 0, 0, 0, 0)`,
-		treeRoleToken(t, key, claim.RoleArchitect), tree, key, owedIdleSince(), next); err != nil {
-		t.Fatalf("seed the idle owner of %s: %v", key, err)
+		values ($1, 'legion', $2, $3, 'architect', $6, 'ses', '/sessions/ses.jsonl', 'idle', $4, $5, 0, 0, 0, 0)`,
+		treeRoleToken(t, key, claim.RoleArchitect), tree, key, owedIdleSince(), next, int64(generation)); err != nil {
+		t.Fatalf("seed the idle owner of %s at launch %d: %v", key, generation, err)
 	}
 }
 

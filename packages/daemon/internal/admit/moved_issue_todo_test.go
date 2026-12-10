@@ -65,12 +65,7 @@ func (r *movedRig) tick(id string) {
 }
 func (r *movedRig) holdsSlot(key string) bool {
 	r.t.Helper()
-	for _, slot := range slots(r.t, r.pool) {
-		if slot.Issue == key {
-			return true
-		}
-	}
-	return false
+	return holdsSlot(r.t, r.pool, key)
 }
 func (r *movedRig) pullRequest(key string, number int) {
 	r.t.Helper()

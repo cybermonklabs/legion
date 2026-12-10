@@ -566,9 +566,7 @@ export interface PhaseOpRuntime {
   readonly claim: ClaimCapability;
   /** The build this process loaded, which `read_build` answers with (`pluginBuildOf`). */
   readonly build: PluginBuild;
-  /** Captures handoff and workspace evidence before the first daemon request.
-   * The returned resolver selects only the authoritative completion phase's inputs.
-   * Checks and rated no-phase retros capture neither input. */
+  /** The pane's `HandoffReporter` (`paneHandoffReport`). */
   readonly handoffReport: HandoffReporter;
   /** The head of `legion/<issue>@origin` the `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. A
@@ -685,12 +683,11 @@ export async function readBuild(runtime: {
  * A daemon refusal throws its code and sentence. Only check_opened_at selects a look report:
  * it goes straight to the daemon with no record or commit lookup, with the look_id it gives or
  * none. Without it, the tool reads the issue's phase: a completion carrying a plan rating and no
- * verdict, on a `done` issue or from the implementer while the issue stands in `merging` or is
- * `held` from it (`heldFrom: merging`) by any hold but a parent's for its children, is posted as
- * the report of the retro Legion runs as a task of no phase, after the close or beside the merge,
- * with no handoff or commit lookup (the daemon decides from the claim's own assignment whether it
- * serves that retro); every other call without
- * check_opened_at follows the step
+ * verdict, on a `done` issue or from any role but the merger while the issue stands in `merging`
+ * or is `held` from it (`heldFrom: merging`) by any hold but a parent's for its children, is
+ * posted as the report of the retro Legion runs as a task of no phase, after the close or beside
+ * the merge, with no handoff or commit lookup (the daemon decides from the claim's own assignment
+ * whether it serves that retro); every other call without check_opened_at follows the step
  * completion path and reads the issue's phase to find its handoff, never to decide the call's
  * meaning. The daemon decides the check's state, its role, whether the look id is the current
  * look's and the last-look wake rules; a plan rating is sent as given.
@@ -741,9 +738,9 @@ export async function executePhaseOp(
       // The daemon refuses a phase completion that gives a look id (CHECK_LOOK_ID_UNEXPECTED)
       // before it refuses a return_to without the verdict fail, a pending verdict or a wake
       // (answerCompletion in the daemon's internal/api/handoff.go). So this refuses it before each
-      // of those here too, the return_to just below and completeHandoff's pending verdict and wake,
-      // and a call that gives a look id beside any of them is told of its look id, as the daemon
-      // would tell it, without the round trip. Three checks of the tool's still come before it: the
+      // of those here too, the return_to, the pending verdict and the wake just below, and a call
+      // that gives a look id beside any of them is told of its look id, as the daemon would tell
+      // it, without the round trip. Three checks of the tool's still come before it: the
       // form of each field (PhaseOpArguments, a return_to below 1 among them), a root architect's
       // completion, and the issue above, which is never sent.
       if (!namesCheck(args) && args.look_id !== undefined) {
@@ -769,14 +766,14 @@ export async function executePhaseOp(
             `handoff_complete's wake_at reports a production check. ${LOOK_REPORT_RULE} A step's completion carries no wake.`
           );
         }
-      }
-      // The fresh agent of acceptance names the commit it reviewed, which this tool takes from
-      // nowhere else: the workspace can move between the review and the call. So its completion
-      // with none is refused before any request.
-      if (claim.role === "acceptance" && !namesCheck(args) && args.commit === undefined) {
-        throw new Error(
-          "handoff_complete of acceptance names the commit you reviewed in commit, its full 40-character SHA: the daemon records it as the commit the step's next run reads, and this tool takes none from the workspace, which can move under you. Nothing was sent"
-        );
+        // The fresh agent of acceptance names the commit it reviewed, which this tool takes from
+        // nowhere else: the workspace can move between the review and the call. So its completion
+        // with none is refused before any request.
+        if (claim.role === "acceptance" && args.commit === undefined) {
+          throw new Error(
+            "handoff_complete of acceptance names the commit you reviewed in commit, its full 40-character SHA: the daemon records it as the commit the step's next run reads, and this tool takes none from the workspace, which can move under you. Nothing was sent"
+          );
+        }
       }
       // The rating of the plan is built here, where the call was parsed: `PhaseOpArguments`' pair
       // refines hold the two fields together, so this is where the two become the one value the
@@ -792,6 +789,10 @@ export async function executePhaseOp(
         claim.role !== "acceptance"
           ? await runtime.handoffReport(claim.role)
           : undefined;
+      // The report is built once, from what was captured at the call; each retry mints only a fresh
+      // grant. A repeat never applies twice, but it cannot tell a landed attempt from a refused one
+      // (the daemon records both under the completion's key), so its refusal is passed on, marked as
+      // possibly following an applied attempt.
       let report: Omit<z.input<typeof LegionHandoffCompleteRequest>, "grantId"> | undefined;
       return retryWhileDaemonRestarts(
         "handoff_complete",
@@ -1047,8 +1048,9 @@ interface PlanRatingGiven {
   readonly planReason: string;
 }
 
-/** One attempt of `handoff_complete` (`executePhaseOp`'s doc comment), with the rating of the plan
- * the call gave, or none. */
+/** The request `handoff_complete` posts, without its grant (`executePhaseOp`'s doc comment): built
+ * once, at the first attempt whose record read succeeds, from what was `captured` at the call, with
+ * the rating of the plan the call gave, or none. */
 async function completeHandoff(
   runtime: PhaseOpRuntime,
   args: Extract<z.infer<typeof PhaseOpArguments>, { op: "handoff_complete" }>,
@@ -1112,7 +1114,7 @@ async function completeHandoff(
   }
   const report =
     claim.role === "acceptance"
-      ? { commit: args.commit }
+      ? {}
       : await (captured ?? (await runtime.handoffReport(claim.role, record)))(record, claim.role);
   return {
     summary: args.summary,

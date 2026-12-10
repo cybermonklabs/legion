@@ -59,7 +59,6 @@ func (g *ownerPaneRig) stepTold(ctx context.Context, t *testing.T) error {
 }
 
 func TestAStepsWriteInARefreshsMintIsNotUndoneByTheRefresh(t *testing.T) {
-	// Not parallel: the package's executable fixtures are shared with forked tests.
 	for _, starts := range []bool{false, true} {
 		t.Run(map[bool]string{false: "control: no step", true: "step starts during mint"}[starts], func(t *testing.T) {
 			ctx := context.Background()

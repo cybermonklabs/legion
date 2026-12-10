@@ -19,9 +19,10 @@
 #     the implementer's step in implementing, whose task names step 1 and the text of the task's
 #     block, and no claim of the issue is launched for the step, neither a fresh implementer nor the
 #     owner's own claim relaunched; with the pull request open on the issue's branch, the owner's
-#     complete_step of step 1 with its commit and its implement handoff moves the issue to the
-#     retro, whose owner-step the owner is told the same way; its complete_step of the retro (step
-#     0) with a rating moves the issue to merging, and the merger is launched;
+#     complete_step of step 1 with its commit and its implement handoff moves the issue to
+#     merging and launches the merger, with the retro beside it, whose owner-step the owner is
+#     told the same way; its complete_step of the retro (step 0) with a rating leaves the issue in
+#     merging;
 #   - control-owner-step: the third issue is given `implementer`, and the check of owner-step over
 #     it fails: the daemon launches a fresh implementer, and the owner is told no owner-step;
 #   - tester-alone: the second issue is given `tester`; the tester is prompted with its step and

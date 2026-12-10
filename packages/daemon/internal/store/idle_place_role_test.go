@@ -29,6 +29,7 @@ func TestTheIdleViewAndTheIssueReadOnePlaceRole(t *testing.T) {
 		{"implementer reviewer acceptance", []plan.Type{plan.TypeImplementation, plan.TypeReview, plan.TypeReview}},
 	} {
 		t.Run(tc.words, func(t *testing.T) {
+			t.Parallel()
 			st := migratedStore(t)
 			openRunningTree(t, st)
 			records := record.NewStore()

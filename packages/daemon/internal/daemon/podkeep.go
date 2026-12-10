@@ -163,34 +163,24 @@ func (told podWaitHeld) marks(holder podWaitHeld) bool {
 // (record.Store.StartsWaitingForPodSince).
 func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, declined pods.IdleDecline) {
 	s.tellWaitOnce(ctx, issue, pod, podWaitHeld{pod: declined.PodUID, holder: declined.Reason, at: declined.At}, s.waitingRoles(issue, pod, group, waiting, plans),
-		func(starts, acts []claim.Role, made string) string {
-			return podWaitDeclinedRoundWords(issue, pod, starts, acts, made, declinedHold(declined))
+		func(roles, starts, acts []claim.Role, made string) string {
+			return podWaitDeclinedRoundWords(issue, pod, roles, starts, acts, made, declinedHold(declined))
 		},
 		"supervise: a decline of this issue's pod holds back the round that a start or a claim that waits on the pod would open; the controller is told")
 }
 
 // podWaitDeclinedRoundWords is what the controller is told of the waits of issue on pod, the
 // issue's pod made as made says (podMadeList), while the decline on record holds back the update
-// round the walk opens once the decline ends (tellWaitHeld): the roles whose start waits (starts),
-// and the roles whose act waits (acts: the owner's step, retro or merge forward done as another
-// role's App, which the daemon does not tell the owner while the launcher of its slot cannot say
-// which App the slot's gh files hold, ownerCheckWaitsOn). A claim of the issue records a process in
-// the pod or waits on it, so the walk owns the pod, and the project's controller can ask for that
-// round now (requestPodUpdate). It says what the read of the workspace found, or that the last read
-// failed (workflow.IdleHoldUnownedWorkspaceUnread), and what ends the wait. The words of a start's
-// own wait where no claim records the pod are the outbox's (podWaitDeclinedWords). The controller
-// agent reads it in its session and people read it in its history, so it follows ASD-STE100.
-func podWaitDeclinedRoundWords(issue, pod string, starts, acts []claim.Role, made string, hold workflow.IdleHold) string {
-	var waits []string
-	if len(starts) > 0 {
-		waits = append(waits, fmt.Sprintf("%s of %s cannot start.", runtime.JoinRoles(starts), issue))
-	}
-	if len(acts) > 0 {
-		actors := runtime.JoinRoles(acts)
-		waits = append(waits, fmt.Sprintf("The daemon cannot tell %s of %s its next step, retro or merge forward, which it does as the App of another role. "+
-			"The launcher of the slot of %s cannot say which App the gh files of the slot hold.", actors, issue, actors))
-	}
-	who := runtime.JoinRoles(append(slices.Clone(starts), acts...))
+// round the walk opens once the decline ends (tellWaitHeld): what waits (podWaitWho, of the roles
+// whose start waits, starts, and of the roles whose act waits, acts), for roles, each role once. A
+// claim of the issue records a process in the pod or waits on it, so the walk owns the pod, and
+// the project's controller can ask for that round now (requestPodUpdate). It says what the read of
+// the workspace found, or that the last read failed (workflow.IdleHoldUnownedWorkspaceUnread), and
+// what ends the wait. The words of a start's own wait where no claim records the pod are the
+// outbox's (podWaitDeclinedWords). The controller agent reads it in its session and people read it
+// in its history, so it follows ASD-STE100.
+func podWaitDeclinedRoundWords(issue, pod string, roles, starts, acts []claim.Role, made string, hold workflow.IdleHold) string {
+	who := runtime.JoinRoles(roles)
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
 	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)
 	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
@@ -201,7 +191,40 @@ func podWaitDeclinedRoundWords(issue, pod string, starts, acts []claim.Role, mad
 		"The daemon keeps the pod and opens no update round for %s while that read stands. %s "+
 		"Then the daemon opens the update round of the pod. The round asks each role to push, and replaces the pod only if its read finds no such work. "+
 		"You can also ask for an update round of the pod now. You are told this once.",
-		strings.Join(waits, " "), pod, issue, made, found, who, ends)
+		podWaitWho(issue, starts, acts), pod, issue, made, found, who, ends)
+}
+
+// podWaitWho is what a pod-wait-held notice says waits on issue's pod: the roles whose start
+// waits (starts), which cannot start, and the roles whose act waits (acts: the owner's step, retro
+// or merge forward done as another role's App, which the daemon does not tell the owner while the
+// launcher of its slot cannot say which App the slot's gh files hold, ownerCheckWaitsOn). Each of
+// the walk's three tellings of a wait words it so (tellWaitHeld, tellPauseHeldWait,
+// tellLimitHeldWait).
+func podWaitWho(issue string, starts, acts []claim.Role) string {
+	var waits []string
+	if len(starts) > 0 {
+		waits = append(waits, fmt.Sprintf("%s of %s cannot start.", runtime.JoinRoles(starts), issue))
+	}
+	if len(acts) > 0 {
+		actors := runtime.JoinRoles(acts)
+		waits = append(waits, fmt.Sprintf("The daemon cannot tell %s of %s its next step, retro or merge forward, which it does as the App of another role. "+
+			"The launcher of the slot of %s cannot say which App the gh files of the slot hold.", actors, issue, actors))
+	}
+	return strings.Join(waits, " ")
+}
+
+// podWaitLets is what only the update round of an issue's pod lets happen, of the waits podWaitWho
+// words: the roles whose start waits (starts) start, and the daemon tells the roles whose act waits
+// (acts) that act.
+func podWaitLets(starts, acts []claim.Role) string {
+	var lets []string
+	if len(starts) > 0 {
+		lets = append(lets, runtime.JoinRoles(starts)+" start")
+	}
+	if len(acts) > 0 {
+		lets = append(lets, "the daemon tell "+runtime.JoinRoles(acts)+" its act")
+	}
+	return strings.Join(lets, " and lets ")
 }
 
 // declinedHold is the hold podWaitDeclinedWords and podWaitDeclinedRoundWords word a wait by, for declined, the decline of the
@@ -216,10 +239,12 @@ func declinedHold(declined pods.IdleDecline) workflow.IdleHold {
 }
 
 // podWaitKey is one wait on an issue's pod as the walk marks it told (podWaitHeld): the role of
-// the step that waits, the slot its claim runs in and the task branch a start runs on, "" for the
-// issue's own. Two agents of one role (`implementer-2`, `implementer-3`) are two waits, and so are
-// two starts of one role on two task branches; a start and a claim of one role in its own slot,
-// on the issue's own branch, are one.
+// the step that waits, the slot its claim runs in, the task branch a start runs on, "" for the
+// issue's own, and whether it is the wait of an act told to the owner on its slot's launcher
+// (credential, ownerCheckWaitsOn). Two agents of one role (`implementer-2`, `implementer-3`) are
+// two waits, and so are two starts of one role on two task branches; a start and a claim of one
+// role in its own slot, on the issue's own branch, are one; a credential wait and a start's wait
+// of one role and slot are two.
 type podWaitKey struct {
 	role       claim.Role
 	slot       claim.Agent
@@ -228,8 +253,10 @@ type podWaitKey struct {
 }
 
 // podWaiter is one wait on an issue's pod for its update round (waitingRoles): the role of its
-// step, the slot its claim runs in, the task branch a start runs on, and what the pod lacks of
-// them (startPodLack), which the notice of the wait names (podMadeList).
+// step, the slot its claim runs in, the task branch a start runs on, what the pod lacks of them
+// (startPodLack), which the notice of the wait names (podMadeList), and whether it is the wait of
+// an act told to the owner on its slot's launcher (credential), which that notice names as a pod
+// made before its launchers answered a credential check.
 type podWaiter struct {
 	role       claim.Role
 	slot       claim.Agent
@@ -329,15 +356,15 @@ func claimSlot(c supervise.Claim) claim.Agent {
 // its claim runs in and the task branch a start runs on (podWaitKey), that the walk has not told
 // the controller of under holder yet (podWaitHeldTold), and marks those waits told once the store
 // has written the notice; a mark that is not holder's (marks) begins the mark again. words is the
-// notice's text, from the roles of those waits, each once, split into the roles whose start or
-// launch waits and the roles whose act told to the owner waits (waiterStartsAndActs), and from what
-// the pod was made without or before (podMadeList). Where holder is dated by its telling (since is
-// set), adding waits dates the mark again at that telling so a wait added after an earlier wait is
-// not told again once the earlier wait ends.
+// notice's text, from the roles of those waits, each once (waiterRoles), the same roles split into
+// the roles whose start or launch waits and the roles whose act told to the owner waits
+// (waiterStartsAndActs), and what the pod was made without or before (podMadeList). Where holder
+// is dated by its telling (since is set), adding waits dates the mark again at that telling so a
+// wait added after an earlier wait is not told again once the earlier wait ends.
 // A notice the store does not write — it fails, or the issue is of another project, which the
 // workflow's enqueue writes nothing for — marks nothing, and is told again at the next sweep. line
 // is the line that says the notice was queued.
-func (s *supervision) tellWaitOnce(ctx context.Context, issue, pod string, holder podWaitHeld, waiting []podWaiter, words func(starts, acts []claim.Role, made string) string, line string) {
+func (s *supervision) tellWaitOnce(ctx context.Context, issue, pod string, holder podWaitHeld, waiting []podWaiter, words func(roles, starts, acts []claim.Role, made string) string, line string) {
 	if s.plan.enqueue == nil {
 		return
 	}
@@ -358,7 +385,7 @@ func (s *supervision) tellWaitOnce(ctx context.Context, issue, pod string, holde
 	}
 	roles := waiterRoles(pending)
 	starts, acts := waiterStartsAndActs(pending)
-	notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: roles[0], Reason: words(starts, acts, podMadeList(pending))}
+	notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: roles[0], Reason: words(roles, starts, acts, podMadeList(pending))}
 	wrote, err := s.plan.enqueue(ctx, issue, notice)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -492,8 +519,8 @@ func (s *supervision) tellPauseHeldWait(ctx context.Context, issue, pod string, 
 	}
 	hold := holds[standing]
 	s.tellWaitOnce(ctx, issue, pod, podWaitHeld{pod: pod, holder: fmt.Sprintf("pause hold %d", hold.ID), at: hold.HeldAt}, waiters,
-		func(starts, acts []claim.Role, made string) string {
-			return podWaitPauseHeldWords(issue, pod, append(slices.Clone(starts), acts...), made)
+		func(_, starts, acts []claim.Role, made string) string {
+			return podWaitPauseHeldWords(issue, pod, starts, acts, made)
 		},
 		"supervise: the hold of an ended pause keeps this issue's pod, and a role that waits on the pod's round is told to the controller")
 }
@@ -528,40 +555,40 @@ func (s *supervision) tellLimitHeldWait(ctx context.Context, issue, pod string, 
 	holder := podWaitHeld{pod: pod, holder: "the project's update round limits", at: now,
 		since: waitBegan(s.runtime, issue, pod, group, waiting, plans, s.ownerCheckWaits(issue, pod))}
 	s.tellWaitOnce(ctx, issue, pod, holder, s.waitingRoles(issue, pod, group, waiting, plans),
-		func(starts, acts []claim.Role, made string) string {
-			return podWaitLimitHeldWords(issue, pod, append(slices.Clone(starts), acts...), made, limit, number)
+		func(_, starts, acts []claim.Role, made string) string {
+			return podWaitLimitHeldWords(issue, pod, starts, acts, made, limit, number)
 		},
 		"supervise: a limit of the project holds back the round that a start or a claim that waits on this issue's pod would open; the controller is told")
 }
 
-// podWaitPauseHeldWords is what the controller is told of roles of issue that wait on pod, the
-// issue's pod made as made says (podMadeList), while the hold of a pause that has ended
-// keeps the pod (tellPauseHeldWait): what holds the round back, and what ends the hold. The
-// controller agent reads it in its session and people read it in its history, so it follows
-// ASD-STE100.
-func podWaitPauseHeldWords(issue, pod string, roles []claim.Role, made string) string {
-	who := runtime.JoinRoles(roles)
-	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s, so only the update round of the pod lets %s start. "+
+// podWaitPauseHeldWords is what the controller is told of the waits of issue on pod, the issue's
+// pod made as made says (podMadeList), while the hold of a pause that has ended keeps the pod
+// (tellPauseHeldWait): what waits (podWaitWho, of the roles whose start waits, starts, and of the
+// roles whose act waits, acts), what only the pod's update round lets happen (podWaitLets), what
+// holds the round back, and what ends the hold. The controller agent reads it in its session and
+// people read it in its history, so it follows ASD-STE100.
+func podWaitPauseHeldWords(issue, pod string, starts, acts []claim.Role, made string) string {
+	return fmt.Sprintf("%s The pod %s of %s was made %s, so only the update round of the pod lets %s. "+
 		"The pause of the project ended, but its hold of the pod stands, because no role runs in the pod now. "+
 		"While the hold stands, the daemon does not open or continue the update round of the pod. "+
 		"The hold ends when a role that the pod has becomes ready in the pod, for example after `legion claims resume`, or when the pod is deleted. "+
 		"Then the daemon opens or continues the update round. The round asks each role to push, and replaces the pod only if its read finds no work that origin does not hold. "+
 		"You are told this once.",
-		who, issue, pod, issue, made, who)
+		podWaitWho(issue, starts, acts), pod, issue, made, podWaitLets(starts, acts))
 }
 
-// podWaitLimitHeldWords is what the controller is told of roles of issue that wait on pod, the
-// issue's pod made as made says (podMadeList), while limit, set to number, holds back
-// the update round of the pod (tellLimitHeldWait): what holds the round back, and what ends the
-// wait. The controller agent reads it in its session and people read it in its history, so it
-// follows ASD-STE100.
-func podWaitLimitHeldWords(issue, pod string, roles []claim.Role, made string, limit podUpdateLimit, number int) string {
-	who := runtime.JoinRoles(roles)
-	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s, so only the update round of the pod lets %s start. "+
+// podWaitLimitHeldWords is what the controller is told of the waits of issue on pod, the issue's
+// pod made as made says (podMadeList), while limit, set to number, holds back the update round of
+// the pod (tellLimitHeldWait): what waits (podWaitWho, of the roles whose start waits, starts, and
+// of the roles whose act waits, acts), what only the pod's update round lets happen
+// (podWaitLets), what holds the round back, and what ends the wait. The controller agent reads it
+// in its session and people read it in its history, so it follows ASD-STE100.
+func podWaitLimitHeldWords(issue, pod string, starts, acts []claim.Role, made string, limit podUpdateLimit, number int) string {
+	return fmt.Sprintf("%s The pod %s of %s was made %s, so only the update round of the pod lets %s. "+
 		"The project's %s (%d) holds back that round now. The daemon opens the round at a later sweep, when the limit lets it. "+
 		"The round asks each role to push, and replaces the pod only if its read finds no work that origin does not hold. "+
 		"You are told this once.",
-		who, issue, pod, issue, made, who, limit, number)
+		podWaitWho(issue, starts, acts), pod, issue, made, podWaitLets(starts, acts), limit, number)
 }
 
 // recordPodKept writes the record of a round's keep of pod, the issue's pod of round, for read

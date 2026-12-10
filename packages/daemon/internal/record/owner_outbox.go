@@ -22,17 +22,21 @@ func OwnerSlotWriteBack(issue Issue) (SuperviseRequest, bool) {
 	return SuperviseRequest{Op: "slot_credential", Tree: issue.Tree, Role: claim.RoleArchitect, Claim: owner, Generation: issue.Generation}, true
 }
 
+// ownerStepRowOf is the filter of the outbox rows of one owner-step's run: $1 the notice kind, $2
+// the issue, $3 OwnerStepNotice, and $4 to $7 the task, kind, place and starts of the run's
+// NoticeStep, which encodes each of the four on every row (OwnerStepPending, DropOwnerSteps).
+const ownerStepRowOf = `kind = $1 and issue = $2 and payload->>'kind' = $3
+	and payload->'ownerStep'->>'task' = $4 and payload->'ownerStep'->>'kind' = $5
+	and (payload->'ownerStep'->>'place')::int = $6 and (payload->'ownerStep'->>'starts')::bigint = $7`
+
 // DropOwnerSteps deletes every owner-step of the run step names that issue's outbox still holds and
 // no runner has leased (a row whose lease_token is set may be publishing, and its finish settles
 // it): the close of an issue whose retro's owner-step reached no session tells the retro after the
 // close in its place, and the end of a merge forward a step of the owner's waited for tells that
 // step again with the head it goes on at, so the owner is told once.
 func (s *Postgres) DropOwnerSteps(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) error {
-	tag, err := tx.Exec(ctx, `delete from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3
-		and payload->'ownerStep'->>'task' = $4 and payload->'ownerStep'->>'kind' = $5
-		and coalesce((payload->'ownerStep'->>'place')::integer, 0) = $6
-		and coalesce((payload->'ownerStep'->>'starts')::bigint, 0) = $7 and lease_token = ''`, issue, string(OutboxKindNotice), OwnerStepNotice,
-		step.Task, step.Kind, step.Place, step.Starts)
+	tag, err := tx.Exec(ctx, `delete from outbox where `+ownerStepRowOf+` and lease_token = ''`,
+		string(OutboxKindNotice), issue, string(OwnerStepNotice), step.Task, step.Kind, step.Place, step.Starts)
 	if err != nil {
 		return fmt.Errorf("drop the queued owner-steps of %s's %s/%s/%d run %d: %w", issue, step.Task, step.Kind, step.Place, step.Starts, err)
 	}

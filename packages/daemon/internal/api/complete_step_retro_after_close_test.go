@@ -28,7 +28,12 @@ func closeWithOwnersRetro(t *testing.T, h *harness, key string, owner claim.Toke
 			return err
 		}
 		issue.Phase, issue.Status = phase.Done, "done"
-		return records.PutIssue(ctx, tx, *issue)
+		// PutIssue writes no phase: PutStanding is the one write of it, as the workflow's writer
+		// makes it.
+		if err := records.PutIssue(ctx, tx, *issue); err != nil {
+			return err
+		}
+		return records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Done})
 	}); err != nil {
 		t.Fatalf("close %s: %v", key, err)
 	}

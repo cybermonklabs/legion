@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -16,10 +15,9 @@ import (
 // childStandsAt is LEGION-209, a child of the tree root LEGION-208, standing in at at step place
 // of the plan whose steps are words, with each role's type in types stored for it (seedStepsAt),
 // each step's phases row naming the claim rows gives its place, and pull request #43 open at
-// head-43. Its current place has a real stored run: under the child's own architect claim where
-// its plan gives the step to the owner, and otherwise under the claim rows names at that place.
-// The stale phases rows are deliberately independent of that kept run. A fresh numbered claim
-// is a persisted compatible input, not a new naming rule.
+// head-43. Its current place has a stored run: under the child's own architect claim where its
+// plan gives the step to the owner, and otherwise under the claim rows names at that place. The
+// phases rows are written apart from that run, so a row can name another claim than the run's.
 func childStandsAt(t *testing.T, at phase.Phase, place int, types map[string]string, words []string, rows []claim.Token) *pgxpool.Pool {
 	t.Helper()
 	pool := migratedPool(t)
@@ -27,9 +25,8 @@ func childStandsAt(t *testing.T, at phase.Phase, place int, types map[string]str
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: new("LEGION-208"), Phase: phase.Admitted, Generation: 4, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
 	seedStepsAt(t, pool, "LEGION-209", 4, place, types, words...)
-	for i, word := range words {
-		role, _, _ := strings.Cut(word, ":")
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.Role(role), Claim: rows[i], StepTask: "a", StepPlace: i + 1})
+	for i, role := range standingSteps(words) {
+		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: role, Claim: rows[i], StepTask: "a", StepPlace: i + 1})
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), record.NewStore()
@@ -37,28 +34,24 @@ func childStandsAt(t *testing.T, at phase.Phase, place int, types map[string]str
 		if err != nil {
 			return err
 		}
+		task, ok := stored.TaskOf("a")
+		if !ok {
+			t.Fatal("the plan of LEGION-209 holds no task a")
+		}
 		step := stored.Steps["a"][place-1]
 		worker := rows[place-1]
 		if step.PlanAgent().Owner() {
-			worker = claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleArchitect))
+			worker = subArchitect(t, "LEGION-209")
 		}
 		if _, err := records.AssignTaskBranch(ctx, tx, "LEGION-209", 4, "a"); err != nil {
 			return err
 		}
-		id := storedTaskID(t, tx, records, "LEGION-209", 4, "a")
-		if old, found, err := records.LatestRun(ctx, tx, "LEGION-209", record.ReportedPlace(place).StepPlace("a")); err != nil {
-			return err
-		} else if found && old.Mark == record.RunOpen {
-			if _, _, err := records.EndRun(ctx, tx, old.Ref); err != nil {
-				return err
-			}
-		}
+		id := task.ID
 		_, err = records.StartRun(ctx, tx, id, record.ReportedPlace(place), record.RunStart{Claim: worker, Entry: record.RunEntry{Entry: 1, Task: "work the current step"}, Record: func(ref record.StepRef) record.StepRecord {
 			return record.StepRecord{ID: StepID("LEGION-209", 4, ref.Place(), ref.Starts()), Task: "a", Kind: record.PlaceStep, Step: place, Role: step.Role, Type: string(step.Type), Agent: string(worker), Generation: 4}
 		}})
 		return err
 	})
-	standAsRows(t, pool, "LEGION-209")
 	if got := issueAt(t, pool, "LEGION-209"); got != at {
 		t.Fatalf("child stands at %s, want %s", got, at)
 	}
@@ -76,18 +69,15 @@ func childStandsAt(t *testing.T, at phase.Phase, place int, types map[string]str
 //
 // The controls: the same child whose critic row names its own architect, which the prompt reaches
 // too, so the first case fails only where the prompt follows the row to the architect above; and
-// the child at the step of a fresh critic (`implementer critic acceptance`), whose actual run
+// the child at the step of a fresh critic (`implementer critic acceptance`), whose run
 // names an agent of its own, which the prompt reaches.
 func TestAHookPromptToADeploymentRoleAtTheOwnersStepReachesTheOwnerWhateverItsRowNames(t *testing.T) {
 	t.Parallel()
-	owner := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleArchitect))
-	above := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+	owner := subArchitect(t, "LEGION-209")
+	above := architectOf(t)
 	implementer := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleImplementer))
 	acceptance := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleAcceptance))
-	fresh, err := claim.AgentToken("legion", "LEGION-209", "critic-2")
-	if err != nil {
-		t.Fatal(err)
-	}
+	fresh := agentClaim(t, "LEGION-209", "critic-2")
 	const critic claim.Role = "critic"
 	for _, tc := range []struct {
 		name      string
@@ -99,6 +89,7 @@ func TestAHookPromptToADeploymentRoleAtTheOwnersStepReachesTheOwnerWhateverItsRo
 		{"control: fresh critic's kept claim", []string{"implementer", "critic", "acceptance"}, fresh, fresh},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool := childStandsAt(t, phase.Step, 2, map[string]string{"critic": "review"}, tc.words, []claim.Token{implementer, tc.row, acceptance})
 			engine := returnEngine()
 			hook := Hook{Name: "critic-loop", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{critic}, Prompt: "Say what the round missed."}

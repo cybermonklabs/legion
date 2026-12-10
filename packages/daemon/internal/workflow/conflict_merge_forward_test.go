@@ -388,8 +388,7 @@ func TestAKeyedAgentAskedToMergeIsAskedAgainAtItsNextLaunchAndNeverHeld(t *testi
 	t.Parallel()
 	why := record.ConflictCheckNotGreen
 	implementer := seededClaim(t, claim.RoleImplementer)
-	coversHold := implementerAsked(phase.Testing, why)
-	coversHold.Covers = record.MergeForwardHold
+	coversHold := coveringTheHold(implementerAsked(phase.Testing, why))
 	testerLanded := record.MergeForwardMessage{Role: claim.RoleTester, Step: record.MergeForwardLanded, Head: conflictHead, Landed: forwardHead,
 		Base: "main", Phase: phase.Testing, PullRequest: 42, Why: why}
 	for _, tc := range []struct {
@@ -1002,7 +1001,7 @@ func TestAConflictIsActedOnOnlyAfterASecondRead(t *testing.T) {
 // (classify.ConflictDefersForRound).
 func TestAConflictKeepsPhaseAndAsksTheImplementerToMergeForward(t *testing.T) {
 	t.Parallel()
-	owner := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+	owner := architectOf(t)
 	for _, tc := range []struct {
 		at     phase.Phase
 		steps  []string
@@ -1730,8 +1729,9 @@ func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) 
 
 // After the reviewer's approval a forward merge asks no new review. A merge forward that lands
 // while the issue stands in accepting, retro or merging of the default steps, where the reviewer
-// step already ran, queues no review for the reviewer. The architect in accepting and the
-// implementer in retro are told nothing, since the one asked for the merge and the other made it.
+// step already ran, queues no review for the reviewer. The implementer in retro is told nothing,
+// since it made the merge; the agent of the acceptance in accepting is told one plain landing (the
+// owner's rows, below).
 // In merging the merger made the merge (cybermonklabs/legion#4979): as the worker of merging it is
 // told the merge landed and to merge the new head once the checks the repository requires pass,
 // with no wait for an approval. A merger that enters merging at the head a forward merge left is
@@ -1743,7 +1743,7 @@ func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) 
 // landing in retro or merging, where no step of the owner's waits, tells the owner nothing. The rows
 // of accepting and retro stand for the ask a daemon before cybermonklabs/legion#4979 recorded
 // (askedBeforeTheMerger), and count the owner-steps the landing adds to those the outbox held before
-// it; the row of merging asks the merger itself (path G). The row of path R walks to the landing in
+// it; the row of merging asks the merger itself. The row of path R walks to the landing in
 // accepting: at the reviewer's step the reviewer reports at the conflicting head with no decision,
 // the read after it asks the implementer in reviewing, the reviewer's approval moves the issue into
 // the owner's acceptance with that ask still owed, and the merge lands there. It tells the owner,
@@ -1780,7 +1780,7 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 			if tc.worker != "" {
 				var recipient claim.Token
 				if tc.worker == claim.RoleAcceptance {
-					recipient = claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+					recipient = architectOf(t)
 				}
 				want = append(want, record.MergeForwardMessage{Role: tc.worker, Claim: recipient, Step: record.MergeForwardLanded, Head: conflictHead,
 					Landed: forwardHead, Base: "main", Phase: tc.at, PullRequest: 42, Why: record.ConflictMergeNext})
@@ -1818,6 +1818,7 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 	}
 
 	t.Run("accepting, on path R", func(t *testing.T) {
+		t.Parallel()
 		pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{})
 		confirmsConflict(t, pool, requiresCI)
 		applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
@@ -1836,9 +1837,8 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 			t.Fatalf("after the reviewer's approval the merge forward is %+v (open %t), want the ask made in reviewing still open: this case proves nothing", asked, open)
 		}
 		asked := len(mergeForwardMessages(t, pool))
-		applyRefusingNothing(t, pool, readsAfter(5*time.Minute), intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
-			Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Before: conflictHead, Sender: "legion-implementer[bot]"})
-		want := []record.MergeForwardMessage{{Role: claim.RoleAcceptance, Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)),
+		landsForward(t, pool, readsAfter(5*time.Minute), "LEGION-208")
+		want := []record.MergeForwardMessage{{Role: claim.RoleAcceptance, Claim: architectOf(t),
 			Step: record.MergeForwardLanded, Head: conflictHead, Landed: forwardHead, Base: "main", Phase: phase.Accepting, PullRequest: 42,
 			Why: record.ConflictCheckNotGreen}}
 		got := mergeForwardMessages(t, pool)[asked:]
@@ -1846,15 +1846,10 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 			t.Fatalf("the landing in accepting queued %+v, want %+v and no review for the reviewer", got, want)
 		}
 		recorded := recordedPR(t, pool, "LEGION-208")
-		if mf := recorded.MergeForward; mf == nil || mf.Landed != forwardHead {
-			t.Fatalf("the record's merge forward = %+v, want it landed at %s", mf, forwardHead)
-		}
 		if said := got[0].Message("LEGION-208", recorded); strings.Contains(said, "approval") || !strings.Contains(said, forwardHead) {
 			t.Fatalf("the acceptance was told %q, want it to name head %s, with no wait for an approval", said, forwardHead)
 		}
-		if told := ownerSteps(t, pool, "LEGION-208"); len(told) != 1 || !strings.Contains(told[0].Reason, forwardHead) {
-			t.Fatalf("the landing in accepting left the owner-steps %+v, want exactly one, naming the landed head %s", told, forwardHead)
-		}
+		assertOwnerStepsAtLanding(t, pool, "LEGION-208", forwardHead, true)
 	})
 
 	t.Run("a merger entering merging at the head a forward merge left", func(t *testing.T) {

@@ -104,7 +104,7 @@ func TestAConflictPutOffForRunningChecksIsAskedOnceTheyEnd(t *testing.T) {
 				want := []record.MergeForwardMessage{ask}
 				if place.at == phase.Accepting {
 					// The owner works this acceptance and waits while the implementer merges.
-					// Path A asks at an acceptance that has a later step.
+					// An acceptance that a step follows asks at once.
 					want = append(want, ownerHeldInAccepting(t, record.ConflictCheckNotGreen))
 				}
 				if !reflect.DeepEqual(messages, want) {

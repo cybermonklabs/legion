@@ -65,6 +65,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `NATS_CALLOUT_SESSIONS_EVIDENCE_DIR`
 
+- `OWNER_DOES_STEP_EVIDENCE_DIR`
+
 - `OWNER_STEPS_CLIENT_EVIDENCE_DIR`
 
 - `OWNER_STEPS_EVIDENCE_DIR`

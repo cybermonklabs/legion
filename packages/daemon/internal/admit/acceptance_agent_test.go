@@ -8,7 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// This exercises entry repair without composing or launching a real prompt.
+// A fresh acceptance agent whose entry lost its task is started again with that task and entry;
+// `acceptance:owner` starts no phase worker.
 func TestTheEntryRepairResumesAFreshAcceptanceAgentThatLostItsTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -20,10 +21,11 @@ func TestTheEntryRepairResumesAFreshAcceptanceAgentThatLostItsTask(t *testing.T)
 		{"owner acceptance", []string{"implementer", "acceptance:owner"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
 			const root, key = "LEGION-760", "LEGION-761"
 			seedTreeAndMember(t, pool, root, key, phase.Accepting, 1, false)
-			runAtStep(t, pool, key, 1, 2, tc.words...)
+			seedKeptSlotPlan(t, pool, key, 2, tc.words...)
 			token := agentToken(t, key, claim.Agent(claim.RoleAcceptance))
 			seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleAcceptance, Claim: token}, seededEntry, seededEntryTask(key), fixedNow)
 			tick(t, pool, quiet(t, 1), "converge-pass-1")

@@ -70,12 +70,8 @@ func (e *Engine) restoreEndedOwner(ctx context.Context, tx pgx.Tx, run record.Ru
 // keeps its App, and the next notice waits for that write. Any other agent's slot never held
 // another App through this owner path, and an issue whose key makes no claim token has no slot.
 func (e *Engine) ownerSlotCredential(ctx context.Context, tx pgx.Tx, issue record.Issue, agent claim.Token) error {
-	owner, err := record.OwnerClaim(issue)
-	if err != nil || owner != agent {
-		return err
-	}
 	row, ok := record.OwnerSlotWriteBack(issue)
-	if !ok {
+	if !ok || row.Claim != agent {
 		return nil
 	}
 	return e.enqueue(ctx, tx, issue.Key, row)

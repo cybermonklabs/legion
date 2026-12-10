@@ -1892,7 +1892,7 @@ func planTasksOf(t *testing.T, h *harness, key string) map[string]record.PlanTas
 // owner's sign_off and request_backward_move at its acceptance name the commit they read
 // (`commit`), as a claim on the contract that added it does where no step before the acceptance
 // reported one: one that names none is refused 409 OWNER_COMMIT_REQUIRED (workflow's
-// ownersReviewedCommit), which is no case of this table.
+// reviewedCommit), which is no case of this table.
 func TestOwnerActsNameTheirTask(t *testing.T) {
 	acceptingSteps := func(impl, test claim.Agent) []struct {
 		role, key string

@@ -38,8 +38,9 @@ var testLines = [][]phase.Phase{
 
 // todaysTable is the table the workflow walked before an issue's plan picked its line, written
 // out row by row as it stood, with the merge's two rows and verifying's close in place of the one
-// merge row: the control that TableOf(phase.Order) changes nothing else for an issue with no plan
-// rows.
+// merge row, and the retro's two rows, into merging with a pull request and into done with none
+// (Snapshot.HasPullRequest): the control that TableOf(phase.Order) changes nothing else for an
+// issue with no plan rows.
 func todaysTable() []Row {
 	rows := []Row{
 		{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: phase.Planning, Effects: []EffectKind{EffectStart, EffectNotice}},
@@ -50,7 +51,7 @@ func todaysTable() []Row {
 		{From: phase.Reviewing, Trigger: TriggerReviewApproved, Guard: allow, To: phase.Accepting, Effects: []EffectKind{EffectNotice}},
 		{From: phase.Accepting, Trigger: TriggerSignOff, Guard: allow, To: phase.Retro, Effects: []EffectKind{EffectStart, EffectNotice}},
 		{From: phase.Reviewing, Trigger: TriggerReviewRejected, Guard: allow, To: phase.Implementing, Effects: []EffectKind{EffectStart, EffectNotice}},
-		// The retro ends at done without a pull request; the merge's close-wait rows stay the same.
+		// The retro ends in merging with a pull request and at done without one.
 		{From: phase.Retro, Trigger: TriggerRetroCompleted, Guard: func(s Snapshot) bool { return s.HasPullRequest }, To: phase.Merging, Effects: []EffectKind{EffectStart, EffectNotice}},
 		{From: phase.Retro, Trigger: TriggerRetroCompleted, Guard: func(s Snapshot) bool { return !s.HasPullRequest }, To: phase.Done, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
 		{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: func(s Snapshot) bool { return !s.CloseWaits }, To: phase.Done, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
@@ -66,17 +67,16 @@ func todaysTable() []Row {
 
 // An issue with no plan rows moves by the table its walk reads (todaysWalk, Walk.table), and that
 // table is today's, row for row and in today's order: the same phases, trigger, target and
-// effects, and a guard that answers every snapshot as today's does (the one guard that reads
-// anything reads the pull request).
+// effects, and a guard that answers every snapshot as today's does (the guards read the
+// snapshot's pull request facts: HasOpenOrMergedPR, HasPullRequest and CloseWaits).
 func TestAWalkWithNoPlanRowsMovesByTodaysTable(t *testing.T) {
 	t.Parallel()
 	want, got := todaysTable(), todaysWalk().table()
 	if len(got) != len(want) {
 		t.Fatalf("the table of a walk with no plan rows has %d rows, want today's %d", len(got), len(want))
 	}
-	snapshots := []Snapshot{{}, {HasOpenOrMergedPR: true}, {GateOpen: true}, {HasOpenOrMergedPR: true, GateOpen: true}, {CloseWaits: true}, {HasOpenOrMergedPR: true, CloseWaits: true}}
-	snapshots = append(snapshots, Snapshot{HasPullRequest: true}, Snapshot{HasPullRequest: true, HasOpenOrMergedPR: true},
-		Snapshot{HasPullRequest: true, GateOpen: true}, Snapshot{HasPullRequest: true, CloseWaits: true})
+	snapshots := []Snapshot{{}, {HasOpenOrMergedPR: true}, {GateOpen: true}, {HasOpenOrMergedPR: true, GateOpen: true}, {CloseWaits: true}, {HasOpenOrMergedPR: true, CloseWaits: true},
+		{HasPullRequest: true}, {HasPullRequest: true, HasOpenOrMergedPR: true}, {HasPullRequest: true, GateOpen: true}, {HasPullRequest: true, CloseWaits: true}}
 	for i := range want {
 		g, w := got[i], want[i]
 		if g.From != w.From || g.Trigger != w.Trigger || g.To != w.To || !slices.Equal(g.Effects, w.Effects) {

@@ -1504,19 +1504,12 @@ func (r *pauseRig) declineRelease(role claim.Role) {
 func seedPauseRigPlan(t *testing.T, r *pauseRig, words string, types []planwords.Type, stands phase.Phase) {
 	t.Helper()
 	records := record.NewStore()
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: pauseIssue, Generation: 2, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
-			GivenBy: mustClaimToken(t, pauseIssue, claim.RoleArchitect), GivenAt: time.Now().UTC()}
-		task := record.PlanTask{Issue: pauseIssue, Generation: 2, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
-		var steps []record.PlanStep
-		for i, word := range strings.Fields(words) {
-			role, key, _ := strings.Cut(word, ":")
-			steps = append(steps, record.PlanStep{Issue: pauseIssue, Generation: 2, Task: "a", Position: i + 1, Role: role, AgentKey: key, Type: types[i]})
-		}
-		return records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
-	}); err != nil {
-		t.Fatalf("seed the plan %q of %s: %v", words, pauseIssue, err)
+	var steps []record.PlanStep
+	for i, word := range strings.Fields(words) {
+		role, key, _ := strings.Cut(word, ":")
+		steps = append(steps, record.PlanStep{Role: role, AgentKey: key, Type: types[i]})
 	}
+	seedPlanSteps(t, r.pool, records, pauseIssue, 2, steps...)
 	issue := podIssueRecord()
 	issue.Phase, issue.Generation = stands, 2
 	putOutboxIssue(t, r.pool, records, issue)
@@ -1614,7 +1607,7 @@ func TestACancelWhilePausedArmsTheBackstopOfTheRoleThatWorksThePlace(t *testing.
 			r := newPauseRig(t)
 			seedPauseRigPlan(t, r, tc.steps, tc.types, tc.stands)
 			// The release's mark names the claim it suspended by its token, as its stops record
-			// them on the base (store.ReleaseSuspendedClaim).
+			// them (store.ReleaseSuspendedClaim).
 			r.markReleased(r.releasedAt(tc.role, tc.serving))
 			held := r.pauseLegion()
 			resume := func(claim.Token, claim.Role, store.IssueRun, store.DroppedWake) (store.IdleReleaseRow, error) {

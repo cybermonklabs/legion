@@ -528,7 +528,7 @@ func stepsLine(words []string, besideMerge bool) string {
 // whose verdict ends it because no review on GitHub decides it — the owner's step through
 // complete_step (recordOwnersReview), the fresh agent of acceptance and the reviewer of a task with
 // no pull request. So a step that reads work in a task with no pull request reads the report of
-// each step before it (R5 of dispatch://INFRA-4382/spec). Each step is named as its plan writes
+// each step before it. Each step is named as its plan writes
 // it, its word of words (plan.Words). The run of each step keeps a row of its own, the row of the
 // role its step names at its task's step at its place (record.StepRowOf, which reads a role's row of
 // no step, one that ran before the plan's rows, as its step's until the step's own row stands), and

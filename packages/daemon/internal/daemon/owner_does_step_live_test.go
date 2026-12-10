@@ -69,6 +69,7 @@ type ownerDoesStepLive struct {
 // own assertion over an issue it must fail on, prints `control: FAIL <check> over <KEY>` with what
 // the assertion said, and fails the run unless the assertion failed for the reason it names.
 func TestOwnerDoesStepLive(t *testing.T) {
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newOwnerStepsLive).
 	l := &ownerDoesStepLive{newOwnerStepsLive(t, "scripts/e2e/owner-does-step.sh", 3)}
 	owned, alone, fresh := l.issues[0].key, l.issues[1].key, l.issues[2].key
 	l.note("Dispatch %s (database of its own), project %s mapped to %s, issues %s, %s and %s; daemon at dispatch_url %s",

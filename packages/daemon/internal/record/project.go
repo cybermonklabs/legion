@@ -717,7 +717,13 @@ type LineFacts struct {
 	// leaves out (Roots) — so that classification reads a gate for every tree a member of it
 	// stands in, whichever of the two readers built the facts (ReadLineFacts, HeldReasonOf).
 	Gates map[string]TreeGate
-	// FirstPhases predicts the actual first step using settlement's plan and draw.
+	// FirstPhases is the phase the first step of each admitted issue whose promotion starts it will
+	// start in (ReadFirstPhases), by issue key, which KeepsSlot judges such an issue at in place of
+	// admitted: the step its plan or its group's steps start with, as the first step's settlement
+	// takes them. ReadLineFactsUnder fills it for a reader that judges the line, from the FirstSteps
+	// it is handed, so the admission pass, the state route, the controller tick and the engine
+	// judge one first phase of each issue; facts read with no FirstSteps hold none, and KeepsSlot
+	// then judges the issue where it stands.
 	FirstPhases map[string]phase.Phase
 	// Owed is the oldest pending start each issue owes its worker, by issue; an issue owing none
 	// has no entry. OwedRows is every one of those rows, oldest first, which the repair of a row
@@ -1093,18 +1099,25 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 // ReadLineFactsUnder is ReadLineFacts for a reader that judges under rule: the facts with the
 // rule set on them (LineFacts.Rule, rule.OrMain()), so every judgement made over them — the
 // release, the line, the waits, the held words — reads the one rule its reader was given rather
-// than one of its own choosing. It is how each reader of the slot rule that reads its own facts
-// sets the rule: the admission pass with its engine's (workflow.Engine.SlotRule), the engine with
-// its own (workflow's suspendedPhaseOwners), and the state projection with the one it was handed
-// (projection.Inputs.SlotRule), which for the daemon is its own.
+// than one of its own choosing, and with the phase each admitted issue's first step will start in
+// (LineFacts.FirstPhases), read here alone (ReadFirstPhases) from first, the prediction its reader
+// runs. It is how each reader of the slot rule that reads its own facts sets the rule: the
+// admission pass with its engine's (workflow.Engine.SlotRule), the engine with its own (workflow's
+// suspendedPhaseOwners), the state projection with the one it was handed
+// (projection.Inputs.SlotRule), which for the daemon is its own, and the controller tick with the
+// daemon's own (blockers.WaitedOn). A reader that builds no line and grants no slot passes the zero
+// FirstSteps, and its facts hold no FirstPhases.
 func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep,
-	rule SlotRule,
+	rule SlotRule, first FirstSteps,
 ) (LineFacts, error) {
 	facts, err := ReadLineFacts(ctx, tx, store, project, issues, steps)
 	if err != nil {
 		return LineFacts{}, err
 	}
 	facts.Rule = rule.OrMain()
+	if facts.FirstPhases, err = ReadFirstPhases(ctx, tx, store, issues, facts.Gates, first); err != nil {
+		return LineFacts{}, fmt.Errorf("read the phase the first step of each issue starts in: %w", err)
+	}
 	return facts, nil
 }
 

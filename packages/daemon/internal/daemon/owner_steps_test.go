@@ -65,7 +65,7 @@ func TestTheOwnerDoesAStep(t *testing.T) {
 	r.givePlan("implementer:owner")
 	r.rt.ScriptSlotHolds(runtime.ErrSlotCredentialPending)
 	r.openGate(phase.Implementing)
-	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool { return r.slotAsked("SlotHoldsCredential", owner.token, claim.RoleImplementer) }) {
+	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool { return r.slotAsked(owner.token, claim.RoleImplementer) }) {
 		t.Fatalf("the outbox never asked whether %s's slot holds the implementer's App: the implementer was launched %v (its claim recorded: %t), and the owner was told %d owner-step notices",
 			owner.token, r.launchesOfRole(claim.RoleImplementer), r.claimRecorded(r.token(claim.RoleImplementer)), len(r.ownerNotices(record.OwnerStepNotice)))
 	}
@@ -455,9 +455,9 @@ func TestTheRetroOfARoleOfThePlanRunsOnItsModel(t *testing.T) {
 
 	// The retro reaches the coder's claim either as a task in the session it runs, or as a launch
 	// of the claim, as the role coder still, which resumes that session in a new process.
-	launched := len(launchSpecsOf(r.rt, coder.token))
+	launched := len(r.launchesOfRole("coder"))
 	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
-		return len(coder.prompts) > 0 || len(launchSpecsOf(r.rt, coder.token)) > launched
+		return len(coder.prompts) > 0 || len(r.launchesOfRole("coder")) > launched
 	}) {
 		var launches []string
 		for _, call := range r.launchesOf(r.key) {
@@ -661,17 +661,6 @@ var failedTestCompletion = api.HandoffCompleteRequest{Summary: "a criterion fail
 // implementCompletion is the implementer's completion of a round on the pull request's head.
 var implementCompletion = api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}
 
-// launchSpecsOf is the spec of every launch the runtime made of token's claim, in order.
-func launchSpecsOf(rt *fake.Runtime, token claim.Token) []runtime.SpawnSpec {
-	var specs []runtime.SpawnSpec
-	for _, call := range rt.Calls() {
-		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
-			specs = append(specs, call.Spec)
-		}
-	}
-	return specs
-}
-
 // ownerReports is the owner of the walk's issue, its own architect, answering in a turn of its own
 // and reporting req, its report of the act at place of its task (complete_step), under a grant
 // minted for it now, with the task and the run of the newest owner-step it was told of that act
@@ -759,8 +748,8 @@ func (r *ownerStepsRig) slotCalls() []string {
 
 // slotAsked says whether the daemon has asked the runtime whether the slot of token holds the App
 // of role (runtime.SlotCredentials.SlotHoldsCredential).
-func (r *ownerStepsRig) slotAsked(method string, token claim.Token, role claim.Role) bool {
-	return slices.Contains(r.slotCalls(), fmt.Sprintf("%s %s %s", method, token, role))
+func (r *ownerStepsRig) slotAsked(token claim.Token, role claim.Role) bool {
+	return slices.Contains(r.slotCalls(), fmt.Sprintf("SlotHoldsCredential %s %s", token, role))
 }
 
 // slotWrites is how many writes of the slot of token the daemon has asked of the runtime

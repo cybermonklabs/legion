@@ -204,10 +204,10 @@ func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, er
 	return issue, nil
 }
 
-// IssueStanding is Store.IssueStanding: one read of the issue's key, project, phase, status and
+// IssuePhaseAndHold is Store.IssuePhaseAndHold: one read of the issue's key, project, phase, status and
 // hold, by its key, as the record with no other field set. The hold is held_from alone, the column
 // whose null is no hold (scanIssue), so the hold it answers carries no reason.
-func (s *Postgres) IssueStanding(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
+func (s *Postgres) IssuePhaseAndHold(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
 	var issue Issue
 	var phaseValue string
 	var heldFrom *string
@@ -4912,9 +4912,7 @@ func (s *Postgres) ControllerNoticesPending(ctx context.Context, tx pgx.Tx, proj
 // finishes it undelivered when it runs (the daemon's ownerStepRuns).
 func (s *Postgres) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error) {
 	var pending bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3
-		and payload->'ownerStep'->>'task' = $4 and payload->'ownerStep'->>'kind' = $5
-		and (payload->'ownerStep'->>'place')::int = $6 and (payload->'ownerStep'->>'starts')::bigint = $7)`,
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where `+ownerStepRowOf+`)`,
 		string(OutboxKindNotice), issue, string(OwnerStepNotice), step.Task, step.Kind, step.Place, step.Starts).Scan(&pending); err != nil {
 		return false, fmt.Errorf("read whether %s has an owner-step of %s/%s/%d run %d pending: %w", issue, step.Task, step.Kind, step.Place, step.Starts, err)
 	}

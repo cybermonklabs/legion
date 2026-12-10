@@ -6,9 +6,11 @@ import "slices"
 // running pod no longer matches what a pod made now would be built from. Each kind is declared
 // once (DriftDeclarations) as one the pod's roles keep working under, which drains, or one they
 // cannot, which breaks. The daemon opens an update round over a pod at once for a kind that breaks,
-// and for the one kind a start waits on (DriftKind.StartWaits): a role the pod was built without,
-// whose start or claim waits until the pod is replaced, or the task-branch adoption it was built
-// without, which a start on a task's own branch waits on the same way. It never opens one for any
+// and for the two kinds a start or an owner's act waits on (DriftKind.StartWaits): a role the pod
+// was built without, whose start or claim waits until the pod is replaced, or the task-branch
+// adoption it was built without, which a start on a task's own branch waits on the same way
+// (DriftRoles); and a launcher of an owner's slot that answers no credential check, which an act
+// told to the owner waits on the same way (DriftCredentialCheck). It never opens one for any
 // other kind that drains: such a pod keeps working on its old configuration until a release of it
 // (the idle release, a close) replaces it, and the next pod is built from the configuration then.
 // A kind no declaration names breaks, since nothing shows its roles can keep working under it.
@@ -17,12 +19,13 @@ type DriftKind string
 // The kinds of drift, one per facet PodDrift reads (the Sandbox runtime's podShapeDrift,
 // leakCheckDrift, accountDrift, driftedInPod and rolesDrift), one for a recorded shape that cannot
 // be read, one for the floor of the daemon contracts whose pods this daemon can still run roles
-// in, one for the repository a pod was built from where the issue's record has left it, and one
-// for a pod made below the first contract whose shim and launcher leave a workspace read's merged
-// heads out where the issue's record names a merged head, the two reasons the daemon decides
-// itself (internal/daemon's repositoryDrift and mergedHeadsDrift). The exchange identity is two
-// kinds: the drift under which a launch into the pod is refused until a round replaces it, and
-// every other drift of it.
+// in, one for the repository a pod was built from where the issue's record has left it, one for a
+// pod made below the first contract whose shim and launcher leave a workspace read's merged heads
+// out where the issue's record names a merged head, and one for a pod whose launcher of an owner's
+// slot answers no credential check where an act told to the owner waits on it, the three reasons
+// the daemon decides itself (internal/daemon's repositoryDrift, mergedHeadsDrift and
+// ownerCheckDrift). The exchange identity is two kinds: the drift under which a launch into the
+// pod is refused until a round replaces it, and every other drift of it.
 const (
 	DriftImage                  DriftKind = "image"
 	DriftResources              DriftKind = "resources"
@@ -49,10 +52,11 @@ const (
 )
 
 // DriftDeclaration is one kind's answer, whether a pod's roles keep working under it, with the
-// reason that answers it. StartWaits is whether a start waits on drift of the kind: the pod cannot
-// run the start's role or, for a start on a task's own branch, lacks task-branch adoption, so the
-// daemon opens an update round over it at once although its roles keep working (Drains), and the
-// round's read of the workspace keeps a pod that holds work.
+// reason that answers it. StartWaits is whether a start or an owner's act waits on drift of the
+// kind: the pod cannot run the start's role or, for a start on a task's own branch, lacks
+// task-branch adoption (DriftRoles), or its launcher of the owner's slot answers no credential
+// check (DriftCredentialCheck), so the daemon opens an update round over it at once although its
+// roles keep working (Drains), and the round's read of the workspace keeps a pod that holds work.
 type DriftDeclaration struct {
 	Kind       DriftKind
 	Drains     bool
@@ -152,8 +156,9 @@ func (k DriftKind) Drains() bool {
 	return k.declaration().Drains
 }
 
-// StartWaits is whether a start of a role waits on drift of kind k, so the daemon opens an update
-// round over the pod at once whether or not it breaks: true only for a kind declared so.
+// StartWaits is whether a start of a role or an owner's act waits on drift of kind k, so the daemon
+// opens an update round over the pod at once whether or not it breaks: true only for a kind
+// declared so.
 func (k DriftKind) StartWaits() bool {
 	return k.declaration().StartWaits
 }

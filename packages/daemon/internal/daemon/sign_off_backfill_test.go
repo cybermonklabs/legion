@@ -151,7 +151,8 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		sentBack(key)
 	}
 	// Unwind the run-owned schema first, as a rollback to the release before the sign-off
-	// migration does. It copies run entries back onto the phases rows the backfill reads.
+	// migration does. It copies run entries back onto the phases rows the backfill reads, and drops
+	// the owner's steps' columns and version row, so the roll forward runs that migration again too.
 	stepRunsWayBack, err := migrations.WayBack(20261207052831)
 	if err != nil {
 		t.Fatal(err)
@@ -174,8 +175,8 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	if _, err := r.pool.Exec(ctx, wayBack); err != nil {
 		t.Fatalf("the way back: %v", err)
 	}
-	if applied, err := r.st.Migrate(ctx); err != nil || applied != 2 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want the backfill's and the step-run upgrade", applied, err)
+	if applied, err := r.st.Migrate(ctx); err != nil || applied != 3 {
+		t.Fatalf("the roll forward applied %d migrations, %v; want the backfill's, the step-run upgrade and the owner's steps", applied, err)
 	}
 	reasons := map[string]string{}
 	for _, key := range unproved {

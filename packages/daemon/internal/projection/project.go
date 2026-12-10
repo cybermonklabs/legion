@@ -75,6 +75,11 @@ type Inputs struct {
 	// words and the answer of `why` name each issue by the rule that placed it. The zero value is
 	// the daemon's own rule (record.SlotRule.OrMain), the one the daemon reads its state under.
 	SlotRule record.SlotRule
+	// FirstSteps is how the line predicts where the first step of each admitted issue starts
+	// (record.LineFacts.FirstPhases), which the daemon builds from its project's default steps as
+	// its admission pass's engine runs them (workflow.FirstStepsOf), so the state judges the line by
+	// the first phases the pass judges it by. The zero value predicts none.
+	FirstSteps record.FirstSteps
 	// HolderClaims are the roles of the project's slot holders as a slot holder's state reads them
 	// (each claim with the oldest start of its role the outbox holds and the wake of a released pod
 	// coming back for it, and each role with a start and no claim yet), read by the caller in this
@@ -99,6 +104,8 @@ type ObservedInputs struct {
 	Steps   []record.DesignStep
 	Claims  []supervise.Claim
 	Now     time.Time
+	// FirstSteps is Inputs.FirstSteps.
+	FirstSteps record.FirstSteps
 }
 
 // Project joins durable issue facts to current supervision claims for GET /legion/v1/state. The
@@ -542,7 +549,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// whose lists the block serves. The block
 	// carries the P0 holders as well, the count admission's cap readers make (record.HoldersOf), so
 	// the number the state gives is the number the pass admitted under.
-	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)
+	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, in.FirstSteps, slots, in.Cap, in.Now)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -763,7 +770,7 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	judged, err := blockers.JudgeAdmission(ctx, in.Tx, in.Store, in.Project, in.Steps, slots, in.Cap, in.Now)
+	judged, err := blockers.JudgeAdmission(ctx, in.Tx, in.Store, in.Project, in.Steps, in.FirstSteps, slots, in.Cap, in.Now)
 	if err != nil {
 		return api.State{}, err
 	}

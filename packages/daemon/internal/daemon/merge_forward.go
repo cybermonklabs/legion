@@ -103,9 +103,6 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		end = func(ctx context.Context, delivered bool, told uint64) error {
 			return r.endMergeForwardAsk(ctx, row, payload, token, delivered, told, "", attributes)
 		}
-		lost = func(ctx context.Context, ended supervise.ClaimState) error {
-			return r.endMergeForwardAsk(ctx, row, payload, token, false, 0, ended, attributes)
-		}
 	}
 	if left != "" {
 		if err := r.endUndelivered(ctx, row, end); err != nil {
@@ -114,7 +111,12 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		r.log.Info("outbox merge-forward message finished undelivered: the workflow no longer delivers it", append(attributes, "why", left)...)
 		return nil
 	}
-	if payload.Step == record.MergeForwardReview {
+	switch payload.Step {
+	case record.MergeForwardAsk:
+		lost = func(ctx context.Context, ended supervise.ClaimState) error {
+			return r.endMergeForwardAsk(ctx, row, payload, token, false, 0, ended, attributes)
+		}
+	case record.MergeForwardReview:
 		// No ready sends a review again, so the claim's end loses it, and the review's row ends with
 		// the notice that tells it (endLostReview).
 		lost = func(ctx context.Context, ended supervise.ClaimState) error {
@@ -179,13 +181,12 @@ func (r *outbox) mergeForwardTold(ctx context.Context, issue, head string, agent
 // step's App. The hold asks no act, only that the worker stop writing the workspace, and goes at
 // once; so does the withdrawal, which tells the owner that the merge is no longer its work and asks
 // no act either, and which is queued once the ask is withdrawn, when the slot no longer acts as the
-// implementer for it. No review reaches the owner: nothing writes one (record.MergeForwardReview),
-// and a review a release before queued went to the reviewer of a step no owner did.
+// implementer for it. No review reaches the owner: nothing writes one (record.MergeForwardReview).
 func (r *outbox) ownerSlotActs(ctx context.Context, row record.OutboxRow, token claim.Token, payload record.MergeForwardMessage) error {
 	if payload.Step == record.MergeForwardHold || payload.Step == record.MergeForwardWithdrawn {
 		return nil
 	}
-	return r.ownerSlotFor(ctx, row, token, payload.Role, errNoticeWaits, "merge-forward "+string(payload.Step)+" row")
+	return r.ownerSlotFor(ctx, row, token, payload.Role, "merge-forward "+string(payload.Step)+" row")
 }
 
 // mergeForwardEndedLine is the line of a merge-forward message that finished undelivered because

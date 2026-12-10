@@ -112,6 +112,7 @@ go_test(
     name = "workflow_test",
     timeout = "eternal",  # keep
     srcs = [
+        "acceptance_alone_test.go",
         "acceptance_first_test.go",
         "acceptance_verdict_test.go",
         "accepted_child_handover_test.go",

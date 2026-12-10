@@ -273,6 +273,10 @@ func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, 
 // the periodic refresher returns at once for an in-flight launch or update. Only a writer that
 // actually waits allocates the launch-ended channel. A launch that overtakes the snapshot makes
 // refreshUpdate refuse the write, so the public writer re-reads the pod, holders and Secret.
+// The writer that waits reads the stored claims itself on each attempt. The refresher writes with
+// the tick's holders, which are nil when the tick could not read the claims: that tick refreshes
+// only the controller, whose App no claim decides (effectiveSlotApp, slotBundle), so a failing
+// store does not let its tokens expire.
 func (r *Runtime) refreshSlotCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, holders map[slotKey]slotHolder, repo ghrepo.Repository, bundles *appauth.Bundles, wait bool) (claim.Role, <-chan struct{}, error) {
 	key := slotKey{sandbox: pod.Name, slot: slot}
 	r.launchedMu.Lock()
@@ -296,7 +300,7 @@ func (r *Runtime) refreshSlotCredential(ctx context.Context, pod *corev1.Pod, ui
 	if blocked != nil {
 		return "", blocked, errSlotLaunching
 	}
-	if holders == nil {
+	if wait {
 		var err error
 		holders, err = r.slotHolders(ctx)
 		if err != nil {

@@ -366,7 +366,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	// walk: no step after the implementer's reports one here (the tester's completion names none,
 	// and the reviewer's approval ends its round with no completion), and the architect's sign-off
 	// records the commit of the nearest step before it that holds one (workflow's
-	// ownersReviewedCommit).
+	// reviewedCommit).
 	testerRow := r.phaseOf(claim.RoleTester)
 	if testerRow.CompletedAt.IsZero() || testerRow.HandoffRecord == "" {
 		t.Fatalf("at the rollback the tester's row is %+v, want its first round completed: a clear of nothing proves nothing", testerRow)

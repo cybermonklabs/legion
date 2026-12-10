@@ -61,8 +61,8 @@ func rowsName(t *testing.T, pool *pgxpool.Pool, token claim.Token, roles ...clai
 // The control: the same child whose acceptance row names its own architect, as a start writes it.
 func TestAMessageToTheOwnersStepReachesTheOwnerWhateverItsRowNames(t *testing.T) {
 	t.Parallel()
-	childOwner := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleArchitect))
-	above := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+	childOwner := subArchitect(t, "LEGION-209")
+	above := architectOf(t)
 	implementer := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleImplementer))
 	tester := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester))
 	for _, tc := range []struct {
@@ -73,6 +73,7 @@ func TestAMessageToTheOwnersStepReachesTheOwnerWhateverItsRowNames(t *testing.T)
 		{name: "control: the row names the owner", row: childOwner},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool := childAtConflictHead(t, phase.Accepting, 2, []string{"implementer", "acceptance:owner", "tester"},
 				[]claim.Token{implementer, tc.row, tester}, implementer)
 			engine := returnEngine()
@@ -114,8 +115,8 @@ func TestAMessageToTheOwnersStepReachesTheOwnerWhateverItsRowNames(t *testing.T)
 // message follows a row to the architect above.
 func TestTheReviewOfAMergeThatLandsAtTheOwnersAcceptanceReachesTheOwnerWhateverItsRowNames(t *testing.T) {
 	t.Parallel()
-	childOwner := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleArchitect))
-	above := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+	childOwner := subArchitect(t, "LEGION-209")
+	above := architectOf(t)
 	implementer := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleImplementer))
 	reviewer := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleReviewer))
 	for _, tc := range []struct {
@@ -126,6 +127,7 @@ func TestTheReviewOfAMergeThatLandsAtTheOwnersAcceptanceReachesTheOwnerWhateverI
 		{name: "control: the rows name the owner", row: childOwner},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool := childAtConflictHead(t, phase.Reviewing, 2, []string{"implementer", "reviewer", "acceptance:owner"},
 				[]claim.Token{implementer, reviewer, tc.row}, implementer)
 			engine := returnEngine()

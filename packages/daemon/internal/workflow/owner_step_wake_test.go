@@ -30,18 +30,6 @@ func newOwnerWakeRig(t *testing.T) (wakeRig, claim.Token) {
 	return rig, owner
 }
 
-// startClaimOf is the claim a supervise start row of LEGION-208 stands for: the claim it names,
-// else its role's own token, which a row of a role's own claim names none of
-// (record.SuperviseClaimNamed). The owner is the issue's own architect, so its row names none.
-func startClaimOf(t *testing.T, start record.SuperviseRequest) claim.Token {
-	t.Helper()
-	token, err := start.ClaimOf(wakeProjectToken(t), "LEGION-208")
-	if err != nil {
-		t.Fatalf("read the claim of the start %+v: %v", start, err)
-	}
-	return token
-}
-
 // At the owner's own place, a step of the key owner is the owner's work, so a settlement on the
 // head of the issue's pull request wakes the owner's released claim, the issue's own architect,
 // with the settlement's task, as it wakes a released worker at a worker's step. That claim serves
@@ -58,7 +46,7 @@ func TestASettlementWakesTheReleasedOwnerAtItsOwnStep(t *testing.T) {
 	rig.apply("settled", settlement("head1", "build"))
 
 	oneWake(t, rig.pool, claim.RoleArchitect, pods.WakeChecks, "head1", "build")
-	if starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start"); len(starts) != 1 || startClaimOf(t, starts[0]) != owner {
+	if starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start"); len(starts) != 1 || startClaim(t, "LEGION-208", starts[0]) != owner {
 		t.Fatalf("the settlement's starts = %+v, want the one wake naming the owner's claim %s", starts, owner)
 	}
 	if told := roleMessageTokens(t, rig.pool); slices.Contains(told, string(owner)) {
@@ -85,7 +73,7 @@ func TestTheBackstopWakesTheReleasedOwnerAtItsOwnStep(t *testing.T) {
 	rig.apply("backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Role: claim.RoleArchitect})
 
 	oneWake(t, rig.pool, claim.RoleArchitect, pods.WakeBackstop)
-	if starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start"); len(starts) != 1 || startClaimOf(t, starts[0]) != owner {
+	if starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start"); len(starts) != 1 || startClaim(t, "LEGION-208", starts[0]) != owner {
 		t.Fatalf("the backstop's starts = %+v, want the one wake naming the owner's claim %s", starts, owner)
 	}
 	told := ownerSteps(t, rig.pool, "LEGION-208")

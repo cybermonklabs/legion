@@ -91,8 +91,6 @@ async function call(): Promise<unknown> {
         {
           daemon: client,
           claim,
-          // The reporter captures at the call and answers a resolver the phase op calls with the
-          // daemon's record: both stages answer the report the driver gives.
           handoffReport: async () => async () => request.report ?? {},
           branchHead: async () => "",
         },

@@ -11,7 +11,7 @@ import (
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// IssueStanding reads the issue's key, project, phase, status and hold, its hold as held_from
+// IssuePhaseAndHold reads the issue's key, project, phase, status and hold, its hold as held_from
 // alone with no reason, and no other field: the half of the record ActiveInWorkflow judges, which
 // the workflow's half of the owner's merge-forward writes reads before each write of an issue. It
 // answers the same ActiveInWorkflow as the whole record (Issue) for an issue in the workflow, a
@@ -38,23 +38,23 @@ func TestIssueStandingReadsTheIssuesStandingAlone(t *testing.T) {
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{working, held, done} {
-			got, err := records.IssueStanding(ctx, tx, issue.Key)
+			got, err := records.IssuePhaseAndHold(ctx, tx, issue.Key)
 			must(t, err)
 			want := Issue{Key: issue.Key, Project: issue.Project, Phase: issue.Phase, Status: issue.Status}
 			if issue.Hold != nil {
 				want.Hold = &Hold{From: issue.Hold.From}
 			}
 			if got == nil || !reflect.DeepEqual(*got, want) {
-				t.Fatalf("IssueStanding(%s) = %+v, want %+v", issue.Key, got, want)
+				t.Fatalf("IssuePhaseAndHold(%s) = %+v, want %+v", issue.Key, got, want)
 			}
 			whole, err := records.Issue(ctx, tx, issue.Key)
 			must(t, err)
 			if got.ActiveInWorkflow() != whole.ActiveInWorkflow() {
-				t.Fatalf("IssueStanding(%s).ActiveInWorkflow() = %t, want %t, the whole record's", issue.Key, got.ActiveInWorkflow(), whole.ActiveInWorkflow())
+				t.Fatalf("IssuePhaseAndHold(%s).ActiveInWorkflow() = %t, want %t, the whole record's", issue.Key, got.ActiveInWorkflow(), whole.ActiveInWorkflow())
 			}
 		}
-		if got, err := records.IssueStanding(ctx, tx, "LEGION-404"); got != nil || err != nil {
-			t.Fatalf("IssueStanding of a key the record does not hold = %+v, %v; want nil, nil", got, err)
+		if got, err := records.IssuePhaseAndHold(ctx, tx, "LEGION-404"); got != nil || err != nil {
+			t.Fatalf("IssuePhaseAndHold of a key the record does not hold = %+v, %v; want nil, nil", got, err)
 		}
 	})
 }

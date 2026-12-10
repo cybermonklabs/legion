@@ -57,11 +57,11 @@ const reportedCommit = "5555555555555555555555555555555555555555"
 const ownersReviewCommit = "4444444444444444444444444444444444444444"
 
 // The commits the working copy of a task with no pull request stands on in turn, in the rows below
-// that name three.
+// that name three: the shared heads of the package's tests (headOne, headTwo, headThree).
 const (
-	commitX = "1111111111111111111111111111111111111111"
-	commitY = "2222222222222222222222222222222222222222"
-	commitZ = "3333333333333333333333333333333333333333"
+	commitX = headOne
+	commitY = headTwo
+	commitZ = headThree
 )
 
 // ownerAtReviewStep is the root LEGION-208 on the plan implementer reviewer:owner, with its open
@@ -84,7 +84,7 @@ func ownerAtReviewStep(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.
 // (ownersReviewCommit), and the run and entry its start recorded (ownerReportAt).
 func ownersReview(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, verdict string, returnTo int) intake.HandoffComplete {
 	t.Helper()
-	owner := claim.Token(treeRoleToken(t, key, claim.RoleArchitect))
+	owner := subArchitect(t, key)
 	fact := ownerReportAt(t, pool, engine, key, owner, claim.RoleReviewer, 2, "review-1")
 	fact.Summary, fact.Commit, fact.Verdict, fact.ReturnTo = "The rollback path is unnamed.", ownersReviewCommit, verdict, returnTo
 	return fact
@@ -148,7 +148,7 @@ func noCommitRecorded(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 // architect above may end as the owner does, and no step before which holds a commit.
 func acceptanceAboveChild(t *testing.T) (*pgxpool.Pool, *Engine) {
 	t.Helper()
-	owner := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleArchitect))
+	owner := subArchitect(t, "LEGION-209")
 	tester := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester))
 	pool := childStandsAt(t, phase.Accepting, 1, nil, []string{"acceptance:owner", "tester"}, []claim.Token{owner, tester})
 	dropPullRequest(t, pool, "LEGION-209")
@@ -185,12 +185,11 @@ func signOffWith(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, b
 // omission refuses OWNER_COMMIT_REQUIRED and writes no evidence, a named X is recorded, and an
 // older caller's omitted commit is taken without recording one.
 //
-// The controls are the original's: clearing ReviewedHead between runs; recording a current PR head
-// or an earlier source in place of explicit evidence; counting an owner's review fail as a round;
-// writing reviewed history for another step type; recording nothing with no PR; passing an earlier
-// step's commit instead of the acceptance's; and requiring commits from older clients. Each is
-// asserted separately below. The no-PR reviewer/acceptance/critic rows of the adapted candidate
-// remain as additional rows rather than replacing these cases.
+// The rows rest on these rules, each of which a mutation of the code breaks: ReviewedHead kept
+// between runs; explicit evidence recorded in place of a current PR head or an earlier source; an
+// owner's review fail not counted as a round; reviewed history written for review steps alone;
+// the commit recorded with no PR; the acceptance's own commit passed on; and older clients taken
+// with no commit. The no-PR reviewer, acceptance and critic rows stand beside these.
 func TestAReviewStepOfTheOwnerGetsTheCommitItsRunBeforeRead(t *testing.T) {
 	t.Parallel()
 	t.Run("reviewer:owner", func(t *testing.T) {
@@ -296,7 +295,7 @@ func TestAReviewStepOfTheOwnerGetsTheCommitItsRunBeforeRead(t *testing.T) {
 		firstStep(t, pool, engine, root.Key)
 		mustTake(t, "implementation", featureReport(t, pool, engine, "implemented", root.Key, "a", claim.RoleImplementer, 1, "", stepHead))
 		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
-		owner := claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect))
+		owner := subArchitect(t, root.Key)
 		fail := ownerReportAt(t, pool, engine, root.Key, owner, "critic", 2, "")
 		fail.Verdict, fail.ReturnTo, fail.Commit, fail.HandoffVersion = "fail", 1, ownersReviewCommit, 0
 		takenEnd(t, pool, engine, "fail", fail)
@@ -317,7 +316,7 @@ func TestAReviewStepOfTheOwnerGetsTheCommitItsRunBeforeRead(t *testing.T) {
 		seedStepsAt(t, pool, root.Key, root.Generation, 1, nil, "implementer", "tester:owner")
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
-		owner := claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect))
+		owner := subArchitect(t, root.Key)
 		fail := ownerReportAt(t, pool, engine, root.Key, owner, claim.RoleTester, 2, "test-1")
 		fail.Verdict, fail.ReturnTo, fail.Commit = "fail", 1, ownersReviewCommit
 		takenEnd(t, pool, engine, "fail", fail)
@@ -401,22 +400,18 @@ func TestAReviewStepOfTheOwnerGetsTheCommitItsRunBeforeRead(t *testing.T) {
 		t.Parallel()
 		pool, engine := migratedPool(t), returnEngine()
 		root := acceptingFirst(t, pool, engine, "acceptance:owner", "tester")
-		owner := claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect))
+		owner := subArchitect(t, root.Key)
 		result := applyFacts(t, pool, engine)("sign-off", signOffWith(t, pool, engine, root.Key, owner, "", true))
-		if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "OWNER_COMMIT_REQUIRED" {
-			t.Fatalf("the owner's sign_off naming no commit = %+v, want 409 OWNER_COMMIT_REQUIRED", result.Refusal)
-		}
+		refusedWith(t, result, "OWNER_COMMIT_REQUIRED")
 		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, stepPlace(1))
 		noCommitRecorded(t, pool, engine, root.Key)
 	})
 	t.Run("acceptance:owner tester, the architect above's sign_off naming no commit", func(t *testing.T) {
 		t.Parallel()
 		pool, engine := acceptanceAboveChild(t)
-		above := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+		above := architectOf(t)
 		result := applyFacts(t, pool, engine)("sign-off", signOffWith(t, pool, engine, "LEGION-209", above, "", true))
-		if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "OWNER_COMMIT_REQUIRED" {
-			t.Fatalf("the ancestor's sign_off naming no commit = %+v, want 409 OWNER_COMMIT_REQUIRED", result.Refusal)
-		}
+		refusedWith(t, result, "OWNER_COMMIT_REQUIRED")
 		if got := issueOf(t, pool, engine, "LEGION-209"); got.Phase != phase.Accepting {
 			t.Fatalf("LEGION-209 after the refused sign_off stands in %s, want accepting", got.Phase)
 		}
@@ -425,7 +420,7 @@ func TestAReviewStepOfTheOwnerGetsTheCommitItsRunBeforeRead(t *testing.T) {
 	t.Run("acceptance:owner tester, the architect above's sign_off naming X", func(t *testing.T) {
 		t.Parallel()
 		pool, engine := acceptanceAboveChild(t)
-		above := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+		above := architectOf(t)
 		takenEnd(t, pool, engine, "the architect above's sign_off", signOffWith(t, pool, engine, "LEGION-209", above, commitX, true))
 		reportsCommit(t, pool, engine, "LEGION-209", claim.RoleTester, "fail", commitY, 1, 1)
 		namesReviewed(t, lastOwnerStep(t, pool, "LEGION-209", claim.RoleAcceptance), commitX)
@@ -444,7 +439,7 @@ func TestAReviewStepOfTheOwnerGetsTheCommitItsRunBeforeRead(t *testing.T) {
 		t.Parallel()
 		pool, engine := migratedPool(t), returnEngine()
 		root := acceptingFirst(t, pool, engine, "acceptance:owner", "tester")
-		owner := claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect))
+		owner := subArchitect(t, root.Key)
 		takenEnd(t, pool, engine, "the older caller's sign_off", signOffWith(t, pool, engine, root.Key, owner, "", false))
 		assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
 		noCommitRecorded(t, pool, engine, root.Key)
@@ -454,7 +449,7 @@ func TestAReviewStepOfTheOwnerGetsTheCommitItsRunBeforeRead(t *testing.T) {
 			t.Parallel()
 			pool, engine := migratedPool(t), returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
-			removeFeaturePR(t, pool, root.Key)
+			dropPullRequest(t, pool, root.Key)
 			if role == "critic" {
 				seedStepsPlanDefining(t, pool, root.Key, root.Generation, map[string]plan.Type{"critic": plan.TypeReview}, "tester", "critic:owner")
 			} else {
@@ -469,7 +464,7 @@ func TestAReviewStepOfTheOwnerGetsTheCommitItsRunBeforeRead(t *testing.T) {
 				fail.HandoffRecord, fail.HandoffVersion = "review-1", 1
 			}
 			mustTake(t, "owner fail", applyFacts(t, pool, engine)("owner-fail", fail))
-			mustTake(t, "new test", featureReport(t, pool, engine, "tested-again", root.Key, "a", claim.RoleTester, 1, "pass", "c0de0000000000000000000000000000000000aa"))
+			mustTake(t, "new test", featureReport(t, pool, engine, "tested-again", root.Key, "a", claim.RoleTester, 1, "pass", commitZ))
 			notices := ownerSteps(t, pool, root.Key)
 			if len(notices) != 2 {
 				t.Fatalf("the owner was told %+v, want two owner-steps", notices)

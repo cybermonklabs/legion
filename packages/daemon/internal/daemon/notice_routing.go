@@ -286,8 +286,8 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 // suspended rather than ended. A root's catch-up gets no such check: besides the endings every
 // notice has, catchUpSuperseded, stoppedWithTree and architectEnded end it. An owner-step goes to
 // the owner of its issue (record.OwnerClaim), whether its claim runs or not.
-// Every owner-keyed step stays that owner's, and no architect above is told it.
-// It waits for that claim, as a catch-up does. Every other notice
+// Every step the owner works (record.OwnerWorksPlace) stays that owner's, and no architect above
+// is told it. It waits for that claim, as a catch-up does. Every other notice
 // goes to the architect that owns its issue (record.OwningArchitect), by runs, from the issue's
 // parent for a notice the architect above it must hear (record.NoticeStartsAtParent). The
 // publish (deliverNotice), the fence (earlierNoticeFor) and a ready's release (releaseWaiting)

@@ -22,9 +22,7 @@ import (
 func rollForwardWithoutPlan(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	rollBackStepRecords(t, pool)
-	for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
-		execSQL(t, pool, "delete from "+table+" where issue = $1", key)
-	}
+	dropPlanRows(t, pool, key)
 	execSQL(t, pool, `update phases set step_task = '', step_place = 0 where issue = $1`, key)
 	execSQL(t, pool, `update issues set hold_reason = null where key = $1 and hold_reason in ('task-stopped', 'children')`, key)
 	execSQL(t, pool, `delete from outbox where issue = $1 and

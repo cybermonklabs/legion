@@ -82,8 +82,7 @@ select count(*) as unpublished
 from events e
 where e.published_at is null
   and (e.payload ->> 'pending') is distinct from 'true'
-  and (split_part(e.issue_key, '-', 1) = '<PROJECT>'
-    or e.artifact_id in (select a.id from artifacts a where a.project_key = '<PROJECT>' and a.issue_key is null and a.slug = 'merge-holds-md'));
+  and split_part(e.issue_key, '-', 1) = '<PROJECT>';
 
 -- 4. The check, on this release's database: each line that still holds the rollback, with the clauses that select it.
 with listed as (

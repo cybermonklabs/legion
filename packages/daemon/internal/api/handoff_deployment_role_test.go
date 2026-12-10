@@ -126,12 +126,7 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 				return
 			}
 			completion(t, answer)
-			var taken []intake.HandoffComplete
-			for _, fact := range facts.recorded() {
-				if completed, ok := fact.(intake.HandoffComplete); ok && completed.Role == tc.role {
-					taken = append(taken, completed)
-				}
-			}
+			taken := completionsOf(facts, tc.role)
 			if len(taken) != 1 || taken[0].Verdict != tc.req.Verdict || taken[0].Commit != headSHA {
 				t.Fatalf("the %s's completions = %+v, want the one, with its verdict and commit", tc.role, taken)
 			}
@@ -183,4 +178,15 @@ func TestAHeldStepTaskBacksOnlyTheRunningStepsRole(t *testing.T) {
 			}
 		})
 	}
+}
+
+// completionsOf is every completion of role that facts recorded, in order.
+func completionsOf(facts *factRecorder, role claim.Role) []intake.HandoffComplete {
+	var taken []intake.HandoffComplete
+	for _, fact := range facts.recorded() {
+		if completed, ok := fact.(intake.HandoffComplete); ok && completed.Role == role {
+			taken = append(taken, completed)
+		}
+	}
+	return taken
 }

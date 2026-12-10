@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -28,26 +27,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const refusedTasksExtract = "owner_steps_refused_tasks_extract.txt"
-const rollBack, stays, refusedRepo = "ACME", "DEMO", "acme/widgets"
+const rollBack, refusedRepo = "ACME", "acme/widgets"
 const dispatchConsumer = "legion-go-" + rollBack + "-dispatch"
 
 type refusedTasksStatements struct{ list, acts, unpublished, check string }
 
 func readRefusedTasksStatements(t *testing.T) refusedTasksStatements {
 	t.Helper()
-	raw, err := os.ReadFile(refusedTasksExtract)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := string(raw)
-	for strings.HasPrefix(body, "#") {
-		_, body, _ = strings.Cut(body, "\n")
-	}
+	body := store.ExtractBlock(t, refusedTasksExtract)
 	var statements []string
 	for _, statement := range strings.SplitAfter(strings.TrimSpace(body), ";\n") {
 		if statement = strings.TrimSpace(statement); statement != "" {
@@ -116,10 +108,35 @@ func agentOf(t *testing.T, key string, name claim.Agent) claim.Token {
 	return token
 }
 
+// storeRig is what this package's external rigs write through: the test, a store on a clone of the
+// migrated database (store.MigratedStore), and the record store.
+type storeRig struct {
+	t       *testing.T
+	st      *store.Store
+	records *record.Postgres
+}
+
+func newStoreRig(t *testing.T) storeRig {
+	t.Helper()
+	return storeRig{t: t, st: store.MigratedStore(t), records: record.NewStore()}
+}
+
+func (r *storeRig) exec(sql string, args ...any) {
+	r.t.Helper()
+	if _, err := r.st.Pool().Exec(r.t.Context(), sql, args...); err != nil {
+		r.t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+func (r *storeRig) write(what string, put func(context.Context, pgx.Tx) error) {
+	r.t.Helper()
+	if err := store.Transact(r.t.Context(), r.st.Pool(), put); err != nil {
+		r.t.Fatalf("%s: %v", what, err)
+	}
+}
+
 type refusedRig struct {
-	t         *testing.T
-	st        *store.Store
-	records   *record.Postgres
+	storeRig
 	engine    *workflow.Engine
 	admission *admit.Admission
 	dispatch  map[string]*issueFixture
@@ -129,35 +146,15 @@ type refusedRig struct {
 
 func newRefusedRig(t *testing.T) *refusedRig {
 	t.Helper()
-	st, err := store.Open(t.Context(), testdb.Database(t, "legion_refused_tasks"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
-	if _, err := st.Migrate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	records := record.NewStore()
+	base := newStoreRig(t)
 	log := slog.New(slog.DiscardHandler)
-	engine := workflow.New(records, workflow.Config{Project: rollBack, Repositories: refusedRepositories{}, Steps: config.DesignGateRootIssues.Steps(), Clock: time.Now}, log)
-	r := &refusedRig{t: t, st: st, records: records, engine: engine, admission: admit.New(records, engine, 0, rollBack, log), dispatch: map[string]*issueFixture{}, seq: map[string]int64{}, sql: readRefusedTasksStatements(t)}
+	engine := workflow.New(base.records, workflow.Config{Project: rollBack, Repositories: refusedRepositories{}, Steps: config.DesignGateRootIssues.Steps(), Clock: time.Now}, log)
+	r := &refusedRig{storeRig: base, engine: engine, admission: admit.New(base.records, engine, 0, rollBack, log), dispatch: map[string]*issueFixture{}, seq: map[string]int64{}, sql: readRefusedTasksStatements(t)}
 	r.exec(`create schema dispatch_fake;
 		create table dispatch_fake.artifacts (id uuid primary key, issue_key text, project_key text, slug text not null);
 		create table dispatch_fake.events (id bigserial primary key, issue_key text, artifact_id uuid, project_key text,
 			payload jsonb not null default '{}', published_at timestamptz, next_attempt_at timestamptz)`)
 	return r
-}
-func (r *refusedRig) exec(sql string, args ...any) {
-	r.t.Helper()
-	if _, err := r.st.Pool().Exec(r.t.Context(), sql, args...); err != nil {
-		r.t.Fatalf("%s: %v", sql, err)
-	}
-}
-func (r *refusedRig) write(what string, put func(context.Context, pgx.Tx) error) {
-	r.t.Helper()
-	if err := store.Transact(r.t.Context(), r.st.Pool(), put); err != nil {
-		r.t.Fatalf("%s: %v", what, err)
-	}
 }
 func (r *refusedRig) issue(f issueFixture) {
 	r.t.Helper()
@@ -260,7 +257,7 @@ func (r *refusedRig) group(key, word string) {
 	})
 }
 
-// Resolve a key through the actual named plan agents rather than reusing its old claim spelling.
+// agent resolves the claim of key's plan agent name through the plan agents the record names.
 func (r *refusedRig) agent(key, name string) claim.Token {
 	r.t.Helper()
 	var token claim.Token
@@ -331,13 +328,6 @@ type listedLine struct {
 
 func (l listedLine) String() string {
 	return fmt.Sprintf("%s %s %s %q %s %q step=%s %q gen=%d own=%s given_at=%s givers=%v group=%q", l.issue, l.task, l.state, l.place, l.at, l.status, l.step, l.reason, l.generation, l.own, l.givenAt, l.givers, l.group)
-}
-func listLine(issue, task, state, place, at, status, step, reason string, generation int, own string, minute int, givers []string, group string, t *testing.T) string {
-	tokens := make([]string, len(givers))
-	for i, giver := range givers {
-		tokens[i] = string(architectOf(t, giver))
-	}
-	return (listedLine{issue: issue, task: task, state: state, place: place, at: at, status: status, step: step, reason: reason, generation: int64(generation), own: own, givenAt: givenAt(minute).Format(time.RFC3339), givers: tokens, group: group}).String()
 }
 func project(statement string) string { return strings.ReplaceAll(statement, "<PROJECT>", rollBack) }
 func deref[T any](v *T) string {
@@ -644,19 +634,15 @@ func (in *refusedIntake) counts(t *testing.T) (int, int) {
 	info := consumer.CachedInfo()
 	return int(info.NumPending), int(info.NumAckPending)
 }
+
+// waitCounts waits, at the module's pace (testwait.Eventually), until the Dispatch consumer holds
+// pending messages and ackPending unacknowledged ones.
 func (in *refusedIntake) waitCounts(t *testing.T, pending, ackPending int) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testwait.Eventually(t, fmt.Sprintf("the Dispatch consumer's pending %d and ack-pending %d", pending, ackPending), func() bool {
 		got, ack := in.counts(t)
-		if got == pending && ack == ackPending {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("counts = %d,%d, want %d,%d", got, ack, pending, ackPending)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return got == pending && ack == ackPending
+	})
 }
 func (in *refusedIntake) take(t *testing.T, ack bool) {
 	t.Helper()

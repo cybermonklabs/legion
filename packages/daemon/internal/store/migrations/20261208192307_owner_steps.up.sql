@@ -7,7 +7,8 @@
 -- leave these nullable columns alone. Their later starts have no decision.
 --
 -- Finish or park unsupported tasks and apply the project-local queued-row
--- cleanup in docs/kubernetes.md before pinning an earlier release.
+-- cleanup in docs/rollbacks/sections/rolling-back-the-release-whose-owner-does-a-step-of-any-role.md
+-- before pinning an earlier release.
 --
 -- begin;
 -- -- Keep the nullable decision and task pointer for the roll forward.

@@ -45,8 +45,10 @@ func SlotRole(ctx context.Context, actsAs ActsAs, token claim.Token, role claim.
 // writer the runtime's launches and refreshes use. WriteSlotCredential writes the slot's files for
 // its App role (SlotRole), never while a launch into the slot runs, and writes nothing for a claim
 // with no live slot, whose next launch writes them. SlotHoldsCredential answers nil once the files
-// the slot reads hold the token of role's App, ErrSlotCredentialPending while they do not yet, and
-// an error of its own for a read that fails.
+// the slot reads hold the token of role's App, ErrSlotCredentialPending while they do not yet,
+// ErrAwaitsPodUpdate where the slot's launcher answers no credential check (a launcher whose hello
+// did not offer shimwire.LauncherCredentialCheck, built before the check), and an error of its own
+// for a read that fails.
 type SlotCredentials interface {
 	WriteSlotCredential(context.Context, claim.Token) error
 	SlotHoldsCredential(context.Context, claim.Token, claim.Role) error

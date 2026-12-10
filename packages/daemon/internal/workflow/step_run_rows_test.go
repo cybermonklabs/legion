@@ -126,7 +126,7 @@ func TestEachStartWritesOneStepRunRow(t *testing.T) {
 		place  int
 		starts int64
 		// entry is the number the start raised, one above the entered role's last, from the phase
-		// the move left, and whether that move went back; 0, "" and false for no entry.
+		// the move left, and whether that move went back.
 		entry     int64
 		from      phase.Phase
 		movedBack bool
@@ -156,14 +156,12 @@ func TestEachStartWritesOneStepRunRow(t *testing.T) {
 			role: string(start.runs), claim: token, run: string(record.RunOpen), entry: start.entry, entryFrom: string(start.from),
 			movedBack: start.movedBack, artifact: "plan-artifact", version: 2, branch: claim.IssueBranch(root.Key), repo: "sjawhar/legion",
 			number: 42, agent: token}
-		if start.entered != "" {
-			// The text sent and the task composed are the run's alone: each stands on the run, and
-			// the run is compared whole below.
-			if added[0].entryTask == "" || added[0].given == "" {
-				t.Fatalf("%s raised the %s's run %+v, want its entry's text and its task on it", start.why, start.entered, added[0])
-			}
-			want.entryTask, want.given = added[0].entryTask, added[0].given
+		// The text sent and the task composed are the run's alone: each stands on the run, and the
+		// run is compared whole below.
+		if added[0].entryTask == "" || added[0].given == "" {
+			t.Fatalf("%s raised the %s's run %+v, want its entry's text and its task on it", start.why, start.entered, added[0])
 		}
+		want.entryTask, want.given = added[0].entryTask, added[0].given
 		if added[0] != want {
 			t.Fatalf("%s wrote the run\n%+v\nwant\n%+v", start.why, added[0], want)
 		}

@@ -112,7 +112,7 @@ func TestTheOwnerStepHoldsTheTaskTheStepsAgentWouldGet(t *testing.T) {
 // takes the root's architect's move at `reviewer:owner`.
 func TestAnOwnersStepIsNeverDoneByAnArchitectAbove(t *testing.T) {
 	t.Parallel()
-	tree, own := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)), claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleArchitect))
+	tree, own := architectOf(t), subArchitect(t, "LEGION-209")
 	for _, tc := range []struct {
 		name  string
 		state supervise.ClaimState
@@ -264,9 +264,9 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStepOfAnyRole(t *testing.T) {
 			seedIdleOwner(t, pool, root.Key, root.Key, time.Time{})
 			engine, records := engineAt(stepClock.Add(time.Hour)), record.NewStore()
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root.Key, Ref: "dispatch://" + root.Key + "/ask/ask-1", Decision: record.DecisionAskAnswered, Actor: "user:alice", At: stepClock})
-			})
-			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				if err := records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root.Key, Ref: "dispatch://" + root.Key + "/ask/ask-1", Decision: record.DecisionAskAnswered, Actor: "user:alice", At: stepClock}); err != nil {
+					return err
+				}
 				stored, err := records.Issue(ctx, tx, root.Key)
 				if err != nil {
 					return err

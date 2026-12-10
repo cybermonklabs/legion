@@ -1,39 +1,14 @@
 package workflow
 
 import (
+	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-// roleRowClaims is, for every row of kind issue's outbox holds, oldest first, the role it is
-// addressed to, the claim it names ("" for none) and whether its task follows, read from the row's
-// JSON as the outbox decodes it.
-func roleRowClaims(t *testing.T, pool *pgxpool.Pool, issue, kind string) []struct{ role, claim, follows string } {
-	t.Helper()
-	rows, err := pool.Query(t.Context(), `select payload->>'role',coalesce(payload->>'claim',''),coalesce(payload->>'taskFollows','false') from outbox where issue=$1 and kind=$2 order by id`, issue, kind)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var got []struct{ role, claim, follows string }
-	for rows.Next() {
-		var row struct{ role, claim, follows string }
-		if err := rows.Scan(&row.role, &row.claim, &row.follows); err != nil {
-			t.Fatal(err)
-		}
-		got = append(got, row)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return got
-}
 
 // A hook's role implementer names the agent that does the implementation work of the task where
 // the move left it, whatever that agent's role is called (implementationAgent), as a merge
@@ -57,18 +32,21 @@ func TestAHookPromptOfTheImplementerReachesTheAgentOfTheImplementationStep(t *te
 	if coder == "" || coder == claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)) {
 		t.Fatalf("coder premise = %s", coder)
 	}
-	prompts := roleRowClaims(t, pool, root.Key, string(record.OutboxKindHookPrompt))
+	prompts := hookPrompts(t, pool)
 	if len(prompts) != 2 {
 		t.Fatalf("hook prompts = %+v, want two", prompts)
 	}
 	if tester := roleEntryOf(t, pool, engine, root.Key, claim.RoleTester).Claim; tester != claim.Token(treeRoleToken(t, root.Key, claim.RoleTester)) {
 		t.Fatalf("tester premise = %s, want the tester's own token", tester)
 	}
-	want := map[string]claim.Token{string(claim.RoleImplementer): coder, string(claim.RoleTester): ""}
+	want := map[claim.Role]claim.Token{claim.RoleImplementer: coder, claim.RoleTester: ""}
 	for _, prompt := range prompts {
-		if expected, ok := want[prompt.role]; !ok || prompt.claim != string(expected) {
-			t.Errorf("%s prompt names %s, want %s", prompt.role, prompt.claim, expected)
+		expected, ok := want[prompt.Role]
+		if !ok || prompt.Claim != expected {
+			t.Errorf("%s prompt names %s, want %s", prompt.Role, prompt.Claim, expected)
 		}
+		// Each role of want is prompted once: a second prompt of one role finds it gone.
+		delete(want, prompt.Role)
 	}
 }
 
@@ -86,15 +64,18 @@ func TestAHookPromptOfATesterOrAReviewerReachesTheAgentOfThatWorksStep(t *testin
 	t.Parallel()
 	defined := map[string]plan.Type{"coder": plan.TypeImplementation, "auditor": plan.TypeReview, "checker": plan.TypeTesting}
 	for _, tc := range []struct {
-		name   string
-		steps  []string
-		passes int
-		want   map[claim.Role]claim.Role
+		name     string
+		steps    []string
+		passes   int
+		want     map[claim.Role]claim.Role
+		prompted string
 	}{
-		{"coder auditor checker acceptance:owner", []string{"coder", "auditor", "checker", "acceptance:owner"}, 2, map[claim.Role]claim.Role{claim.RoleImplementer: "coder", claim.RoleTester: "checker", claim.RoleReviewer: "auditor"}},
-		{"coder checker", []string{"coder", "checker"}, 1, map[claim.Role]claim.Role{claim.RoleImplementer: "coder", claim.RoleTester: "checker"}},
+		{"coder auditor checker acceptance:owner", []string{"coder", "auditor", "checker", "acceptance:owner"}, 2, map[claim.Role]claim.Role{claim.RoleImplementer: "coder", claim.RoleTester: "checker", claim.RoleReviewer: "auditor"},
+			"implementer, tester, reviewer"},
+		{"coder checker", []string{"coder", "checker"}, 1, map[claim.Role]claim.Role{claim.RoleImplementer: "coder", claim.RoleTester: "checker"}, "implementer, tester"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool, engine := migratedPool(t), stepEngine(nil)
 			engine.cfg.Hooks = []Hook{{Name: "work-back", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, Prompt: "Say what you have done so far."}}
 			root := stepRoot(t, pool, phase.Admitted)
@@ -104,25 +85,27 @@ func TestAHookPromptOfATesterOrAReviewerReachesTheAgentOfThatWorksStep(t *testin
 				move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
 			}
 			move(t, pool, engine, root.Key, TriggerStepFailed, record.TaskPlace{}, record.PhaseRow{})
-			prompts := roleRowClaims(t, pool, root.Key, string(record.OutboxKindHookPrompt))
+			prompts := hookPrompts(t, pool)
 			if len(prompts) != len(tc.want) {
 				t.Fatalf("hook prompts = %+v, want %v", prompts, tc.want)
 			}
+			seen := map[claim.Role]bool{}
 			for _, prompt := range prompts {
-				worker, ok := tc.want[claim.Role(prompt.role)]
-				if !ok {
-					t.Fatalf("hook prompts absent work %s: %+v", prompt.role, prompt)
+				worker, ok := tc.want[prompt.Role]
+				if !ok || seen[prompt.Role] {
+					t.Fatalf("hook prompts absent or repeated work %s: %+v", prompt.Role, prompt)
 				}
+				seen[prompt.Role] = true
 				want := roleEntryOf(t, pool, engine, root.Key, worker).Claim
-				if want == "" || want == claim.Token(treeRoleToken(t, root.Key, claim.Role(prompt.role))) {
+				if want == "" || want == claim.Token(treeRoleToken(t, root.Key, prompt.Role)) {
 					t.Fatalf("%s worker premise = %s", worker, want)
 				}
-				if prompt.claim != string(want) {
-					t.Errorf("%s prompt names %s, want %s", prompt.role, prompt.claim, want)
+				if prompt.Claim != want {
+					t.Errorf("%s prompt names %s, want %s", prompt.Role, prompt.Claim, want)
 				}
 			}
-			if posted := firingMessages(t, pool); len(posted) != 1 {
-				t.Errorf("firing posted %v, want one message", posted)
+			if posted := firingMessages(t, pool); len(posted) != 1 || !strings.Contains(posted[0], "Prompted: "+tc.prompted+".") {
+				t.Errorf("firing posted %v, want one message naming the roles it prompted, %s", posted, tc.prompted)
 			}
 		})
 	}

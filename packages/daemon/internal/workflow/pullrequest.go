@@ -1132,7 +1132,8 @@ func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, num
 // completion was applied with GitHub unread, or its pull request closed without merging.
 // The notice names the issue, repository, branch, handoff commit and actual worker.
 // When the owner works that step, the notice says that the owner opens the pull request.
-// Other workers receive an explicit message.
+// Where another worker does it, the notice tells the architect to publish to that implementer's
+// topic (envoy_publish) that it open the pull request.
 // It tells nothing when the issue left implementing, its handoff changed, or an
 // open or merged pull request is recorded: the read asked GitHub before the record changed, or the
 // merge told the architect (merged) and a completion moves the issue on it. A pull request

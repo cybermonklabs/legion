@@ -269,7 +269,7 @@ func assertWalksAt(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string,
 // A failed step returns the task's work to the step of the type implementation before it, read
 // from the type the plan's rows record for each step (record.PlanStep.Type), and no count stops a
 // task: each return counts and tells as today, on the task. A plan whose one step is the tester is
-// refused, since it has no implementer.
+// taken: a task needs no implementer step (plan.Supported).
 func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 	t.Parallel()
 	t.Run("a review that requests changes returns to the implementer, the same agents on", func(t *testing.T) {
@@ -309,8 +309,8 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 		assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 	})
 
-	// Plan v90 rule 12 and Verification p8-taken lift the no-implementer refusal: this task's
-	// tester reports the commit it tests and its final pass starts the owner's retro.
+	// A plan of the tester alone is taken: the owner does the retro of a task with no step of the
+	// type implementation (TestTheOwnersRetroIsToldAndReportedWithItsRating).
 	t.Run("a plan whose one step is the tester needs no implementer", func(t *testing.T) {
 		given := plan.Plan{ArtifactID: "plan-artifact", Version: 2, Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "tester"}}, Text: "Test it."}}}
 		if refusals := plan.Refusals(given, record.BuiltinDeployment); len(refusals) != 0 {
@@ -423,10 +423,10 @@ func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-	// The type is forged: no plan of this release writes it. Each failed step of Legion's a plan
-	// can hold comes after its implementer (plan.Supported), so only a stored type that no plan
-	// gives, or a role of the deployment standing before the implementer, reaches the stop this
-	// test asserts (returnTarget).
+	// The type is forged: no plan of this release writes it. A failed step of Legion's own roles
+	// returns to a step of the type implementation before it where there is one, and a task may
+	// have its steps in any order with no implementer at all (plan.Supported), so a stored type
+	// that no plan gives reaches the stop this test asserts (returnTarget).
 	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
 		t.Fatalf("store the implementer step's type as review: %v", err)
 	}

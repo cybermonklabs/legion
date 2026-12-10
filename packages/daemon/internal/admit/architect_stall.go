@@ -225,7 +225,7 @@ func (a *Admission) ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[stri
 	if err != nil || paused {
 		return nil, err
 	}
-	issues, slots, facts, err := a.readProject(ctx, tx)
+	issues, slots, facts, err := a.readProject(ctx, tx, record.FirstSteps{})
 	if err != nil {
 		return nil, err
 	}

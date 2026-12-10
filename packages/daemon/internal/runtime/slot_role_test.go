@@ -12,8 +12,7 @@ import (
 // launched as, or the claim's stored role where no record of that launch stands — here tester,
 // which key a's claim `…-implementer` took for its tester step, and not the slot's name. Where the
 // runtime is given an ActsAs, the role it gives the token wins (Acting); one that gives none leaves
-// the role passed, and one that fails is that failure. The owner's claim, an architect's, holds the
-// App of the step it does where ActsAs gives it that step's role.
+// the role passed, and one that fails is that failure.
 func TestASlotsRoleIsTheRoleOfTheStepThatItsClaimDoesNow(t *testing.T) {
 	ctx := context.Background()
 	const token claim.Token = "legion-legion-infra-12-implementer"

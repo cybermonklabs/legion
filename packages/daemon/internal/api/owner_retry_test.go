@@ -22,10 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// workflowHarness is the harness of the owner's tests, the entry harness's (newEntryHarness).
 func workflowHarness(t *testing.T) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
-	return newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3})
+	return newEntryHarness(t)
 }
 
 func failedOwner(t *testing.T, at func(*testing.T, *harness)) *harness {
@@ -70,19 +70,20 @@ func ownerStepsOf(t *testing.T, h *harness, issue string) []record.Notice {
 	return notices
 }
 
-// The stored-run migration gives an older default acceptance its real task.
-// Open its uncounted run while preserving that identity and its kept work.
-func openUncountedAcceptance(t *testing.T, h *harness, key string) {
+// openUncountedRun gives old the uncounted run an older release's run becomes once the stored-run
+// migration gives it its real task: it deletes old's start row and opens run 0 of its task at its
+// place, keeping its claim and its kept work.
+func openUncountedRun(t *testing.T, h *harness, old record.Run) {
 	t.Helper()
-	old := ownerRunAt(t, h, key, "default", 5)
 	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `delete from step_starts where issue=$1 and generation=$2 and task=$3 and kind=$4 and place=$5 and starts=$6`, key, old.Ref.Generation(), old.Ref.Task().String(), old.Ref.Kind(), old.Ref.Position(), old.Ref.Starts()); err != nil {
+		if _, err := tx.Exec(ctx, `delete from step_starts where issue=$1 and generation=$2 and task=$3 and kind=$4 and place=$5 and starts=$6`,
+			old.Ref.Issue(), old.Ref.Generation(), old.Ref.Task().String(), old.Ref.Kind(), old.Ref.Position(), old.Ref.Starts()); err != nil {
 			return err
 		}
 		_, err := record.NewStore().OpenUncountedStep(ctx, tx, old.Ref.Task(), old.Ref.Place().TaskPlace(), record.RunStart{
 			Claim: old.Claim, Record: func(ref record.StepRef) record.StepRecord {
 				kept := old.Kept
-				kept.ID = workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts())
+				kept.ID = workflow.StepID(old.Ref.Issue(), ref.Generation(), ref.Place(), ref.Starts())
 				return kept
 			},
 		})
@@ -106,7 +107,7 @@ func TestTheOperatorsRetryOfAFailedOwnerAtItsStepTellsItTheStepAgain(t *testing.
 		}, 1, false},
 		{"default owner acceptance at run zero", func(t *testing.T, h *harness) {
 			seedIssueAt(t, h, "LEGION-208", phase.Accepting)
-			openUncountedAcceptance(t, h, "LEGION-208")
+			openUncountedRun(t, h, ownerRunAt(t, h, "LEGION-208", "default", 5))
 		}, 1, true},
 		{"admitted is not an owner step", func(t *testing.T, h *harness) {
 			seedIssueAt(t, h, "LEGION-208", phase.Admitted)

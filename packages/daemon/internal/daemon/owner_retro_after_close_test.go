@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -55,7 +54,7 @@ func newRetroOwnerRig(t *testing.T, child bool, quiet time.Time, state supervise
 	v := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: r.token, GivenAt: quiet.Add(-3 * time.Hour)}
 	task := record.PlanTask{Issue: issue.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Check the widget.", State: record.TaskWaiting}
-	steps := []record.PlanStep{{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: "tester", Type: planwords.BuiltinRoles()["tester"].Type}}
+	steps := plannedSteps(issue, []string{"tester"})
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
 	}); err != nil {
@@ -81,9 +80,7 @@ func newRetroOwnerRig(t *testing.T, child bool, quiet time.Time, state supervise
 			return fmt.Errorf("the seed left the retro's run %+v (found %t), want run 1 open under %s", run, found, r.token)
 		}
 		ref := run.Ref
-		if _, err := tx.Exec(ctx, `update step_starts set started_at = $7, record = jsonb_set(record, '{started_at}', to_jsonb($7::timestamptz))
-			where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
-			ref.Issue(), int64(ref.Generation()), ref.Task().String(), ref.Kind(), ref.Position(), ref.Starts(), retroStarted); err != nil {
+		if err := setRunStartedAt(ctx, tx, ref, retroStarted); err != nil {
 			return err
 		}
 		if err := r.records.MarkOwnerStepTold(ctx, tx, ref, record.OwnerTold{Launch: 1, Session: "ses-owner"}); err != nil {

@@ -212,7 +212,6 @@ Where the App is not the architect's own, the daemon first has the runtime write
 Minting does not hold the launch lock; the write and its pane-identity check do, and a pane replaced during the mint is read again rather than written with its predecessor's credential.
 Each refresh writes the App the pane acts as then by the same rules.
 The end of each such act queues the architect's own App back, unless its next act of another App has already begun, and a notice to the architect queued after that write waits for it.
-All daemons sharing this database upgrade or roll back together; before pinning an earlier release, use [Rolling back the release whose owner does a step of any role](rollbacks/sections/rolling-back-the-release-whose-owner-does-a-step-of-any-role.md), including its plan inventory and project-local queued-row cleanup.
 Each of those tokens reaches every repository its own installation holds, which the account chose when it installed the App, and the
 daemon asks GitHub to narrow none of them to a repository. The bundle's root also holds one file
 of its own, `renames.txt`, the configured renames the project's pairs resolve to, which both
@@ -1392,15 +1391,9 @@ provider_keys:
   an arm that names no `plan` beside one that does, an experiment that sets `plan` at `unit: tree`,
   and a second experiment of one project that sets `plan`; `legion config check` makes each
   refusal and starts nothing.
-  A release before the one that takes `owner-alone` refuses that word at load: before pinning it,
-  remove that arm or change its plan to `owner` or `default`, keeping `plan` in every other arm.
-  If removing an arm leaves one under a mode that needs several, change the mode too.
-  Do not clear assignments: each issue keeps its row and arm.
-  The earlier release reads a persisted `owner-alone` assignment but carries out no rule for
-  that word, so it takes later plans and stops as for `owner`; rolling forward does not undo
-  those plans or runs.
-  Follow the [owner-step rollback inventory and roll-forward procedure](rollbacks/sections/rolling-back-the-release-whose-owner-does-a-step-of-any-role.md)
-  before pinning the earlier image, even where the configuration now loads.
+  Before pinning a release that refuses `owner-alone`, follow the
+  [owner-step rollback procedure](rollbacks/sections/rolling-back-the-release-whose-owner-does-a-step-of-any-role.md),
+  which says how to change such an arm and keep each issue's assignment.
 - **`projects.<KEY>.commit_issue_trailer_repos`**, the project's own list, names the repositories
   whose commits carry their issue key
   (`commit_issue_trailer_repos: [acme/widgets]`).

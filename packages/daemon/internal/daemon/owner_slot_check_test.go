@@ -245,21 +245,7 @@ type declineRuntime struct {
 // owner's act was told apart) say "architect of LEGION-1 cannot start" and say nothing of its act.
 func TestADeclineThatHoldsBackTheRoundTellsTheOwnersActThatWaitsOnTheCheck(t *testing.T) {
 	t.Parallel()
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	owner := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
-	sup.slotChecks.asked(owner, "pod-1", time.Now())
-	var told []record.ControllerNotice
-	checks := declineRuntime{podCheckRuntime: &podCheckRuntime{Runtime: rt, pod: "pod-1"},
-		podLacksFake: podLacksFake{issue: "LEGION-1", lacks: map[claim.Role]string{claim.RoleImplementer: "pod-1"}}}
-	s := &supervision{cfg: config.Config{Project: "LEGION"}, log: quietLogger(), runtime: checks, supervisor: sup,
-		plan: plan{project: "legion", clock: supervise.RealClock{}, enqueue: func(_ context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
-			for _, payload := range payloads {
-				if notice, ok := payload.(record.ControllerNotice); ok && issue == "LEGION-1" {
-					told = append(told, notice)
-				}
-			}
-			return true, nil
-		}}}
+	s, owner, told := ownerActWaitWalk(t, map[claim.Role]string{claim.RoleImplementer: "pod-1"})
 	implementer := mustClaimToken(t, "LEGION-1", claim.RoleImplementer)
 	group := []supervise.Claim{
 		{Token: owner, Issue: "LEGION-1", Role: claim.RoleArchitect, State: supervise.StateWorking, Locator: podUpdateLocator(owner, "LEGION-1", "pod-1")},
@@ -268,8 +254,8 @@ func TestADeclineThatHoldsBackTheRoundTellsTheOwnersActThatWaitsOnTheCheck(t *te
 	declined := pods.IdleDecline{PodUID: "pod-1", Reason: pods.DeclineUnpushedWork, At: time.Now().Add(-time.Minute)}
 
 	s.tellWaitHeld(context.Background(), "LEGION-1", "pod-1", group, nil, podPlanRoles{}, declined)
-	if len(told) != 1 || told[0].Kind != record.PodWaitHeldNotice {
-		t.Fatalf("the sweep under the decline told the controller %+v, want one pod-wait-held notice", told)
+	if len(*told) != 1 || (*told)[0].Kind != record.PodWaitHeldNotice {
+		t.Fatalf("the sweep under the decline told the controller %+v, want one pod-wait-held notice", *told)
 	}
 	for _, want := range []string{
 		"implementer of LEGION-1 cannot start.",
@@ -278,16 +264,74 @@ func TestADeclineThatHoldsBackTheRoundTellsTheOwnersActThatWaitsOnTheCheck(t *te
 		"work that no branch or tag on origin holds",
 		"opens no update round for implementer, architect while that read stands",
 	} {
-		if !strings.Contains(told[0].Reason, want) {
-			t.Errorf("the notice %q does not say %q", told[0].Reason, want)
+		if !strings.Contains((*told)[0].Reason, want) {
+			t.Errorf("the notice %q does not say %q", (*told)[0].Reason, want)
 		}
 	}
-	if strings.Contains(told[0].Reason, "architect of LEGION-1 cannot start") {
-		t.Errorf("the notice %q says the architect cannot start, want its act named: its claim runs", told[0].Reason)
+	if strings.Contains((*told)[0].Reason, "architect of LEGION-1 cannot start") {
+		t.Errorf("the notice %q says the architect cannot start, want its act named: its claim runs", (*told)[0].Reason)
 	}
 
 	s.tellWaitHeld(context.Background(), "LEGION-1", "pod-1", group, nil, podPlanRoles{}, declined)
-	if len(told) != 1 {
-		t.Fatalf("the next sweep under the same decline told the controller %d notices, want the one: each wait is told once for each decline", len(told))
+	if len(*told) != 1 {
+		t.Fatalf("the next sweep under the same decline told the controller %d notices, want the one: each wait is told once for each decline", len(*told))
 	}
+}
+
+// While a limit of the project holds back the round that only the owner's act opens
+// (ownerCheckDrift), the walk tells the controller of that act as what waits (tellLimitHeldWait):
+// LEGION-1's owner's act waits on the launcher of the slot architect, which cannot answer a
+// credential check, and no start or claim of the issue waits on pod-1. The one pod-wait-held
+// notice says the daemon cannot tell the architect its act, that only the update round lets the
+// daemon tell it, and names the limit, and says nothing of a start: the owner's claim runs.
+//
+// The control: the limit's words that named every waiting role as one that cannot start said
+// "architect of LEGION-1 cannot start" and "lets architect start".
+func TestALimitThatHoldsBackTheRoundTellsTheOwnersActThatWaitsOnTheCheck(t *testing.T) {
+	t.Parallel()
+	s, owner, told := ownerActWaitWalk(t, nil)
+	group := []supervise.Claim{
+		{Token: owner, Issue: "LEGION-1", Role: claim.RoleArchitect, State: supervise.StateWorking, Locator: podUpdateLocator(owner, "LEGION-1", "pod-1")},
+	}
+
+	s.tellLimitHeldWait(context.Background(), "LEGION-1", "pod-1", group, nil, podPlanRoles{}, limitPodUpdateOpenRounds, 1, time.Now())
+	if len(*told) != 1 || (*told)[0].Kind != record.PodWaitHeldNotice || (*told)[0].Role != claim.RoleArchitect {
+		t.Fatalf("the sweep under the limit told the controller %+v, want one pod-wait-held notice of the architect", *told)
+	}
+	reason := (*told)[0].Reason
+	for _, want := range []string{
+		"The daemon cannot tell architect of LEGION-1 its next step, retro or merge forward",
+		"The pod pod-1 of LEGION-1 was made before " + launchersAnsweredCredentialCheck + ", so only the update round of the pod lets the daemon tell architect its act.",
+		"The project's pod_update_max_open_rounds (1) holds back that round now.",
+	} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("the notice %q does not say %q", reason, want)
+		}
+	}
+	if strings.Contains(reason, "cannot start") || strings.Contains(reason, "lets architect start") {
+		t.Errorf("the notice %q says the architect cannot start, want its act named: its claim runs", reason)
+	}
+}
+
+// ownerActWaitWalk is the walk's supervision of LEGION-1's pod pod-1, whose launchers answer no
+// credential check and which lacks each role of lacks (podLacksFake), with the act told to
+// LEGION-1's owner waiting on the launcher of its slot (slotChecks), and the owner's token. Each
+// controller notice of LEGION-1 the walk queues is gathered in told.
+func ownerActWaitWalk(t *testing.T, lacks map[claim.Role]string) (*supervision, claim.Token, *[]record.ControllerNotice) {
+	t.Helper()
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	owner := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
+	sup.slotChecks.asked(owner, "pod-1", time.Now())
+	told := &[]record.ControllerNotice{}
+	checks := declineRuntime{podCheckRuntime: &podCheckRuntime{Runtime: rt, pod: "pod-1"}, podLacksFake: podLacksFake{issue: "LEGION-1", lacks: lacks}}
+	s := &supervision{cfg: config.Config{Project: "LEGION"}, log: quietLogger(), runtime: checks, supervisor: sup,
+		plan: plan{project: "legion", clock: supervise.RealClock{}, enqueue: func(_ context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
+			for _, payload := range payloads {
+				if notice, ok := payload.(record.ControllerNotice); ok && issue == "LEGION-1" {
+					*told = append(*told, notice)
+				}
+			}
+			return true, nil
+		}}}
+	return s, owner, told
 }

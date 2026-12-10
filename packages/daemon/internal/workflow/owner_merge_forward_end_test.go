@@ -39,7 +39,23 @@ func stepRunOf(t *testing.T, pool *pgxpool.Pool, key string, position int) recor
 // 1 (record.MergeForward.Agent), and not landed. The owner's report ends its step 1; a step of a
 // role the plan defines runs as step and ends by its verdict (Engine's handoff at phase.Step), so
 // the owner reports that step's pass.
-func askedAtReview(t *testing.T, defined map[string]plan.Type, words ...string) (*pgxpool.Pool, *Engine, record.Issue) {
+func askedAtReview(t *testing.T, defined map[string]plan.Type, words ...string) (*pgxpool.Pool, *Engine, record.Issue, record.PullRequest) {
+	t.Helper()
+	pool, engine, root := walkedToStepTwo(t, phase.Reviewing, defined, words...)
+	agent := stepRunOf(t, pool, root.Key, 1).Claim
+	reviewedAtTheConflict(t, pool, engine, root.Key, 2)
+	pr := recordedPR(t, pool, root.Key)
+	if asked := pr.MergeForward; asked.Agent != agent {
+		t.Fatalf("%s's merge forward %+v was asked of %q, want the agent of step 1 %s: this case proves nothing", root.Key, asked, asked.Agent, agent)
+	}
+	return pool, engine, issueOf(t, pool, engine, root.Key), pr
+}
+
+// walkedToStepTwo is a root on the plan words, each role of defined with the type it gives it
+// (seedStepsPlanDefining), walked from its gate to step 2, where it stands in at. Step 1 ends by
+// the owner's report where the owner does it, with a pass where the plan defines its role, and by
+// the implementer's readiness otherwise.
+func walkedToStepTwo(t *testing.T, at phase.Phase, defined map[string]plan.Type, words ...string) (*pgxpool.Pool, *Engine, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -47,7 +63,7 @@ func askedAtReview(t *testing.T, defined map[string]plan.Type, words ...string) 
 	seedStepsPlanDefining(t, pool, root.Key, root.Generation, defined, words...)
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	if role, key, _ := strings.Cut(words[0], ":"); key == "owner" {
-		owner := claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect))
+		owner := subArchitect(t, root.Key)
 		report := ownerReportAt(t, pool, engine, root.Key, owner, claim.Role(role), 1, "implement-"+root.Key)
 		if _, ok := defined[role]; ok {
 			report.Verdict = "pass"
@@ -56,13 +72,8 @@ func askedAtReview(t *testing.T, defined map[string]plan.Type, words ...string) 
 	} else {
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	}
-	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(2))
-	agent := stepRunOf(t, pool, root.Key, 1).Claim
-	reviewedAtTheConflict(t, pool, engine, root.Key, 2)
-	if asked := recordedPR(t, pool, root.Key).MergeForward; asked.Agent != agent {
-		t.Fatalf("%s's merge forward %+v was asked of %q, want the agent of step 1 %s: this case proves nothing", root.Key, asked, asked.Agent, agent)
-	}
-	return pool, engine, issueOf(t, pool, engine, root.Key)
+	assertWalksAt(t, pool, engine, root.Key, at, stepPlace(2))
+	return pool, engine, root
 }
 
 // Every end of a merge forward asked of the owner writes the owner's slot back to its own App, so
@@ -87,73 +98,71 @@ func askedAtReview(t *testing.T, defined map[string]plan.Type, words ...string) 
 // that queues nothing shows an end that wrote nothing, not an end that did not happen.
 func TestEveryEndOfAMergeForwardAskedOfTheOwnerGivesItsSlotItsOwnApp(t *testing.T) {
 	t.Parallel()
-	ends := map[string]func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue){
-		"the landing": func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue) {
-			pr := recordedPR(t, pool, issue.Key)
-			applyRefusingNothing(t, pool, engine, intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main",
-				HeadSHA: "head-forward", Before: pr.HeadSHA, Sender: "legion-implementer[bot]"})
-		},
-		"a move back into implementing": func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue) {
-			move(t, pool, engine, issue.Key, TriggerReviewRejected, record.TaskPlace{}, record.PhaseRow{})
-		},
-		"the pull request's close": func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue) {
-			applyRefusingNothing(t, pool, engine, intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42})
-		},
-		"the pull request's merge": func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue) {
-			applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"})
-		},
-		"the owner's stop of the task": func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue) {
-			if result := applyFacts(t, pool, engine)("stop", ownersStop(t, issue, "a")); result.Refusal != nil {
-				t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-			}
-		},
-		"a hold": func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue) {
-			applyRefusingNothing(t, pool, engine, intake.ClaimFailed{Issue: issue.Key, Role: claim.RoleReviewer})
-		},
-		"the issue's leave": func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue) {
-			applyRefusingNothing(t, pool, engine, intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-				Status: "backlog", Title: "root", Rank: "U"})
-		},
+	landing := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue) {
+		pr := recordedPR(t, pool, issue.Key)
+		applyRefusingNothing(t, pool, engine, intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main",
+			HeadSHA: "head-forward", Before: pr.HeadSHA, Sender: "legion-implementer[bot]"})
+	}
+	moveBack := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue) {
+		move(t, pool, engine, issue.Key, TriggerReviewRejected, record.TaskPlace{}, record.PhaseRow{})
+	}
+	closed := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue) {
+		applyRefusingNothing(t, pool, engine, intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42})
+	}
+	merged := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue) {
+		applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"})
+	}
+	stopped := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue) {
+		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, issue, "a")); result.Refusal != nil {
+			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
+		}
+	}
+	held := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue) {
+		applyRefusingNothing(t, pool, engine, intake.ClaimFailed{Issue: issue.Key, Role: claim.RoleReviewer})
+	}
+	left := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue) {
+		applyRefusingNothing(t, pool, engine, intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
+			Status: "backlog", Title: "root", Rank: "U"})
 	}
 	for _, tc := range []struct {
 		name   string
 		steps  []string
-		end    string
+		end    func(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue)
 		queued int
 	}{
-		{name: "the landing", steps: []string{"implementer:owner", "reviewer"}, end: "the landing", queued: 1},
-		{name: "a move back into implementing", steps: []string{"implementer:owner", "reviewer"}, end: "a move back into implementing", queued: 1},
-		{name: "the pull request's close", steps: []string{"implementer:owner", "reviewer"}, end: "the pull request's close", queued: 1},
-		{name: "the pull request's merge", steps: []string{"implementer:owner", "reviewer"}, end: "the pull request's merge", queued: 1},
-		{name: "the owner's stop of the task", steps: []string{"implementer:owner", "reviewer"}, end: "the owner's stop of the task", queued: 1},
-		{name: "a hold", steps: []string{"implementer:owner", "reviewer"}, end: "a hold", queued: 1},
-		{name: "the issue's leave", steps: []string{"implementer:owner", "reviewer"}, end: "the issue's leave", queued: 1},
-		{name: "control: the landing of an ask of a fresh implementer", steps: []string{"implementer", "reviewer"}, end: "the landing"},
-		{name: "control: the close of an ask of a fresh implementer", steps: []string{"implementer", "reviewer"}, end: "the pull request's close"},
+		{name: "the landing", steps: []string{"implementer:owner", "reviewer"}, end: landing, queued: 1},
+		{name: "a move back into implementing", steps: []string{"implementer:owner", "reviewer"}, end: moveBack, queued: 1},
+		{name: "the pull request's close", steps: []string{"implementer:owner", "reviewer"}, end: closed, queued: 1},
+		{name: "the pull request's merge", steps: []string{"implementer:owner", "reviewer"}, end: merged, queued: 1},
+		{name: "the owner's stop of the task", steps: []string{"implementer:owner", "reviewer"}, end: stopped, queued: 1},
+		{name: "a hold", steps: []string{"implementer:owner", "reviewer"}, end: held, queued: 1},
+		{name: "the issue's leave", steps: []string{"implementer:owner", "reviewer"}, end: left, queued: 1},
+		{name: "control: the landing of an ask of a fresh implementer", steps: []string{"implementer", "reviewer"}, end: landing},
+		{name: "control: the close of an ask of a fresh implementer", steps: []string{"implementer", "reviewer"}, end: closed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool, engine, issue := askedAtReview(t, nil, tc.steps...)
+			t.Parallel()
+			pool, engine, issue, pr := askedAtReview(t, nil, tc.steps...)
 			owner, err := record.OwnerClaim(issue)
 			if err != nil {
 				t.Fatal(err)
 			}
 			before := superviseRowsOf(t, pool, issue.Key, "slot_credential")
-			pr := recordedPR(t, pool, issue.Key)
 			if !issue.ActiveInWorkflow() || !pr.MergeForwardOpen() {
-				t.Fatalf("%s before %s stands in %s with the pull request %+v, want an open ask: this case proves nothing", issue.Key, tc.end, issue.Phase, pr)
+				t.Fatalf("%s before %s stands in %s with the pull request %+v, want an open ask: this case proves nothing", issue.Key, tc.name, issue.Phase, pr)
 			}
 			if owners := tc.steps[0] == "implementer:owner"; record.OwnerActsForMerge(issue, &pr, owner) != owners {
-				t.Fatalf("%s before %s: the ask %+v is the owner's: %t, want %t: this case proves nothing", issue.Key, tc.end, pr.MergeForward, !owners, owners)
+				t.Fatalf("%s before %s: the ask %+v is the owner's: %t, want %t: this case proves nothing", issue.Key, tc.name, pr.MergeForward, !owners, owners)
 			}
 			asked := *pr.MergeForward
-			ends[tc.end](t, pool, engine, issue)
+			tc.end(t, pool, engine, issue)
 			after, afterPR := issueOf(t, pool, engine, issue.Key), recordedPR(t, pool, issue.Key)
 			if after.ActiveInWorkflow() && afterPR.MergeForwardOpen() && afterPR.MergeForward.Agent == asked.Agent && afterPR.MergeForward.Head == asked.Head {
-				t.Fatalf("%s left the ask %+v open, want it ended: this case proves nothing", tc.end, afterPR.MergeForward)
+				t.Fatalf("%s left the ask %+v open, want it ended: this case proves nothing", tc.name, afterPR.MergeForward)
 			}
 			rows := superviseRowsOf(t, pool, issue.Key, "slot_credential")
 			if len(rows) != len(before)+tc.queued {
-				t.Fatalf("%s queued the slot_credential rows %+v over %+v, want %d more", tc.end, rows, before, tc.queued)
+				t.Fatalf("%s queued the slot_credential rows %+v over %+v, want %d more", tc.name, rows, before, tc.queued)
 			}
 			assertOwnersSlotCredentials(t, rows[len(before):], issue)
 		})
@@ -204,9 +213,9 @@ func TestARetriedHoldAsksTheOwnerAgainForTheMergeForwardItsPullRequestHolds(t *t
 		{name: "control: the owner's ask still queued at the retry", steps: []string{"implementer:owner", "reviewer"}, queued: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool, engine, issue := askedAtReview(t, tc.defined, tc.steps...)
-			owner := claim.Token(treeRoleToken(t, issue.Key, claim.RoleArchitect))
-			pr := recordedPR(t, pool, issue.Key)
+			t.Parallel()
+			pool, engine, issue, pr := askedAtReview(t, tc.defined, tc.steps...)
+			owner := subArchitect(t, issue.Key)
 			asked := *pr.MergeForward
 			want := record.MergeForwardMessage{Role: claim.RoleImplementer, Claim: owner, Step: record.MergeForwardAsk, Head: asked.Head, Base: asked.Base,
 				Phase: asked.Phase, PullRequest: pr.Number, Why: asked.Why, Checks: asked.Checks}

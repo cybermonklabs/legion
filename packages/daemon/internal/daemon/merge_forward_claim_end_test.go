@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // ownerClaimIn has the outbox's supervisor hold the owner's claim in state at the launch the rig
@@ -38,9 +36,9 @@ func (r *ownerHoldRig) ownerClaimIn(t *testing.T, state supervise.ClaimState) {
 // phase the issue stays in.
 //
 // A review to a fresh reviewer whose claim has failed finishes the same way. Nothing at the head
-// writes a review (record.MergeForwardReview): its row stands for one a release before
-// cybermonklabs/legion#6192 queued at a landing in testing, which can still be in the outbox at
-// deploy, beside the pull request's merge forward landed as that release left it.
+// writes a review (record.MergeForwardReview): its row stands for one an earlier release queued at
+// a landing in testing, which can still be in the outbox at deploy, beside the pull request's merge
+// forward landed as that release left it.
 func TestAMergeForwardMessageIsNotLostToItsClaimsEnd(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -52,13 +50,10 @@ func TestAMergeForwardMessageIsNotLostToItsClaimsEnd(t *testing.T) {
 		r.ownerClaimIn(t, supervise.StateFailed)
 		ask := r.queuedRow(t, "the ask of the owner", mergeForwardStep(record.MergeForwardAsk, nil))
 		err := r.runner.execute(ctx, ask)
-		if !errors.Is(err, wait.ErrWaiting) {
-			t.Fatalf("the owner's ask while its claim has failed = %v, want a wait for the owner's next start", err)
-		}
+		waits(t, err, "the owner's ask while its claim has failed")
 		r.runner.settle(ctx, ask, err)
-		var kept int
-		if err := r.pool.QueryRow(ctx, "select count(*) from outbox where id = $1", ask.ID).Scan(&kept); err != nil || kept != 1 {
-			t.Fatalf("the owner's ask left %d rows of itself (%v), want its row kept for the owner's next start", kept, err)
+		if !outboxRowStands(t, r.ownerHoldRig, ask.ID) {
+			t.Fatal("the owner's ask left no row of itself, want its row kept for the owner's next start")
 		}
 		if got := r.published(); len(got) != 0 {
 			t.Fatalf("the owner's ask published %v while its claim has failed, want nothing", got)
@@ -123,7 +118,7 @@ func TestAMergeForwardMessageIsNotLostToItsClaimsEnd(t *testing.T) {
 		if ended := loggedLines(t, logs.String(), mergeForwardEndedLine); len(ended) != 1 || ended[0]["state"] != string(supervise.StateFailed) {
 			t.Fatalf("the review logged %v, want one line of its end naming the failed claim", ended)
 		}
-		if notices := queuedNoticesOf(t, pool, "LEGION-208"); len(notices) != 1 || notices[0].Kind != record.MergeForwardLostNotice ||
+		if notices := noticesOfKind(t, pool, "LEGION-208", ""); len(notices) != 1 || notices[0].Kind != record.MergeForwardLostNotice ||
 			notices[0].Role != claim.RoleReviewer || notices[0].Phase != phase.Testing {
 			t.Fatalf("the review queued the notices %+v, want one %s to the architect naming the reviewer it did not reach, in testing",
 				notices, record.MergeForwardLostNotice)

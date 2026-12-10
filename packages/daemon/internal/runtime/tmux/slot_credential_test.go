@@ -2,7 +2,6 @@ package tmux
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"sync/atomic"
 	"testing"
@@ -56,7 +55,7 @@ func TestASlotCredentialIsTheAppOfTheStepsRoleOnItsIssueUnderTmux(t *testing.T) 
 		actsAs: func(_ context.Context, token claim.Token) (claim.Role, bool, error) {
 			return acting.Load().(claim.Role), token == architect, nil
 		},
-		log: slog.New(slog.NewTextHandler(io.Discard, nil)), tracked: map[string]*trackedProcess{}, writeBundle: ghconfig.WriteBundle,
+		log: slog.New(slog.DiscardHandler), tracked: map[string]*trackedProcess{}, writeBundle: ghconfig.WriteBundle,
 	}
 	r.track(runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: architect, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}, "LEGION-43", widgets, "acme", claim.RoleArchitect)
 	dir := ghconfig.Dir(runtime.GHConfigDir(r.stateDir, architect), "acme")

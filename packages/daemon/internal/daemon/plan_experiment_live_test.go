@@ -68,8 +68,12 @@ type experimentIssue struct {
 	grant func() string
 }
 
-// The three boots preserve the a/b assignments and add c/owner-alone on the fourth issue.
-// Its owner reports the implementation and rated retro through the public route.
+// TestExperimentLive drives the proof's steps against one Dispatch and the daemon booted three
+// times on one database: first with the experiment at mode on and the arm a, for two issues, then
+// with the arm b, for a third, then with the arm c, owner-alone, for a fourth, whose owner reports
+// its one step and its rated retro through complete_step. Each issue keeps the arm of its draw
+// whatever the settings say later, which the operator's line after each later boot shows, and each
+// record of a step names the variant of its issue, which `dispatch steps` prints.
 func TestExperimentLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)

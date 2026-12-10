@@ -81,47 +81,73 @@ func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.A
 	return experiment.GroupOf(rows[issue]), nil
 }
 
-// takesNoPlan is shared by admission, first-step settlement, registration and
-// task stops. Both groups accept only a running-default text update.
+// takesNoPlan is whether an issue of group takes no plan its owner gives: the groups default and
+// owner-alone run the steps Legion writes for them (stepsByDefault), and an owner's plan given for
+// such an issue changes only the text of the running default task. The first step's settlement
+// (planFirstStep), the give of a plan (plan_given.go), a task's stop (plan_stop.go) and
+// admission's prediction of the first phase (FirstSteps) all read it.
 func takesNoPlan(group record.Assignment) bool {
 	word := config.PlanGroup(group.Plan)
 	return word == config.PlanGroupDefault || word == config.PlanGroupOwnerAlone
 }
 
-func TakesNoPlan(assignments []record.Assignment) bool {
-	return takesNoPlan(experiment.GroupOf(assignments))
-}
-
-// stepsByDefault selects the persisted draw, never today's experiment settings.
-func (e *Engine) stepsByDefault(group record.Assignment) ([]plan.Step, string) {
+// stepsByDefault is the steps Legion writes for an issue of group whose run takes no plan, and the
+// text of their task's block: the owner-alone group's one step (plan.OwnerAloneSteps), else
+// defaults, the project's default steps. It reads the group the issue was drawn into, never the
+// experiments the project's file declares now.
+func stepsByDefault(defaults []plan.Step, group record.Assignment) ([]plan.Step, string) {
 	if config.PlanGroup(group.Plan) == config.PlanGroupOwnerAlone {
 		return plan.OwnerAloneSteps, "The owner does the whole issue itself, in one step."
 	}
-	return e.cfg.DefaultSteps, "The project's default steps."
+	return defaults, "The project's default steps."
 }
 
-func (e *Engine) StepsByDefault(assignments []record.Assignment) []plan.Step {
-	steps, _ := e.stepsByDefault(experiment.GroupOf(assignments))
-	return steps
+// stepsByDefault is stepsByDefault over the engine's project's default steps.
+func (e *Engine) stepsByDefault(group record.Assignment) ([]plan.Step, string) {
+	return stepsByDefault(e.cfg.DefaultSteps, group)
+}
+
+// FirstSteps is how the line predicts where the first step of an issue's run starts
+// (record.ReadFirstPhases) under this engine: by the rules its first step's settlement takes them by
+// (FirstStepsOf over the project's default steps). The admission pass and the engine's own reads of
+// the line read it from the engine.
+func (e *Engine) FirstSteps() record.FirstSteps {
+	return FirstStepsOf(e.cfg.DefaultSteps)
+}
+
+// FirstStepsOf is the prediction of where the first step of an issue's run starts
+// (record.FirstSteps) for a project whose default steps are defaults: an issue of a group that takes
+// no plan (takesNoPlan) runs the steps Legion writes for its group (stepsByDefault), each read of
+// the group the issue was drawn into (experiment.GroupOf). A reader of the line that runs no engine,
+// the daemon's state route and its controller tick, builds it from the project's configuration.
+func FirstStepsOf(defaults []plan.Step) record.FirstSteps {
+	return record.FirstSteps{
+		Defaults: func(assignments []record.Assignment) []plan.Step {
+			steps, _ := stepsByDefault(defaults, experiment.GroupOf(assignments))
+			return steps
+		},
+		TakesNoPlan: func(assignments []record.Assignment) bool { return takesNoPlan(experiment.GroupOf(assignments)) },
+	}
 }
 
 // planFirstStep settles the plan the first step of issue's run walks, in the transaction that
 // starts it (gateOpened) and before the start reads it, so each run that starts its work in this
 // release has plan rows. A plan an earlier owner gave is passed over first
-// (passOverEarlierOwners), so nothing below carries one. A run whose generation then holds plan
-// rows, the owner's own or a hand-over's carried plan, keeps them. One whose generation holds none
-// takes the newest plan its owner gave, of any generation, generation 0 among them, which holds a
-// plan given before the daemon recorded the issue (record.OwnersNewestPlan), carried from
+// (passOverEarlierOwners), so nothing below carries one. The plan the run then takes is the one
+// record.ReadFirstPlan reads: its generation's own rows, the owner's own or a hand-over's carried
+// plan, or else the newest plan its owner gave, of any generation, generation 0 among them, which
+// holds a plan given before the daemon recorded the issue (record.OwnersNewestPlan), carried from
 // its start (CarryPlan without carried): each task waits at no act, and the gate's opening starts
 // each task whose needs are done at the first step of its line (startReady). Where the owner gave
-// none, the run takes the project's default steps (defaultRows). Nothing is passed over in silence,
-// and the plan the run takes is the one the telling names (tellPassedOver). Each task takes its
-// branch in the transaction that moves it into its first step (startReady, startTaskCopy), whatever
-// the plan's count of tasks.
+// none, the run takes the steps Legion writes for its group (defaultRows, stepsByDefault). Nothing
+// is passed over in silence, and the plan the run takes is the one the telling names
+// (tellPassedOver). Each task takes its branch in the transaction that moves it into its first step
+// (startReady, startTaskCopy), whatever the plan's count of tasks.
 //
-// An issue whose group runs the project's default steps (groupOf, takesNoPlan) takes the default
-// steps: the owner's plans are passed over too (passOverOwners), and the one notice that tells
-// what it passed over names the group (tellNotTaken).
+// An issue whose group takes no plan (groupOf, takesNoPlan) takes the steps Legion writes for its
+// group: the project's default steps, or the owner-alone group's one step. The owner's plans are
+// passed over too (passOverOwners), and the one notice that tells what it passed over names the
+// group (tellNotTaken).
 func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	group, err := e.groupOf(ctx, tx, issue.Key)
 	if err != nil {

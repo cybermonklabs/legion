@@ -177,9 +177,12 @@ func TestTheTasksTheReleaseBeforeRefusesAreListedForItsProjectAlone(t *testing.T
 	r.dispatch["ACME-21"].parent = "ACME-30"
 	r.putRecord(*r.dispatch["ACME-21"], "ACME-30")
 	assertLines(t, "list after its newer giver leaves its tree", r.list(), firstList)
+	// listed is the list statement's lines as one block of checks reads them: nothing writes
+	// between the checks of a block, so each block reads the list once.
+	var listed []listedLine
 	linesOf := func(issue string, selected ...string) []string {
 		var lines []string
-		for _, line := range r.listed() {
+		for _, line := range listed {
 			if line.issue == issue {
 				lines = append(lines, checkLine(issue, fmt.Sprint(line.generation), line.task, line.step, line.reason, selected...))
 			}
@@ -204,6 +207,7 @@ func TestTheTasksTheReleaseBeforeRefusesAreListedForItsProjectAlone(t *testing.T
 	}
 	active := []string{"in_workflow", "record_status", "status", "label"}
 	activeKeys := []string{"ACME-1", "ACME-2", "ACME-3", "ACME-5", "ACME-7", "ACME-8", "ACME-9", "ACME-10", "ACME-11", "ACME-12", "ACME-13", "ACME-14", "ACME-15", "ACME-17", "ACME-27"}
+	listed = r.listed()
 	var first []string
 	for _, key := range activeKeys {
 		first = append(first, linesOf(key, active...)...)
@@ -245,6 +249,7 @@ func TestTheTasksTheReleaseBeforeRefusesAreListedForItsProjectAlone(t *testing.T
 	if *r.dispatch["DEMO-3"] != demo {
 		t.Fatal("acts changed the foreign project")
 	}
+	listed = r.listed()
 	second := slices.Concat(linesOf("ACME-27", active...), linesOf("ACME-19", "open_retro"), linesOf("ACME-20", "open_retro"), retroLine("ACME-34", "open_retro"), linesOf("ACME-23", "queued_write"), linesOf("ACME-18", "status"))
 	slices.Sort(second)
 	assertLines(t, "second check", sortedCheck(r.reads(), r.drainRead(in)), second)
@@ -256,6 +261,7 @@ func TestTheTasksTheReleaseBeforeRefusesAreListedForItsProjectAlone(t *testing.T
 	r.reportRetro("ACME-20", r.agent("ACME-20", "z"))
 	r.reportRetro("ACME-34", r.agent("ACME-34", "implementer"))
 	r.exec(`delete from outbox where kind='dispatch_status' and issue='ACME-23'`)
+	listed = r.listed()
 	assertLines(t, "third check", sortedCheck(r.reads(), r.drainRead(in)), linesOf("ACME-18", "status"))
 	r.carryOut(r.acts(r.reads()))
 	if r.dispatch["ACME-18"].status != "backlog" {
@@ -301,10 +307,6 @@ func TestTheTasksTheReleaseBeforeRefusesAreListedForItsProjectAlone(t *testing.T
 			in.fake.uncounted = true
 		}, func(in *refusedIntake) { in.fake.uncounted = false; in.take(t, true); in.waitCounts(t, 0, 0) }},
 		{"store lookup fails", func(in *refusedIntake) { in.fake.failStore = true }, func(in *refusedIntake) { in.fake.failStore = false }},
-		{"unpublished project merge-holds document", func(*refusedIntake) {
-			r.exec(`insert into dispatch_fake.artifacts (id,project_key,slug) values ('00000000-0000-0000-0000-000000000001','ACME','merge-holds-md')`)
-			r.exec(`insert into dispatch_fake.events (artifact_id,project_key,payload) values ('00000000-0000-0000-0000-000000000001','ACME','{"type":"artifact.version"}')`)
-		}, func(*refusedIntake) { r.exec(`update dispatch_fake.events set published_at=now()`) }},
 	} {
 		run.undrain(in)
 		assertLines(t, "fourth check with "+run.name, sortedCheck(fourthReads, r.drainRead(in)), every)

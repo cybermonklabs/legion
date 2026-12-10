@@ -33,9 +33,8 @@ func (s *Postgres) MarkLastStepPassed(ctx context.Context, tx pgx.Tx, ref StepRe
 		return fmt.Errorf("keep the last passed run of %s: %w", ref.describe(), err)
 	}
 	if tag.RowsAffected() != 1 {
-		var planned bool
-		if err := tx.QueryRow(ctx, `select exists (select 1 from issue_plans where issue = $1 and generation = $2)`,
-			ref.task.issue, int64(ref.task.generation)).Scan(&planned); err != nil {
+		planned, err := s.hasPlan(ctx, tx, ref.task.issue, ref.task.generation)
+		if err != nil {
 			return fmt.Errorf("read whether %s has stored plan rows: %w", ref.describe(), err)
 		}
 		if planned {
