@@ -1234,10 +1234,13 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	}
 	position := run.position(metadata, mayHaveFailed)
 	// A copy of a fact this consumer applied from another message, which the store still holds as
-	// applied, is dropped here, before the reads its fact's preparation makes (appliedCopy):
-	// Dispatch publishes every issue event under both forms of its name, so the Dispatch durable
-	// would otherwise prepare each issue event of the daemon's project twice before ApplyFact
-	// found the second copy applied. Its position is recorded and its open failure deleted as a
+	// applied, is dropped here, before its fact's preparation and without the pool's fact turn or
+	// the fact lock (appliedCopy): Dispatch publishes every issue event under both forms of its
+	// name, so the Dispatch durable hears each issue event of the daemon's project twice.
+	// handleMessage would find a Dispatch fact's second copy applied before any preparation too
+	// (readDispatchFact), but would record it through recordDuplicate, which waits for the turn
+	// and takes the lock behind whatever fact applies at that moment; a copy of any other fact
+	// would be prepared first. Its position is recorded and its open failure deleted as a
 	// duplicate's are, and it writes the duplicate line as ApplyFact's duplicate does. The stage
 	// sample is taken only past this check: a copy enters no handleMessage, so it is no fact the
 	// sample times, and a place taken for it and never finished would hold the sample's end lines
@@ -1626,8 +1629,9 @@ func DispatchEventID(id int64) string {
 // duplicate happened and a line without its metadata is better evidence than no line. So the
 // subject, the delivery count and the replay are what tell them apart. A copy of a fact this
 // consumer applied from another message since it started costs one transaction, which reads the
-// fact's mark and writes the copy's position (consumerRun.appliedCopy); every other line is the
-// consumer's share of what ApplyFact's lock-before-dedupe costs.
+// fact's mark and writes the copy's position, with no fact turn and no fact lock
+// (consumerRun.appliedCopy); every other line is the consumer's share of what the fact turn and
+// the fact lock cost before the dedupe (ApplyFact, recordDuplicate).
 func logDuplicate(log messageLog, decoded decodedMessage, consumer string, delivered uint64) {
 	log(slog.LevelInfo, "an intake fact was delivered again and dropped as already applied",
 		"consumer", consumer,

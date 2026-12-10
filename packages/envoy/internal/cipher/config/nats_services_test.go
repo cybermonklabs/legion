@@ -322,6 +322,28 @@ func TestParseNATSServicesReadsProofFrontierProjects(t *testing.T) {
 	require.Equal(t, natscred.ServiceUser, services[0].User())
 }
 
+// A proof-frontier entry names the issuers its account's token is taken from as every other
+// Kubernetes entry does, after its account: one that names the second issuer takes that one alone,
+// and one that names none takes the first issuer of BROKER_K8S_OIDC_ISSUER alone. An issuer that
+// list does not hold is refused, naming the entry.
+func TestParseNATSServicesReadsTheIssuersAProofFrontierEntryNames(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-proof-frontier"
+	for raw, issuers := range map[string][]string{
+		"proof-frontier/-/SECOND,EXAMPLE=" + account + "=second": {"second"},
+		"proof-frontier/-/SECOND,EXAMPLE=" + account:             {"first"},
+	} {
+		services, err := ParseNATSServices(raw, issuersOf(t, twoIssuers))
+		require.NoError(t, err, "ParseNATSServices(%q)", raw)
+		require.Equal(t, []NATSService{
+			{Kind: NATSProofFrontier, Account: inCluster(account), Issuers: issuers, Projects: []string{"EXAMPLE", "SECOND"}, Text: raw},
+		}, services, "ParseNATSServices(%q)", raw)
+	}
+	const unheld = "proof-frontier/-/EXAMPLE=" + account + "=third"
+	_, err := ParseNATSServices(unheld, issuersOf(t, twoIssuers))
+	require.ErrorContains(t, err, strconv.Quote(unheld))
+	require.ErrorContains(t, err, strconv.Quote("third"))
+}
+
 func TestParseNATSServicesRefusesInvalidProofFrontierEntries(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-proof-frontier"
 	const first = "proof-frontier/-/EXAMPLE=" + account

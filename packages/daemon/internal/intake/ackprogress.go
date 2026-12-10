@@ -15,10 +15,9 @@ import (
 // It removes a false positive: a slow fact's repeated preparation work. A fact that outlived its
 // AckWait was delivered again and prepared again — a Dispatch read, a GitHub read, another wait on
 // the fact lock — before ApplyFact found it already processed, and that repeated work read in the
-// log as trouble when the fact was only slow. Only a delivery of the message the fact was applied
-// from is prepared again so: a copy of the fact on another message, such as the second of the two
-// Dispatch publishes of each issue event, is dropped before its preparation once the store holds
-// the fact as applied (consumerRun.appliedCopy in copies.go).
+// log as trouble when the fact was only slow. A copy of the fact on another message, such as the
+// second of the two Dispatch publishes of each issue event, is dropped before its preparation
+// once the store holds the fact as applied (consumerRun.appliedCopy in copies.go).
 //
 // It also quiets a true failure. A wedged handler does not show as that repeated preparation
 // while it holds, and does not raise the delivered count in the consumer-lag warning

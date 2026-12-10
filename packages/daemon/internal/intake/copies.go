@@ -87,8 +87,11 @@ func (r consumerRun) remember(metadata *jetstream.MsgMetadata, decoded decodedMe
 // (processed_events, as ApplyFact marks it). Dispatch publishes each issue event twice, under
 // each form of its name (dispatch://INFRA-3862), and the Dispatch durable hears both;
 // logDuplicate lists the other copies a consumer meets. Such a copy needs none of its fact's
-// preparation and no fact transaction: ApplyFact would read Dispatch and GitHub for it, wait on
-// the fact lock and then only find it applied. These are no copy, and take the path every
+// preparation, no fact turn and no fact lock. Without this check, readDispatchFact would find a
+// Dispatch fact's copy applied before any read and record it through recordDuplicate, which
+// waits for the pool's fact turn (store.Pool.FactTurn) and takes the fact lock (SerializeFacts);
+// a copy of any other fact would be prepared, with its GitHub reads, before ApplyFact took the
+// turn and the lock and only then found it applied. These are no copy, and take the path every
 // delivery takes:
 //   - a delivery of the very message the fact was applied from, such as a redelivery;
 //   - a fact ApplyFact applies whatever its mark (factApplies, a PlanGiven);

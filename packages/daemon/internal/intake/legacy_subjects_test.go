@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -162,20 +163,24 @@ func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) 
 }
 
 // Through the Dispatch durable: one issue event published under both forms of its name, as
-// Dispatch publishes each one, is prepared once and applied once. The copy that comes first is
+// Dispatch publishes each one, is prepared once and applied once, and its second copy is
+// acknowledged while the test holds the pool's fact turn (store.Pool.FactTurn) and the fact lock
+// (SerializeFacts), as a fact applying at that moment holds them. The copy that comes first is
 // handled as every event is. The second carries the fact the consumer applied from the first,
-// which the store holds as applied, so it is acknowledged with no preparation and no fact
-// transaction (consumerRun.appliedCopy), its position recorded and the duplicate line written as
-// ApplyFact's duplicate's are. The control is an event whose handler leaves it unspent, so the
-// store no longer holds it as applied: its second copy is prepared and applied again, as any
-// delivery of it would be.
-//
-// Negative control, run when this was written: without appliedCopy's check in consumeMessage, the
-// second copy of CAPTURE-4 is prepared too, and the row fails on its count of two.
-func TestAnIssueEventPublishedUnderBothFormsIsPreparedOnce(t *testing.T) {
+// which the store holds as applied, so consumeMessage drops it before handleMessage
+// (consumerRun.appliedCopy): its position is recorded in a transaction that takes neither the turn
+// nor the lock, and the duplicate line is written as ApplyFact's duplicate's is. Without that
+// check the copy reaches readDispatchFact, which also finds it applied before any preparation but
+// records it through recordDuplicate, and recordDuplicate waits for the turn the test holds, so
+// the copy is not acknowledged before the test's deadline. The control is an event whose handler
+// leaves it unspent, so the store no longer holds it as applied: its second copy, published once
+// the turn and the lock are free, is prepared and applied again, as any delivery of it would be.
+func TestTheSecondCopyOfAnAppliedIssueEventTakesNoFactTurnOrLock(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	createWrites(t, pool)
+	ctx := testwait.Context(t)
+	raw := migratedPool(t)
+	createWrites(t, raw)
+	pool := store.NewPool(raw)
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
@@ -200,27 +205,49 @@ func TestAnIssueEventPublishedUnderBothFormsIsPreparedOnce(t *testing.T) {
 		issue, ok := fact.(DispatchIssue)
 		return Result{Unspent: ok && issue.Key == "CAPTURE-3"}, nil
 	})
-	stop := startConsume(t, js, spec, pool, writeHandler("applied", nil), unspent)
+	consumers, err := OpenConsumers(ctx, js, pool, spec)
+	if err != nil {
+		t.Fatalf("OpenConsumers: %v", err)
+	}
+	stop := runConsumers(t, consumers, writeHandler("applied", nil), unspent)
 	defer stop()
 	dispatch := dispatchConsumerName(spec.Project)
 
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
+	first := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
+	assertAcknowledgedThrough(t, stream, dispatch, first)
+	turn, err := pool.FactTurn(ctx)
+	if err != nil {
+		t.Fatalf("take the pool's fact turn: %v", err)
+	}
+	defer turn()
+	locker, err := raw.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the fact lock: %v", err)
+	}
+	defer func() { _ = locker.Rollback(context.Background()) }()
+	if err := SerializeFacts(ctx, locker); err != nil {
+		t.Fatalf("take the fact lock: %v", err)
+	}
 	second := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created", projectFormIssueCreatedEnvelope(t))
 	assertAcknowledgedThrough(t, stream, dispatch, second)
 	if got := preparations("CAPTURE-4"); got != 1 {
 		t.Fatalf("CAPTURE-4, published under both forms of its name, was prepared %d times, want once: its second copy carries a fact already applied", got)
 	}
-	if got := writeCount(t, pool); got != 1 {
+	if got := writeCount(t, raw); got != 1 {
 		t.Fatalf("CAPTURE-4's two copies applied %d facts, want 1", got)
 	}
 	requireLogLine(t, logs, droppedDuplicateLine, "subject=notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created",
 		"stream_seq="+strconv.FormatUint(second.Sequence, 10), "delivered=1")
 	var position int64
-	if err := pool.QueryRow(context.Background(), `select stream_seq from consumer_positions where consumer = $1`, dispatch).Scan(&position); err != nil {
+	if err := raw.QueryRow(ctx, `select stream_seq from consumer_positions where consumer = $1`, dispatch).Scan(&position); err != nil {
 		t.Fatalf("read %s's position: %v", dispatch, err)
 	}
 	if position != int64(second.Sequence) {
 		t.Fatalf("%s's position = stream sequence %d, want %d: the copy it dropped is behind it", dispatch, position, second.Sequence)
+	}
+	turn()
+	if err := locker.Rollback(ctx); err != nil {
+		t.Fatalf("release the fact lock: %v", err)
 	}
 
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
@@ -229,7 +256,7 @@ func TestAnIssueEventPublishedUnderBothFormsIsPreparedOnce(t *testing.T) {
 	if got := preparations("CAPTURE-3"); got != 2 {
 		t.Fatalf("CAPTURE-3, left unspent by its handler, was prepared %d times, want twice: the store no longer holds its fact as applied", got)
 	}
-	if got := writeCount(t, pool); got != 3 {
+	if got := writeCount(t, raw); got != 3 {
 		t.Fatalf("%d facts applied in all, want 3: CAPTURE-4 once and the unspent CAPTURE-3 twice", got)
 	}
 }

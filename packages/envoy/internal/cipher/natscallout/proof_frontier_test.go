@@ -159,3 +159,35 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 		require.ErrorIs(t, err, nats.ErrAuthorization)
 	})
 }
+
+// A proof-frontier token is taken only from an issuer its entry names, as every Kubernetes
+// service's is, and an entry that names none takes the first issuer of BROKER_K8S_OIDC_ISSUER
+// alone. The token of the issuer the entry takes is answered with the grant of the entry's
+// projects (natsgrant.ProofFrontier). The same account's token of the other issuer, another
+// cluster's ServiceAccount, is refused service_not_listed and never answered with that grant.
+func TestAProofFrontierTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"of-first":  {account: proofFrontierAccount, issuer: "first", issued: now, expiry: now.Add(time.Hour)},
+		"of-second": {account: proofFrontierAccount, issuer: "second", issued: now, expiry: now.Add(time.Hour)},
+	})}
+	want, err := natsgrant.ProofFrontier([]string{"EXAMPLE", "SECOND"})
+	require.NoError(t, err)
+	for _, row := range []struct {
+		name, entry, taken, refused string
+	}{
+		{"an entry that names the second issuer", "proof-frontier/-/SECOND,EXAMPLE=" + proofFrontierAccount + "=second", "of-second", "of-first"},
+		{"an entry that names no issuer", "proof-frontier/-/SECOND,EXAMPLE=" + proofFrontierAccount, "of-first", "of-second"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			services, err := config.ParseNATSServices(row.entry, namedIssuers(t))
+			require.NoError(t, err)
+			decision, err := Decide(t.Context(), deps, services, serviceRequest(row.taken))
+			require.NoError(t, err)
+			require.Equal(t, Decision{Name: "proof-frontier/" + proofFrontierAccount, Grant: want, Expires: now.Add(time.Hour)}, decision)
+			_, err = Decide(t.Context(), deps, services, serviceRequest(row.refused))
+			requireNotListed(t, err, "service not listed: "+proofFrontierAccount)
+		})
+	}
+}
