@@ -23,7 +23,7 @@ name: CI job envoy-go-build
 # their verdict, with each command's log, exit status and wall and CPU seconds in its log and the
 # job summary (.github/ci-notes/ci.md#the-harness-pool; this job's steps,
 # .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order). Its
-# tests, its builds and its darwin vet are targets of its three units, which bazel test and bazel
+# tests, its builds and its darwin vet are targets of its two units, which bazel test and bazel
 # build run beside each other. What stays synchronous: the checkout, the architecture-check and
 # spec-check composite actions and their count steps (both run before setup-go and fail the job
 # early on a refused tree, and their count steps read their outputs), setup-bun, bun install,
@@ -109,18 +109,17 @@ jobs:
         //packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test
         //packages/envoy/internal/dispatch/pmdoc/gen:check
         //packages/envoy/internal/dispatch/pmdoc/gen:typecheck
+        //packages/envoy:go_vet_darwin
         //packages/envoy:pack_envoy_binaries
         //packages/envoy:gofmt
         //packages/envoy/cmd/spec-check:guard_repository
         //.github/ci/jobs:envoy-go-build_steps
-      BAZEL_UNIT_2: envoy-go-build/vet-darwin
-      BAZEL_TARGETS_2: //packages/envoy:go_vet_darwin
       # The build step's unit: the services, and the four envoy packages whose listener calls
       # listenerwire's clients test type-checks with go list -deps -export. Bazel writes its own
       # outputs, not the host Go build cache that go list reads, so this build checks that they
       # compile, and the test compiles the export data that cache lacks itself.
-      BAZEL_UNIT_3: envoy-go-build/services
-      BAZEL_TARGETS_3: >-
+      BAZEL_UNIT_2: envoy-go-build/services
+      BAZEL_TARGETS_2: >-
         //packages/envoy/cmd/dispatch:dispatch
         //packages/envoy/cmd/listener:listener
         //packages/envoy/internal/cipher/wake:wake
@@ -276,17 +275,22 @@ jobs:
         with:
           job: envoy-go-build
           export-go-env: 'true'
-      # Runs the reached no-database envoy Go tests, pmdoc web-fixture & noinline table tests,
-      # pmdoc fixture check and the typecheck of pmdoc's generator scripts.
+      # Runs the reached envoy Go tests, pmdoc checks and darwin vet in one bazel test invocation.
+      # The vet uses its own build cache without changing the other targets' GOCACHE.
+      # why: .github/ci-notes/ci-job-envoy-go-build.md#why-the-darwin-vet-is-a-target-of-the-envoy-go-build-unit
       - name: Run the reached envoy-go-build tests with Bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['envoy-go-build'] != null
+        env:
+          GO_VET_DARWIN_GOCACHE: ${{ runner.temp }}/go-build-darwin
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-go-build
-          flags: --test_timeout=600
+          # Seconds for a short, moderate, long and eternal test: 600 for each test of the unit but
+          # the darwin vet, its one eternal test, which takes 1800.
+          flags: --test_timeout=600,600,600,1800 --test_env=GO_VET_DARWIN_GOCACHE
       - name: Check that no CI file of this repository compares the spec files
         run: bazel run --config=ci //packages/envoy/cmd/spec-check:spec-check -- guard --root "$GITHUB_WORKSPACE"
       - name: Build envoy services
@@ -307,17 +311,6 @@ jobs:
           bazel build --config=ci //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations
           bin="$(bazel info execution_root)/$(bazel cquery --config=ci --output=files //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations)"
           "$bin" --base "$BASE"
-      - name: Vet envoy for darwin, its tagged tests included
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['vet-darwin'] != null
-        env:
-          GOCACHE: ${{ runner.temp }}/go-build-darwin
-        uses: ./.github/actions/bazel-test
-        with:
-          workflow: ${{ job.workflow_file_path }}
-          job: envoy-go-build
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: vet-darwin
-          flags: --test_timeout=1800
       # The verdict on the commands the steps above queued: it waits for the last of them, prints
       # each one's log in a group of its own with its wall and CPU seconds, and fails naming each
       # command that failed (.github/scripts/harness-pool.sh). A job that passed every step to here
