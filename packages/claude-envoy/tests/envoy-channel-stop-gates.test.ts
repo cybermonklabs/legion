@@ -6,6 +6,8 @@ import { agentStreamControlSubject } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport"
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { settled as waitSettled } from "@legion/test-fixtures/wait"
 import pkg from "../package.json" with { type: "json" }
 import { LIVE_VIEW_READ_FAILED } from "../src/agent-stream-runner"
 import {
@@ -39,7 +41,7 @@ import {
 import { type FakeMod, startFakeMod } from "./fake-mod"
 import { sessionModSocket } from "./mod-socket-scratch"
 import { isolatePaneEnvironment } from "./pane-environment"
-import { PROCESS_WAIT_MS, ROW_TIMEOUT_MS, startReopenServer } from "./reopen-server"
+import { ROW_TIMEOUT_MS, startReopenServer } from "./reopen-server"
 
 // A session whose stop has begun registers, unsubscribes and claims nothing, and writes no role
 // record (R24 of dispatch://INFRA-3589), whichever path is still running when the stop begins:
@@ -423,7 +425,7 @@ test("a delivery queued before the stop that fails after the stop began says not
     const delivered = channel.delivery
       .enqueue({ subject: directSubject, raw: deliveryRaw }, openDelivery)
       .catch(() => false)
-    await writing.promise
+    await waitSettled("the delivery reaching the failing notifier", writing.promise)
     booting.abort()
     failing.resolve()
     expect(await delivered).toBe(false)
@@ -443,7 +445,7 @@ test("control: a delivery that fails with no stop begun says so on stderr", asyn
     const delivered = channel.delivery
       .enqueue({ subject: directSubject, raw: deliveryRaw }, openDelivery)
       .catch(() => false)
-    await writing.promise
+    await waitSettled("the delivery reaching the failing notifier", writing.promise)
     failing.resolve()
     expect(await delivered).toBe(false)
     await settled()
@@ -505,7 +507,7 @@ async function heldFrameSession() {
         { subject: directSubject, raw: deliveryRaw },
         openDelivery,
       )
-      await writing.promise
+      await waitSettled("the first frame entering the held notifier", writing.promise)
       refusing = true
       await channel.follow(["notifications.team.r24-queued-notice"]).catch(() => [])
       return { delivered }
@@ -644,9 +646,12 @@ test("control: inbound-off: an envoy_role_set claim the listener answers with no
   expect(await readPersistedRole(record)).toMatchObject({ role: "reviewer" })
 })
 
+// The two rows below keep their own guard, `ROW_TIMEOUT_MS`, above the command's, and declare it
+// for their waits first (`useRowGuard`), so each wait ends at the row's deadline under that guard.
 test(
   "the live view's reads the stop's close of the mod link ends say nothing on stderr",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const sessionId = "ses_view_at_stop"
     const run = await startReopenServer({
       sessionId,
@@ -667,7 +672,6 @@ test(
         async () => run.broker.subscribed.includes(agentStreamControlSubject(sessionId)),
         "the live view started",
         run.state,
-        PROCESS_WAIT_MS,
       )
       await mod.send({ kind: "turn-start", turnId: "turn-at-stop" })
       const asked = mod
@@ -675,7 +679,6 @@ test(
         async () => asked.madeOf("session.model").length > 0,
         "the live view's read of the model on the wire",
         run.state,
-        PROCESS_WAIT_MS,
       )
 
       run.server.kill("SIGTERM")
@@ -694,6 +697,7 @@ test(
 test(
   "control: a live view read that fails with no stop begun says so on stderr",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const sessionId = "ses_view_no_stop"
     const run = await startReopenServer({
       sessionId,
@@ -715,14 +719,12 @@ test(
         async () => run.broker.subscribed.includes(agentStreamControlSubject(sessionId)),
         "the live view started",
         run.state,
-        PROCESS_WAIT_MS,
       )
       await mod.send({ kind: "turn-start", turnId: "turn-no-stop" })
       await waitFor(
         async () => run.stderr().includes(LIVE_VIEW_READ_FAILED),
         "the live view's warning on stderr",
         run.state,
-        PROCESS_WAIT_MS,
       )
 
       expect(run.stderr()).toContain(`envoy-channel: ${LIVE_VIEW_READ_FAILED}model — `)

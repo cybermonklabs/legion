@@ -1,4 +1,4 @@
-import { beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
@@ -67,17 +67,14 @@ import {
   openDelivery,
   recordingClient,
   sessionOptions,
+  settledWithState,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
-import { beforeTheGuard, collected, ROW_GUARD_MS, rowStarted } from "./row-deadline"
+import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
-
-// Every row's hang guard (`ROW_GUARD_MS`, 120 s, `./row-deadline.ts`), set above the first row:
-// Bun holds `setDefaultTimeout` only for the rows registered after it.
-setDefaultTimeout(ROW_GUARD_MS)
 
 isolatePaneEnvironment()
 
@@ -2141,8 +2138,6 @@ test("the user-turn router's Dispatch client trades under the session's id", asy
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
-beforeEach(rowStarted)
-
 async function runChannelServer(
   env: Readonly<Record<string, string>> & { readonly HOME: string },
   calls: readonly { readonly name: string; readonly arguments: object }[] = [],
@@ -2200,7 +2195,7 @@ async function runChannelServer(
         clientInfo: { name: "test", version: "0" },
       },
     })
-    await beforeTheGuard(answered(1), "the channel server's answer to initialize", state)
+    await settledWithState("the channel server's answer to initialize", answered(1), state)
     send({ jsonrpc: "2.0", method: "notifications/initialized" })
     send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })
     send({
@@ -2212,15 +2207,15 @@ async function runChannelServer(
     for (const [index, call] of calls.entries()) {
       send({ jsonrpc: "2.0", id: 4 + index, method: "tools/call", params: call })
     }
-    await beforeTheGuard(
-      Promise.all([answered(2), answered(3), ...calls.map((_, index) => answered(4 + index))]),
+    await settledWithState(
       "the channel server's answers to requests 2 and on",
+      Promise.all([answered(2), answered(3), ...calls.map((_, index) => answered(4 + index))]),
       state,
     )
     await server.stdin.end()
-    const [exitCode] = await beforeTheGuard(
-      Promise.all([server.exited, stderr.ended, reading]),
+    const [exitCode] = await settledWithState(
       "the channel server's exit once stdin ended",
+      Promise.all([server.exited, stderr.ended, reading]),
       state,
     )
     return { exitCode, responses, stderr: stderr.text() }
@@ -2400,7 +2395,8 @@ test("the server calls the listener with the file's envoy.token and signs in to 
     const stderr = collected(running.stderr)
     const state = () => `stderr: ${stderr.text()}`
 
-    await beforeTheGuard(
+    await settledWithState(
+      "the channel server's registration and its NATS sign-in",
       Promise.race([
         Promise.all([registered.promise, broker.until(() => broker.connects.length > 0)]),
         running.exited.then(async (code) => {
@@ -2409,7 +2405,6 @@ test("the server calls the listener with the file's envoy.token and signs in to 
           )
         }),
       ]),
-      "the channel server's registration and its NATS sign-in",
       state,
     )
     expect(broker.connects[0]).toMatchObject({ nkey: user.getPublicKey() })
@@ -2418,7 +2413,7 @@ test("the server calls the listener with the file's envoy.token and signs in to 
     expect(plugins[0]).toEqual({ plugin: "@sjawhar/claude-envoy", plugin_version: "source" })
     server.kill("SIGTERM")
     expect(
-      await beforeTheGuard(running.exited, "the channel server's exit on SIGTERM", state),
+      await settledWithState("the channel server's exit on SIGTERM", running.exited, state),
     ).toBe(0)
   } finally {
     server?.kill("SIGKILL")

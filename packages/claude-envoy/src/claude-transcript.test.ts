@@ -13,6 +13,7 @@ import { setImmediate as nextTurn } from "node:timers/promises"
 import { AGENT_STREAM_LIMITS, AGENT_STREAM_REPLAY_TIMEOUT_MS } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import { CLAUDE_THINKING_HIDDEN, createClaudeAgentStream } from "./agent-stream-claude"
 import * as transcript from "./claude-transcript"
 import {
@@ -1161,7 +1162,7 @@ test("a row reported before its native transcript exists keeps its live identity
   const stats = spyOn(fs, "stat").mockImplementation(observeMissing as typeof realStat)
   try {
     source.noteRow({ at: AT + 42, uuid: "first", visible: true })
-    await missing.promise
+    await settled("the persistence seeing the native transcript missing", missing.promise)
     // Let the rejected lookup finish before the host writes the first row.
     await nextTurn()
     await expect(fs.stat(index)).rejects.toMatchObject({ code: "ENOENT" })
@@ -1187,7 +1188,7 @@ test("a row reported before its native transcript exists keeps its live identity
     expect(Array.from(firstRead?.messages ?? [])).toMatchObject([
       { tag: "first", timestamp: AT + 42 },
     ])
-    await stored.promise
+    await settled("the index identity write through the spied writeFile", stored.promise)
     const resumed = await createClaudeTranscript(options).read()
     expect(Array.from(resumed?.messages ?? [])).toMatchObject([
       { tag: "first", timestamp: AT + 42 },

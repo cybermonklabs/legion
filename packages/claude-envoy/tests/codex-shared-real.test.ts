@@ -21,6 +21,7 @@ import {
 } from "@legion/envoy-client/test/envoy-stack"
 import { createEnvoyClient } from "@legion/envoy-client/transport"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { until as waitUntil } from "@legion/test-fixtures/wait"
 import type { Server, Subprocess } from "bun"
 import { connect, type NatsConnection, StringCodec } from "nats"
 import {
@@ -53,7 +54,6 @@ const enabled = activeCase !== undefined && codex !== undefined && database !== 
 /** A Held run: each separate standby (`--codex-standby`) waits until the app server has exited. */
 const held = activeCase?.endsWith("-held") === true
 const bound = 10_000
-const setupBound = 480_000
 const peer = `codex-shared-peer-${process.pid}`
 
 type Item = Record<string, unknown>
@@ -118,7 +118,11 @@ const hookLog = join(work, "hooks.jsonl")
 const hookErrors = join(work, "hook.stderr")
 const titleLog = join(work, "title-requests.jsonl")
 
-async function until<T>(
+/** Waits for what `read` finds until `deadline` (epoch ms), and fails then. Only `listed` and
+ *  `absent` wait this way: their 10 s (`bound`) is the product's own limit for a thread to reach
+ *  both rosters and to leave them, and each asserts the delay it measured. A model request the
+ *  stand-in failed to answer ends the wait at once with its error. */
+async function withinProductBound<T>(
   what: string,
   deadline: number,
   read: () => T | undefined | Promise<T | undefined>,
@@ -131,6 +135,18 @@ async function until<T>(
     if (Date.now() >= deadline) throw new Error(`timed out waiting for ${what}`)
     await Bun.sleep(75)
   }
+}
+
+/** Waits for what `read` finds (`until` of `@legion/test-fixtures/wait`), to the row's deadline:
+ *  every wait but `listed`'s and `absent`'s. A model request the stand-in failed to answer ends
+ *  the wait at once with its error. */
+function untilFound<T>(what: string, read: () => T | PromiseLike<T>) {
+  return waitUntil(what, async () => {
+    if (modelFailure !== undefined) throw modelFailure
+    const found = await read()
+    if (modelFailure !== undefined) throw modelFailure
+    return found
+  })
 }
 
 const elapsed = (start: number, finish = Date.now()) => ((finish - start) / 1000).toFixed(2)
@@ -282,7 +298,7 @@ async function modelResponse(request: Request, number: number): Promise<Response
   const answer = modelAnswer(input, tools, number)
   // A structured title prompt can copy a tool marker without exposing the tool.
   if (plan?.waitForRegistration === true && thread !== null && answer["type"] === "function_call") {
-    await listenerRegistration(thread, at + bound, "the standalone tool turn")
+    await listenerRegistration(thread, "the standalone tool turn")
   }
   if (
     answer["type"] === "message" &&
@@ -449,9 +465,9 @@ class ControlClient {
   }
 
   async open() {
-    await until("the Codex control WebSocket to open", Date.now() + bound, () => {
+    await untilFound("the Codex control WebSocket to open", () => {
       if (this.failure !== undefined) throw this.failure
-      return this.socket.readyState === WebSocket.OPEN || undefined
+      return this.socket.readyState === WebSocket.OPEN
     })
     await this.call("initialize", {
       clientInfo: { name: "codex-envoy-verification", version: "1" },
@@ -464,7 +480,7 @@ class ControlClient {
   async call<T = unknown>(method: string, params: Item): Promise<T> {
     const id = ++this.nextID
     this.write({ id, method, params })
-    const reply = await until(method, Date.now() + bound, () => {
+    const reply = await untilFound(method, () => {
       if (this.failure !== undefined) throw this.failure
       return this.replies.get(id)
     })
@@ -592,10 +608,9 @@ function deleteRows() {
     .map((line) => JSON.parse(line) as SessionDelete)
 }
 
-async function mcpLaunch(home: Home, before: number, deadline: number, what: string) {
-  const launched = await until(
+async function mcpLaunch(home: Home, before: number, what: string) {
+  const launched = await untilFound(
     what,
-    deadline,
     () => launches()[before] ?? (sharedMcp ? home.mcp : undefined),
   )
   home.mcp = launched
@@ -687,7 +702,8 @@ interface TeardownProcess {
   readonly codexHome: string | undefined
 }
 
-// Cleanup cannot use until(): a failed model request must not prevent stopping owned processes.
+// Cleanup uses neither withinProductBound() nor untilFound(): a failed model request ends both
+// at once, and it must not prevent stopping owned processes.
 function teardownProcess(pid: number): TeardownProcess | undefined {
   if (!Number.isInteger(pid) || pid <= 0) throw new Error(`invalid cleanup PID ${pid}`)
   try {
@@ -954,7 +970,7 @@ async function auxiliaryTitleRequest(request: ModelRequest) {
 }
 
 async function listed(id: string, promptAt: number, sharedDirectory?: string) {
-  const rows = await until(
+  const rows = await withinProductBound(
     `${id} on the listener and Agents page within 10 s`,
     promptAt + bound,
     async () => {
@@ -984,7 +1000,7 @@ async function listed(id: string, promptAt: number, sharedDirectory?: string) {
 }
 
 async function absent(id: string, endedAt: number, other?: string) {
-  await until(`${id} to leave both rosters within 10 s`, endedAt + bound, async () => {
+  await withinProductBound(`${id} to leave both rosters within 10 s`, endedAt + bound, async () => {
     const { listener, agents } = await roster()
     return (
       [listener, agents].every(
@@ -1001,7 +1017,7 @@ async function absent(id: string, endedAt: number, other?: string) {
 interface Thread {
   readonly id: string
   readonly control: ControlClient
-  server(deadline?: number): Promise<ServerStart>
+  server(): Promise<ServerStart>
 }
 
 async function startThread(home: Home): Promise<Thread> {
@@ -1011,9 +1027,9 @@ async function startThread(home: Home): Promise<Thread> {
     cwd: home.cwd,
   })
   let observed: ServerStart | undefined
-  const server = async (deadline = Date.now() + bound): Promise<ServerStart> => {
+  const server = async (): Promise<ServerStart> => {
     if (observed !== undefined) return observed
-    const launched = await mcpLaunch(home, before, deadline, `MCP parent for ${thread.id}`)
+    const launched = await mcpLaunch(home, before, `MCP parent for ${thread.id}`)
     expect(processCommand(launched.parent)).toContain("app-server")
     expect(processCommand(launched.parent)).toContain("--managed-daemon")
     observed = launched
@@ -1031,7 +1047,7 @@ async function turn(thread: Thread, prompt: string) {
     threadId: thread.id,
     input: [{ type: "text", text: prompt, text_elements: [] }],
   })
-  await thread.server(at + bound)
+  await thread.server()
   return { at, id: turn.id }
 }
 
@@ -1047,11 +1063,7 @@ function completed(thread: Thread, turnID: string) {
 
 async function idle(thread: Thread, prompt = marker("ready")) {
   const started = await turn(thread, prompt)
-  await until(
-    `turn ${started.id} to complete`,
-    started.at + bound,
-    () => completed(thread, started.id) || undefined,
-  )
+  await untilFound(`turn ${started.id} to complete`, () => completed(thread, started.id))
   if (ephemeralThreads.has(thread.id)) await roster()
   return started
 }
@@ -1075,7 +1087,7 @@ async function send(id: string, message: string) {
 }
 
 async function carrying(id: string, message: string, sentAt: number, timeout = bound) {
-  const row = await until(`${id} to read ${message}`, sentAt + timeout, () => {
+  const row = await untilFound(`${id} to read ${message}`, () => {
     let first: ModelRequest | undefined
     for (const request of requests) {
       if (!request.whole.includes(message)) continue
@@ -1101,18 +1113,17 @@ async function carrying(id: string, message: string, sentAt: number, timeout = b
   return row
 }
 
-async function listenerRegistration(id: string, deadline: number, what: string) {
+async function listenerRegistration(id: string, what: string) {
   if (envoy === undefined) throw new Error("Envoy verification stack has not started")
   const url = `${envoy.envoyUrl}/v1/sessions`
-  return until(`listener registration of ${id} for ${what}`, deadline, async () =>
+  return untilFound(`listener registration of ${id} for ${what}`, async () =>
     (await jsonRows(url)).find((row) => row.session_id === id),
   )
 }
 
-async function delivery(id: string, label: string, registrationDeadline?: number) {
+async function delivery(id: string, label: string, awaitRegistration = false) {
   const message = marker(label)
-  if (registrationDeadline !== undefined)
-    await listenerRegistration(id, registrationDeadline, message)
+  if (awaitRegistration) await listenerRegistration(id, message)
   const at = await send(id, message)
   return carrying(id, message, at)
 }
@@ -1136,10 +1147,7 @@ function toolStarted(
     // Leave the transcript follower time to observe the running turn before the check sends.
     args: { cmd: `sleep 1; touch '${flag}'; sleep ${sleepSeconds - 1}; echo finished-${prompt}` },
   })
-  return () =>
-    until(`shell for ${prompt} to start`, Date.now() + bound, () =>
-      existsSync(flag) ? true : undefined,
-    )
+  return () => untilFound(`shell for ${prompt} to start`, () => existsSync(flag))
 }
 
 async function ended(home: Home, thread: Thread) {
@@ -1149,9 +1157,8 @@ async function ended(home: Home, thread: Thread) {
   if (generation === undefined) throw new Error(`no shared load record for ${thread.id}`)
   const before = hookCalls().length
   thread.control.close()
-  return until(
+  return untilFound(
     `SessionEnd hook for ${thread.id}`,
-    Date.now() + 15_000,
     () =>
       hookCalls()
         .slice(before)
@@ -1432,15 +1439,11 @@ scenario("delivered", () =>
   viaDaemon(async (home) => {
     const a = await startThread(home)
     const ready = await idle(a)
-    const first = await delivery(a.id, "idle", ready.at + bound)
+    const first = await delivery(a.id, "idle", true)
     expect(first.turn).not.toBe(ready.id)
     const idleTurn = first.turn
     if (idleTurn === null) throw new Error("idle delivery had no turn ID")
-    await until(
-      `delivery turn ${idleTurn} to finish`,
-      Date.now() + bound,
-      () => completed(a, idleTurn) || undefined,
-    )
+    await untilFound(`delivery turn ${idleTurn} to finish`, () => completed(a, idleTurn))
 
     const shell = marker("sleep")
     const started = toolStarted(home, shell, 3)
@@ -1449,16 +1452,12 @@ scenario("delivered", () =>
     const duringTool = await delivery(a.id, "running-tool")
     expect(duringTool.turn).toBe(running.id)
     expect(JSON.stringify(toolOutput(duringTool, shell))).toContain(`finished-${shell}`)
-    await until(
-      `tool turn ${running.id} to finish`,
-      Date.now() + bound,
-      () => completed(a, running.id) || undefined,
-    )
+    await untilFound(`tool turn ${running.id} to finish`, () => completed(a, running.id))
 
     const hold = marker("no-tool")
     plans.set(hold, { holdMs: 8_000 })
     const waiting = await turn(a, hold)
-    await until(`the held request for ${waiting.id}`, Date.now() + bound, () =>
+    await untilFound(`the held request for ${waiting.id}`, () =>
       requests.find(
         (row) => row.thread === a.id && row.turn === waiting.id && row.whole.includes(hold),
       ),
@@ -1484,15 +1483,9 @@ scenario("isolated", () =>
       expect(owner?.pid).toBe(aServer.pid)
       expect(owner?.pid).not.toBe(bServer.pid)
     }
-    const ready = await Promise.all([idle(a), idle(b)])
+    await Promise.all([idle(a), idle(b)])
     await Promise.all(
-      [a, b].map((thread, index) =>
-        listenerRegistration(
-          thread.id,
-          (ready[index]?.at ?? Date.now()) + bound,
-          "the isolation checks",
-        ),
-      ),
+      [a, b].map((thread) => listenerRegistration(thread.id, "the isolation checks")),
     )
 
     const sent: { id: string; message: string }[] = []
@@ -1509,11 +1502,7 @@ scenario("isolated", () =>
         const turnID = idleRows[index]?.turn
         if (turnID === undefined || turnID === null)
           throw new Error(`no idle delivery turn for ${thread.id}`)
-        return until(
-          `${thread.id} to finish delivery`,
-          Date.now() + bound,
-          () => completed(thread, turnID) || undefined,
-        )
+        return untilFound(`${thread.id} to finish delivery`, () => completed(thread, turnID))
       }),
     )
 
@@ -1532,11 +1521,7 @@ scenario("isolated", () =>
       [a, b].map((thread, index) => {
         const turnID = tools[index]
         if (turnID === undefined) throw new Error(`missing tool turn of ${thread.id}`)
-        return until(
-          `${thread.id} to finish its tool turn`,
-          Date.now() + bound,
-          () => completed(thread, turnID) || undefined,
-        )
+        return untilFound(`${thread.id} to finish its tool turn`, () => completed(thread, turnID))
       }),
     )
 
@@ -1544,7 +1529,7 @@ scenario("isolated", () =>
     const outbound = marker("from-standby")
     plans.set(call, { tool: "envoy_send", args: { session_id: peer, message: outbound } })
     await idle(b, call)
-    const envelope = await until(`the peer to receive ${outbound}`, Date.now() + bound, () =>
+    const envelope = await untilFound(`the peer to receive ${outbound}`, () =>
       received.find((row) => row.message.includes(outbound)),
     )
     expect(envelope.source).toBe(b.id)
@@ -1577,9 +1562,7 @@ async function ownerThenSecondThread(home: Home) {
   const aTurn = await idle(a)
   const aServer = await a.server()
   const directory = codexServersDirectory(home.pluginData, aServer.parent)
-  const owner = await until(`an owner entry for thread ${a.id}`, aTurn.at + bound, () =>
-    currentOwner(directory),
-  )
+  const owner = await untilFound(`an owner entry for thread ${a.id}`, () => currentOwner(directory))
   console.log(
     `thread A ${a.id}: observed server ${JSON.stringify(aServer)}, observed owner ${JSON.stringify(owner)}`,
   )
@@ -1626,16 +1609,12 @@ scenario("ended", () =>
 async function checkResume(home: Home, previous: Thread, startedAt: number, other: string) {
   const server = await previous.server()
   const file = sharedCodexRecordFile(home.pluginData, server.parent, previous.id)
-  const record = await until(
-    `${previous.id} to write a resume record`,
-    startedAt + bound,
-    async () => {
-      const found = await readCodexSessionRecord(file)
-      return found?.source === "resume" && Bun.file(file).lastModified >= startedAt
-        ? found
-        : undefined
-    },
-  )
+  const record = await untilFound(`${previous.id} to write a resume record`, async () => {
+    const found = await readCodexSessionRecord(file)
+    return found?.source === "resume" && Bun.file(file).lastModified >= startedAt
+      ? found
+      : undefined
+  })
   expect(record.session_id).toBe(previous.id)
   console.log(`SessionStart resumed ${record.session_id}, source ${record.source}`)
   await listed(previous.id, startedAt)
@@ -1663,7 +1642,7 @@ scenario("resumed", () =>
     await absent(a.id, await ended(home, a), b.id)
 
     const control = await new ControlClient(home).open()
-    await until(`thread/resume of ${a.id}`, Date.now() + bound, async () => {
+    await untilFound(`thread/resume of ${a.id}`, async () => {
       try {
         const { thread } = await control.call<{ thread: { id: string } }>("thread/resume", {
           threadId: a.id,
@@ -1708,17 +1687,14 @@ scenario("single-mcp", () =>
       `live plugin MCP children of shared app server ${appServer} at request ${received.number}`,
     ).toEqual([])
     await absent(b.id, await ended(home, b))
-    await until(
-      "the standby process to exit",
-      Date.now() + bound,
-      () =>
-        launches(true).every(({ pid }) => {
-          try {
-            return !processCommand(pid).includes("--codex-standby")
-          } catch {
-            return true
-          }
-        }) || undefined,
+    await untilFound("the standby process to exit", () =>
+      launches(true).every(({ pid }) => {
+        try {
+          return !processCommand(pid).includes("--codex-standby")
+        } catch {
+          return true
+        }
+      }),
     )
   }),
 )
@@ -1769,17 +1745,14 @@ scenario("first-prompt", () =>
     const endedAt = await ended(home, a)
     await absent(a.id, endedAt)
     // B's first prompt must not reuse A's MCP server or an earlier standby.
-    await until(
-      "A's MCP server and all earlier standby processes to exit",
-      endedAt + bound,
-      () =>
-        [aServer, ...launches(true)].every(({ pid }) => {
-          try {
-            return !processCommand(pid).includes("envoy-channel.js")
-          } catch {
-            return true
-          }
-        }) || undefined,
+    await untilFound("A's MCP server and all earlier standby processes to exit", () =>
+      [aServer, ...launches(true)].every(({ pid }) => {
+        try {
+          return !processCommand(pid).includes("envoy-channel.js")
+        } catch {
+          return true
+        }
+      }),
     )
     expect(Date.now() - endedAt, "plugin process shutdown delay in ms").toBeLessThanOrEqual(bound)
     console.log(`A's MCP server and all earlier standbys stopped after ${elapsed(endedAt)} s`)
@@ -1806,8 +1779,7 @@ scenario("ephemeral-first", () =>
     const ephemeral: Thread = {
       id: thread.id,
       control,
-      server: (deadline = Date.now() + bound) =>
-        mcpLaunch(home, before, deadline, `MCP parent for ${thread.id}`),
+      server: () => mcpLaunch(home, before, `MCP parent for ${thread.id}`),
     }
     await idle(ephemeral)
     const ephemeralServer = await ephemeral.server()
@@ -1817,12 +1789,11 @@ scenario("ephemeral-first", () =>
 
     control.close()
     const closedAt = Date.now()
-    await until(
+    await untilFound(
       `plugin server ${ephemeralServer.pid} of ephemeral thread ${thread.id} to exit`,
-      closedAt + 15_000,
       () => {
         try {
-          return processCommand(ephemeralServer.pid).trim() === "" || undefined
+          return processCommand(ephemeralServer.pid).trim() === ""
         } catch {
           return true
         }
@@ -1849,17 +1820,14 @@ scenario("ephemeral-first", () =>
     await delivery(a.id, "after-ephemeral-unload")
     const endedAt = await ended(home, a)
     await absent(a.id, endedAt)
-    await until(
-      "all MCP and standby processes to exit",
-      endedAt + bound,
-      () =>
-        [...launches(), ...launches(true)].every(({ pid }) => {
-          try {
-            return !processCommand(pid).includes("envoy-channel.js")
-          } catch {
-            return true
-          }
-        }) || undefined,
+    await untilFound("all MCP and standby processes to exit", () =>
+      [...launches(), ...launches(true)].every(({ pid }) => {
+        try {
+          return !processCommand(pid).includes("envoy-channel.js")
+        } catch {
+          return true
+        }
+      }),
     )
     expect(Date.now() - endedAt, "plugin process shutdown delay in ms").toBeLessThanOrEqual(bound)
     console.log(
@@ -1905,11 +1873,7 @@ async function stopAndCheck(
   }
   try {
     await Promise.all(threads.map((id) => absent(id, stop.exitedAt)))
-    await until(
-      "every plugin process of the case to exit",
-      stop.exitedAt + bound,
-      () => livePlugins().length === 0 || undefined,
-    )
+    await untilFound("every plugin process of the case to exit", () => livePlugins().length === 0)
     expect(Date.now() - stop.exitedAt, "plugin process exit delay in ms").toBeLessThanOrEqual(bound)
     console.log(
       `every plugin process exited ${elapsed(stop.exitedAt)} s after the app server, before teardown`,
@@ -2168,20 +2132,13 @@ async function togetherThreads(home: Home) {
       const { entries } = serverEntries(home, aServer.parent)
       return servers.every((pid) => entries.some((entry) => entry.pid === pid && entry.live))
     }
-    // Real plugin servers write these files, so the wait polls them. Past the bound the prompts go
-    // all the same: the order check reads what was in place.
-    const waitedAt = Date.now()
-    let both = published()
-    while (!both && Date.now() < waitedAt + bound) {
-      await Bun.sleep(75)
-      both = published()
-    }
+    // Real plugin servers write these files, so the wait polls them, to the row's deadline. The
+    // case needs both entries in place before the first prompts: if they never come, it fails
+    // naming both servers, rather than prompt without them.
     const which = `thread servers ${servers.join(" and ")}`
-    console.log(
-      both
-        ? `live entries of ${which} after ${elapsed(waitedAt)} s`
-        : `no live entries of both ${which} after ${elapsed(waitedAt)} s; prompting all the same`,
-    )
+    const waitedAt = Date.now()
+    await untilFound(`live entries of ${which}`, published)
+    console.log(`live entries of ${which} after ${elapsed(waitedAt)} s`)
   }
   const [aTurn, bTurn] = await Promise.all([idle(a), idle(b)])
   await Promise.all([listed(a.id, aTurn.at), listed(b.id, bTurn.at)])
@@ -2278,15 +2235,9 @@ async function composer(home: Home, target: string) {
   return match === null ? undefined : (match[1] ?? "")
 }
 
-async function choose(
-  home: Home,
-  target: string,
-  caption: string,
-  choice: string,
-  deadline: number,
-) {
+async function choose(home: Home, target: string, caption: string, choice: string) {
   let sent: { current: string; at: number } | undefined
-  await until(`${caption} to accept "${choice}"`, deadline, async () => {
+  await untilFound(`${caption} to accept "${choice}"`, async () => {
     const pane = await screen(home, target)
     if (!pane.includes(caption)) return true
     const entries = pane.split("\n").map((line) => /([› ]?)\s+(\d+)\. (.+)/.exec(line))
@@ -2331,12 +2282,11 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
     home,
   )
 
-  const deadline = Date.now() + 40_000
   let screenText = ""
   let newAgentAt = 0
   let pasted = false
   let typedAt: number | undefined
-  const row = await until(`first model request of ${label}`, deadline, async () => {
+  const row = await untilFound(`first model request of ${label}`, async () => {
     const observed = requests.find(
       (request) => request.whole.includes(prompt) && request.thread !== null,
     )
@@ -2348,7 +2298,7 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
       ["Meet GPT-6 Sol", "Use existing model"],
     ].find(([caption]) => caption !== undefined && screenText.includes(caption))
     if (menu?.[0] && menu[1]) {
-      await choose(home, target, menu[0], menu[1], deadline)
+      await choose(home, target, menu[0], menu[1])
     } else if (
       agents &&
       !pasted &&
@@ -2412,7 +2362,7 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
       .slice(beforeHooks)
       .find((hook) => hook.event === "session-start")?.at
   if (at === undefined) throw new Error(`Codex did not run SessionStart for ${label}`)
-  const launched = await mcpLaunch(home, before, at + bound, `MCP process for ${label}`)
+  const launched = await mcpLaunch(home, before, `MCP process for ${label}`)
   if (row.thread === null) throw new Error(`Codex did not name the thread for ${label}`)
   return { target, launched, at, id: row.thread }
 }
@@ -2494,7 +2444,7 @@ scenario("own-process", async () => {
     const at = Date.now()
     const process = exec ? spawn([binary, ...args, prompt], home) : undefined
     const opened = process === undefined ? await terminal(home, label, args, prompt) : undefined
-    const launched = await until(`MCP process for ${label}`, at + bound, () => launches()[before])
+    const launched = await untilFound(`MCP process for ${label}`, () => launches()[before])
     const served = exeVersion(launched.parentExe)
     console.log(`${label} served by ${served}`)
     if (served !== version) {
@@ -2504,7 +2454,7 @@ scenario("own-process", async () => {
     }
     const commandLine = processCommand(launched.parent)
     expect(commandLine).not.toContain("app-server")
-    const record = await until(`SessionStart record for ${label}`, at + bound, () =>
+    const record = await untilFound(`SessionStart record for ${label}`, () =>
       readCodexSessionRecord(codexSessionRecordFile(home.pluginData, launched.parent)),
     )
     if (opened !== undefined) expect(opened.id).toBe(record.session_id)
@@ -2539,7 +2489,7 @@ scenario("own-process", async () => {
 
 describe("the Envoy plugin on the real Codex binary", () => {
   if (enabled) {
-    beforeAll(setup, setupBound)
+    beforeAll(setup)
     afterAll(async () => {
       for (const socket of sockets) socket.close()
       for (const { server } of controls.values()) server.close()
@@ -2621,76 +2571,70 @@ describe("the Envoy plugin on the real Codex binary", () => {
     }, 60_000)
   }
   for (const { name, run } of scenarios) {
-    test.skipIf(!enabled || activeCase !== name)(
-      name,
-      async () => {
-        // Set once the run's served-by lines are printed, so its failure path never prints them a
-        // second time.
-        let servedPrinted = false
-        try {
-          const unknown: Unknown[] = [...((await run()) ?? [])]
-          // Close model intake and join every callback before the case can pass.
-          await model?.stop()
-          await Promise.all(pendingModelRequests)
-          if (modelFailure !== undefined) throw modelFailure
-          if (titleRequests.length > 0 || ephemeralThreads.size > 0) {
-            await observeCaseThreads()
-            await roster()
-          }
-          // One read of the launch log for both, so a pass with no served-by line cannot escape.
-          const started = launches()
-          const why = printServedBy(started) ?? noPluginServer(started)
-          servedPrinted = true
-          if (why !== undefined) unknown.push({ marker: VERSION_UNKNOWN, reason: why })
-          // Only a run that passed every check reads UNKNOWN by these, no plugin server among them:
-          // a failure stands, unless another or an unreadable version served it (below).
-          for (const { marker, reason } of unknown) console.error(`${marker}: ${reason}`)
-          if (unknown.length > 0) {
-            throw new Error(
-              `this run is UNKNOWN: ${unknown.map(({ reason }) => reason).join("; ")}`,
+    test.skipIf(!enabled || activeCase !== name)(name, async () => {
+      // Set once the run's served-by lines are printed, so its failure path never prints them a
+      // second time.
+      let servedPrinted = false
+      try {
+        const unknown: Unknown[] = [...((await run()) ?? [])]
+        // Close model intake and join every callback before the case can pass.
+        await model?.stop()
+        await Promise.all(pendingModelRequests)
+        if (modelFailure !== undefined) throw modelFailure
+        if (titleRequests.length > 0 || ephemeralThreads.size > 0) {
+          await observeCaseThreads()
+          await roster()
+        }
+        // One read of the launch log for both, so a pass with no served-by line cannot escape.
+        const started = launches()
+        const why = printServedBy(started) ?? noPluginServer(started)
+        servedPrinted = true
+        if (why !== undefined) unknown.push({ marker: VERSION_UNKNOWN, reason: why })
+        // Only a run that passed every check reads UNKNOWN by these, no plugin server among them:
+        // a failure stands, unless another or an unreadable version served it (below).
+        for (const { marker, reason } of unknown) console.error(`${marker}: ${reason}`)
+        if (unknown.length > 0) {
+          throw new Error(`this run is UNKNOWN: ${unknown.map(({ reason }) => reason).join("; ")}`)
+        }
+      } catch (error) {
+        if (!servedPrinted) {
+          // A failure that another or an unreadable version served counts for no version, as a
+          // pass does: the check reads it as UNKNOWN. A failure with no plugin server stands,
+          // since no other version is in evidence, so this asks printServedBy alone.
+          try {
+            const why = printServedBy()
+            if (why !== undefined) console.error(`${VERSION_UNKNOWN}: ${why}`)
+          } catch (cause) {
+            console.error(
+              `${VERSION_UNKNOWN}: which versions served the plugin servers is unknown: ${String(cause)}`,
             )
           }
-        } catch (error) {
-          if (!servedPrinted) {
-            // A failure that another or an unreadable version served counts for no version, as a
-            // pass does: the check reads it as UNKNOWN. A failure with no plugin server stands,
-            // since no other version is in evidence, so this asks printServedBy alone.
-            try {
-              const why = printServedBy()
-              if (why !== undefined) console.error(`${VERSION_UNKNOWN}: ${why}`)
-            } catch (cause) {
-              console.error(
-                `${VERSION_UNKNOWN}: which versions served the plugin servers is unknown: ${String(cause)}`,
-              )
-            }
-          }
-          const rows = await roster().catch((cause: unknown) => ({ error: String(cause) }))
-          console.error(`rosters: ${JSON.stringify(rows)}`)
-          for (const log of [serverLog, hookErrors]) {
-            if (existsSync(log)) {
-              console.error(readFileSync(log, "utf8").split("\n").slice(-15).join("\n"))
-            }
-          }
-          for (const home of homes) {
-            if (existsSync(home.pluginData)) {
-              const state = [...new Bun.Glob("codex-sessions/**/*").scanSync(home.pluginData)]
-              console.error(`Codex hook records in ${home.codexHome}: ${state.join(", ")}`)
-            }
-            const log = join(home.codexHome, "app-server-daemon", "daemon.stderr.log")
-            if (!existsSync(log)) continue
-            const lines = readFileSync(log, "utf8").trim().split("\n")
-            for (const line of lines
-              .filter((text) => /envoy-channel|hook|ERROR/.test(text))
-              .slice(-12)) {
-              console.error(line)
-            }
-          }
-          const observed = requests.map(({ number, thread, turn }) => ({ number, thread, turn }))
-          console.error(`model requests: ${JSON.stringify(observed)}`)
-          throw error
         }
-      },
-      180_000,
-    )
+        const rows = await roster().catch((cause: unknown) => ({ error: String(cause) }))
+        console.error(`rosters: ${JSON.stringify(rows)}`)
+        for (const log of [serverLog, hookErrors]) {
+          if (existsSync(log)) {
+            console.error(readFileSync(log, "utf8").split("\n").slice(-15).join("\n"))
+          }
+        }
+        for (const home of homes) {
+          if (existsSync(home.pluginData)) {
+            const state = [...new Bun.Glob("codex-sessions/**/*").scanSync(home.pluginData)]
+            console.error(`Codex hook records in ${home.codexHome}: ${state.join(", ")}`)
+          }
+          const log = join(home.codexHome, "app-server-daemon", "daemon.stderr.log")
+          if (!existsSync(log)) continue
+          const lines = readFileSync(log, "utf8").trim().split("\n")
+          for (const line of lines
+            .filter((text) => /envoy-channel|hook|ERROR/.test(text))
+            .slice(-12)) {
+            console.error(line)
+          }
+        }
+        const observed = requests.map(({ number, thread, turn }) => ({ number, thread, turn }))
+        console.error(`model requests: ${JSON.stringify(observed)}`)
+        throw error
+      }
+    })
   }
 })

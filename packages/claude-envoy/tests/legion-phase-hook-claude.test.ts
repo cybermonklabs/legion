@@ -1,12 +1,14 @@
-import { afterAll, afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
+import { settled } from "@legion/test-fixtures/wait"
 import { phaseStallFile } from "../src/legion-phase-hook"
 import { FakeNatsServer } from "./fake-nats-server"
 
@@ -223,6 +225,11 @@ const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
 })
+
+// Every row keeps its own guard, 180 s, above the command's, and declares it for its waits
+// (`useRowGuard`), so each wait ends at the row's deadline under that guard.
+const ROW_TIMEOUT_MS = 180_000
+beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
 
 /** One hook Claude Code ran, as its `--debug` log records it: the matcher it logs the hook under
  * (`PostToolUse:Bash`), the event, and the answer it parsed out of the hook's output. */
@@ -494,8 +501,13 @@ async function runWorker(options: {
   let buffered = ""
   let sent = 1
   let ended = 0
+  // Each read of stdout, the wait for the pane's readiness and the wait for the worker's exit end
+  // at the row's deadline (`settled`), each naming what had not happened.
   for (;;) {
-    const { done, value } = await reader.read()
+    const { done, value } = await settled(
+      `the worker's next stdout, after ${events.length} events`,
+      reader.read(),
+    )
     if (done) break
     buffered += decoder.decode(value, { stream: true })
     for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
@@ -514,11 +526,11 @@ async function runWorker(options: {
         if (ended >= (options.runs ?? options.prompts.length)) child.stdin.end()
         continue
       }
-      await ready.promise
+      await settled("the daemon stand-in to be told the pane is ready", ready.promise)
       prompt(next)
     }
   }
-  await child.exited
+  await settled("the worker to exit after its stdin closed", child.exited)
 
   const debug = await readFile(join(configDir, "debug", `${SESSION}.txt`), "utf8")
   const paneLog = (await readFile(paneLogFile, "utf8").catch(() => "")).split("\n").filter(Boolean)
@@ -640,7 +652,7 @@ test.skipIf(claude === undefined)(
     expect(run.daemonPaths).toContain("/legion/v1/claims/owed")
     expect(run.daemonPaths).not.toContain("/legion/v1/state")
   },
-  180_000,
+  ROW_TIMEOUT_MS,
 )
 
 test.skipIf(claude === undefined)(
@@ -687,7 +699,7 @@ test.skipIf(claude === undefined)(
     })
     expect(run.stopHookActive.slice(-2)).toEqual(["false", "true"])
   },
-  180_000,
+  ROW_TIMEOUT_MS,
 )
 
 // A turn that ends while a background task of the worker's own is still running is a
@@ -743,5 +755,5 @@ test.skipIf(claude === undefined)(
       lastMessage: "WAITING on nothing more.",
     })
   },
-  180_000,
+  ROW_TIMEOUT_MS,
 )

@@ -8,7 +8,7 @@ import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/deli
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { realTimeDeadline } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
-import { settled } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import {
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
@@ -121,7 +121,10 @@ function polled(answer: Answer): readonly ModRequest[] {
 async function readEvents(link: ModLink, count: number): Promise<ModEvent[]> {
   const read: ModEvent[] = []
   while (read.length < count) {
-    const next = await link.events.next()
+    const next = await settled(
+      `event ${read.length + 1} of ${count} from the mod`,
+      link.events.next(),
+    )
     if (next.done === true) break
     read.push(next.value)
   }
@@ -132,9 +135,9 @@ async function readEvents(link: ModLink, count: number): Promise<ModEvent[]> {
  *  and for `MOD_POLL_HOLD_MS * 2` after the last poll or events post it heard (`heard`; a results
  *  post does not count). On a link no mod has posted to yet, that is the moment the first poll
  *  arrives; on one a mod polled or posted events to just before, it is at once, and says nothing
- *  of a poll sent since. */
+ *  of a poll sent since. The wait ends at the row's deadline (`until`). */
 async function untilPolled(link: ModLink): Promise<void> {
-  while (!link.connected()) await Bun.sleep(5)
+  await until("the link to hold the mod's poll", () => link.connected())
 }
 
 /** A socket file with nothing behind it, as a server killed before it could unlink one leaves: a

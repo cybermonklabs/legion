@@ -1,4 +1,4 @@
-import { beforeEach, expect, setDefaultTimeout, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { join, resolve } from "node:path"
@@ -13,8 +13,7 @@ import pkg from "../package.json" with { type: "json" }
 import { PHASE_HOOK_TOOL_NAME } from "../src/legion-phase-hook"
 import { waitFor } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
-import { connectedToServer } from "./mcp-connect"
-import { ROW_GUARD_MS, rowStarted, untilTheGuard } from "./row-deadline"
+import { connectedBeforeTheDeadline, toolAnswer, toolList } from "./mcp-connect"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
@@ -22,9 +21,6 @@ const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 /** The contract the pane's server speaks, as `legion-claim.ts` reads it (`daemonContract`): this
  * checkout's. */
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
-
-beforeEach(rowStarted)
-setDefaultTimeout(ROW_GUARD_MS)
 
 // The run's root holds the inbox socket, which stands in for the bridge's: Go binds that one
 // (packages/daemon/internal/claudebridge/inbox.go), so it holds to the 107 bytes a socket path holds
@@ -45,11 +41,12 @@ async function daemonFixture(name: string): Promise<Record<string, unknown>> {
 // environment. It registers once the transcript exists, claims the claim token's role, says
 // ready, offers the `legion` tool beside the Envoy tools, advertises the Send (steer) the bridge
 // serves, and hands an Envoy delivery to the inbox. The server runs with Bun's transpiler cache off
-// (`./transpiler-cache.ts`), and each wait on it, its MCP requests included, gives up by name 5 s
-// inside the row's hang guard, this file's default (`ROW_GUARD_MS`, 120 s; `untilTheGuard`,
-// `./row-deadline.ts`), where a fixed 20 s and
-// 5 s waits stood before: the start that writes that cache into an empty HOME first is what failed
-// the other server rows (`envoy-channel-mcp.test.ts`).
+// (`./transpiler-cache.ts`): a start that writes that cache into an empty HOME is what failed the
+// other server rows (`envoy-channel-mcp.test.ts`). The row runs on the command's guard: each wait
+// on the server ends at the row's deadline (`waitFor`), and so do the waits for its `initialize`
+// and for each MCP request's answer (`connectedBeforeTheDeadline`, `toolList`, `toolAnswer`), whose
+// requests time out just past that deadline (`pastTheDeadline`, `./mcp-connect.ts`), so each wait
+// names its fact before the request's own timeout would.
 test("a Legion pane's server registers on its transcript, claims its role, serves the legion tool and delivers through the inbox", async () => {
   const root = await mkdtemp(join(rootParent, rootPrefix))
   const configDir = join(root, "claude")
@@ -164,32 +161,27 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
   })
 
   try {
-    await connectedToServer(client, transport, () => stderr)
-    const { tools } = await client.listTools(undefined, { timeout: untilTheGuard() })
+    await connectedBeforeTheDeadline(client, transport, () => stderr)
+    const { tools } = await toolList(client)
     expect(tools.map(({ name }) => name)).toEqual([
       ...envoyToolSpecs.map(({ name }) => name),
       "legion",
       "legion_phase_hook",
     ])
     await expect(
-      client.callTool(
-        { name: "legion", arguments: { op: "read_record", issue: "LEGION-208" } },
-        undefined,
-        { timeout: untilTheGuard() },
-      ),
+      toolAnswer(client, "the legion tool's answer to read_record before any claim", {
+        name: "legion",
+        arguments: { op: "read_record", issue: "LEGION-208" },
+      }),
     ).rejects.toThrow("this session has no Legion claim yet")
 
     // The bridge's /rename seed, as a fresh pane's Claude Code submits it: a prompt before any
     // claim exists, since the seed is what writes the transcript the pane registers with. It
     // says a turn started, and the server has no step to run for it yet (INFRA-1573).
-    const seed = await client.callTool(
-      {
-        name: PHASE_HOOK_TOOL_NAME,
-        arguments: { event: "UserPromptSubmit", prompt: "/rename legion" },
-      },
-      undefined,
-      { timeout: untilTheGuard() },
-    )
+    const seed = await toolAnswer(client, "the phase hook's answer to the /rename seed", {
+      name: PHASE_HOOK_TOOL_NAME,
+      arguments: { event: "UserPromptSubmit", prompt: "/rename legion" },
+    })
     expect(seed.content).toEqual([{ type: "text", text: "{}" }])
     const transcript = join(configDir, "projects", "-work", `${SESSION}.jsonl`)
     await mkdir(join(configDir, "projects", "-work"), { recursive: true })
@@ -198,7 +190,6 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       async () => daemonCalls.some(({ path }) => path === "/legion/v1/claims/ready"),
       "the pane to say it is ready",
       () => stderr,
-      untilTheGuard(),
     )
     expect(daemonCalls).toEqual([
       {
@@ -226,20 +217,15 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
     // the role is handed over inside a running turn rather than ahead of the daemon's task
     // (INFRA-1573).
     expect(roles).toEqual([])
-    const turn = await client.callTool(
-      {
-        name: PHASE_HOOK_TOOL_NAME,
-        arguments: { event: "UserPromptSubmit", prompt: "Start implementing" },
-      },
-      undefined,
-      { timeout: untilTheGuard() },
-    )
+    const turn = await toolAnswer(client, "the phase hook's answer to the first turn", {
+      name: PHASE_HOOK_TOOL_NAME,
+      arguments: { event: "UserPromptSubmit", prompt: "Start implementing" },
+    })
     expect(turn.content).toEqual([{ type: "text", text: "{}" }])
     await waitFor(
       async () => roles.length > 0,
       "the pane to claim its role at its first turn",
       () => stderr,
-      untilTheGuard(),
     )
     // The claim names the process that made it — the one id this server minted and registers
     // with — so the listener holds the role for this `claude` alone (dispatch://INFRA-783).
@@ -254,24 +240,19 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
     expect(advertised.length).toBeGreaterThan(0)
     for (const modes of advertised) expect(modes).toEqual(["aside", "steer"])
 
-    const record = await client.callTool(
-      {
-        name: "legion",
-        arguments: { op: "read_record", issue: "LEGION-208" },
-      },
-      undefined,
-      { timeout: untilTheGuard() },
-    )
+    const record = await toolAnswer(client, "the legion tool's answer to read_record", {
+      name: "legion",
+      arguments: { op: "read_record", issue: "LEGION-208" },
+    })
     const state = (await daemonFixture("state.json")) as { issues: Record<string, unknown> }
     expect(record.content).toEqual([
       { type: "text", text: JSON.stringify({ record: state.issues["LEGION-208"] }) },
     ])
     // A read that leaves `issue` out answers the claim's own issue, LEGION-208 here.
-    const own = await client.callTool(
-      { name: "legion", arguments: { op: "read_record" } },
-      undefined,
-      { timeout: untilTheGuard() },
-    )
+    const own = await toolAnswer(client, "the legion tool's answer to read_record of no issue", {
+      name: "legion",
+      arguments: { op: "read_record" },
+    })
     expect(own.content).toEqual(record.content)
 
     // Nothing this pane's server asks the daemon is the whole project body: `read_record` and
@@ -297,7 +278,6 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       async () => inboxLines.length > 0,
       "the delivery to reach the inbox",
       () => stderr,
-      untilTheGuard(),
     )
     expect(inboxLines[0]?.id).toBe("evt-legion-1")
     expect(inboxLines[0]?.content).toContain("Start implementing")

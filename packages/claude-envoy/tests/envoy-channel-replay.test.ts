@@ -10,6 +10,7 @@ import { expect, spyOn, test } from "bun:test"
 import { mkdir, open, readdir, readFile, rm, stat } from "node:fs/promises"
 import { legacyAgentSubject } from "@legion/contracts"
 import type { Interest, SubscribeResult } from "@legion/envoy-client/transport"
+import { settled } from "@legion/test-fixtures/wait"
 import {
   type ChannelNotification,
   type ChannelSession,
@@ -693,7 +694,7 @@ test("shows the id a /clear moved to nothing of a frame whose notice was in flig
     // the code that calls the ledger, which calls the host's show, which queues the notice, so
     // once it is read the notice stands in the queue behind the held write.
     deliver("ses_old", old, 11, 3)
-    await holding.promise
+    await settled("the replay entering the held notifier write", holding.promise)
     await waitFor(
       async () => logged("frame 11 failed and does not come again"),
       "the give-up of the old id's frame",

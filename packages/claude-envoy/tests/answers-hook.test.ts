@@ -14,6 +14,7 @@ import {
   sessionAnswersFailureLine,
 } from "@legion/envoy-client/session-answers"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { buildBundles } from "../scripts/build"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -49,19 +50,12 @@ const COMMAND_TOKEN = fixtureSecret("dsp")
 /** The Dispatch token the command envoy.json names first prints, before it names another. */
 const BEFORE_TOKEN = fixtureSecret("dsp")
 
-// Each row's `60_000` is its hang guard, and the afterEach's own `60_000` is the afterEach's: Bun
-// times an afterEach by the `--timeout` the run names, 5 s when it names none, and not by its
-// row's. It is 60 s, the guard these rows were sized to (the package's `"//"` note names them),
-// given here so a run of this file alone has it too. It is a number at each row,
-// not a named constant, because Biome formats a `test(…)` call whose last argument is a number as
-// a test call and any other as a plain call. Each row waits for the event it needs (a
-// refresher's outcome written and its lock gone, a process ended, a file another process writes)
-// and decides on what that event shows. A row's body waits for at most one refresher's start-up,
-// and its afterEach for at most one more (the refreshers its last hooks started, which run side
-// by side), so the guard decides a row only when one refresher's start-up alone takes most of
-// that minute: with the start of each refresher held 30 s, every row passes. Fixed bounds of 15 s
-// and 20 s decided rows before: on a box at a load of 766, one row's first refresher wrote no
-// outcome within the 15 s that row waited for it.
+// Each row, and the afterEach that cleans up after it, runs on the command's guard: Bun times an
+// afterEach by the `--timeout` the run names, 5 s when it names none, and not by its row's. Each
+// waits for the event it needs (a refresher's outcome written and its lock gone, a process ended,
+// a file another process writes) to the row's deadline (`until`), and decides on what that event
+// shows. A row's body waits for at most one refresher's start-up, and its afterEach for at most one
+// more (the refreshers its last hooks started, which run side by side).
 
 /** One row: whether it ended (its afterEach began), the end of its body, each hook it started
  *  with the end of its run, each hook's timing file, and its cleanup steps. Each belongs to its
@@ -95,26 +89,22 @@ const cleanup = {
  *  whose row timed out goes on until what it awaits settles, and then stops at its next hook or
  *  wait (`rowGoesOn`); its failure there is no verdict, Bun having given the row's, and the
  *  afterEach waits for it before the cleanup, so no body runs or fails beside the rows after it. */
-function test(name: string, body: () => Promise<void>, timeout: number): void {
-  bunTest(
-    name,
-    () => {
-      const current: Row = {
-        ended: false,
-        settled: Promise.resolve(),
-        hooks: [],
-        timings: [],
-        steps: [],
-      }
-      lastRow = current
-      const run = rowContext.run(current, body).catch((error: unknown) => {
-        if (!current.ended) throw error
-      })
-      current.settled = run.catch(() => {})
-      return run
-    },
-    timeout,
-  )
+function test(name: string, body: () => Promise<void>): void {
+  bunTest(name, () => {
+    const current: Row = {
+      ended: false,
+      settled: Promise.resolve(),
+      hooks: [],
+      timings: [],
+      steps: [],
+    }
+    lastRow = current
+    const run = rowContext.run(current, body).catch((error: unknown) => {
+      if (!current.ended) throw error
+    })
+    current.settled = run.catch(() => {})
+    return run
+  })
 }
 
 /** Throws once the row whose body runs this ended, so a body that timed out starts and waits for
@@ -147,7 +137,7 @@ afterEach(async () => {
     }
   })
   if (failure !== undefined) throw failure.error
-}, 60_000)
+})
 
 type Route =
   | { readonly kind: "list"; readonly items: readonly SessionAnswer[] }
@@ -256,36 +246,34 @@ async function scratch(): Promise<{
 
 /** Waits until the session's refresher (the process an answers hook starts to run a `!` token
  *  command) has finished: what it read written after `since` (epoch ms), and its lock gone. The
- *  row's hang guard is the only bound. */
+ *  refresher is another process, detached from the hook, that tells nobody it ended: its files
+ *  are the only signal, so the wait polls them (`until`) to the row's deadline, and stops at once
+ *  when the row has ended (`rowGoesOn`). */
 async function refresherFinished(state: string, since: number): Promise<void> {
   const directory = join(state, "sessions", SESSION)
-  for (;;) {
+  await until(`a refresher's outcome from ${since} on, its lock gone`, async () => {
     rowGoesOn()
     const outcome = await readFile(join(directory, "answers-refresh.json"), "utf8").then(
       (text): { finished_at: number } => JSON.parse(text),
       () => undefined,
     )
-    if (
+    return (
       outcome !== undefined &&
       outcome.finished_at >= since &&
       !existsSync(join(directory, "answers-refresh.lock"))
-    ) {
-      return
-    }
-    // The refresher is another process, detached from the hook, that tells nobody it ended: its
-    // files are the only signal, so the wait polls them on the real clock.
-    await Bun.sleep(50)
-  }
+    )
+  })
 }
 
 /** Waits until `file` exists: the mark another process writes once it got there, and which it
- *  tells nobody of, so the wait polls it on the real clock. The case's own timeout is the only
- *  bound. */
+ *  tells nobody of, so the wait polls it (`until`) to the row's deadline, and stops at once when
+ *  the row has ended (`rowGoesOn`). */
 async function fileWritten(file: string): Promise<void> {
-  while (!existsSync(file)) {
+  await until(`the mark ${file}`, () => {
+    if (existsSync(file)) return true
     rowGoesOn()
-    await Bun.sleep(20)
-  }
+    return false
+  })
 }
 
 /** `file`'s text, or undefined when there is no such file. */
@@ -332,7 +320,7 @@ function procState(pid: number): { state: string; started: string } | undefined 
  *  With no /proc (macOS): `kill(pid, 0)` failing with ESRCH, at once. `ps` would read the start
  *  there, but procps `ps -p` reads every process (0.76 to 0.98 s unloaded on the dev box, up to
  *  8.2 s on a loaded CPU pair), and rows read processes again and again while a token command
- *  waits on their gate, so `ps`'s time would spend the row's minute. A zombie not yet reaped,
+ *  waits on their gate, so `ps`'s time would spend the time the row has. A zombie not yet reaped,
  *  or a pid given to another process within the row, makes such a wait longer, never shorter. */
 function ended(known: StartedProcess): boolean {
   if (!PROC) {
@@ -354,13 +342,15 @@ function ended(known: StartedProcess): boolean {
   )
 }
 
-/** Waits until `known` has ended. It tells nobody it ended, so the wait polls it on the real
- *  clock; one that ended answers at once. The row's hang guard is the only bound. */
+/** Waits until `known` has ended. It tells nobody it ended, so the wait polls it (`until`) to the
+ *  row's deadline, and stops at once when the row has ended (`rowGoesOn`); one that ended answers
+ *  at once. */
 async function processEnded(known: StartedProcess): Promise<void> {
-  while (!ended(known)) {
+  await until(`process ${known.pid} to end`, () => {
+    if (ended(known)) return true
     rowGoesOn()
-    await Bun.sleep(20)
-  }
+    return false
+  })
 }
 
 /** The start the test read from /proc for a refresher whose hook named it with none (its own
@@ -397,20 +387,23 @@ async function refreshersEnded(owner: Row = currentRow()): Promise<void> {
 /** Waits until one refresher the case's hooks named holds the session's lock (its pid in
  *  `answers-refresh.lock`) and every other one they named has ended, having lost the lock to it.
  *  From then until that refresher ends, no hook starts one, and none the hooks named can take the
- *  lock after it. */
+ *  lock after it. The wait (`until`) ends at the row's deadline, at once when the row has ended
+ *  (`rowGoesOn`), and at once when every named refresher ended with none holding the lock. */
 async function refresherHoldsLock(state: string): Promise<void> {
   const lock = join(state, "sessions", SESSION, "answers-refresh.lock")
-  for (;;) {
+  await until("one named refresher to hold the session's lock, the others ended", async () => {
     rowGoesOn()
     const named = await namedRefreshers()
     const pid = Number((await textOf(lock)) ?? "")
     const holder = named.find((refresher) => refresher.pid === pid && !ended(refresher))
-    if (holder !== undefined && named.every((other) => other === holder || ended(other))) return
+    if (holder !== undefined && named.every((other) => other === holder || ended(other))) {
+      return true
+    }
     if (named.every(ended)) {
       throw new Error("every refresher the hooks started ended, and none took the lock")
     }
-    await Bun.sleep(20)
-  }
+    return false
+  })
 }
 
 /** The start of a `!` token command that leaves a process behind: a subshell, started in the
@@ -418,7 +411,7 @@ async function refresherHoldsLock(state: string): Promise<void> {
  *  command writes to `file`, whole (through a rename). envoy-config runs the command as the leader
  *  of a process group of its own, which the subshell is in, and kills that group once the command
  *  exits; with no such kill the subshell outlives the command, and a wait for its end
- *  (`processEnded`) holds until the row's hang guard fails the row. */
+ *  (`processEnded`) holds until the row's deadline, where it fails the row naming the process. */
 function leftBehind(file: string, home: string): string {
   return `(while [ -d '${home}' ]; do sleep 0.02; done) >/dev/null 2>&1 & echo $! > '${file}.part' && mv '${file}.part' '${file}'; `
 }
@@ -492,9 +485,9 @@ interface HookRun {
 let hookCount = 0
 
 /** How long envoy-config lets a token command run in the hooks and refreshers of this file
- *  (`ENVOY_COMMAND_TIMEOUT_MS`, tests only): a row's own timeout, in place of the 10 s a user's
- *  command gets. Rows hold a command on a gate while they wait on hooks and refreshers whose
- *  start-ups a loaded host can stretch past 10 s, so the 10 s would decide them. */
+ *  (`ENVOY_COMMAND_TIMEOUT_MS`, tests only): a minute, in place of the 10 s a user's command gets.
+ *  Rows hold a command on a gate while they wait on hooks and refreshers whose start-ups a loaded
+ *  host can stretch past 10 s, so the 10 s would decide them. */
 const COMMAND_BOUND_MS = 60_000
 
 function runHook(
@@ -705,7 +698,7 @@ test("puts the list into context at every SessionStart source and at SubagentSta
     const file = join(state, "sessions", SESSION, "answers.json")
     expect(JSON.parse(await readFile(file, "utf8")).items).toEqual(items)
   }
-}, 60_000)
+})
 
 test("with Dispatch hanging, answers by the hook's deadline with the list a hook read before", async () => {
   const dispatch = standinDispatch()
@@ -741,7 +734,7 @@ test("with Dispatch hanging, answers by the hook's deadline with the list a hook
   expectWithinDeadline(run)
   expectReadBudget(run, Number(waited?.[1]))
   expect(dispatch.requests).toHaveLength(2)
-}, 60_000)
+})
 
 test("with Dispatch hanging after a read gave an empty list, the failure line names the wait rather than nothing", async () => {
   const dispatch = standinDispatch()
@@ -761,7 +754,7 @@ test("with Dispatch hanging after a read gave an empty list, the failure line na
       context,
     )
   expect(waited).not.toBeNull()
-}, 60_000)
+})
 
 test("with Dispatch hanging and no list ever read, the failure line names the wait", async () => {
   const dispatch = standinDispatch()
@@ -786,7 +779,7 @@ test("with Dispatch hanging and no list ever read, the failure line names the wa
   )
   expectWithinDeadline(run)
   expectReadBudget(run, Number(waited?.[1]))
-}, 60_000)
+})
 
 test("a list past the cap stays under 8,000 characters with the left-out line", async () => {
   const dispatch = standinDispatch()
@@ -817,7 +810,7 @@ test("a list past the cap stays under 8,000 characters with the left-out line", 
   expect(shown).toMatch(
     /\n\n\d+ older items left out to stay under 8,000 characters: run `dispatch answers` to read every one in full\.$/,
   )
-}, 60_000)
+})
 
 test("adds nothing when the list is empty or Dispatch is not configured", async () => {
   const dispatch = standinDispatch()
@@ -847,7 +840,7 @@ test("adds nothing when the list is empty or Dispatch is not configured", async 
   // nothing.
   const expectedRequests = empty.stdout === "" ? [1] : [0, 1]
   expect(expectedRequests).toContain(dispatch.requests.length)
-}, 60_000)
+})
 
 /** What the hook writes to stderr, once, when Dispatch at `base` has no answers route. */
 function noRouteLine(base: string): string {
@@ -877,7 +870,7 @@ test("a Dispatch with no answers route adds nothing to the context, and the hook
   }
   expect(run.stdout).not.toContain("answers route")
   expect(existsSync(join(state, "sessions", SESSION, "answers.json"))).toBe(false)
-}, 60_000)
+})
 
 test("a 200 that is no answers list, and a proxy's 404 page, carry the failure line naming them", async () => {
   for (const [kind, reason] of [
@@ -900,7 +893,7 @@ test("a 200 that is no answers list, and a proxy's 404 page, carry the failure l
     expect(allowedOutcome(contextOf(run, "SessionStart"), [], named)).toBe("failure")
     expect(run.stderr).toBe("")
   }
-}, 60_000)
+})
 
 test("a refresher that met a Dispatch with no answers route hands the hook its notice, and no line", async () => {
   const dispatch = standinDispatch()
@@ -928,7 +921,7 @@ test("a refresher that met a Dispatch with no answers route hands the hook its n
   // outcome. The refresher the waiting hook then started decides nothing here: the case's scratch
   // waits for its end.
   expect(dispatch.requests).toContain(`Bearer ${COMMAND_TOKEN} /api/v1/agents/${SESSION}/answers`)
-}, 60_000)
+})
 
 test("a quick `!` token command runs outside the hook and gives the bearer, and the next hook carries the list its refresher read", async () => {
   const dispatch = standinDispatch()
@@ -955,7 +948,7 @@ test("a quick `!` token command runs outside the hook and gives the bearer, and 
   // case shows; the case's scratch waits for its end.
   const next = await runHook(env, sessionStart("clear", home))
   expect(contextOf(next, "SessionStart")).toContain("Token from a command.")
-}, 60_000)
+})
 
 test("a slow `!` token command cannot hold the hook, and its refresher still reads with the token it printed and leaves nothing running", async () => {
   const dispatch = standinDispatch()
@@ -1007,7 +1000,7 @@ test("a slow `!` token command cannot hold the hook, and its refresher still rea
   expect(dispatch.requests).toEqual([`Bearer late /api/v1/agents/${SESSION}/answers`])
   await processEnded(behind)
   expect(await readdir(tmp)).toEqual([])
-}, 60_000)
+})
 
 test("a token command slower than the hook's deadline finishes and cleans up after the hook, and the next hook carries the list it read", async () => {
   const dispatch = standinDispatch()
@@ -1055,7 +1048,7 @@ test("a token command slower than the hook's deadline finishes and cleans up aft
   expect(context.split("\n")[1]).toEndWith(`; this read failed: ${notFinishedReason(second)}.`)
   expect(context).toContain("Read with a slow command's token.")
   expectWithinDeadline(second)
-}, 60_000)
+})
 
 test("with a slow token command, a list read from another Dispatch than envoy.json names now never stands in", async () => {
   const before = standinDispatch()
@@ -1102,7 +1095,7 @@ test("with a slow token command, a list read from another Dispatch than envoy.js
   expectWithinDeadline(hanging)
   // The refresher this hook started reads the Dispatch named now, as the case of a refresher
   // started after one read `before` shows; the case's scratch waits for its end.
-}, 60_000)
+})
 
 test("a refresher started for the Dispatch envoy.json named before never hands its list to a hook for the Dispatch it names now", async () => {
   // The refresher is shared by every hook of the session, whatever Dispatch each resolves. A
@@ -1175,7 +1168,7 @@ test("a refresher started for the Dispatch envoy.json named before never hands i
   )
   expect(context).not.toContain(user)
   expect(context).not.toContain(secret)
-}, 60_000)
+})
 
 test("a refresher started after one read the Dispatch envoy.json named before reads the Dispatch it names now, with the token its own command printed", async () => {
   const before = standinDispatch()
@@ -1219,7 +1212,7 @@ test("a refresher started after one read the Dispatch envoy.json named before re
   await refreshersEnded()
   expect(now.requests).toEqual([`Bearer now-token /api/v1/agents/${SESSION}/answers`])
   expect(before.requests).toEqual([])
-}, 60_000)
+})
 
 test("a token command that fails gives the hook its error, not a Dispatch envoy.json no longer names", async () => {
   const dispatch = standinDispatch()
@@ -1258,7 +1251,7 @@ test("a token command that fails gives the hook its error, not a Dispatch envoy.
   expect(dispatch.requests).toEqual([])
   // The refresher the waiting hook started runs the failing command too; the next case shows what
   // such a refresher leaves, and the case's scratch waits for its end.
-}, 60_000)
+})
 
 test("a token command that fails reads no Dispatch and leaves nothing in TMPDIR", async () => {
   const dispatch = standinDispatch()
@@ -1280,7 +1273,7 @@ test("a token command that fails reads no Dispatch and leaves nothing in TMPDIR"
   await refresherFinished(state, since)
   expect(dispatch.requests).toEqual([])
   expect(await readdir(tmp)).toEqual([])
-}, 60_000)
+})
 
 /** Writes, as a refresher would, what it read for `dispatchUrl` (null: no Dispatch), finished a
  *  minute from now so a hook started now takes it as its own refresher's. */
@@ -1330,7 +1323,7 @@ test("with envoy.json unreadable, a list read from another Dispatch never stands
   // No refresher started for a configuration that names no Dispatch.
   expect(run.timing.refresher).toBeNull()
   expect(other.requests).toHaveLength(1)
-}, 60_000)
+})
 
 test("a list read for the Dispatch envoy.json names stands in even when a refresher read none", async () => {
   const dispatch = standinDispatch()
@@ -1373,7 +1366,7 @@ test("a list read for the Dispatch envoy.json names stands in even when a refres
   expect(context).toContain("the refresher read no Dispatch, not the Dispatch envoy.json names now")
   expect(context).not.toContain("invalid JSON")
   expectWithinDeadline(run)
-}, 60_000)
+})
 
 test("hooks started together run a slow token command once", async () => {
   const dispatch = standinDispatch()
@@ -1421,7 +1414,7 @@ test("hooks started together run a slow token command once", async () => {
   expect(await readFile(runs, "utf8")).toBe("run\n")
   expect(dispatch.requests).toHaveLength(1)
   expect(await readdir(tmp)).toEqual([])
-}, 60_000)
+})
 
 test("a hook input it cannot read adds nothing and still exits 0", async () => {
   const { home } = await scratch()
@@ -1434,7 +1427,7 @@ test("a hook input it cannot read adds nothing and still exits 0", async () => {
   expect(run.exitCode).toBe(0)
   expect(run.stdout).toBe("")
   expect(run.stderr).toContain("envoy: people's answers were not added")
-}, 60_000)
+})
 
 test("a hook whose start-up took past 800 ms still gives Dispatch its least wait, never none", async () => {
   // Claude Code starts the open-asks, dispatch-first and answers hooks at once beside itself, so on
@@ -1466,4 +1459,4 @@ test("a hook whose start-up took past 800 ms still gives Dispatch its least wait
   const read = `Bearer ${DISPATCH_TOKEN} /api/v1/agents/${SESSION}/answers`
   if (outcome === "fresh") expect(dispatch.requests).toEqual([read])
   else expect(dispatch.requests.filter((request) => request !== read)).toEqual([])
-}, 60_000)
+})

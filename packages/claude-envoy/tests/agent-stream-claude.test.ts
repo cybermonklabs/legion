@@ -19,6 +19,7 @@ import {
   agentStreamFramesSubject,
 } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { settled } from "@legion/test-fixtures/wait"
 import {
   type ModAppendOrigin,
   type ModCallArguments,
@@ -39,6 +40,7 @@ import {
   createClaudeAgentStream,
 } from "../src/agent-stream-claude"
 import { modSession } from "../src/mod-session"
+import { beforeTheRowsDeadline } from "./before-the-rows-deadline"
 
 const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
 const SUBJECT = agentStreamFramesSubject(SESSION)
@@ -760,7 +762,7 @@ test.each(["ordinary", "recovered"] as const)(
       feed(commandEcho("help", "", "row-terminal-before"))
       const printed = session.runCommand("cost", "", "/cost")
       try {
-        const token = await requested.promise
+        const token = await settled("the command request reaching the fake link", requested.promise)
         jest.useFakeTimers()
         jest.advanceTimersByTime(3_001)
         feed(commandEcho("config", "", "row-terminal-panel"))
@@ -775,7 +777,10 @@ test.each(["ordinary", "recovered"] as const)(
           },
         })
         if (!early) {
-          await resultRead.promise
+          await beforeTheRowsDeadline(
+            "the product's read of the native result's text",
+            resultRead.promise,
+          )
           feed({ kind: "command-complete", token })
           output()
         }

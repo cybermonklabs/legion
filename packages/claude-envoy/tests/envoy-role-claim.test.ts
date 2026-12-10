@@ -3,6 +3,7 @@ import { mkdir, readdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { Interest, SubscribeResult } from "@legion/envoy-client/transport"
+import { settled } from "@legion/test-fixtures/wait"
 import type {
   ChannelBrokerMessage,
   ChannelConnection,
@@ -133,7 +134,7 @@ test("reasserts a role claimed after channel startup on the next heartbeat", asy
     await session.rememberRole("reviewer")
     jest.advanceTimersByTime(25)
     jest.useRealTimers()
-    await reasserted.promise
+    await settled("the heartbeat reasserting the remembered role", reasserted.promise)
     expect(setRoles).toEqual([
       { sessionID: "ses_current", role: "reviewer", soft: true, clientInstanceID: INSTANCE },
     ])

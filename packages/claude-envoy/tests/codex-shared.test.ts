@@ -7,7 +7,7 @@
 // NATS hub and a stand-in `codex` binary that writes each `codex queue` it is asked for to a file.
 // The thread records are written where the hook writes them, `codex-sessions/<app server pid>/
 // <thread id>.json`, and the hook's own rows run the hook itself.
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import {
   appendFileSync,
   chmodSync,
@@ -21,6 +21,7 @@ import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { Subprocess } from "bun"
 import { z } from "zod"
@@ -48,8 +49,11 @@ import { PROCESS_WAIT_MS, ROW_TIMEOUT_MS } from "./reopen-server"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 // Each row runs whole server processes, which a loaded machine starts and runs slowly; every wait
-// ends the moment its fact holds, and its bound only names a step that is stuck.
+// ends the moment its fact holds, and its bound only names a step that is stuck. Every row keeps
+// this guard, above the command's, and declares it for its waits (`useRowGuard`), so each wait ends
+// at the row's deadline under this guard rather than under the command's.
 setDefaultTimeout(ROW_TIMEOUT_MS)
+beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
@@ -384,7 +388,7 @@ function until(
   condition: () => boolean,
   what: string,
 ): Promise<void> {
-  return waitFor(async () => condition(), what, run.describeState, PROCESS_WAIT_MS)
+  return waitFor(async () => condition(), what, run.describeState)
 }
 
 describe("under Codex's shared app server", () => {
@@ -598,7 +602,6 @@ describe("under Codex's shared app server", () => {
         ),
       "thread B's runtime to answer",
       run.describeState,
-      PROCESS_WAIT_MS,
     )
     await waitFor(
       () =>
@@ -608,7 +611,6 @@ describe("under Codex's shared app server", () => {
         ),
       "thread A's runtime to answer",
       run.describeState,
-      PROCESS_WAIT_MS,
     )
     expect(await whoami(B)).toMatchObject({ session_id: B, dir: join(run.root, "beta") })
     expect(await whoami(A)).toMatchObject({ session_id: A, dir: join(run.root, "alpha") })
@@ -691,7 +693,6 @@ describe("under Codex's shared app server", () => {
         ),
       "thread B's runtime on the next server to answer",
       run.describeState,
-      PROCESS_WAIT_MS,
     )
     expect(await whoami()).toMatchObject({ session_id: B })
   })
@@ -869,7 +870,6 @@ describe("under Codex's shared app server", () => {
         async () => run.live(B),
         "the late first prompt registered by a successor",
         run.describeState,
-        10_000,
       )
       await until(
         run,
@@ -890,7 +890,6 @@ describe("under Codex's shared app server", () => {
           ),
         "the late first prompt's runtime to answer",
         run.describeState,
-        10_000,
       )
       expect(await whoami()).toMatchObject({ session_id: B })
       // A replacement must keep the newly live runtime, not clean it as an ended registration.

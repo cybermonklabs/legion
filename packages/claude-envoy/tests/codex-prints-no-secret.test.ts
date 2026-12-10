@@ -8,7 +8,8 @@ import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { codexHomes, recordFor, startCodexServer, until } from "./codex-server-process"
+import { waitFor } from "./channel-session-harness"
+import { codexHomes, recordFor, startCodexServer } from "./codex-server-process"
 
 const stops: (() => Promise<void> | void)[] = []
 // Registered before the directories' removal below, which bun runs after it: a server still alive
@@ -62,16 +63,14 @@ describe("the Codex server's stderr", () => {
         root,
       )
       stops.push(server.stop)
-      await until(
-        () => server.stderr().includes("the subject token was not minted for"),
+      await waitFor(
+        async () => server.stderr().includes("the subject token was not minted for"),
         "the server to print the broker's refusal",
-        30_000,
         server.stderr,
       )
       const printed = server.stderr()
       expect(printed).toContain("the subject token was not minted for <withheld>")
       expect(printed).not.toContain(shown)
     },
-    60_000,
   )
 })

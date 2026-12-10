@@ -5,18 +5,19 @@
 // process, which stands in for the `codex` process: the session record names this process and
 // a stand-in `codex` binary that writes each `codex queue` it is asked for to a file, which is how
 // every line reaches an idle Codex session (`../src/codex/codex-delivery`).
-import { expect, test } from "bun:test"
+import { beforeEach, expect, test } from "bun:test"
 import { readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { waitFor } from "./channel-session-harness"
 import {
   CODEX_QUEUED,
   codexSession as codexSessionFor,
   count,
-  PROCESS_WAIT_MS,
   ROW_TIMEOUT_MS,
+  serverExit,
   startReopenServer,
 } from "./reopen-server"
 
@@ -26,6 +27,10 @@ const CONTROL = agentStreamControlSubject(SESSION)
 const DIRECT = legacyAgentSubject(SESSION)
 const QUEUED = CODEX_QUEUED
 const codexSession = codexSessionFor(SESSION)
+
+// Every row keeps its own guard, `ROW_TIMEOUT_MS`, above the command's, and declares it for its
+// waits (`useRowGuard`), so each wait ends at the row's deadline under that guard.
+beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
 
 test(
   "a Codex session's NATS connection closed for good is dialed again: the relay reopens on a new connection at a new epoch, and the end of the outage is told once",
@@ -46,7 +51,6 @@ test(
         async () => controlSubscriptions() === 1,
         "the live view's control subject",
         state,
-        PROCESS_WAIT_MS,
       )
       const firstEpoch = run.deliveries.at(-1)?.epoch
       await run.closeForGood()
@@ -57,7 +61,6 @@ test(
           stderr().includes("envoy-channel: this session receives nothing ("),
         "the outage told in the session and on stderr",
         state,
-        PROCESS_WAIT_MS,
       )
       expect(await queued()).toContain(
         "because its relay subject could not be opened: Authorization Violation",
@@ -72,13 +75,11 @@ test(
           run.deliveries.slice(refusedUntil).some((asked) => asked.epoch !== firstEpoch),
         "the relay subscription on a new connection and a registration of a new epoch",
         state,
-        PROCESS_WAIT_MS,
       )
       await waitFor(
         async () => controlSubscriptions() === 2,
         "the live view's control subject on the new connection",
         state,
-        PROCESS_WAIT_MS,
       )
 
       broker.deliverRelay(SESSION, {
@@ -103,7 +104,6 @@ test(
         async () => answers().includes("done"),
         "the frame relayed on the new connection to be queued and answered done",
         state,
-        PROCESS_WAIT_MS,
       )
       expect(answers()).toEqual(["received", "done"])
       expect(count(await queued(), "codex peer message after the reopen")).toBe(1)
@@ -114,7 +114,6 @@ test(
           stderr().includes("envoy-channel: this session receives again"),
         "the end of the outage told in the session and on stderr",
         state,
-        PROCESS_WAIT_MS,
       )
       expect(count(stderr(), "envoy-channel: this session receives again")).toBe(1)
       expect(count(await queued(), "Envoy inbound unavailable")).toBe(1)
@@ -153,26 +152,15 @@ test(
         async () => run.requests.includes(`GET ${interests}`),
         "the start to read the listener's interests, the step before its flush",
         state,
-        PROCESS_WAIT_MS,
       )
       expect(run.sessions).toEqual([])
       server.kill("SIGTERM")
-      // Bounded, so a server the stop does not end fails here by name rather than at the row's
-      // timeout.
-      const exited = await Promise.race([
-        server.exited,
-        Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
-      ])
+      const exited = await serverExit(run, "the server's exit after SIGTERM")
       expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
       await run.stderrEnded
       expect(stderr()).not.toContain("Codex Envoy channel server failed")
       expect(run.sessions).toEqual([])
-      await waitFor(
-        async () => broker.liveConnections === 0,
-        "no connection left open",
-        state,
-        PROCESS_WAIT_MS,
-      )
+      await waitFor(async () => broker.liveConnections === 0, "no connection left open", state)
     } finally {
       await run.stop()
     }
@@ -199,14 +187,10 @@ test(
         async () => stderr().includes("; dialing again in"),
         "a refused dial dialed again",
         state,
-        PROCESS_WAIT_MS,
       )
       server.kill("SIGTERM")
-      const exited = await Promise.race([
-        server.exited,
-        Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
-      ])
-      if (exited !== "still running") await run.stderrEnded
+      const exited = await serverExit(run, "the server's exit after SIGTERM")
+      await run.stderrEnded
       expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
       expect(stderr()).not.toContain("Codex Envoy channel server failed")
       expect(run.sessions).toEqual([])
@@ -246,25 +230,12 @@ test(
     const entries = async () =>
       (await readdir(servers).catch(() => [] as string[])).filter((name) => name.endsWith(".json"))
     try {
-      await waitFor(async () => asked, "the first registration, held", state, PROCESS_WAIT_MS)
-      await waitFor(
-        async () => (await entries()).length === 1,
-        "the server's entry",
-        state,
-        PROCESS_WAIT_MS,
-      )
+      await waitFor(async () => asked, "the first registration, held", state)
+      await waitFor(async () => (await entries()).length === 1, "the server's entry", state)
       server.kill("SIGTERM")
-      await waitFor(
-        async () => (await entries()).length === 0,
-        "the stop to have run",
-        state,
-        PROCESS_WAIT_MS,
-      )
+      await waitFor(async () => (await entries()).length === 0, "the stop to have run", state)
       held.resolve()
-      const exited = await Promise.race([
-        server.exited,
-        Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
-      ])
+      const exited = await serverExit(run, "the server's exit after SIGTERM")
       expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
       const relay = deliverSubject(SESSION)
       expect(

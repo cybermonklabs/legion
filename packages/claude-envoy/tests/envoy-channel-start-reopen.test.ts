@@ -5,18 +5,19 @@
 // connection for good on a repeated authorization refusal under an nkey seed, which
 // `FakeNatsServer.closeClients` sends; the hub stops answering PINGs as the start reads the
 // listener's interests, the step before its flush, so the flush is waiting when the close lands.
-import { expect, test } from "bun:test"
+import { beforeEach, expect, test } from "bun:test"
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { nkeys } from "nats"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines"
 import { waitFor } from "./channel-session-harness"
 import {
   codexSession,
   count,
-  PROCESS_WAIT_MS,
   type ReopenServer,
   type ReopenServerOptions,
   ROW_TIMEOUT_MS,
+  serverExit,
   startReopenServer,
 } from "./reopen-server"
 
@@ -55,6 +56,10 @@ const nothingLine = INBOUND_UNAVAILABLE_LINES.no_relay.line("\u0000")
 const RECEIVES_NOTHING = nothingLine.slice(0, nothingLine.indexOf("\u0000"))
 const RECEIVES_AGAIN = INBOUND_RESTORED_LINES.no_relay.line
 
+// Every row keeps its own guard, `ROW_TIMEOUT_MS`, above the command's, and declares it for its
+// waits (`useRowGuard`), so each wait ends at the row's deadline under that guard.
+beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
+
 async function startWithPendingFlush(host: Host): Promise<ReopenServer> {
   const seed = new TextDecoder().decode(nkeys.createUser().getSeed())
   const interests = `/v1/interests/${host.sessionId}`
@@ -90,7 +95,6 @@ function whileRunning(
   run: ReopenServer,
   what: string,
   condition: () => Promise<boolean>,
-  waitMs: number = PROCESS_WAIT_MS,
 ): Promise<void> {
   return waitFor(
     async () => {
@@ -101,7 +105,6 @@ function whileRunning(
     },
     what,
     run.state,
-    waitMs,
   )
 }
 
@@ -158,17 +161,21 @@ for (const host of HOSTS) {
         // The control of the counts above: the same outage after the session's first accepted
         // registration is no start race. The hub closes the connection for good and refuses each
         // dial for a while, so a registration finds no relay subject and the session is told at
-        // once: the row waits a quarter of the start race's bound for it, so a loss held as the
-        // start race fails here. The hub admits again, and the accepted registration tells the
-        // session that it receives again.
+        // once: the row holds the delay from the close to that notice under a quarter of the start
+        // race's bound, so a loss held as the start race fails here. The hub admits again, and the
+        // accepted registration tells the session that it receives again.
         broker.refuseConnects = true
         await broker.closeClients()
+        const closedAt = performance.now()
         await whileRunning(
           run,
           "the lost relay told",
           async () => count(stderr(), RECEIVES_NOTHING) === 1,
-          INBOUND_FIRST_OPEN_BOUND_MS / 4,
         )
+        expect(
+          performance.now() - closedAt,
+          "the delay in ms from the close to the lost relay told",
+        ).toBeLessThan(INBOUND_FIRST_OPEN_BOUND_MS / 4)
         broker.refuseConnects = false
         await whileRunning(run, "the relay's return told", async () => {
           return count(stderr(), RECEIVES_AGAIN) === 1
@@ -203,13 +210,8 @@ for (const host of HOSTS) {
         })
 
         server.kill("SIGTERM")
-        // Bounded, so a server the stop does not end fails here by name rather than at the row's
-        // timeout.
-        const exited = await Promise.race([
-          server.exited,
-          Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
-        ])
-        if (exited !== "still running") await run.stderrEnded
+        const exited = await serverExit(run, "the server's exit after SIGTERM")
+        await run.stderrEnded
         expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
         expect(stderr()).not.toContain("channel server failed")
         expect(run.sessions).toEqual([])
@@ -218,7 +220,6 @@ for (const host of HOSTS) {
           async () => broker.liveConnections === 0,
           "no connection left open",
           run.state,
-          PROCESS_WAIT_MS,
         )
       } finally {
         await run.stop()

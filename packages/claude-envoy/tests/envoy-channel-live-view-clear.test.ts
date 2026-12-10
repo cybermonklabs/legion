@@ -6,12 +6,12 @@
 // connection is admitted as one id at a time, it took no subject at all once the old id's was
 // refused. The server's own adoption of the `/clear` (`adoptHandoff`) moves it. Whole processes:
 // the mod is `./fake-mod`, and the registration is held until it has reported the `/clear`.
-import { expect, test } from "bun:test"
+import { beforeEach, expect, test } from "bun:test"
 import { agentStreamControlSubject } from "@legion/contracts"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import {
-  PROCESS_WAIT_MS,
   ROW_TIMEOUT_MS,
   type SessionBroker,
   sessionBroker,
@@ -21,6 +21,10 @@ import {
 
 const BEFORE = "ses_view_before_clear"
 const AFTER = "ses_view_after_clear"
+
+// Every row keeps its own guard, `ROW_TIMEOUT_MS`, above the command's, and declares it for its
+// waits (`useRowGuard`), so each wait ends at the row's deadline under that guard.
+beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
 
 /**
  * A Claude Code channel server for session `BEFORE` whose mod reports a `/clear` to `AFTER` while
@@ -50,7 +54,6 @@ async function startWithEarlyClear(broker?: SessionBroker) {
       async () => run.broker.subscribed.includes(agentStreamControlSubject(BEFORE)),
       "the live view started on the id the server had",
       run.state,
-      PROCESS_WAIT_MS,
     )
     return { run, mod }
   } catch (error) {
@@ -70,13 +73,11 @@ test(
         async () => run.sessions.includes(AFTER),
         "the server to adopt the /clear and register the new id",
         run.state,
-        PROCESS_WAIT_MS,
       )
       await waitFor(
         async () => run.broker.subscribed.includes(agentStreamControlSubject(AFTER)),
         "the live view's control subject under the new id",
         () => `${run.state()}\nsubscribed: ${JSON.stringify(run.broker.subscribed)}`,
-        PROCESS_WAIT_MS,
       )
       expect(run.broker.unsubscribed).toContain(agentStreamControlSubject(BEFORE))
       expect(
@@ -107,7 +108,6 @@ test(
         async () => run.broker.subscribed.includes(control),
         "the live view's control subject under the new id",
         () => `${run.state()}\nsubscribed: ${JSON.stringify(run.broker.subscribed)}`,
-        PROCESS_WAIT_MS,
       )
       // Taken once, on a connection whose CONNECT presented a token traded for the new id: not on
       // the old id's credential, which the auth service would refuse it.

@@ -24,6 +24,7 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
+import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
 import { z } from "zod"
 import {
   codexServersDirectory,
@@ -48,6 +49,7 @@ import { callSharedCodexTool, serveSharedCodexTools } from "../src/codex/codex-t
 import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
+import { pastTheDeadline } from "./mcp-connect"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -319,10 +321,13 @@ describe("the standby a shared app server's owner or hook starts", () => {
       expect({ code, error }).toEqual({ code: 0, error: "" })
       pid = Number(readFileSync(pidFile, "utf8"))
       // Only now may the detached child write: its parent no longer exists.
-      const socket = await connected.promise
+      const socket = await waitSettled(
+        "the detached standby's control connection",
+        connected.promise,
+      )
       const observed = once(socket, "data")
       socket.write("go")
-      await observed
+      await waitSettled("the standby child's observed message", observed)
       const seen = z
         .object({
           largest: z.number(),
@@ -370,7 +375,7 @@ describe("the standby a shared app server's owner or hook starts", () => {
       launcher.kill()
       await launcher.exited
     }
-  }, 30_000)
+  })
 
   test("keeps a reopened oversized log bounded after its next overflow", async () => {
     const standbyModule = resolve(import.meta.dir, "../src/codex/codex-standby.ts")
@@ -469,7 +474,7 @@ describe("a shared owner's standby startup failures", () => {
   const stops: (() => Promise<void>)[] = []
   afterEach(async () => {
     for (const stop of stops.splice(0).reverse()) await stop()
-  }, 30_000)
+  })
 
   type Mode = "throw" | "error-exit" | "exit" | "zero" | "signal" | "hold" | "recover"
   const Snapshot = z.object({
@@ -768,28 +773,34 @@ describe("a shared owner's standby startup failures", () => {
             undefined,
           "the shutdown successor to stop after the thread ends",
           () => stderr,
-          10_000,
         )
       }
       listener.stop(true)
       await hub.stop()
     })
-    const snapshot = async (count: number) => {
-      while (snapshots.length < count) {
-        if (owner.exitCode !== null)
-          throw new Error(`the owner exited ${owner.exitCode}; stderr: ${stderr}`)
+    // Waits to the row's deadline (`until`) for what `read` finds in the owner's reports. The probe
+    // waits on the owner's next report, a snapshot over IPC or its exit, rather than at the wait's
+    // own pace, since the backoff row sends the owner a thousand ticks; an owner that exited ends
+    // the wait at once.
+    const report = <T>(what: string, read: () => T | undefined) =>
+      until(what, async () => {
+        const seen = read()
+        if (seen !== undefined) return seen
+        if (owner.exitCode !== null || owner.signalCode !== null) {
+          throw new Error(
+            `the owner exited ${owner.exitCode ?? owner.signalCode}; stderr: ${stderr}`,
+          )
+        }
         await polled.promise
-      }
-      const seen = snapshots[count - 1]
-      if (seen === undefined) throw new Error("the owner's poll has no snapshot")
-      return seen
-    }
+        return read()
+      })
+    const snapshot = (count: number) =>
+      report(`the owner's poll snapshot #${count}`, () => snapshots[count - 1])
     const first = await snapshot(1)
     await waitFor(
       async () => registrations.includes(thread),
       "the live thread registered despite standby startup failure",
       () => stderr,
-      10_000,
     )
     return {
       first,
@@ -809,23 +820,23 @@ describe("a shared owner's standby startup failures", () => {
         await markSharedCodexThreadEnded(threadFile, generation)
       },
       shutdown: async (inFlight: boolean, mode: Mode = "recover") => {
-        let count = snapshots.length + 1
+        const before = snapshots.length
         shutdownRequested = true
         owner.send({ time: 250, mode, shutdown: true, inFlight })
-        for (;;) {
-          const seen = await snapshot(count++)
-          if (seen.stopped === true) {
-            await owner.exited
-            await readStderr
-            return seen
-          }
-        }
+        const seen = await report("the owner's stopped snapshot after the shutdown", () =>
+          snapshots.slice(before).find((each) => each.stopped === true),
+        )
+        await waitSettled("the owner's exit after its stopped snapshot", owner.exited)
+        await waitSettled("the end of the owner's stderr", readStderr)
+        return seen
       },
+      // The call's own signal ends a second past the row's deadline (`pastTheDeadline`), so the
+      // `waitFor` poll or `waitSettled` that waits on it gives up first, naming its fact.
       whoami: () =>
         callSharedCodexTool(
           join(stateDirectory, "codex-servers", String(process.pid)),
           { args: {}, name: "envoy_whoami", thread },
-          AbortSignal.timeout(10_000),
+          AbortSignal.timeout(pastTheDeadline()),
         ),
       tick: async (time: number, options: { mode?: Mode; exit?: boolean; kill?: boolean } = {}) => {
         const count = snapshots.length + 1
@@ -858,7 +869,6 @@ describe("a shared owner's standby startup failures", () => {
       },
       "the recovered standby's real ownership entry",
       () => JSON.stringify(seen),
-      10_000,
     )
     expect(seen.published).toBe(true)
     for (let now = 303_250; now <= 305_000; now += 250) seen = await run.tick(now)
@@ -874,7 +884,7 @@ describe("a shared owner's standby startup failures", () => {
     seen = await run.tick(306_250)
     expect(seen.attempts).toHaveLength(13)
     expect(seen.warnings.at(-1)).toContain("trying again in 2 s")
-  }, 60_000)
+  })
 
   test("counts overlapping error and exit once, and treats every unpublished exit as a failed start", async () => {
     const run = await ownerFixture("standby-events", "error-exit")
@@ -908,7 +918,7 @@ describe("a shared owner's standby startup failures", () => {
     expect(seen.warnings).toHaveLength(6)
     expect(seen.warnings.at(-1)).toContain("trying again in 32 s")
     expect(run.registrations).toHaveLength(1)
-  }, 30_000)
+  })
 
   for (const inFlight of [false, true]) {
     test(`shutdown bypasses standby backoff${inFlight ? " after an in-flight normal provision" : ""} and keeps a loaded thread reachable`, async () => {
@@ -923,7 +933,6 @@ describe("a shared owner's standby startup failures", () => {
           ),
         "the original loaded thread's runtime before shutdown",
         () => JSON.stringify(run.registryHistory),
-        10_000,
       )
       const firstInstance = run.registeredInstance()
       if (firstInstance === undefined) throw new Error("the original thread has no registration")
@@ -935,7 +944,6 @@ describe("a shared owner's standby startup failures", () => {
         async () => run.registrations.length === 2,
         "the real shutdown successor to register the loaded thread",
         () => JSON.stringify(stopped),
-        10_000,
       )
       expect(run.registrations).toEqual([run.thread, run.thread])
       await waitFor(
@@ -946,9 +954,13 @@ describe("a shared owner's standby startup failures", () => {
           ),
         "the loaded thread's runtime on the shutdown successor",
         () => JSON.stringify(stopped),
-        10_000,
       )
-      expect(await run.whoami()).toMatchObject({ session_id: run.thread })
+      expect(
+        await waitSettled(
+          "the loaded thread's runtime's answer to envoy_whoami on the shutdown successor",
+          run.whoami(),
+        ),
+      ).toMatchObject({ session_id: run.thread })
       const successorInstance = run.registeredInstance()
       if (successorInstance === undefined) throw new Error("the successor has no registration")
       expect(successorInstance).toMatch(/^[0-9a-f]{32}$/)
@@ -966,9 +978,14 @@ describe("a shared owner's standby startup failures", () => {
           registeredInstance: successorInstance,
         })
       }
-      expect(await run.whoami()).toMatchObject({ session_id: run.thread })
+      expect(
+        await waitSettled(
+          "the loaded thread's runtime's second answer to envoy_whoami on the shutdown successor",
+          run.whoami(),
+        ),
+      ).toMatchObject({ session_id: run.thread })
       expect(run.registeredInstance()).toBe(successorInstance)
-    }, 30_000)
+    })
   }
 
   test("shutdown bounds a live standby that never publishes and reports the failed handoff", async () => {
@@ -981,7 +998,6 @@ describe("a shared owner's standby startup failures", () => {
         ),
       "the original runtime before the unpublished successor attempt",
       () => run.stderr(),
-      10_000,
     )
     const firstInstance = run.registeredInstance()
     if (firstInstance === undefined) throw new Error("the original thread has no registration")
@@ -1003,7 +1019,7 @@ describe("a shared owner's standby startup failures", () => {
         registeredInstance: null,
       },
     ])
-  }, 30_000)
+  })
 
   test("an ended thread deregisters before a loaded sibling's unpublished successor reaches its deadline", async () => {
     const run = await ownerFixture("shutdown-ended-before-deadline", "throw")
@@ -1015,7 +1031,6 @@ describe("a shared owner's standby startup failures", () => {
         ),
       "the original runtime before its end marker",
       () => run.stderr(),
-      10_000,
     )
     const firstInstance = run.registeredInstance()
     if (firstInstance === undefined) throw new Error("the original thread has no registration")
@@ -1026,11 +1041,12 @@ describe("a shared owner's standby startup failures", () => {
       return result
     })
     try {
+      // The fact is an order: the ended thread leaves before the shutdown, held on its sibling's
+      // unpublished successor, settles. So the wait ends at whichever comes first.
       await waitFor(
-        async () => run.deregistrations.some(({ deleted }) => deleted),
-        "the ended thread to leave while its sibling's successor is still starting",
+        async () => settled || run.deregistrations.some(({ deleted }) => deleted),
+        "the ended thread to leave, or the shutdown held on its sibling's successor to settle",
         () => JSON.stringify(run.registryHistory),
-        2_000,
       )
       expect(settled).toBe(false)
       expect(run.deregistrations).toEqual([
@@ -1045,7 +1061,7 @@ describe("a shared owner's standby startup failures", () => {
       await stopping
     }
     expect(run.stderr()).toContain("shutdown startup deadline")
-  }, 30_000)
+  })
 })
 
 describe("a standby still waiting for ownership when Codex stops the app server", () => {
@@ -1200,7 +1216,6 @@ describe("a standby still waiting for ownership when Codex stops the app server"
       async () => loadedLooks >= 2 && (await hasStandbyServer(serversDirectory, owner)),
       "the standby to stand by for ownership and see the loaded thread twice",
       state,
-      10_000,
     )
     return {
       app,
@@ -1237,14 +1252,18 @@ describe("a standby still waiting for ownership when Codex stops the app server"
 
     app.kill("SIGKILL")
     await app.exited
+    const exitedAt = performance.now()
     // The thread leaves the Agents page within 10 s of the app server's exit.
     await waitFor(
       async () => deregistrations.length > 0,
       "the DELETE of the thread the stopped owner kept registered",
       state,
-      10_000,
     )
-    await waitFor(async () => standby.exitCode !== null, "the standby to exit", state, 10_000)
+    expect(
+      performance.now() - exitedAt,
+      "the delay in ms from the app server's exit to the DELETE",
+    ).toBeLessThanOrEqual(10_000)
+    await waitFor(async () => standby.exitCode !== null, "the standby to exit", state)
     expect(standby.exitCode).toBe(0)
     expect(deregistrations).toEqual([{ session: thread, instance }])
     expect(existsSync(registration)).toBe(false)
@@ -1263,7 +1282,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
     } = await standingBy("standby-stops-first")
 
     standby.kill("SIGTERM")
-    await waitFor(async () => standby.exitCode !== null, "the standby to exit", state, 10_000)
+    await waitFor(async () => standby.exitCode !== null, "the standby to exit", state)
     expect(standby.exitCode).toBe(0)
     // The app server runs on, so its thread may be loaded: the registration stays the owner's.
     expect(deregistrations).toEqual([])
@@ -1280,7 +1299,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
     // The standby takes a start it cannot read as the app server gone, and stops; the app server
     // runs on, so its thread may be loaded.
     standby.send(app.pid)
-    await waitFor(async () => standby.exitCode !== null, "the standby to exit", state, 10_000)
+    await waitFor(async () => standby.exitCode !== null, "the standby to exit", state)
     expect(standby.exitCode).toBe(0)
     expect(deregistrations).toEqual([])
     expect(existsSync(registration)).toBe(true)
@@ -1290,7 +1309,6 @@ describe("a standby still waiting for ownership when Codex stops the app server"
       async () => stderr().includes(`could not read whether Codex app server ${app.pid} exited`),
       "the standby's warning that the registrations stay",
       state,
-      10_000,
     )
   })
 })

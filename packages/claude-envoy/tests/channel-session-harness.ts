@@ -17,6 +17,7 @@ import {
   type TemporaryDirectoryMaker,
   temporaryDirectories,
 } from "@legion/test-fixtures/temporary-directories"
+import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
 import type {
   ChannelBrokerMessage,
   ChannelConnection,
@@ -137,7 +138,8 @@ export class FakeNats implements ChannelConnection {
   }> = []
 
   /** Settles with the answer that ends the relay frame whose inbox is `subject` (`done` or
-   *  `nak`), when the channel publishes it, or at once if it already has. The channel answers a
+   *  `nak`), when the channel publishes it, or at once if it already has, and fails at the row's
+   *  deadline (`settled` of `@legion/test-fixtures/wait`) naming the frame. The channel answers a
    *  frame only after it is through with it (a rejected frame's reply posted, a card written), so
    *  a row reads what the channel did with the frame from this event, not after a wait. */
   settled(subject: string): Promise<string> {
@@ -145,7 +147,7 @@ export class FakeNats implements ChannelConnection {
     if (ended !== undefined) return Promise.resolve(ended)
     const waiter = Promise.withResolvers<string>()
     this.settledWaiters.push({ subject, resolve: waiter.resolve })
-    return waiter.promise
+    return waitSettled(`the relay frame on ${subject} to end in done or nak`, waiter.promise)
   }
 
   /** The server ends `subject`'s subscription with `error`, as nats.js ends one the server refused
@@ -412,37 +414,47 @@ export function settled(): Promise<void> {
 }
 
 /**
- * Polls `condition` every 5 ms until it holds; fails after `deadlineMs` (5 s by default) naming
- * `what`, followed by what `state` reports at that moment (an `observedClient`'s `describe`, the
- * test's own fakes). Real time on purpose: the awaited conditions are filesystem writes the
- * server's own heartbeat performs, which no fake clock can advance. The
- * deadline is read from the monotonic clock, which `setSystemTime` leaves alone.
- *
- * The package's `test` script gives each test 150 s (`--timeout=150000`), above the longest chain of
- * waits one test makes: a wait that succeeds can take up to its 5 s, so a stuck wait names its step
- * only once every wait before it has had its time. The longest is eleven, counting the waits of
- * `boot` and `reconnect` (envoy-channel-replay.test.ts, "a stored frame the channel never takes is
- * named in one notice…"): 11 × 5 s, and 5 s more covers startup and shutdown. A test that chains
- * more, or gives a wait a longer deadline (a whole server process, which a loaded machine starts
- * slowly), must still end before the command's wait deadline, the guard less 7.5 s: 142.5 s. The
- * guard is the claude-envoy job's room for one hang (the package's `"//"` note), so it is not
- * raised: a test that needs more takes a guard of its own (`useRowGuard`, docs/testing.md) only
- * where that guard also fits that room, and otherwise it runs where a room has space for it. Under
- * bun's default of 5 s its own timeout fired first, and a stuck wait never said which step it was.
+ * Waits until `condition` holds (`until` of `@legion/test-fixtures/wait`), so the wait ends at the
+ * row's deadline, which the command's one guard sets, and takes no duration of its own. A wait that
+ * gives up names `what`, followed by what `state` reports at that moment (an `observedClient`'s
+ * `describe`, the test's own fakes). A condition that throws ends the wait at once with its own
+ * error. Real time on purpose: the awaited conditions are filesystem writes the server's own
+ * heartbeat performs, which no fake clock can advance. The deadline is read from the monotonic
+ * clock, which `setSystemTime` leaves alone.
  */
 export async function waitFor(
   condition: () => Promise<boolean>,
   what: string,
   state?: () => string,
-  deadlineMs = 5_000,
 ): Promise<void> {
-  const deadline = performance.now() + deadlineMs
-  while (!(await condition())) {
-    if (performance.now() > deadline) {
-      throw new Error(`timed out waiting for ${what}${state === undefined ? "" : ` (${state()})`}`)
-    }
-    await Bun.sleep(5)
+  let threw = false
+  try {
+    await until(what, async () => {
+      try {
+        return await condition()
+      } catch (error) {
+        threw = true
+        throw error
+      }
+    })
+  } catch (error) {
+    if (threw || state === undefined) throw error
+    throw new Error(`${error instanceof Error ? error.message : String(error)} (${state()})`, {
+      cause: error,
+    })
   }
+}
+
+/** `promise`'s value, waited on until the row's deadline (`waitSettled`), which names `what` when
+ *  it gives up: that failure, or the promise's own, ends with what `state` reports then. */
+export function settledWithState<T>(
+  what: string,
+  promise: Promise<T>,
+  state: () => string,
+): Promise<T> {
+  return waitSettled(what, promise).catch((error: unknown) => {
+    throw new Error(`${String(error)}; ${state()}`, { cause: error })
+  })
 }
 
 /**

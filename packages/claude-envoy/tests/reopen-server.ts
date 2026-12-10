@@ -11,7 +11,7 @@ import type { DeliveryRequest } from "@legion/envoy-client/transport"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
 import { processStarted } from "../src/session-identity"
-import { waitFor } from "./channel-session-harness"
+import { settledWithState, waitFor } from "./channel-session-harness"
 import { type FakeMod, startFakeMod } from "./fake-mod"
 import { FakeNatsServer } from "./fake-nats-server"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
@@ -22,11 +22,13 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
-/** The last-resort bound of a `waitFor` on a whole server process. Every such wait ends
- *  the moment its fact holds; the bound only names the step of a row that is stuck. A row that took
- *  25.8 s alone took longer than an earlier 15 s bound beside other suites at a load of thousands. */
+/** The bound of an Envoy tool call that `codex-shared.test.ts` sends to a whole server process
+ *  (`callSharedCodexTool`'s signal): the call ends once the server answers, and the bound ends one
+ *  that it never answers. */
 export const PROCESS_WAIT_MS = 120_000
-/** Each row's: above its chain of waits, so a stuck wait names its step before the runner does. */
+/** The guard of a row that chains whole server steps, above the command's: the row passes it to
+ *  `test` (or its file to `setDefaultTimeout`) and declares it for its waits (`useRowGuard`), so a
+ *  stuck wait names its step at the row's deadline under it, before the runner does. */
 export const ROW_TIMEOUT_MS = 600_000
 
 /** The fake mod of `run`'s session `sessionId`, once the server's mod socket answers its hello.
@@ -69,6 +71,16 @@ export function whileServing(
     if (afterExit?.()) return true
     throw new Error(`${ended}: ${run.state()}`)
   }
+}
+
+/** The exit code of `run`'s server, waited on until the row's deadline (`settled` of
+ *  `@legion/test-fixtures/wait`): a server that has not exited by then fails the wait, naming
+ *  `what`, with what it wrote to stderr. */
+export function serverExit(
+  run: Pick<ReopenServer, "server" | "stderr">,
+  what: string,
+): Promise<number> {
+  return settledWithState(what, run.server.exited, () => `its stderr: ${run.stderr()}`)
 }
 
 /** The file in a Codex server's state directory that every `codex queue` call wrote to. */
@@ -173,8 +185,8 @@ export interface ReopenServerOptions {
    *  (the default), or once the server has written its first stderr line: a row that stops the
    *  server while it starts never sees the registration. */
   readonly awaitRegistration?: boolean
-  /** The wait for the start's two facts: the shared `until`, for a row on the command's guard;
-   *  left out, `waitFor` at `PROCESS_WAIT_MS` each. */
+  /** The wait for the start's two facts, each to the row's deadline: left out, `waitFor`, which
+   *  names the server's state when it gives up. */
   readonly waitForStart?: (what: string, probe: () => Promise<boolean>) => Promise<unknown>
   /** Whether the gate in front of the hub starts open (the default), or shut: the server's first
    *  dial is then refused, and dialed again, until the row opens it. */
@@ -307,8 +319,7 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
     )
     return `this server is pid ${server.pid}; ${seen.join("; ")}`
   }
-  const waitForStart =
-    options.waitForStart ?? ((what, probe) => waitFor(probe, what, state, PROCESS_WAIT_MS))
+  const waitForStart = options.waitForStart ?? ((what, probe) => waitFor(probe, what, state))
   const serving = { server, stderrEnded, state }
   try {
     // A server that ends first is named with its exit and stderr. A server writing Bun's

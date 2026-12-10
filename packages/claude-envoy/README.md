@@ -503,7 +503,7 @@ After A unloads, every observed plugin process, including standbys, must exit wi
 its `SessionEnd` hook, before teardown stops any process.
 The `stopped` case runs four times on each version, and all four runs must pass: each of two orders once as it is and once Held.
 The After-the-owner order starts B only after A's first turn ends and an owner entry is published.
-The Together order starts B before A's first prompt and gives both first prompts at once; on 0.164.0, 0.170.0 and 0.171.0 it first waits up to ten seconds for both threads' plugin servers to publish live entries.
+The Together order starts B before A's first prompt and gives both first prompts at once; on 0.164.0, 0.170.0 and 0.171.0 it first waits, to the row's deadline that the check's `--timeout` sets, for both threads' plugin servers to publish live entries, and fails naming both servers if either has no live entry then.
 A Held run builds the plugin with one change of the test's own: each separate standby (`--codex-standby`) waits until the shared app server has exited before it does anything else, and the run says so before its threads start.
 Each run then runs `codex app-server daemon stop`.
 Within ten seconds of the app server's exit, neither thread may be in either roster, and every plugin process, including standbys, must have exited, before teardown stops any process.
@@ -512,8 +512,12 @@ It prints the start of each `SessionEnd` hook that ran, the time the app server 
 It reads both rosters the moment it reads the app server's exit and prints whether each thread was still listed then.
 For each DELETE of a thread's session, it prints when, relative to the stop and the exit, and the plugin process that sent it: a plugin server, or a standby (`--codex-standby`), named as the waiting standby when it had published its entry before the stop and as the late standby when it started after the exit.
 A Together run confirms its order when live entries of two of the case's plugin servers (on 0.164.0, 0.170.0 and 0.171.0, each thread's own) were in place before the first thread record was written.
-A Together run always runs the stop and its check, so a thread still listed after the stop fails it whatever its order.
+A Together run runs the stop and its check whether or not it confirms its order, so a thread still listed after the stop fails it whatever its order.
 A Together attempt that passes its checks but cannot confirm its order is UNKNOWN, and the run makes another attempt.
+It cannot confirm its order when it reads no thread record of the case in `codex-sessions/<app server pid>/` before the stop.
+On 0.164.0, 0.170.0 and 0.171.0 it also cannot when both threads name one plugin server, or when a thread's own server had no live entry in place before the first thread record was written.
+There, a live entry still missing at the row's deadline does not make the attempt UNKNOWN: it fails the case at the wait before the first prompts.
+On 0.172.0, 0.173.0 and 0.174.0 it also cannot when fewer than two plugin servers had live entries in place before the first thread record was written.
 A thread counts as listed at the exit when it is in the listener's `GET /v1/sessions` then, because Dispatch's list is a copy that lags it.
 On every version, a Held attempt that passes its checks with no thread listed at the exit is UNKNOWN, and the run makes another attempt.
 An app server still running ten seconds after the stop is Codex's own hang: the case stops it by its PID, prints that attempt as UNKNOWN and makes another attempt, and a second hang leaves the run UNKNOWN.
@@ -602,8 +606,9 @@ It does not change Envoy's product shutdown or the conversation assertions and b
 
 After release, `scripts/smoke-codex-shared.sh` checks the published plugin with an operator in an interactive terminal.
 Install the requested Codex binary on `PATH`.
-The smoke accepts six environment inputs:
+The smoke accepts seven environment inputs:
 
+- `LEGION_PROOF_DEADLINE_MS`: required deadline of the whole run in epoch milliseconds, your time at the smoke's prompts included, with no default. Each wait for the Dispatch roster to list a thread, or in L3 to drop the first thread, ends there and reads FAIL naming that deadline; a prompt waits for you with no limit. Without a whole number of milliseconds still ahead, the smoke reads UNKNOWN and starts nothing.
 - `CODEX_SMOKE_VERSION`: required binary version, default `0.171.0`.
 - `CODEX_SMOKE_MODEL`: model for both terminals, the resumed thread and `codex agents`, default `gpt-5.5`.
 - `CODEX_SMOKE_CONFIG`: optional path to a readable, valid Codex `config.toml` for your provider and authentication.
@@ -653,7 +658,7 @@ The command center can start that task in the directory of the task selected in 
 It takes the one thread that has an answer in its rollout and had no rollout before the window opened.
 No such thread, or more than one, reads UNKNOWN.
 
-The smoke requires Linux with readable `/proc` process files, plus `codex`, `dispatch`, `jq` and `tmux`.
+The smoke requires Linux with readable `/proc` process files and bash 5 or later, plus `codex`, `dispatch`, `jq` and `tmux`.
 Installing a specific plugin release also requires `npm` and `tar`.
 On exit, it stops its tmux server and runs native daemon stop.
 It then reads the native updater's PID record and verifies its command, exact `CODEX_HOME` and process start time through `/proc`.
@@ -663,6 +668,7 @@ If ownership cannot be verified or the updater does not stop, cleanup reports fa
 Cleanup failure changes a successful smoke's exit status to 1 and preserves an existing failure or unknown status.
 
 ```bash
+LEGION_PROOF_DEADLINE_MS=$(( ($(date +%s) + 30 * 60) * 1000 )) \
 CODEX_SMOKE_VERSION=0.172.0 \
 CODEX_SMOKE_MODEL=example-model \
 CODEX_SMOKE_CONFIG="$HOME/.config/codex/smoke.toml" \
@@ -1046,15 +1052,19 @@ Code with user settings left out (`--setting-sources project,local`) and the bui
 has moved to the new session id, lists the new direct subject, and still lacks the old one two
 heartbeats later. It also fails when the entry moves later than the handoff poll allows; with
 `ENVOY_HEARTBEAT_MS=60000` that checks the poll rather than a heartbeat that happened to fall soon
-after `/clear`. It needs `tmux`, `curl`, `jq`, `bun` (for the default build), an authenticated
-`claude`, and the listener and NATS; it sends no prompt to the model and removes both ids' registry
-entries when it exits. It runs its session on its own tmux server, on a socket in its temp
-directory, and prints the `tmux -S <socket> attach -t <session>` line that
+after `/clear`. It needs bash 5 or later, `tmux`, `curl`, `jq`, `bun` (for the default build), an
+authenticated `claude`, and the listener and NATS; it sends no prompt to the model and removes both
+ids' registry entries when it exits. The operator sets `LEGION_PROOF_DEADLINE_MS`, the deadline of
+the whole run in epoch milliseconds, as below: the waits for Claude's prompt, for its registry
+entry and for the entry to move after `/clear` each end there and fail naming it, and the smoke
+refuses to start without a deadline still ahead. It runs its session on its own tmux server, on a
+socket in its temp directory, and prints the `tmux -S <socket> attach -t <session>` line that
 watches it. Pointed at an older build (an installed plugin cache directory), it reproduces the
 stale subject that build leaves behind:
 
 ```bash
-ENVOY_NATS_URL=nats://127.0.0.1:4222 packages/claude-envoy/scripts/smoke-clear-rebind.sh
+LEGION_PROOF_DEADLINE_MS=$(( ($(date +%s) + 30 * 60) * 1000 )) \
+  ENVOY_NATS_URL=nats://127.0.0.1:4222 packages/claude-envoy/scripts/smoke-clear-rebind.sh
 ```
 
 `smoke-session-title.sh` checks that the name a person gave a session is what the plugin
