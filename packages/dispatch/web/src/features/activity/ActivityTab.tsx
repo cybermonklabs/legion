@@ -18,10 +18,11 @@ import {
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { AgentName, useAgentText } from "../refs/AgentName";
+import { useKept } from "../refs/picker-dom";
 import { Timestamp } from "../refs/Timestamp";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { ActivityLine } from "./ActivityLine";
-import { buildActivityItems, dateKey } from "./activity-model";
+import { buildActivityItems, dateKey, dividesEvents } from "./activity-model";
 
 interface ActivityTabProps {
   issueKey: string;
@@ -33,6 +34,12 @@ interface ActivityTabProps {
  * reader's unread watermark. It writes no read mark - the Conversation is `last_read_seq`'s only
  * writer, so the watermark this draws has exactly one author - and it offers no composer and no
  * filters: this is the record, not a place to write.
+ *
+ * The issue page keeps this tab mounted, hidden, beside the Conversation once the reader has
+ * opened it, and the Conversation's read mark moves the watermark while the reader may be typing
+ * in one of its boxes. Chromium ends the run of typing that one undo takes back when a node leaves
+ * the page between two keys (`refs/picker-dom.tsx`), so the unread divider, once drawn, stays
+ * where the watermark last put it, `hidden`, while the watermark divides no events.
  */
 export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   const queryClient = useQueryClient();
@@ -64,14 +71,14 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   // label; the model itself is rebuilt only when one of its inputs changes, since building it
   // copies, sorts, describes and re-walks the whole history.
   const today = dateKey(new Date().toISOString());
+  const lastReadSeq = issueState.last_read_seq;
+  const divides = useMemo(() => dividesEvents(events, lastReadSeq), [events, lastReadSeq]);
+  // The watermark the divider is placed by: the reader's own while it divides the events, else
+  // the last one that did, under which the divider is drawn hidden.
+  const dividedAt = useKept(divides ? lastReadSeq : undefined) ?? lastReadSeq;
   const items = useMemo(
-    () =>
-      buildActivityItems({
-        events,
-        lastReadSeq: issueState.last_read_seq,
-        today,
-      }),
-    [events, issueState.last_read_seq, today]
+    () => buildActivityItems({ events, lastReadSeq: dividedAt, today }),
+    [dividedAt, events, today]
   );
 
   const togglePin = (eventId: number) =>
@@ -101,16 +108,19 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
         {items.map((item) => {
           if (item.kind === "day-divider" || item.kind === "unread-divider") {
             const label = item.kind === "day-divider" ? item.label : "New since you last read";
+            // The unread divider the watermark no longer places is drawn hidden, with no label.
+            const gone = item.kind === "unread-divider" && !divides;
             return (
               // A labelled list item, not a `role="separator"`: the role took the item out of
               // the list while it stayed a child of the `<ol>`, which is a list element with a
               // child that is no list item (axe's `list`, serious). The label is what a reader
               // hears, and `e2e/activity.e2e.ts` finds the dividers by it.
               <li
-                aria-label={label}
+                aria-label={gone ? undefined : label}
                 className={`my-2 flex items-center gap-3 text-xs font-semibold tracking-wide uppercase ${
                   item.kind === "unread-divider" ? linkText : textMutedOnCanvas
                 }`}
+                hidden={gone}
                 key={item.id}
               >
                 <span className={`h-px flex-1 ${newDividerLine}`} />

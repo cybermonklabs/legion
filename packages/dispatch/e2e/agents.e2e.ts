@@ -692,7 +692,8 @@ test("opening a row marks read the newer of two replies written in one milliseco
     await expect(
       plannerCard.getByRole("list", { name: "Conversation with Planner" })
     ).toContainText("Answer B");
-    await expect(page.getByText(/^New repl/)).toHaveCount(0);
+    // A badge the read mark cleared stays in the page, hidden, so the shown ones are counted.
+    await expect(page.getByText(/^New repl/).filter({ visible: true })).toHaveCount(0);
     await expect
       .poll(async () => (await getAgentStates())[planner.session_id]?.unread_replies)
       .toBe(0);

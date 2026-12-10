@@ -1188,7 +1188,7 @@ test("on a phone, a comment link to the newest conversation marks the issue read
 // The mark written from the thread lands about a second after its card is on screen, which is
 // the second a reader spends reaching for the thread's own Reply. It moves `lastReadSeq`, and
 // that value is in the `unreadBoundary` read's key, so the read re-enters `isPending`, every
-// card's `New` unmounts and the thread's rows move up a row - under the press. That is the
+// card's `New` is hidden and the thread's rows move up a row - under the press. That is the
 // webkit-iphone failure of run 42233316986 (job 127949708013), where Reply moved 24 px between
 // the mousedown and the mouseup, the click went to the list behind the dialog and the thread's
 // composer never opened. Whichever way the mark is written, nothing the reader is pressing may

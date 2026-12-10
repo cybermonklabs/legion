@@ -1383,7 +1383,8 @@ test("clearing a conversation's New mark moves no card @phone", async ({ browser
     await page.goto(`/issues/${issue.key}/conversation`);
 
     const turns = page.getByRole("list", { name: "Conversation turns" });
-    const marks = turns.getByText("New", { exact: true });
+    // A mark the read clears stays in the page, hidden, so the row counts the shown ones.
+    const marks = turns.getByText("New", { exact: true }).filter({ visible: true });
     await expect(marks).toHaveCount(3);
     // Each card's box inside the list, which no scroll of the page moves.
     const boxes = () =>

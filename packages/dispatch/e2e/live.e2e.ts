@@ -142,8 +142,11 @@ test("live: answering an ask updates the Inbox and project badges immediately", 
 
   // The answer happened on a different tab (inboxPage) than the one displaying the
   // sidebar (issuePage), so both badges changing proves the update came from the
-  // stream rather than from the mutation's optimistic cache update.
-  await expect(navigation.getByRole("link", { name: "Inbox" })).toHaveText("Inbox");
+  // stream rather than from the mutation's optimistic cache update. A count gone to 0 stays in
+  // the link, hidden, so the link's shown text is read.
+  await expect(navigation.getByRole("link", { name: "Inbox" })).toHaveText("Inbox", {
+    useInnerText: true,
+  });
   await expect(navigation.locator('a[href="/projects/CORE"]')).not.toContainText("1");
   expect(issuePage.url()).toContain(readingIssue.key);
 

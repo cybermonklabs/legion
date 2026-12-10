@@ -12,6 +12,7 @@ body: |-
   Reference and slash lists keep their row slots and text nodes as their results change.
   A written mention's target list does the same.
   Reference pills, status marks and pictures also keep their nodes while their contents change.
+  `New` marks and unread counts that a read mark clears stay on the page, hidden.
   Rich copies omit hidden retained parts.
   A pick is written as the browser's own edit.
   Firefox keeps native undo while floating controls take or release room beneath a box:

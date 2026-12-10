@@ -754,7 +754,8 @@ test("a session's replies to a direct message are unread until the live view sho
     await expect(replies).toHaveCount(2);
     await expect(replies.first()).toContainText("Switching to it now.");
     await expect(replies.last()).toContainText("Done: it is at /dash.");
-    await expect(page.getByText(/^New repl/)).toHaveCount(0);
+    // A badge the read mark cleared stays in the page, hidden, so the shown ones are counted.
+    await expect(page.getByText(/^New repl/).filter({ visible: true })).toHaveCount(0);
     await page.reload();
     await expect(page.getByTestId("agent-dispatch-reply")).toHaveCount(2);
     await expect(page.getByText(/^New repl/)).toHaveCount(0);
@@ -806,7 +807,7 @@ test("the live view shows an unread reply from outside the fifty most active con
     await navigateInApp(page, `/agents/${planner.session_id}/live`);
     await expect(page.getByTestId("agent-thread")).toContainText("Did the migration land?");
     await expect(page.getByText("No - it rolled back, here is why.")).toBeVisible();
-    await expect(page.getByText(/^New repl/)).toHaveCount(0);
+    await expect(page.getByText(/^New repl/).filter({ visible: true })).toHaveCount(0);
   } finally {
     await context.close();
   }

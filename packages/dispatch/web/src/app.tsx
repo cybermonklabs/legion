@@ -71,6 +71,7 @@ import {
   routeProjectOf,
   unknownToShell,
 } from "./features/refs/page-routes";
+import { useKept } from "./features/refs/picker-dom";
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
@@ -727,6 +728,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // every page: it stays in the shell, whatever else reads the number.
   const inboxCount = useInboxCount();
   const unreadReplies = totalUnreadReplies(useQuery(userAgentStateQuery()).data);
+  // The compact bar's unread replies, once drawn, stay mounted and are `hidden` at 0: the read
+  // mark that clears them lands while the reader may be typing in a box of the page, and Chromium
+  // ends the run of typing that one undo takes back when a node leaves the page between two keys
+  // (`features/refs/picker-dom.tsx`).
+  const repliesDrawn = useKept(unreadReplies === 0 ? undefined : true) === true;
 
   const mainRef = useRef<HTMLElement | null>(null);
   useKeyboardFit(mainRef, fillsViewport);
@@ -1094,14 +1100,15 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                     <CompactInboxBadge onInboxPage={false} />
                   </>
                 )}
-                {unreadReplies === 0 ? null : (
+                {repliesDrawn ? (
                   <Link
                     className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
+                    hidden={unreadReplies === 0}
                     to="/agents"
                   >
                     {unreadRepliesLabel(unreadReplies)}
                   </Link>
-                )}
+                ) : null}
               </span>
             </div>
             <div className="flex shrink-0 items-center">

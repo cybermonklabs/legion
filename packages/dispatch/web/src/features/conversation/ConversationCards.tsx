@@ -41,6 +41,7 @@ import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
+import { useKept } from "../refs/picker-dom";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { documentItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
@@ -114,18 +115,27 @@ const CORNER_MARK = "absolute -top-2 right-2 z-[1]";
  *  `items-baseline` byline would push the pill down and grow the row by a pixel. So a byline
  *  holding the mark is already the height it will be once the read mark clears it a second later,
  *  and no card moves under a reader's finger. `corner` hangs it over the card's corner
- *  (`CORNER_MARK`). */
+ *  (`CORNER_MARK`).
+ *
+ *  Once drawn, the mark stays mounted for the card's life and is `hidden` while the conversation
+ *  reads as read, which it also does while the boundary is read again after the read mark moved
+ *  it. Chromium ends the run of typing that one undo takes back when a node leaves the page
+ *  between two keys (`refs/picker-dom.tsx`), and the read mark clears every mark about a second
+ *  after the tab is shown, under a reader who may be typing in one of its boxes. A `hidden` mark
+ *  takes no room and no screen reader reads it, as an unmounted one did. */
 export function UnreadMark({ at, corner = false }: { at: string; corner?: boolean }): ReactNode {
   const unread = useUnread(at);
-  if (!unread) return null;
+  const drawn = useKept(unread ? true : undefined) === true;
+  if (!drawn) return null;
   const mark = (
     <span
       className={`inline-flex h-5 shrink-0 items-center self-center rounded-full px-2 text-xs leading-none font-semibold ${surfaceMutedBg} ${linkText}`}
+      hidden={!corner && !unread}
     >
       New
     </span>
   );
-  return corner ? <div className={CORNER_MARK}>{mark}</div> : mark;
+  return corner ? <div className={CORNER_MARK} hidden={!unread}>{mark}</div> : mark;
 }
 
 /** The delivery a reply into this thread inherits: the root's target, in the mode of the
@@ -665,7 +675,7 @@ export function CommentTurn({
    *  and a card that never draws one cannot move the thread's rows when it goes. The mark is
    *  written from that same card a second after it is on screen, and the `lastReadSeq` it moves
    *  is in the `unreadBoundary` read's key, so the read re-enters `isPending`, `unreadFrom` goes
-   *  undefined and every `New` unmounts - under whatever the reader is pressing in the thread. */
+   *  undefined and every `New` is hidden - under whatever the reader is pressing in the thread. */
   hideUnreadMark?: boolean;
   isClosed: boolean;
   isPhone?: boolean;

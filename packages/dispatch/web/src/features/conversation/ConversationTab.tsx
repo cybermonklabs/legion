@@ -524,7 +524,7 @@ export function ConversationTab({
   // A thread over any older conversation holds the mark until its own Back gives the list back:
   // the newest conversation is behind the thread, unread, and marking the issue read would also
   // move `lastReadSeq` under the reader - that value is in the `unreadBoundary` key above, so
-  // the read re-entering `isPending` unmounts every `New` the list still draws and reflows it by
+  // the read re-entering `isPending` hides every `New` the list still draws and reflows it by
   // a row, under the list the reader is given back. The exits that write no mark for
   // such a thread are the ones that never give the list back: the browser's back and the
   // drawer. A dwell already counting when an older thread opens is cancelled rather than
@@ -735,7 +735,11 @@ export function ConversationTab({
               ref={jumpRef}
               type="button"
             >
-              Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}
+              {/* The words are one string, so the count is the data of one Text node: a second
+                  part that went empty would take its node off the page as the read mark clears
+                  the count, which ends the docked composer's run of typing that one undo takes
+                  back (`refs/picker-dom.tsx`). */}
+              {unreadCount === 0 ? "Jump to latest" : `Jump to latest · ${unreadCount} new`}
             </button>
           ) : null}
           {/* Each read that failed, said above the cards the other reads returned. */}

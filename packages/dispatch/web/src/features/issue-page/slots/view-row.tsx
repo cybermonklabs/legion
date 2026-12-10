@@ -58,9 +58,11 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
         : undefined,
     [address.filter, namesHeld, readsHeld, root, viewer]
   );
-  // The Threads control's count, by Threads' own rule over the reader's unread threads (R1).
+  // The Threads control's count, by Threads' own rule over the reader's unread threads (R1). One
+  // object for one count, so the control keeps the signal it drew (`IssuePresets`'s `useKept`)
+  // without a second render each time the row draws.
   const waiting = useWaitingCount(issue.key, issue.project);
-  const threads = threadsSignal(waiting);
+  const threads = useMemo(() => threadsSignal(waiting), [waiting]);
   const paned = useMediaQuery(CONTENTS_PANE_QUERY);
   const row = useRef<HTMLDivElement | null>(null);
   useViewRowHeight(row);

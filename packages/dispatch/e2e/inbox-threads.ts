@@ -334,10 +334,13 @@ export function sidebarInbox(page: Page): Locator {
   return page.getByRole("navigation", { name: "Navigation" }).getByRole("link", { name: /^Inbox/ });
 }
 
-/** The sidebar's Inbox count: the work waiting on the reader plus their unread threads. */
+/** The sidebar's Inbox count: the work waiting on the reader plus their unread threads. A count
+ *  that went to 0 stays in the entry, hidden (`InboxCountBadge`), so the entry's shown text is
+ *  read. */
 export async function expectSidebarInboxCount(page: Page, count: number): Promise<void> {
   await expect(sidebarInbox(page)).toHaveText(
-    count === 0 ? "Inbox" : new RegExp(`^Inbox\\s*${count}$`)
+    count === 0 ? "Inbox" : new RegExp(`^Inbox\\s*${count}$`),
+    { useInnerText: true }
   );
 }
 
@@ -371,8 +374,9 @@ export function inboxCountText(count: number): RegExp {
   return count === 0 ? /^Inbox$/ : new RegExp(`^Inbox\\s*${count}$`);
 }
 
+/** That badge reads `count`, by its shown text, as `expectSidebarInboxCount` reads it. */
 export async function expectInboxCount(page: Page, count: number): Promise<void> {
-  await expect(inboxCountBadge(page)).toHaveText(inboxCountText(count));
+  await expect(inboxCountBadge(page)).toHaveText(inboxCountText(count), { useInnerText: true });
 }
 
 /** The newest delivery attempt across a message and its replies, as `newestAttempt` picks it. */

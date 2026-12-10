@@ -34,6 +34,7 @@ import {
 } from "../../theme/shell-classes";
 import { unreadRepliesLabel } from "../agents/unread";
 import { AgentName, useAgentText } from "../refs/AgentName";
+import { useKept } from "../refs/picker-dom";
 import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
@@ -111,7 +112,11 @@ function OpenAgentDragOverlay(): ReactNode {
   );
 }
 
-/** Groups: agent and unread count, controls, then view state and pane on a second line. */
+/** Groups: agent and unread count, controls, then view state and pane on a second line. The
+ *  unread count, once drawn, stays mounted and is `hidden`, with no title, at 0: the read mark
+ *  that clears it lands while the reader may be typing in the live view's composer, and Chromium
+ *  ends the run of typing that one undo takes back when a node leaves the page between two keys
+ *  (`refs/picker-dom.tsx`). */
 function OpenAgentRow({
   compact,
   onClose,
@@ -130,6 +135,7 @@ function OpenAgentRow({
   workspace: AgentWorkspace;
 }): ReactNode {
   const name = useAgentText().sessionText(sessionId, undefined);
+  const unreadDrawn = useKept(unread > 0 ? true : undefined) === true;
   const state = useLiveViewState(sessionId);
   const pane = workspace.paneOf(sessionId);
   const active = workspace.activeSession === sessionId;
@@ -178,10 +184,11 @@ function OpenAgentRow({
               storedTitle={undefined}
             />
           </span>
-          {unread > 0 ? (
+          {unreadDrawn ? (
             <span
               className={`shrink-0 rounded-full px-1.5 text-xs ${railBadgeBg} ${railBadgeText}`}
-              title={unreadRepliesLabel(unread)}
+              hidden={unread === 0}
+              title={unread === 0 ? undefined : unreadRepliesLabel(unread)}
             >
               {unread}
             </span>

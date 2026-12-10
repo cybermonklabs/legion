@@ -1686,7 +1686,7 @@ test("the first line's shape holds when the Conversation marks the issue read be
   // Any other write that lands between two reads still can move the page, so the row-shape check
   // must read the words and the first line's parts from one layout. This row holds the read mark
   // back, and a trap draws a landing in the middle of the check: it fires on the page's first
-  // `document.createRange()` call after the row arms it, hides what the read mark unmounts (a
+  // `document.createRange()` call after the row arms it, hides what the read mark hides (a
   // label's wrapper where the label is the wrapper's only child, as on an ask or a thread turn,
   // and else the label alone, as in a message's header line), puts a spacer two lines tall above
   // the list's first turn, so the landing moves the page, and records how many labels it hid and

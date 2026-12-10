@@ -2351,8 +2351,8 @@ test("an agent's unread reply shows on its row and in the navigation until its c
 
 // The New replies pill only opens its row, so it is held while the row is open (`heldPress`),
 // where a press of it does nothing: it keeps the focus, the row stays open, and no second read
-// mark is written. The pill goes once the opened conversation has stored its read mark, which is
-// out here for as long as a server slower than a frame keeps it.
+// mark is written. The pill is hidden once the opened conversation has stored its read mark, which
+// is out here for as long as a server slower than a frame keeps it.
 test("the New replies pill is held while its row is open, and a press on it then changes nothing", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
@@ -2395,7 +2395,7 @@ test("the New replies pill is held while its row is open, and a press on it then
       mark.resolve();
       await mark.promise;
     });
-    await waitFor(() => expect(pill).not.toBeInTheDocument());
+    await waitFor(() => expect(pill).not.toBeVisible());
   } finally {
     page.view.unmount();
     page.restore();

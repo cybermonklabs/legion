@@ -3,10 +3,25 @@ import { flushSync } from "react-dom";
 
 import { badged } from "../../components/bar-look";
 import type { PhoneRowParts } from "../../components/ControlRow";
+import { useKept } from "../refs/picker-dom";
 import { ShellNavigationButton } from "../shell/shell-navigation";
 import { InboxCountBadge } from "./InboxCountBadge";
 import { PhoneShape, phoneControl } from "./phone-controls";
 import { useDrawnInboxCount } from "./useInboxCount";
+
+/** The name's count: a space, then the badge (`InboxCountBadge`). Once drawn, both stay mounted
+ *  while the name is shown, the badge `hidden` at 0, so neither leaves the page as a thread's read
+ *  mark takes the count to 0 under a reader typing in the thread's box (`refs/picker-dom.tsx`); a
+ *  space at the end of the name's line is not drawn. */
+function NameCount({ count }: { count: number }): ReactNode {
+  const drawn = useKept(count === 0 ? undefined : true) === true;
+  return drawn ? (
+    <>
+      {" "}
+      <InboxCountBadge count={count} />
+    </>
+  ) : null;
+}
 
 /**
  * The Inbox page's one bar on a phone, one line of 44 px that scrolls away with the list. In
@@ -76,8 +91,7 @@ export function PhoneInboxBar({
             data-inbox-count-pending={inbox.pending || undefined}
           >
             Inbox
-            {count === 0 ? null : " "}
-            <InboxCountBadge count={count} />
+            <NameCount count={count} />
           </h1>
           <button
             aria-label="Inbox search"

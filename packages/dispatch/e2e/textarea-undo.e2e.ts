@@ -131,7 +131,7 @@ function commentBox(page: Page): Locator {
 }
 
 /** The Conversation's `New` marks that show. A card's mark stays on the page, hidden, once the
- *  read mark clears it (`ConversationTab`'s `UnreadMark`), so a count of every `New` counts it. */
+ *  read mark clears it (`ConversationCards`'s `UnreadMark`), so a count of every `New` counts it. */
 function shownNewMarks(page: Page): Locator {
   return page
     .getByRole("list", { name: "Conversation turns" })
