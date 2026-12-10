@@ -5,4 +5,4 @@ body: |-
     not carry out yet, as the daemon of the same release refuses it.
 time: 2026-12-10T17:26:32Z
 custom:
-    Issue: INFRA-6539
+    Issue: pr8694

@@ -12,4 +12,4 @@ body: |-
   20261207023303_graph_nodes_hidden, first in v35.142.0).
 time: 2026-12-10T00:23:53Z
 custom:
-    Issue: plan-task-attests
+    Issue: pr8694

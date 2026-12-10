@@ -5,4 +5,4 @@ body: |-
   A task that runs when the daemon is upgraded keeps its plan and its steps: a later version that changes only the text of running tasks is taken, whatever their stored steps, and giving the version in force again is answered as its first registration was.
 time: 2026-12-10T03:39:27Z
 custom:
-    Issue: plan-attestation-refusals
+    Issue: pr8694

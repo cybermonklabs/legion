@@ -8,4 +8,4 @@ body: |-
     last read, as the daemon of the same release does.
 time: 2026-12-10T09:34:37Z
 custom:
-    Issue: INFRA-6539
+    Issue: pr8694

@@ -5,4 +5,4 @@ body: |-
   An external reporter keeps a held failure at its gate until that failure's return receives the report; it does not rejoin and lose the report's entry and join attempt while the return waits.
 time: 2026-12-10T18:15:00Z
 custom:
-    Issue: no-earlier-implementation
+    Issue: pr8694

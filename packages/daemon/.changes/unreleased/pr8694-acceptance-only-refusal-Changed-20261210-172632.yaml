@@ -3,4 +3,4 @@ body: |-
   `register_plan` refuses a plan with a task whose only step is `acceptance:owner`, whether that task needs other tasks or none, naming the task in its 409 `PLAN_REFUSED` reasons with the reason that this release of Legion does not carry it out yet. Such a task has no step before its acceptance, and the owner's sign-off refuses an acceptance with no step before it, so the owner could not sign off a task of a plan taken with it. A task that needs no other task gets this reason in place of the reason of a task with no implementer. The route refuses a first plan before the fact, and the workflow refuses a later version under the fact lock in the same shape (contract entry 20261210172632, acceptance-only-refusal).
 time: 2026-12-10T17:26:32Z
 custom:
-    Issue: acceptance-only-refusal
+    Issue: pr8694

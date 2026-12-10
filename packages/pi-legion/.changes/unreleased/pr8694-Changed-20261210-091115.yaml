@@ -7,4 +7,4 @@ body: |-
     and `DEFECT_HEAD_REQUIRED`, as the daemon of the same release answers them.
 time: 2026-12-10T09:11:15Z
 custom:
-    Issue: INFRA-6539
+    Issue: pr8694

@@ -3,4 +3,4 @@ body: |-
   The legion tool describes an implementing task's own attester before its first implementation step: a failure continues with its report and keeps no pass, and the step runs again in its own session after the last step passes. A failure in that run counts one return; an external failure held by it can supply the target of one combined return with both reports. The end of a failed-step rerun keeps no pass, while the end of a stale-pass rerun keeps its earlier pass. RERUN_ENDED and RERUN_COMMIT_PUSHED describe both forms of run again. Ordinary failures with no return target still stop the task.
 time: 2026-12-10T18:15:00Z
 custom:
-    Issue: no-earlier-implementation
+    Issue: pr8694

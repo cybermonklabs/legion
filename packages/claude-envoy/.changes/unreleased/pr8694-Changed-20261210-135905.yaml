@@ -8,4 +8,4 @@ body: |-
     `RERUN_ENDED`, as the daemon of the same release answers it.
 time: 2026-12-10T13:59:05Z
 custom:
-    Issue: INFRA-6539
+    Issue: pr8694

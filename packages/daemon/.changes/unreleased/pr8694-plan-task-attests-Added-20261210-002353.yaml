@@ -11,4 +11,4 @@ body: |-
   column (docs/rollbacks/20261209233918_plan_task_attests.md).
 time: 2026-12-10T00:23:53Z
 custom:
-    Issue: plan-task-attests
+    Issue: pr8694

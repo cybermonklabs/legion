@@ -5,4 +5,4 @@ body: |-
   Parallel tasks that implement nothing and attest the same input do not require each other's unrelated read heads before becoming done. A task still takes the heads of attesting tasks it needs, directly or transitively, and an implementing dependent still incorporates every required current attested head before becoming done or merging.
 time: 2026-12-10T16:15:07Z
 custom:
-    Issue: returns-together
+    Issue: pr8694
