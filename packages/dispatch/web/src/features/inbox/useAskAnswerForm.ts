@@ -173,9 +173,11 @@ export interface AskAnswerForm {
   readonly isApproval: boolean;
   readonly mutation: OutstandingAnswerWrite<AnswerPress>;
   readonly otherSelected: boolean;
-  /** Whether the action holds, refused, for words whose pick is not known (`AnswerPick.held`):
-   *  after an edit of the question dropped the reader's pick, or on a draft a build that kept no
-   *  pick kept, until the reader picks or edits. It is Answer then, never an implicit Ask back. */
+  /** Whether the action holds at Answer, never an implicit Ask back, while nothing is picked. It
+   *  does so for words whose pick is not known (`AnswerPick.held`) - after an edit of the question
+   *  dropped the reader's pick, or on a draft a build that kept no pick kept - until the reader
+   *  picks or edits; and on the ask this form's own answer landed on (`landedOn`), until the card
+   *  leaves, whatever the reader writes, since that ask is answered. */
   readonly pickHeld: boolean;
   /** Whether a question back of this ask is out: the form's own, or a kept one made again. Ask
    *  back says "Sending…" while it is, and the answer box takes no Quote reply. */
