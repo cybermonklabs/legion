@@ -513,9 +513,10 @@ type proposedExcerptRead graphExcerptRead
 // its kind, its address, its state and its visibility among the rest - and the excerpt an edge at
 // it shows, a block's stored excerpt or the head of the node's own text, null where it has none.
 // The excerpt carries its display tree for a caller that sent `Dispatch-Trees: 1`, as an edge's
-// does (proposedExcerptRead), and an excerpt cut from a document's block is read with the
-// footnotes it calls that its document defines outside the block, as an edge's excerpt of that
-// block is (proposedFootnotes).
+// does (proposedExcerptRead), and an excerpt cut from a document's block is read in the grammar
+// of the version it was cut from (model.GraphExcerpt.TextMath), with the footnotes it calls that
+// its document defines outside the block, as an edge's excerpt of that block is
+// (proposedFootnotes).
 type proposedNode struct {
 	Node    model.GraphNode      `json:"node"`
 	Excerpt *proposedExcerptRead `json:"excerpt"`
@@ -551,7 +552,10 @@ var issueProposedQuery = `
 // holds is 404 NOT_FOUND; an issue that holds a proposed node exists, so only an empty list asks
 // whether the issue does. For a caller that sent `Dispatch-Trees: 1`, the footnotes of the
 // excerpts cut from documents' blocks are read (proposedFootnotes) before each excerpt's tree is
-// registered; a caller given no trees reads no document.
+// registered; a caller given no trees reads no document. An excerpt cut from a document's block
+// is read in the grammar of the version it was cut from, which refs.ExcerptedNodes reads from
+// that version's renderer stamp beside the excerpt (model.GraphExcerpt.TextMath); every other
+// excerpt, the head of an authored text or a name, is read in this build's input grammar.
 func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 	reader, ok := s.actingReader(w, r)
 	if !ok {
@@ -597,10 +601,12 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 	}
 	// An excerpt is a cut of the node's text, which no writer stores a tree of, so it is read
 	// where it stands (shapeBuilt), in the mode of the node it was cut from (graphTextMode), as an
-	// edge's excerpt is (graphEdgeReads): an excerpt cut from a document's block with the footnotes
-	// it calls that its document defines outside the block, its source under its node's target
-	// (registerBlockTree), and every other excerpt from its text alone. Each excerpt stands on the
-	// heap, so its field stays where it is registered however the list grows after it.
+	// edge's excerpt is (graphEdgeReads): an excerpt cut from a document's block in the grammar of
+	// the version it was cut from (graphTextSource, model.GraphExcerpt.TextMath), with the
+	// footnotes it calls that its document defines outside the block, its source under its node's
+	// target (registerBlockTree), and every other excerpt from its text alone, in the input
+	// grammar. Each excerpt stands on the heap, so its field stays where it is registered however
+	// the list grows after it.
 	wantsTrees := wantsDisplayTrees(r)
 	footnotes := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
 	read := issueProposed{Issue: key, Nodes: []proposedNode{}}
@@ -612,7 +618,9 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 				proposed := proposedNode{Node: node.Node}
 				if node.Excerpt != nil {
 					proposed.Excerpt = &proposedExcerptRead{GraphExcerpt: *node.Excerpt}
-					registerBlockTree(trees, graphTextMode(node.Node), &proposed.Excerpt.TextTree, node.Excerpt.Text, footnotes[target])
+					_, document := graphDocumentBlock(node.Node, node.Excerpt.BlockID)
+					source := graphTextSource(footnotes[target], document, node.Excerpt.TextMath)
+					registerBlockTree(trees, graphTextMode(node.Node), &proposed.Excerpt.TextTree, node.Excerpt.Text, source)
 				}
 				read.Nodes = append(read.Nodes, proposed)
 			}
