@@ -268,8 +268,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	// A completion of an issue with plan rows is of one task of its plan (handoffPosition's
-	// completingTask: the task of the claim's open run, else of its latest run at the issue's
-	// generation, record.Store.RunOfClaim, else the task that merges), and it stands where that task
+	// completingTask: the task of the claim's open run at the issue's generation, else of its latest
+	// run there, record.Store.RunOfClaim, else the task that merges), and it stands where that task
 	// stands from here on (completionPosition.phase). A completion of no task of the plan completes
 	// no phase of it, and nothing is recorded; its refusal says so (intake.NoStepOfPlan), since the
 	// phase the issue stands in may be the role's.

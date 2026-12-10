@@ -300,9 +300,9 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 
 // completingTask is the task of stored whose step a completion is of. Where ran is true, it is the
 // task of run, the run the caller read for the completing claim (record.Store.RunOfClaim): that
-// claim's open run, else its latest run at the generation, which a completion reports that arrives
-// after its run ended or its task was stopped. Where ran is false, it is the task that merges
-// (record.StoredPlan.MergingTask). ok is false where that task is not a task of stored: the
+// claim's open run at the issue's generation, else its latest run there, which a completion reports
+// that arrives after its run ended or its task was stopped. Where ran is false, it is the task that
+// merges (record.StoredPlan.MergingTask). ok is false where that task is not a task of stored: the
 // completion is of no step of the plan.
 func completingTask(stored *record.StoredPlan, run record.Run, ran bool) (record.PlanTask, bool) {
 	id := run.Ref.Task().String()

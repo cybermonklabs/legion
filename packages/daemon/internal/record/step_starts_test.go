@@ -474,6 +474,12 @@ func TestTheLastRunOfARoleIsScopedToItsGeneration(t *testing.T) {
 // ended; and once none is open, its latest run at the issue's generation, the one whose start came
 // last, since a late report is of the run that ended. A generation the claim ran nothing at, and a
 // claim that ran nothing, name no run. A run of a step no plan step names is worked by no role.
+// Every run read is of the generation asked: the claim's open run of generation 1, which the store
+// still holds open, is no run at generation 2, where the claim ran nothing, hides neither the
+// claim's ended run there nor its open run there that started earlier, and is still its open run
+// at generation 1 beside them. Its control: RunOfClaim's `generation = $3 and claim = $2` read as
+// `claim = $2 and (run = 'open' or generation = $3)`, under which generation 2 reads the open run of
+// generation 1.
 func TestTheRunOfAClaimIsItsOpenRunElseItsLatestAtTheGeneration(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
@@ -486,6 +492,15 @@ func TestTheRunOfAClaimIsItsOpenRunElseItsLatestAtTheGeneration(t *testing.T) {
 			t.Fatalf("RunOfClaim of %s at %d: %v", token, generation, err)
 		}
 		return run, ran
+	}
+	// begin starts the run of step 1 of task at generation under keyed at at, through StartRun.
+	begin := func(tx pgx.Tx, generation uint64, task string, at time.Time) Run {
+		t.Helper()
+		place := StepPlace{Task: task, Kind: PlaceStep, Place: 1}
+		run, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", generation, task),
+			TaskPlace{Kind: PlaceStep, Position: 1}, runStart(place, keyed, at))
+		must(t, err)
+		return run
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		if _, ran := ofClaim(tx, 1, keyed); ran {
@@ -509,6 +524,24 @@ func TestTheRunOfAClaimIsItsOpenRunElseItsLatestAtTheGeneration(t *testing.T) {
 		}
 		if run, ran := ofClaim(tx, 1, "legion-legion-legion-1-tester"); ran {
 			t.Fatalf("the run of a claim that ran nothing = %+v, want none", run.Ref)
+		}
+		stale := begin(tx, 1, "c", late.Add(2*time.Hour))
+		if run, ran := ofClaim(tx, 2, keyed); ran {
+			t.Fatalf("the run of %s at generation 2 beside its open run of generation 1 = %+v of generation %d, want none: it ran nothing at generation 2", keyed, run.Ref, run.Ref.Generation())
+		}
+		if run, ran := ofClaim(tx, 1, keyed); !ran || run.Ref != stale.Ref {
+			t.Fatalf("the run of %s at generation 1 = %+v, %t; want its open run there %+v", keyed, run.Ref, ran, stale.Ref)
+		}
+		current := end(t, tx, begin(tx, 2, "a", late.Add(3*time.Hour)).Ref)
+		if run, ran := ofClaim(tx, 2, keyed); !ran || run.Ref != current.Ref || run.Mark != RunEnded {
+			t.Fatalf("the run of %s at generation 2 once its run there ended = %+v, %t; want that ended run %+v, not its open run of generation 1 %+v", keyed, run.Ref, ran, current.Ref, stale.Ref)
+		}
+		running := begin(tx, 2, "b", late.Add(time.Hour))
+		if run, ran := ofClaim(tx, 2, keyed); !ran || run.Ref != running.Ref {
+			t.Fatalf("the run of %s at generation 2 beside a later ended run there and a later open run of generation 1 = %+v, %t; want its open run of generation 2 %+v", keyed, run.Ref, ran, running.Ref)
+		}
+		if run, ran := ofClaim(tx, 1, keyed); !ran || run.Ref != stale.Ref {
+			t.Fatalf("the run of %s at generation 1 beside its runs of generation 2 = %+v, %t; want its open run of generation 1 %+v", keyed, run.Ref, ran, stale.Ref)
 		}
 	})
 }

@@ -521,6 +521,54 @@ func TestTheClaimedRecordNamesThePhaseOfTheRunItsStoredClaimRan(t *testing.T) {
 	wantCompletionRetroReport(t, current, "false")
 }
 
+// An open run of an earlier generation names no phase at the issue's generation: LEGION-208's
+// tester ran testing, step 3 of the default plan, at generation 1, and the issue was then entered
+// at generation 2 in implementing while the store still holds that run open. The claimed record
+// of the tester's claim names no completionPhase, as for any claim other than an architect's that
+// runs no run at the issue's generation, and the independent descriptor still reads false; the
+// implementer's run of generation 2 beside it reads implementing, and the record's own phase stays
+// implementing. The open runs are read back first through record.Store.OpenRuns, not the resolver
+// under test, so the case stands on the stale run the store holds. Its control:
+// record.Store.RunOfClaim's `generation = $3 and claim = $2` read as
+// `claim = $2 and (run = 'open' or generation = $3)`, under which the tester's record names
+// testing, the phase of its run of generation 1.
+func TestTheClaimedRecordNamesNoPhaseFromAnOpenRunOfAnEarlierGeneration(t *testing.T) {
+	const key = "LEGION-208"
+	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+	seedIssueAt(t, h, key, phase.Testing)
+	h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key, Project: testProject, Title: key,
+		Phase: phase.Implementing, Generation: 2, Status: "in_progress"})
+	tester := newLiveClaim(t, h, key, claim.RoleTester)
+	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+	var open []record.Run
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		open, err = record.NewStore().OpenRuns(ctx, tx, []string{key})
+		return err
+	}); err != nil {
+		t.Fatalf("read the open runs of %s: %v", key, err)
+	}
+	runs := make(map[claim.Token]string, len(open))
+	for _, run := range open {
+		at, _ := run.Phase()
+		runs[run.Claim] = "generation " + strconv.FormatUint(run.Ref.Generation(), 10) + " " + string(at)
+	}
+	if want := map[claim.Token]string{tester.token: "generation 1 testing", implementer.token: "generation 2 implementing"}; !maps.Equal(runs, want) {
+		t.Fatalf("the open runs of %s = %v, want %v: this case proves nothing", key, runs, want)
+	}
+	handler := completionMetadataHandler(h, key)
+
+	stale := recordNaming(t, handler, "192.0.2.1:1", key, tester.token, DaemonAPIVersion())
+	wantCompletionPhase(t, stale, "")
+	wantCompletionRetroReport(t, stale, "false")
+	if string(stale["phase"]) != `"implementing"` {
+		t.Fatalf("record phase = %s, want implementing: no metadata changes the issue's standing", stale["phase"])
+	}
+	current := recordNaming(t, handler, "192.0.2.1:1", key, implementer.token, DaemonAPIVersion())
+	wantCompletionPhase(t, current, "implementing")
+	wantCompletionRetroReport(t, current, "false")
+}
+
 // The retro Legion runs after a done issue's close is a task of no phase, and its implementer runs
 // no run at the generation, which the case reads back first: the claimed record names no
 // completionPhase, since no phase is guessed from the role or the done issue, and the independent

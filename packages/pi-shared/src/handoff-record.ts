@@ -26,8 +26,8 @@ import { staleGitLockNote } from "./git-lock";
  * phase out from the role or the issue's phase. A record that names none is refused before
  * Dispatch or the workspace is read (`completionPhaseOf`): a daemon before the completion-phase
  * entry (`20261207105549_completion-phase`) names none, which its upgrade cures, and a daemon from
- * that entry names none for a claim, other than an architect's, that runs no run of the issue at
- * its generation, or whose completion is of no task of the issue's plan. A
+ * that entry names none for a claim, other than an architect's, that has no run of a known phase at
+ * the issue's generation, or whose completion is of no task of the issue's plan. A
  * file-backed phase of the role's own (`FILE_BACKED`) ends with a handoff record on the issue,
  * which the worker writes with `dispatch handoff-write`; its completion reports the newest record
  * of the phase's word, `handoffId` and `handoffVersion`, read from Dispatch here. No record of the
@@ -135,9 +135,9 @@ export interface HandoffReportInput {
   /** The phase the claim's completion is of, as the daemon's record of the issue names it for the
    * claim (`completionPhase`, the record route read with `?claim=`): the phase of the run that
    * claim runs or last ran, else for an architect's claim the phase its task stands in. Absent
-   * from a daemon before the completion-phase entry, for another claim that runs no run at the
-   * issue's generation, and where the claim's completion is of no task of the issue's plan;
-   * the report is refused then (`completionPhaseOf`). */
+   * from a daemon before the completion-phase entry, for another claim that has no run of a known
+   * phase at the issue's generation, and where the claim's completion is of no task of the
+   * issue's plan; the report is refused then (`completionPhaseOf`). */
   readonly completionPhase?: LegionIssue["completionPhase"];
   /** The session's claim role: one of Legion's six, or a role of the deployment. */
   readonly role: LegionStepRole;
@@ -332,15 +332,15 @@ export async function findPushedBranchHead(input: {
  * The phase a completion is of: the daemon's `completionPhase` for the claim.
  * Its completion route reads that completion against this phase.
  * A daemon before the completion-phase entry names none and needs an upgrade.
- * A daemon from that entry names none for a claim, other than an architect's, that runs no run
- * at the issue's generation, and for a claim whose completion is of no task of the plan.
+ * A daemon from that entry names none for a claim, other than an architect's, that has no run of a
+ * known phase at the issue's generation, and for a claim whose completion is of no task of the plan.
  * Nothing here reads a phase from the role or the issue's phase: a record that names none is
  * refused, explaining both cases, before Dispatch or the workspace is read.
  */
 function completionPhaseOf(input: HandoffReportInput): LegionPhase {
   if (input.completionPhase !== undefined) return input.completionPhase;
   throw new Error(
-    `handoff_complete cannot tell which phase the ${input.role}'s completion is of: the daemon's record of the issue, which stands in ${input.phase}, names no completionPhase for this claim. A daemon before contract entry 20261207105549_completion-phase names none: upgrade the Legion daemon, then complete again. A daemon from that entry names none where this claim runs no run of the issue at its generation, or its completion is of no task of the issue's plan, which has no phase to complete`
+    `handoff_complete cannot tell which phase the ${input.role}'s completion is of: the daemon's record of the issue, which stands in ${input.phase}, names no completionPhase for this claim. A daemon before contract entry 20261207105549_completion-phase names none: upgrade the Legion daemon, then complete again. A daemon from that entry names none where this claim has no run of a known phase at the issue's generation, or its completion is of no task of the issue's plan, which has no phase to complete`
   );
 }
 

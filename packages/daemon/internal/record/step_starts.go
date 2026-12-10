@@ -561,14 +561,16 @@ func (s *Postgres) LastRunOfRole(ctx context.Context, tx pgx.Tx, issue string, g
 	return runs[0], true, nil
 }
 
-// RunOfClaim is the run of issue that token runs, and true: its open run, and where it runs none
-// open, its latest run at generation, the issue's generation, whose start wrote the latest moment,
-// a run whose start wrote none coming after every one that wrote one. It is the zero Run and false
-// where token runs no such run. A fact a claim reports names the claim and not its run, and its task
-// is the task of that run: a report while the run is open, and a late report, after the run's end,
-// of the run that ended (its task's step moved on, or a stop ended it), at the issue's generation,
-// since a run of an earlier one is no work of the issue as it stands. A claim that runs two open
-// runs, a keyed agent of two tasks, answers the one whose start came last.
+// RunOfClaim is the run of issue at generation, the issue's generation, that token runs, and true:
+// its open run there, and where it runs none open there, its latest run there, whose start wrote
+// the latest moment, a run whose start wrote none coming after every one that wrote one. It is the
+// zero Run and false where token runs no run at generation. A fact a claim reports names the claim
+// and not its run, and its task is the task of that run: a report while the run is open, and a late
+// report, after the run's end, of the run that ended (its task's step moved on, or a stop ended
+// it). A run of an earlier generation is no work of the issue as it stands, even one the store
+// still holds open, so it neither hides the claim's run at generation nor stands for one where the
+// claim ran none. A claim that runs two open runs at generation, a keyed agent of two tasks,
+// answers the one whose start came last.
 //
 // A run token runs is one that names token (Run.Claim): a start runs its step on the claim the
 // plan's agent of that step works under (StepRunClaim, PlaceAgents), a second agent of a
@@ -577,7 +579,7 @@ func (s *Postgres) LastRunOfRole(ctx context.Context, tx pgx.Tx, issue string, g
 // keyed agent of the implementer named on a tester step runs that step on the tester's claim.
 func (s *Postgres) RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (Run, bool, error) {
 	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts
-		where issue = $1 and claim = $2 and (run = 'open' or generation = $3)
+		where issue = $1 and generation = $3 and claim = $2
 		order by run = 'open' desc, started_at desc nulls last, starts desc, task, kind, place limit 1`,
 		issue, string(token), int64(generation)))
 	if err != nil {

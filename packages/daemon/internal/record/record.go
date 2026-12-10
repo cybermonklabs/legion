@@ -4452,9 +4452,10 @@ type Store interface {
 	// An empty task discovers one only where unambiguous; runs of several tasks are refused.
 	// A newer generation's run at the same place does not hide the requested generation's run.
 	LastRunOfRole(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, role claim.Role) (Run, bool, error)
-	// RunOfClaim is the run of issue that token runs, and true: its open run, else its latest run at
-	// generation; false where it runs none (Postgres.RunOfClaim). It is the run a fact a claim
-	// reports is of, whose task is the fact's task.
+	// RunOfClaim is the run of issue at generation that token runs, and true: its open run there,
+	// else its latest run there; false where it runs none at generation, whatever it runs at
+	// another (Postgres.RunOfClaim). It is the run a fact a claim reports is of, whose task is the
+	// fact's task.
 	RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (Run, bool, error)
 	// RunOfEntry reads the run of the claim's reported entry at generation, even when a newer
 	// run of that claim has started.
