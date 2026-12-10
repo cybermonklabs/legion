@@ -1858,7 +1858,11 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	if !errors.As(err, &tooLarge) {
 		return err
 	}
-	return m.publishTooLargeNotice(ctx, run.sessionID, out, msg, streamID, tooLarge)
+	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, streamID, tooLarge); err != nil {
+		return err
+	}
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 // receiptDeadline is when the oldest frame of run the session has not answered reaches the
