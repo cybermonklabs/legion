@@ -26,6 +26,11 @@
   --color-badge-info-outline: var(--color-sky-300);
   --color-badge-info-edge: var(--color-sky-200);
   --color-badge-danger-hover: var(--color-rose-200);
+  --color-diff-removed-ink: var(--color-rose-950);
+  --color-search-hit-ink: var(--color-amber-950);
+  --color-success-strong: var(--color-emerald-600);
+  --color-diff-added: var(--color-emerald-100);
+  --color-diff-added-ink: var(--color-emerald-950);
   --color-chart-empty: var(--color-slate-300);
   --color-chart-target: var(--color-slate-500);
 
@@ -127,6 +132,11 @@
     --color-badge-info-outline: var(--color-sky-800);
     --color-badge-info-edge: var(--color-sky-800);
     --color-badge-danger-hover: var(--color-rose-900);
+    --color-diff-removed-ink: var(--color-rose-100);
+    --color-search-hit-ink: var(--color-amber-100);
+    --color-success-strong: var(--color-emerald-400);
+    --color-diff-added: var(--color-emerald-900);
+    --color-diff-added-ink: var(--color-emerald-100);
     --color-chart-empty: var(--color-slate-600);
     --color-chart-target: var(--color-slate-300);
 

@@ -8,17 +8,12 @@ import {
   calloutInfoBg,
   DECISION_UNSURE_BORDER,
   DECISION_UNSURE_TEXT,
-  DIFF_ADDED_BG,
-  DIFF_ADDED_TEXT,
   DIFF_REMOVED_BG,
-  DIFF_REMOVED_TEXT,
   PROGRESS_FILL,
-  PROGRESS_FILL_DONE,
   PROGRESS_TRACK,
   pair,
   registerText,
   SEARCH_HIT_BG,
-  SEARCH_HIT_TEXT,
   STALE_BLOCK_BORDER,
   SUGGESTION_ADDED_BG,
   SUGGESTION_ADDED_TEXT,
@@ -47,6 +42,11 @@ export const FEATURE_COLORS = {
   "badge-info-outline": pair(P.SKY_300, P.SKY_800),
   "badge-info-edge": pair(P.SKY_200, P.SKY_800),
   "badge-danger-hover": pair(P.ROSE_200, P.ROSE_900),
+  "diff-removed-ink": pair(P.ROSE_950, P.ROSE_100),
+  "search-hit-ink": pair(P.AMBER_950, P.AMBER_100),
+  "success-strong": pair(P.EMERALD_600, P.EMERALD_400),
+  "diff-added": pair(P.EMERALD_100, P.EMERALD_900),
+  "diff-added-ink": pair(P.EMERALD_950, P.EMERALD_100),
   "chart-empty": pair(P.SLATE_300, P.SLATE_600),
   "chart-target": pair(P.SLATE_500, P.SLATE_300),
   "reference-line": pair(P.SKY_300),
@@ -145,6 +145,9 @@ for (const [status, [, background, foreground]] of Object.entries(ISSUE_STATUS_S
 export const askQuestionProse =
   "[&_p]:my-0 [&_p+p]:mt-2 [&_p:not(:first-child)]:text-sm [&_p:not(:first-child)]:leading-6 [&_p:not(:first-child)]:font-normal [&_p:not(:first-child)]:text-ink-secondary";
 
+/** A component whose work is all done — and whose non-external descendants all have work —
+ * renders the whole bar `progressFillDone`, a boundary against the card itself. */
+export const PROGRESS_FILL_DONE = FEATURE_COLORS["success-strong"];
 export const progressTrack = "bg-surface-muted-strong";
 export const progressFill = "bg-success";
 export const progressFillDone = "bg-success-strong";
@@ -165,6 +168,9 @@ export const suggestionAddedBg = "bg-callout-success";
 export const suggestionAddedText = "text-callout-success-body";
 export const suggestionRemovedBg = "bg-callout-danger";
 export const suggestionRemovedText = "text-badge-danger-ink";
+export const DIFF_ADDED_BG = FEATURE_COLORS["diff-added"];
+export const DIFF_ADDED_TEXT = FEATURE_COLORS["diff-added-ink"];
+export const DIFF_REMOVED_TEXT = FEATURE_COLORS["diff-removed-ink"];
 export const diffAddedBg = "bg-diff-added";
 export const diffAddedText = "text-diff-added-ink";
 export const diffRemovedBg = "bg-badge-danger-raised";
@@ -174,6 +180,7 @@ registerText("suggestion-added text", SUGGESTION_ADDED_TEXT, SUGGESTION_ADDED_BG
 registerText("suggestion-removed text", SUGGESTION_REMOVED_TEXT, SUGGESTION_REMOVED_BG);
 registerText("diff-added text", DIFF_ADDED_TEXT, DIFF_ADDED_BG);
 registerText("diff-removed text", DIFF_REMOVED_TEXT, DIFF_REMOVED_BG);
+export const SEARCH_HIT_TEXT = FEATURE_COLORS["search-hit-ink"];
 export const searchHitBg = "bg-badge-warning";
 export const searchHitText = "text-search-hit-ink";
 

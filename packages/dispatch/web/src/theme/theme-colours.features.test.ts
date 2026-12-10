@@ -22,6 +22,7 @@ import {
   exportedNames,
   type LightBlock,
   type SwatchNames,
+  swatchNames,
   tokenProblemsIn,
 } from "@legion/design/testing/theme-colour-readers";
 import * as classes from "@legion/design/theme/classes";
@@ -69,6 +70,11 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["badge-info-outline", "sky-300", "sky-800"],
   ["badge-info-edge", "sky-200", "sky-800"],
   ["badge-danger-hover", "rose-200", "rose-900"],
+  ["diff-removed-ink", "rose-950", "rose-100"],
+  ["search-hit-ink", "amber-950", "amber-100"],
+  ["success-strong", "emerald-600", "emerald-400"],
+  ["diff-added", "emerald-100", "emerald-900"],
+  ["diff-added-ink", "emerald-950", "emerald-100"],
   ["chart-empty", "slate-300", "slate-600"],
   ["chart-target", "slate-500", "slate-300"],
   ["reference-line", "sky-300"],
@@ -93,6 +99,16 @@ const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set([
   "callout-danger-title",
   "status-connected",
 ]);
+
+/** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 5 read
+ *  from `FEATURE_COLORS`. */
+const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
+  DIFF_ADDED_BG: "diff-added",
+  DIFF_ADDED_TEXT: "diff-added-ink",
+  DIFF_REMOVED_TEXT: "diff-removed-ink",
+  PROGRESS_FILL_DONE: "success-strong",
+  SEARCH_HIT_TEXT: "search-hit-ink",
+};
 
 /** The script-read tokens: those a script reads with `getComputedStyle` (the delivery charts and a
  *  collaborator's presence), in `@theme static`, each a 6-digit hex. */
@@ -386,6 +402,7 @@ const BASE_SHELL_CLASSES_EXPORTS: readonly string[] = [
 /** The baseline export names of Dispatch's `classes.ts`. */
 const BASE_CLASSES_EXPORTS: readonly string[] = [
   "issueStatusScale",
+  "PROGRESS_FILL_DONE",
   "progressTrack",
   "progressFill",
   "progressFillDone",
@@ -397,10 +414,14 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "suggestionAddedText",
   "suggestionRemovedBg",
   "suggestionRemovedText",
+  "DIFF_ADDED_BG",
+  "DIFF_ADDED_TEXT",
+  "DIFF_REMOVED_TEXT",
   "diffAddedBg",
   "diffAddedText",
   "diffRemovedBg",
   "diffRemovedText",
+  "SEARCH_HIT_TEXT",
   "searchHitBg",
   "searchHitText",
   "askBlockTint",
@@ -795,9 +816,9 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("every THEME_COLORS token matches styles.css light and dark declarations", () => {
-    // Eight Dispatch class-role tokens switch schemes; the other fourteen are fixed in both.
-    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(8);
-    expect(THEME_TOKENS).toHaveLength(22);
+    // Thirteen Dispatch class-role tokens switch schemes; the other fourteen are fixed in both.
+    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(13);
+    expect(THEME_TOKENS).toHaveLength(27);
     const problems: string[] = [];
     for (const row of THEME_TOKENS) {
       const [token, light, dark = light] = row;
@@ -816,6 +837,48 @@ describe("the colour tokens of the web app's classes", () => {
       if (!tokens.has(token))
         problems.push(`THEME_COLORS has "${token}", which the table has no row for`);
     }
+    expect(problems).toEqual([]);
+  });
+
+  test("every exported ColorPair constant in classes.ts derives from FEATURE_COLORS and matches styles.css light and dark declarations", () => {
+    const rows = new Map(THEME_TOKENS.map((row) => [row[0], row] as const));
+    const featureColors: ReadonlyMap<string, classes.ColorPair> = new Map(
+      Object.entries(classesFeature.FEATURE_COLORS)
+    );
+    const problems: string[] = [];
+    for (const [constant, token] of Object.entries(COLOR_PAIR_TOKENS)) {
+      const row = rows.get(token);
+      if (row === undefined) {
+        problems.push(`${constant}: pinned to ${token}, which the class-role table has no row for`);
+        continue;
+      }
+      const names = swatchNames(Reflect.get(classesFeature, constant));
+      if (names === undefined) {
+        problems.push(`${constant}: classes.ts exports no colour pair of that name`);
+        continue;
+      }
+      const [, light, dark = light] = row;
+      if (names.light !== light || names.dark !== dark) {
+        problems.push(
+          `${constant} is ${names.light}/${names.dark}, its token ${token} is ${light}/${dark}`
+        );
+      }
+      const pair = featureColors.get(token);
+      if (pair === undefined) {
+        problems.push(`${constant}: FEATURE_COLORS has no "${token}"`);
+      } else if (pair.light.name !== names.light || pair.dark.name !== names.dark) {
+        problems.push(
+          `${constant} is ${names.light}/${names.dark}, FEATURE_COLORS["${token}"] is ${pair.light.name}/${pair.dark.name}`
+        );
+      }
+      problems.push(...themeTokenProblems(row).map((problem) => `${constant}: ${problem}`));
+    }
+    for (const [name, value] of Object.entries(classesFeature)) {
+      if (swatchNames(value) !== undefined && !Object.hasOwn(COLOR_PAIR_TOKENS, name)) {
+        problems.push(`${name}: an exported colour pair no class-role token is pinned for`);
+      }
+    }
+    expect(Object.keys(COLOR_PAIR_TOKENS)).toHaveLength(5);
     expect(problems).toEqual([]);
   });
 

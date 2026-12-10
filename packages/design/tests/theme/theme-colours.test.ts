@@ -80,7 +80,6 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["badge-danger", "rose-100", "rose-950"],
   ["badge-danger-ink", "rose-800", "rose-300"],
   ["badge-danger-raised", "rose-100", "rose-900"],
-  ["diff-removed-ink", "rose-950", "rose-100"],
   ["dot-danger", "rose-500", "rose-400"],
   ["code-error", "white", "rose-950"],
   ["code-error-ink", "slate-900", "rose-300"],
@@ -91,16 +90,12 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["callout-warning-title", "amber-950", "amber-300"],
   ["badge-warning", "amber-100", "amber-950"],
   ["badge-warning-raised", "amber-100", "amber-900"],
-  ["search-hit-ink", "amber-950", "amber-100"],
   ["dot-warning", "amber-500", "amber-400"],
   ["success", "emerald-700", "emerald-400"],
   ["success-hover", "emerald-900", "emerald-300"],
-  ["success-strong", "emerald-600", "emerald-400"],
   ["callout-success", "emerald-50", "emerald-950"],
   ["callout-success-line", "emerald-200", "emerald-900"],
   ["callout-success-body", "emerald-800", "emerald-300"],
-  ["diff-added", "emerald-100", "emerald-900"],
-  ["diff-added-ink", "emerald-950", "emerald-100"],
   ["status-connected", "emerald-100", "emerald-950"],
   ["dot-success", "emerald-500", "emerald-400"],
   ["on-accent", "white"],
@@ -129,7 +124,7 @@ const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set([
   "status-connected",
 ]);
 
-/** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 75 read
+/** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 70 read
  *  from `THEME_COLORS` and the 6 aliases `PROGRESS_TRACK`, `PROGRESS_FILL`, `BADGE_LOW_BG`,
  *  `BADGE_LOW_TEXT`, `STATUS_OFFLINE_BG` and `STATUS_OFFLINE_TEXT`. */
 const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
@@ -171,21 +166,16 @@ const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   DANGER_TEXT: "danger",
   DECISION_UNSURE_BORDER: "warning-line",
   DECISION_UNSURE_TEXT: "warning-ink",
-  DIFF_ADDED_BG: "diff-added",
-  DIFF_ADDED_TEXT: "diff-added-ink",
   DIFF_REMOVED_BG: "badge-danger-raised",
-  DIFF_REMOVED_TEXT: "diff-removed-ink",
   FOCUS_ACCENT: "focus",
   INLINE_WARNING_TEXT: "warning-ink",
   LINK: "link",
   LINK_HOVER: "link-hover",
   PRIMARY_BUTTON_DISABLED_BG: "line-strong",
   PROGRESS_FILL: "success",
-  PROGRESS_FILL_DONE: "success-strong",
   PROGRESS_TRACK: "surface-muted-strong",
   QUOTE_BODY_TEXT: "ink-muted-strong",
   SEARCH_HIT_BG: "badge-warning",
-  SEARCH_HIT_TEXT: "search-hit-ink",
   SELECTED_CARD_BG: "callout-info",
   SELECTED_CARD_BORDER: "accent",
   STALE_BLOCK_BORDER: "warning-line",
@@ -394,7 +384,6 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "inlineWarningText",
   "PROGRESS_TRACK",
   "PROGRESS_FILL",
-  "PROGRESS_FILL_DONE",
   "TRUST_WARNING_BORDER",
   "DECISION_UNSURE_TEXT",
   "DECISION_UNSURE_BORDER",
@@ -402,12 +391,8 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "SUGGESTION_ADDED_TEXT",
   "SUGGESTION_REMOVED_BG",
   "SUGGESTION_REMOVED_TEXT",
-  "DIFF_ADDED_BG",
-  "DIFF_ADDED_TEXT",
   "DIFF_REMOVED_BG",
-  "DIFF_REMOVED_TEXT",
   "SEARCH_HIT_BG",
-  "SEARCH_HIT_TEXT",
   "BADGE_BLOCKING_BG",
   "BADGE_BLOCKING_TEXT",
   "BADGE_HIGH_BG",
@@ -755,9 +740,9 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("every THEME_COLORS token matches styles.css light and dark declarations", () => {
-    // 60 class-role tokens switch with the scheme; the other 17 are fixed in both.
-    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(60);
-    expect(THEME_TOKENS).toHaveLength(77);
+    // 55 class-role tokens switch with the scheme; the other 17 are fixed in both.
+    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(55);
+    expect(THEME_TOKENS).toHaveLength(72);
     const problems: string[] = [];
     for (const row of THEME_TOKENS) {
       const [token, light, dark = light] = row;
@@ -814,7 +799,7 @@ describe("the colour tokens of the web app's classes", () => {
         problems.push(`${name}: an exported colour pair no class-role token is pinned for`);
       }
     }
-    expect(Object.keys(COLOR_PAIR_TOKENS)).toHaveLength(81);
+    expect(Object.keys(COLOR_PAIR_TOKENS)).toHaveLength(76);
     expect(problems).toEqual([]);
   });
 

@@ -47,7 +47,6 @@
   --color-badge-danger: var(--color-rose-100);
   --color-badge-danger-ink: var(--color-rose-800);
   --color-badge-danger-raised: var(--color-rose-100);
-  --color-diff-removed-ink: var(--color-rose-950);
   --color-dot-danger: var(--color-rose-500);
   --color-code-error: var(--color-white);
   --color-code-error-ink: var(--color-slate-900);
@@ -58,16 +57,12 @@
   --color-callout-warning-title: var(--color-amber-950);
   --color-badge-warning: var(--color-amber-100);
   --color-badge-warning-raised: var(--color-amber-100);
-  --color-search-hit-ink: var(--color-amber-950);
   --color-dot-warning: var(--color-amber-500);
   --color-success: var(--color-emerald-700);
   --color-success-hover: var(--color-emerald-900);
-  --color-success-strong: var(--color-emerald-600);
   --color-callout-success: var(--color-emerald-50);
   --color-callout-success-line: var(--color-emerald-200);
   --color-callout-success-body: var(--color-emerald-800);
-  --color-diff-added: var(--color-emerald-100);
-  --color-diff-added-ink: var(--color-emerald-950);
   --color-dot-success: var(--color-emerald-500);
 
   /* The roles that are the same in both schemes: the text on an accent, the primary button, the
@@ -144,7 +139,6 @@
     --color-badge-danger: var(--color-rose-950);
     --color-badge-danger-ink: var(--color-rose-300);
     --color-badge-danger-raised: var(--color-rose-900);
-    --color-diff-removed-ink: var(--color-rose-100);
     --color-dot-danger: var(--color-rose-400);
     --color-code-error: var(--color-rose-950);
     --color-code-error-ink: var(--color-rose-300);
@@ -155,16 +149,12 @@
     --color-callout-warning-title: var(--color-amber-300);
     --color-badge-warning: var(--color-amber-950);
     --color-badge-warning-raised: var(--color-amber-900);
-    --color-search-hit-ink: var(--color-amber-100);
     --color-dot-warning: var(--color-amber-400);
     --color-success: var(--color-emerald-400);
     --color-success-hover: var(--color-emerald-300);
-    --color-success-strong: var(--color-emerald-400);
     --color-callout-success: var(--color-emerald-950);
     --color-callout-success-line: var(--color-emerald-900);
     --color-callout-success-body: var(--color-emerald-300);
-    --color-diff-added: var(--color-emerald-900);
-    --color-diff-added-ink: var(--color-emerald-100);
     --color-status-connected: var(--color-emerald-950);
     --color-dot-success: var(--color-emerald-400);
 

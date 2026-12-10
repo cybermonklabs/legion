@@ -95,7 +95,6 @@ export const THEME_COLORS = {
   "badge-danger": pair(P.ROSE_100, P.ROSE_950),
   "badge-danger-ink": pair(P.ROSE_800, P.ROSE_300),
   "badge-danger-raised": pair(P.ROSE_100, P.ROSE_900),
-  "diff-removed-ink": pair(P.ROSE_950, P.ROSE_100),
   "dot-danger": pair(P.ROSE_500, P.ROSE_400),
   "code-error": pair(P.WHITE, P.ROSE_950),
   "code-error-ink": pair(P.SLATE_900, P.ROSE_300),
@@ -106,16 +105,12 @@ export const THEME_COLORS = {
   "callout-warning-title": pair(P.AMBER_950, P.AMBER_300),
   "badge-warning": pair(P.AMBER_100, P.AMBER_950),
   "badge-warning-raised": pair(P.AMBER_100, P.AMBER_900),
-  "search-hit-ink": pair(P.AMBER_950, P.AMBER_100),
   "dot-warning": pair(P.AMBER_500, P.AMBER_400),
   success: pair(P.EMERALD_700, P.EMERALD_400),
   "success-hover": pair(P.EMERALD_900, P.EMERALD_300),
-  "success-strong": pair(P.EMERALD_600, P.EMERALD_400),
   "callout-success": pair(P.EMERALD_50, P.EMERALD_950),
   "callout-success-line": pair(P.EMERALD_200, P.EMERALD_900),
   "callout-success-body": pair(P.EMERALD_800, P.EMERALD_300),
-  "diff-added": pair(P.EMERALD_100, P.EMERALD_900),
-  "diff-added-ink": pair(P.EMERALD_950, P.EMERALD_100),
   "status-connected": pair(P.EMERALD_100, P.EMERALD_950),
   "dot-success": pair(P.EMERALD_500, P.EMERALD_400),
   "on-accent": pair(P.WHITE),
@@ -420,12 +415,9 @@ registerText(
 
 /** A component's fill bar (`done/total`): the gray track is `SURFACE_MUTED_STRONG` on the row's
  * `SURFACE` card; the fill inside it is `SUCCESS_TEXT`'s shades, a UI boundary against the track
- * (3:1, like the focus ring). A component whose work is all done — and whose non-external
- * descendants all have work — renders the whole bar `progressFillDone`, a boundary against the
- * card itself. */
+ * (3:1, like the focus ring). */
 export const PROGRESS_TRACK = SURFACE_MUTED_STRONG;
 export const PROGRESS_FILL = SUCCESS_TEXT;
-export const PROGRESS_FILL_DONE = THEME_COLORS["success-strong"];
 /** The hatched (dashed) outline every row wears while the model is not to be trusted — the last
  * import failed or the source has not been checked for two ticker intervals — paired with
  * `border-dashed`; a boundary against the row's card. */
@@ -446,13 +438,9 @@ export const SUGGESTION_ADDED_BG = THEME_COLORS["callout-success"];
 export const SUGGESTION_ADDED_TEXT = THEME_COLORS["callout-success-body"];
 export const SUGGESTION_REMOVED_BG = THEME_COLORS["callout-danger"];
 export const SUGGESTION_REMOVED_TEXT = THEME_COLORS["badge-danger-ink"];
-export const DIFF_ADDED_BG = THEME_COLORS["diff-added"];
-export const DIFF_ADDED_TEXT = THEME_COLORS["diff-added-ink"];
 export const DIFF_REMOVED_BG = THEME_COLORS["badge-danger-raised"];
-export const DIFF_REMOVED_TEXT = THEME_COLORS["diff-removed-ink"];
 
 export const SEARCH_HIT_BG = THEME_COLORS["badge-warning"];
-export const SEARCH_HIT_TEXT = THEME_COLORS["search-hit-ink"];
 
 // ---------------------------------------------------------------------------------------------
 // Badges (urgency, primary-artifact, connection status)
