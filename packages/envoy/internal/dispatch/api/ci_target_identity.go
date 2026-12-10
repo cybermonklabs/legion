@@ -162,8 +162,9 @@ func (s *server) verifyCISelectionBase(ctx context.Context, header citarget.Head
 // of its job, run and attempt are never read. Each refusal names its cause and stores nothing:
 // 403 CHECK_RUN_NOT_SHOWN or 503 CHECK_RUN_UNREADABLE for the read, 403 CHECK_RUN_NOT_THE_RUNS
 // for a job of another check run, run, attempt or head, and 409 CHECK_NOT_THIS_JOBS, or the
-// mapping's own refusal, for a check run of another job.
-func (s *server) verifyCISelectionProducer(ctx context.Context, verified *verifiedRun, id int64) error {
+// mapping's own refusal, for a check run of another job. On success it returns the mapped job;
+// the relay's verified run and attempt are also the producer's.
+func (s *server) verifyCISelectionProducer(ctx context.Context, verified *verifiedRun, id int64) (string, error) {
 	run := &verified.run
 	named := func() string {
 		return fmt.Sprintf("the snapshot names check run %d of %s as its producer", id, run.Repository)
@@ -172,27 +173,27 @@ func (s *server) verifyCISelectionProducer(ctx context.Context, verified *verifi
 	var other *githubapp.CheckRunNotTheJobsError
 	switch {
 	case errors.As(err, &other):
-		return errorf(apicode.CheckRunNotTheRuns, "%s, and %v; nothing was stored", named(), other)
+		return "", errorf(apicode.CheckRunNotTheRuns, "%s, and %v; nothing was stored", named(), other)
 	case err != nil:
-		return githubReadRefusal(err, fmt.Sprintf("the job of check run %d of %s, the selection snapshot's producer", id, run.Repository),
+		return "", githubReadRefusal(err, fmt.Sprintf("the job of check run %d of %s, the selection snapshot's producer", id, run.Repository),
 			"which says the job, the run and the attempt that wrote the snapshot", apicode.CheckRunNotShown, apicode.CheckRunUnreadable)
 	case job.RunID != run.ID:
-		return errorf(apicode.CheckRunNotTheRuns, "%s, a job of run %d as GitHub records it, and this report is of run %d: a selection is stored only from the %s job of its own run; nothing was stored",
+		return "", errorf(apicode.CheckRunNotTheRuns, "%s, a job of run %d as GitHub records it, and this report is of run %d: a selection is stored only from the %s job of its own run; nothing was stored",
 			named(), job.RunID, run.ID, selectionProducerJob)
 	case job.RunAttempt != run.Attempt:
-		return errorf(apicode.CheckRunNotTheRuns, "%s, a job of attempt %d of run %d as GitHub records it, and this report is of attempt %d: a selection is stored only from the %s job of its own attempt; nothing was stored",
+		return "", errorf(apicode.CheckRunNotTheRuns, "%s, a job of attempt %d of run %d as GitHub records it, and this report is of attempt %d: a selection is stored only from the %s job of its own attempt; nothing was stored",
 			named(), job.RunAttempt, run.ID, run.Attempt, selectionProducerJob)
 	case job.HeadSHA != verified.checkRun.HeadSHA:
-		return errorf(apicode.CheckRunNotTheRuns, "%s, a job at %s as GitHub records it, and this report's check run is at %s; nothing was stored",
+		return "", errorf(apicode.CheckRunNotTheRuns, "%s, a job at %s as GitHub records it, and this report's check run is at %s; nothing was stored",
 			named(), job.HeadSHA, verified.checkRun.HeadSHA)
 	}
 	mapped, _, err := s.jobOfCheckRunNamed(ctx, verified, id, job.Name, "the snapshot names as its producer")
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !ciJobIs(mapped, selectionProducerJob) {
-		return errorf(apicode.CheckNotThisJobs, "%s, which GitHub records as %q, a run of the job %q of %s at %s: only ci.yaml's %s job writes the snapshot its %s job sends; nothing was stored",
+		return "", errorf(apicode.CheckNotThisJobs, "%s, which GitHub records as %q, a run of the job %q of %s at %s: only ci.yaml's %s job writes the snapshot its %s job sends; nothing was stored",
 			named(), job.Name, mapped, run.Workflow, run.JobWorkflowSHA, selectionProducerJob, selectionRelayJob)
 	}
-	return nil
+	return mapped, nil
 }

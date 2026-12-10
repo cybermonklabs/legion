@@ -103,10 +103,13 @@ func (s *server) recordCISelection(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.verifyCISelectionProducer(r.Context(), verified, input.Producer.CheckRunID); err != nil {
+	producerJob, err := s.verifyCISelectionProducer(r.Context(), verified, input.Producer.CheckRunID)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	header.ProducerJob = producerJob
+	header.ProducerCheckRunID = input.Producer.CheckRunID
 	header.ComparisonHead = input.ComparisonHead
 	header.Configuration = citarget.ConfigurationKey(*input.Configuration)
 	reached := make(map[string]bool, len(input.Reached))

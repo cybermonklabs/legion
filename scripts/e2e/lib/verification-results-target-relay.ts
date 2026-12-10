@@ -75,10 +75,10 @@ export async function runRelayRows(rig: TargetRig): Promise<void> {
     await rig.proof.runCase(row.id, () => refusedRelay(rig, row.id, row.sends));
 }
 
-/** The selection reports stored with a row of label, and the job that sent each. */
+/** The selection reports stored with a row of label, with each relay and producer identity. */
 async function storedFor(rig: TargetRig, label: string): Promise<string> {
   return rig.proof.sql(
-    `select coalesce(string_agg(h.header->>'job',',' order by h.recorded_at),'') from ci_selection_reports h join ci_selection_rows r on r.report_id=h.id where h.project_key='TGT' and r.target='${label}'`
+    `select coalesce(string_agg(concat_ws('|',h.header->>'job',h.header->>'job_name',h.header->>'check_run_id',h.header->>'producer_job',h.header->>'producer_check_run_id',h.header->>'run_id',h.header->>'run_attempt'),',' order by h.recorded_at),'') from ci_selection_reports h join ci_selection_rows r on r.report_id=h.id where h.project_key='TGT' and r.target='${label}'`
   );
 }
 
@@ -88,11 +88,20 @@ async function storedRelay(rig: TargetRig): Promise<undefined> {
   const label = `//proof:${id}`;
   const issue = await proof.seedIssue("TGT", id, block("target", label));
   await actionRun({ directory: bundle(label), head: base });
-  await selection(label, source, base);
+  const relay = rig.relay();
+  await selection(label, source, base, { relay: () => relay });
   equalEvidence(
-    "the relay's stored report and its sender",
+    "the relay's stored report and verified relay and producer identities",
     await storedFor(rig, label),
-    "selection-report"
+    [
+      relay.sender,
+      relay.sender,
+      relay.checkRunId,
+      relay.producer.name,
+      relay.producer.checkRunId,
+      relay.runId,
+      relay.runAttempt,
+    ].join("|")
   );
   await outcome(issue, "target", source, "pass", { execution: "executed", base, terminal: base });
   return undefined;

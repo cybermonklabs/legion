@@ -1,9 +1,12 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 )
 
 // The check runs of a selection's two jobs in the probe's run, targetProbeRun, at attempt 1: the
@@ -85,7 +88,9 @@ func selectionRecordedComparisonRows(t *testing.T) {
 		change                    func(map[string]any, *actionsResultsRig)
 	}{
 		{name: "A1 exact tested first parent", event: "pull_request", want: http.StatusCreated},
-		{name: "R3 called relay with matching called changes check run", event: "pull_request_review", want: http.StatusCreated},
+		{name: "R3 called relay with matching called changes check run", event: "pull_request_review", want: http.StatusCreated, change: func(body map[string]any, _ *actionsResultsRig) {
+			body["producer"] = map[string]any{"job": "not-changes", "check_run_id": targetChangesCheckRun, "run_id": targetProbeRun + 1, "run_attempt": 2}
+		}},
 		{name: "R3 called changes job cannot send", event: "pull_request_review", sender: "changes", want: http.StatusConflict, code: "CHECK_NOT_THIS_JOBS"},
 		{name: "A1 caller-selected head", event: "pull_request", want: http.StatusForbidden, code: "COMMIT_NOT_THE_CHECK_RUNS", change: func(body map[string]any, _ *actionsResultsRig) { body["commit"] = actionsOtherCommit }},
 		{name: "A1 caller-selected tested tree", event: "pull_request", want: http.StatusForbidden, code: "COMMIT_NOT_THE_RUNS", change: func(body map[string]any, _ *actionsResultsRig) { body["tested_tree"] = actionsOtherCommit }},
@@ -167,13 +172,26 @@ func selectionRecordedComparisonRows(t *testing.T) {
 			}
 			if row.want == http.StatusCreated {
 				var storedHead, storedTree, storedBase, storedComparison string
+				var encoded []byte
 				var selected bool
-				err := rig.database.Pool.QueryRow(t.Context(), `select h.commit_sha,h.header->>'tested_tree',h.base_sha,coalesce(h.header->>'comparison_head',''),r.selected from ci_selection_reports h join ci_selection_rows r on r.report_id=h.id`).Scan(&storedHead, &storedTree, &storedBase, &storedComparison, &selected)
+				err := rig.database.Pool.QueryRow(t.Context(), `select h.commit_sha,h.header->>'tested_tree',h.base_sha,coalesce(h.header->>'comparison_head',''),r.selected,h.header from ci_selection_reports h join ci_selection_rows r on r.report_id=h.id`).Scan(&storedHead, &storedTree, &storedBase, &storedComparison, &selected, &encoded)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if storedHead != head || storedTree != tree || storedBase != actionsScheduleCommit || storedComparison != comparison || selected {
 					t.Fatalf("comparison provenance changed: head=%s tree=%s base=%s comparison=%s selected=%t", storedHead, storedTree, storedBase, storedComparison, selected)
+				}
+				var header citarget.Header
+				if err := json.Unmarshal(encoded, &header); err != nil {
+					t.Fatal(err)
+				}
+				relay := rig.github.checkRuns[targetRelayCheckRun]
+				producer := rig.github.jobs[targetChangesCheckRun]
+				if header.Job != selectionRelayJob || header.JobName != relay.name || header.CheckRunID != targetRelayCheckRun ||
+					header.ProducerJob != selectionProducerJob || header.ProducerCheckRunID != producer.checkRun ||
+					header.RunID != targetProbeRun || header.RunID != producer.runID || header.RunAttempt != 1 || header.RunAttempt != producer.attempt {
+					t.Fatalf("verified relay or producer identity lost: %s, want relay mapped job=%q GitHub name=%q check_run_id=%d, producer mapped job=%q (GitHub name %q) check_run_id=%d, shared run=%d attempt=%d",
+						encoded, selectionRelayJob, relay.name, targetRelayCheckRun, selectionProducerJob, producer.name, producer.checkRun, producer.runID, producer.attempt)
 				}
 			}
 		})

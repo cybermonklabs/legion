@@ -1027,6 +1027,9 @@ Dispatch reads `GET /repos/{owner}/{repo}/actions/jobs/{id}` using that check-ru
 GitHub does not document that a job id equals its check-run id; if that equality breaks, the URL check refuses the report, with no fallback.
 The record must name the relay's verified run and attempt and its check-run head, and its job name must map through the same workflow reader as the relay's check run to `changes` (or `<caller> / changes`).
 Dispatch never takes the producer's job, run or attempt from the snapshot's own words.
+Dispatch stores the verified mapped job as `producer_job` and its check-run id as `producer_check_run_id` in `ci_selection_reports.header`.
+The header's `job`, `job_name` and `check_run_id` still identify the relay; `run_id` and `run_attempt` are shared by relay and producer after verification.
+Both producer fields are optional: existing headers without them still read, and older binaries ignore them.
 A missing job, a mismatched check-run URL, another run, attempt, head or job, and a report from any job but the relay are each refused with their cause and store nothing.
 
 ## ci-ok's classes are read off each job's if
