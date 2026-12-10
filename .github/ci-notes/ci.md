@@ -2417,8 +2417,7 @@ this head runs them, to the frozen shell script's verdicts case for case
 change to any package of the daemon needs it, and as a step of the test job, which runs whole,
 it would run beside thirty-odd shell
 harnesses and the Bun suites of scripts/ that cannot see that change. Fail-open with typecheck,
-test, daemon-go and plugin-pack, for the reason #the-fail-open-jobs-and-what-they-buy-while-changes-is-broken gives, and as this step
-ran while it was one of the test job's.
+test, daemon-go and plugin-pack, for the reason #the-fail-open-jobs-and-what-they-buy-while-changes-is-broken gives.
 
 ## What the docs job builds, and why it declares no timeout-minutes
 
