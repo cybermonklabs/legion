@@ -619,6 +619,7 @@ filegroup(
         "//.github/actions/bazel-test:all_files",
         "//.github/actions/bun-test-reports-upload:all_files",
         "//.github/actions/ci-ok-report:all_files",
+        "//.github/actions/ci-unit-result:all_files",
         "//.github/actions/dispatch-results:all_files",
         "//.github/actions/go-cpu-report:all_files",
         "//.github/actions/go-cpu-start:all_files",
@@ -756,6 +757,7 @@ filegroup(
         "//packages/daemon/internal/testnats:all_files",
         "//packages/daemon/internal/testnkeys:all_files",
         "//packages/daemon/internal/testpg:all_files",
+        "//packages/daemon/internal/testpg/pgplan:all_files",
         "//packages/daemon/internal/testpg/testdb:all_files",
         "//packages/daemon/internal/testport:all_files",
         "//packages/daemon/internal/testrank:all_files",
@@ -763,6 +765,7 @@ filegroup(
         "//packages/daemon/internal/testtypes:all_files",
         "//packages/daemon/internal/testwait:all_files",
         "//packages/daemon/internal/textcheck:all_files",
+        "//packages/daemon/internal/textcheck/claimwalk:all_files",
         "//packages/daemon/internal/timewords:all_files",
         "//packages/daemon/internal/tlsalert:all_files",
         "//packages/daemon/internal/treelifecycle:all_files",
@@ -804,6 +807,8 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:all_files",
         "//packages/envoy/cmd/natstail:all_files",
         "//packages/envoy/cmd/spec-check:all_files",
+        "//packages/envoy/consumernames:all_files",
+        "//packages/envoy/consumernames/pgstore:all_files",
         "//packages/envoy/deploy/scripts:all_files",
         "//packages/envoy/dispatchblocks:all_files",
         "//packages/envoy/dispatchbody:all_files",
@@ -1044,6 +1049,7 @@ filegroup(
         "//packages/envoy/internal/fileowner:all_files",
         "//packages/envoy/internal/fixtureenv:all_files",
         "//packages/envoy/internal/fold:all_files",
+        "//packages/envoy/internal/forcedorder:all_files",
         "//packages/envoy/internal/ghrename:all_files",
         "//packages/envoy/internal/githubappjwt:all_files",
         "//packages/envoy/internal/githubtest:all_files",
@@ -1217,8 +1223,9 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The workspace files go list reads, for the test that runs it (textcheck_go_list_test), and the
-# worker image's build, which copies them.
+# The workspace files go list reads, for the tests that run it (textcheck_go_list_test,
+# textcheck_claims_walk_test and claimwalk_go_list_test), and the worker image's build, which
+# copies them.
 # keep
 exports_files(
     [
@@ -1229,6 +1236,7 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
+        "//packages/daemon/internal/textcheck/claimwalk:__pkg__",
     ],
 )
 
