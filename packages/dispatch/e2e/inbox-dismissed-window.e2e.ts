@@ -107,6 +107,126 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     await expect(row(page, selected)).toBeFocused();
 
     // In a modal drawer the same scroll leaves the focus on the drawer itself.
+    // DIAG ONLY, never pushed: who scrolls, focuses or moves the scroll position from here on.
+    page.on("console", (message) => {
+      if (message.text().startsWith("DIAG")) console.log(`PAGE ${message.text()}`);
+    });
+    await page.addInitScript(() => {
+      const describe = (el: unknown): string => {
+        if (!(el instanceof Element)) return String(el);
+        const attrs = ["data-testid", "role", "aria-label", "data-inbox-row", "data-control"]
+          .map((name) => (el.hasAttribute(name) ? `${name}=${el.getAttribute(name)}` : ""))
+          .filter(Boolean)
+          .join(" ");
+        return `<${el.tagName.toLowerCase()} ${attrs} class=${String(el.getAttribute("class")).slice(0, 40)}>`;
+      };
+      const stack = () => (new Error().stack ?? "").split("\n").slice(2, 9).join(" <- ");
+      const log = (what: string) =>
+        console.debug(`DIAG ${Math.round(performance.now())} ${what}`);
+      const top = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+      if (top?.set !== undefined && top.get !== undefined) {
+        const { get, set } = top;
+        Object.defineProperty(Element.prototype, "scrollTop", {
+          configurable: true,
+          get() {
+            return get.call(this);
+          },
+          set(value: number) {
+            log(`set scrollTop ${describe(this)} from ${get.call(this)} to ${value} ${stack()}`);
+            set.call(this, value);
+          },
+        });
+      }
+      for (const name of ["scrollTo", "scrollBy", "scroll", "scrollIntoView"] as const) {
+        const original = Element.prototype[name] as (...args: unknown[]) => void;
+        Element.prototype[name] = function (this: Element, ...args: unknown[]) {
+          log(`${name} ${describe(this)} ${JSON.stringify(args)} ${stack()}`);
+          return original.apply(this, args);
+        } as never;
+      }
+      const focus = HTMLElement.prototype.focus;
+      HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions) {
+        log(`focus ${describe(this)} ${JSON.stringify(options ?? null)} ${stack()}`);
+        return focus.call(this, options);
+      };
+      // Between the focus on the drawer and its next scroll: every element of the drawer whose
+      // height changed, every one that left, and every mutation in it.
+      let snap: { rects: [Element, number, number][]; top: number } | null = null;
+      const mutations: string[] = [];
+      new MutationObserver((records) => {
+        if (snap === null) return;
+        for (const record of records) {
+          if (mutations.length >= 60) break;
+          if (!(record.target instanceof Element) || !record.target.closest('[data-testid="inbox-drawer"]'))
+            continue;
+          mutations.push(
+            `${record.type} ${describe(record.target)} ${record.attributeName ?? ""} +${record.addedNodes.length} -${record.removedNodes.length} ${[...record.removedNodes].map((node) => describe(node)).join(",").slice(0, 200)}`
+          );
+        }
+      }).observe(document, { attributes: true, childList: true, subtree: true });
+      // The drawer's windowed list: its spacer, its top in the drawer and its drawn rows.
+      const listState = () => {
+        const drawer = document.querySelector('[data-testid="inbox-drawer"]');
+        const list = drawer?.querySelector("ul.flex.flex-col");
+        if (drawer == null || !(list instanceof HTMLElement)) return "no list";
+        const rows = [...list.querySelectorAll("[data-inbox-row]")];
+        const top = list.getBoundingClientRect().top - drawer.getBoundingClientRect().top + drawer.scrollTop;
+        const firstRow = rows[0];
+        const lastRow = rows.at(-1);
+        return `list padTop=${list.style.paddingTop} padBottom=${list.style.paddingBottom} top=${top} rows=${rows.length} first=${firstRow?.getAttribute("data-inbox-row")}@${firstRow === undefined ? "" : firstRow.getBoundingClientRect().top - drawer.getBoundingClientRect().top + drawer.scrollTop} last=${lastRow?.getAttribute("data-inbox-row")} heights=${[...new Set(rows.map((row) => row.getBoundingClientRect().height))].join(",")}`;
+      };
+      new MutationObserver((records) => {
+        for (const record of records) {
+          if (record.target instanceof HTMLUListElement && record.target.closest('[data-testid="inbox-drawer"]')) {
+            log(`ul ${record.type} ${record.attributeName ?? ""} +${record.addedNodes.length} -${record.removedNodes.length} ${listState()}`);
+          }
+        }
+      }).observe(document, { attributes: true, attributeFilter: ["style"], childList: true, subtree: true });
+      document.addEventListener(
+        "scroll",
+        (event) => {
+          const target = event.target;
+          const at = target instanceof Element ? target.scrollTop : window.scrollY;
+          log(`scroll event ${describe(target)} at ${at} ${listState()}`);
+          if (snap !== null && target instanceof Element && target.matches('[data-testid="inbox-drawer"]')) {
+            const changed: string[] = [];
+            for (const [el, top, height] of snap.rects) {
+              if (!el.isConnected) {
+                if (height > 0) changed.push(`gone ${describe(el)} top=${top} h=${height}`);
+                continue;
+              }
+              const rect = el.getBoundingClientRect();
+              if (Math.abs(rect.height - height) > 1)
+                changed.push(`${describe(el)} h ${height} -> ${rect.height} top ${top} -> ${rect.top}`);
+            }
+            log(`after fallback: scrollTop ${snap.top} -> ${at}; ${changed.length} changed:\n  ${changed.slice(0, 60).join("\n  ")}\n mutations:\n  ${mutations.join("\n  ")}`);
+            snap = null;
+            mutations.length = 0;
+          }
+        },
+        true
+      );
+      document.addEventListener(
+        "focusin",
+        (event) => {
+          log(`focusin ${describe(event.target)} ${listState()}`);
+          const target = event.target;
+          if (target instanceof Element && target.matches('[data-testid="inbox-drawer"]')) {
+            snap = {
+              rects: [...target.querySelectorAll("*")]
+                .slice(0, 6000)
+                .map((el) => {
+                  const rect = el.getBoundingClientRect();
+                  return [el, rect.top, rect.height] as [Element, number, number];
+                }),
+              top: target.scrollTop,
+            };
+            mutations.length = 0;
+          }
+        },
+        true
+      );
+    });
     await page.goto("/agents");
     await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
