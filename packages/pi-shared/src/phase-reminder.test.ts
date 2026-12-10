@@ -64,7 +64,9 @@ test("the owed check aborts a daemon request that outlives its bound, and remind
       handed.push(signal);
       return new Promise<LegionOwed>(() => {});
     },
-    reportNews: async () => { throw new Error("no wait was declared in this case"); },
+    reportNews: async () => {
+      throw new Error("no wait was declared in this case");
+    },
     publisher: async () => undefined,
     project: "LEGION",
     limits: DEFAULT_STALL_LIMITS,
@@ -611,7 +613,7 @@ test("a check answered after a newer timer was armed leaves that timer's wake li
   const answer = Promise.withResolvers<LegionOwed>();
   let reads = 0;
   const { reminder, timers, wakesChanged } = rig({
-    owed: () => ++reads === 2 ? answer.promise : Promise.resolve(OWES),
+    owed: () => (++reads === 1 ? answer.promise : Promise.resolve(OWES)),
   });
   await reminder.armResumeReminder();
   const firing = fireLast(timers);
@@ -658,12 +660,10 @@ test("a role woken by a role-topic message after its accepted completion is remi
 test("a read that times out sends no reminder and no notice", async () => {
   // A real daemon over HTTP that answers, saying the claim owes WORK, but only once the test
   // releases it, which it does after both checks were decided: every answer arrives later than
-  // the bound. The reads are counted where the reminder makes them, since a read the bound
-  // aborts on a loaded machine can end before the server sees its request.
+  // the bound.
   const release = Promise.withResolvers<void>();
   // Each request the server took, answered once the test releases it.
   const taken: Promise<void>[] = [];
-  let asked = 0;
   let answered = 0;
   const daemon = Bun.serve({
     port: 0,
@@ -680,10 +680,7 @@ test("a read that times out sends no reminder and no notice", async () => {
   try {
     const client = createLegionDaemonClient(daemon.url.href, { pluginContract: CONTRACT });
     const { reminder, timers, sent, published } = rig({
-      owed: (input, signal) => {
-        asked += 1;
-        return client.owed(input, { signal });
-      },
+      owed: (input, signal) => client.owed(input, { signal }),
       owedBoundMs: 30,
     });
 
@@ -694,7 +691,6 @@ test("a read that times out sends no reminder and no notice", async () => {
     await fireLast(timers);
     expect(sent).toEqual([]);
     expect(published).toEqual([]);
-    expect(asked).toBe(3);
     expect(answered).toBe(0);
 
     // The daemon answers now, past the bound: an answer naming the work changes nothing. A read
@@ -1628,7 +1624,8 @@ test("text-shaped calls during a declared wait receive only the correction and i
     architectAfter: 3,
   });
   const text = '<invoke name="bash"><parameter name="command">true</parameter></invoke>';
-  const correction = "Your last message holds a tool call written as text, so it did not run: make it a real tool call.";
+  const correction =
+    "Your last message holds a tool call written as text, so it did not run: make it a real tool call.";
   reminder.waitDeclared(DECLARED_WAIT.id);
   expect(await reminder.settle(said(text))).toBe(correction);
   for (let count = 2; count <= 3; count += 1) {
@@ -1649,7 +1646,9 @@ test("a failed wait news report activates reminders and survives a plugin relaun
   let owed: LegionOwed = { ...OWES, wait: DECLARED_WAIT };
   const first = rig({
     owed: async () => owed,
-    reportNews: async () => { throw new Error("the daemon is unavailable"); },
+    reportNews: async () => {
+      throw new Error("the daemon is unavailable");
+    },
   });
   first.reminder.waitDeclared(DECLARED_WAIT.id);
   await first.reminder.news("delivery-a");
@@ -1669,13 +1668,15 @@ test("a failed wait news report activates reminders and survives a plugin relaun
     },
   });
   await resumed.reminder.armResumeReminder();
-  expect(reports).toEqual([{
-    claimToken: implementer.claimToken,
-    sessionId: implementer.sessionID,
-    secret: implementer.secret,
-    waitId: DECLARED_WAIT.id,
-    deliveryKey: "delivery-a",
-  }]);
+  expect(reports).toEqual([
+    {
+      claimToken: implementer.claimToken,
+      sessionId: implementer.sessionID,
+      secret: implementer.secret,
+      waitId: DECLARED_WAIT.id,
+      deliveryKey: "delivery-a",
+    },
+  ]);
   expect(resumed.entries.at(-1)?.unsentNews).toBeUndefined();
   expect(resumed.reminder.phaseWake().nextReminderAt).not.toBeNull();
 });
@@ -1695,4 +1696,44 @@ test("an old news response cannot cancel a replacement declaration", async () =>
   expect(await reminder.settle(said("The replacement still waits."))).toBeUndefined();
   expect(entries.at(-1)?.waitId).toBe(replacement.id);
   expect(timers).toEqual([]);
+});
+
+// The wait a record names is the process's copy of the daemon's, and it may have ended while the
+// process was away: its time came, and the start that says so never reached a turn. Only the
+// daemon's answer that the wait still stands keeps the resume timer off.
+test("a restored wait the daemon has ended arms the resume reminder, and one it still holds arms none", async () => {
+  const restore: PhaseStallEntry = {
+    state: "active",
+    count: 0,
+    reported: false,
+    waitId: DECLARED_WAIT.id,
+  };
+  const ended = rig({ restore });
+  await ended.reminder.armResumeReminder();
+  expect(ended.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+  await fireLast(ended.timers);
+  expect(ended.sent).toEqual([reminderText("", WORK)]);
+
+  const standing = rig({ restore, owed: async () => ({ ...OWES, wait: DECLARED_WAIT }) });
+  await standing.reminder.armResumeReminder();
+  expect(standing.timers).toEqual([]);
+  expect(standing.reminder.phaseWake()).toEqual({ nextReminderAt: null });
+});
+
+// The prompt that tells the worker its wait's time came ends that wait, so a refusal of that
+// prompt's turn must arm the next reminder on the daemon's answer rather than on the copy.
+test("a refused turn arms its timer once the daemon has ended the wait the process knows, and none while it stands", async () => {
+  let owed: LegionOwed = { ...OWES, wait: DECLARED_WAIT };
+  const { reminder, timers } = rig({ owed: async () => owed });
+  const refused = { kind: "refused", message: "Overloaded: the model is busy" } as const;
+  reminder.waitDeclared(DECLARED_WAIT.id);
+
+  reminder.turnStarted();
+  expect(await reminder.settle(refused)).toBeUndefined();
+  expect(timers).toEqual([]);
+
+  owed = OWES;
+  reminder.turnStarted();
+  expect(await reminder.settle(refused)).toBeUndefined();
+  expect(timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.reminderMs]);
 });

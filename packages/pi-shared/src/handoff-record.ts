@@ -260,7 +260,7 @@ export function paneHandoffReport(
       completionPhase: issue.completionPhase,
       stepRole: issue.stepRole,
       pullRequest: issue.pullRequest,
-      step: issue.step,
+      ...(issue.step === undefined ? {} : { step: issue.step }),
       role,
       env,
       latestHandoff: paneLatestOwnHandoff(file, env, cwd, session, userAgent),

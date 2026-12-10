@@ -1,6 +1,6 @@
 # The steps read captured for the Steps model's state table
 
-Each `<row>.json` here is the answer of the real route `GET /api/v1/issues/{key}/steps` for one row of the state table of the Steps model while two tasks run (`steps-model.test.ts`, one test for each row).
+Each `<row>.json` in `../fixtures/` is the answer of the real route `GET /api/v1/issues/{key}/steps` for one row of the state table of the Steps model while two tasks run (`steps-model.test.ts`, one test for each row).
 The answers were captured on 2026-11-28 from Dispatch at `main` `f16e32b476bf`, over a PostgreSQL 18.7 database, by `TestCaptureTheStepsReadOfEachStateTableRow` (`packages/envoy/internal/dispatch/api/steps_capture_test.go`).
 Each row seeds its own issue through the route's own writes, as the daemon writes them: `PUT /api/v1/issues/{key}/plans/{id}` and `PUT /api/v1/issues/{key}/steps/{id}` over the daemon's credential, and then reads the steps as a person.
 Ids, times and issue keys are the test's own.
@@ -24,7 +24,7 @@ GOWORK=off DISPATCH_TEST_DATABASE_URL=<a Postgres server URL> STEPS_CAPTURE_DIR=
 ```
 
 The test skips unless `STEPS_CAPTURE_DIR` is set, and writes one `<row>.json` there for each row.
-Copy the files here, and from `packages/dispatch` run `bunx biome format --write web/src/features/steps/testdata`: the test indents with `json.Indent`, and the repository's formatter writes a short array on one line.
+Copy the files to `../fixtures/`, and from `packages/dispatch` run `bunx biome format --write web/src/features/steps/fixtures`: the test indents with `json.Indent`, and the repository's formatter writes a short array on one line.
 Each file's value is the captured one; only the layout of those arrays differs from the bytes the test wrote.
 
 ## What the route answers now that the files lack

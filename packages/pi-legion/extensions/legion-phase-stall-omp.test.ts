@@ -13,8 +13,8 @@ import {
 import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder";
 import { PHASE_STALL_ENTRY } from "@legion/pi-shared/phase-stall";
 import {
-  call,
   type Cleanup,
+  call,
   deleteRelayCapturingStreams,
   type LegionPane,
   type LegionPaneOptions,
@@ -2307,7 +2307,10 @@ test.skipIf(skip)(
           }),
         ],
         [{ type: "text", text: "The check has not finished." }],
-        [{ type: "text", text: "The daemon prompt changes no work." }],
+        () => {
+          expect(news).toEqual([]);
+          return [{ type: "text", text: "The daemon prompt changes no work." }];
+        },
         [{ type: "text", text: "The check result arrived." }],
         COMPLETE,
         [{ type: "text", text: "The work is complete." }],
@@ -2318,7 +2321,13 @@ test.skipIf(skip)(
           LEGION_STALL_REMINDER_MS: String(delay),
           LEGION_STALL_RESUME_MS: String(delay),
         },
-        settledWhen: SETTLED_WITH_NO_WAKE,
+        settledWhen: {
+          ...SETTLED_WITH_NO_WAKE,
+          quiet: {
+            ms: 3 * delay,
+            why: "the declaration must stay quiet beyond the real child process's reminder delay",
+          },
+        },
         answer: (url, body) => {
           if (url.pathname === "/legion/v1/claims/wait") {
             expect(body.waitingOn).toBe("the check result");
@@ -2352,12 +2361,7 @@ test.skipIf(skip)(
         },
         prompt: [
           "Implement STALL-2.",
-          async () => {
-            // Fake timers cannot advance the clock in the real omp child process.
-            await Bun.sleep(3 * delay);
-            expect(news).toEqual([]);
-            return "Daemon status prompt: continue only the work already given.";
-          },
+          "Daemon status prompt: continue only the work already given.",
           async (scene) => {
             // This quiet-interval proof must span the child's real reminder delay.
             await Bun.sleep(3 * delay);

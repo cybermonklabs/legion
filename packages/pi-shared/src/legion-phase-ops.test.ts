@@ -1050,8 +1050,7 @@ test("a root architect's report of the retro it owns, carrying plan_rating and p
   const { ops, routes, posted, lookups } = runtime(
     { ...implementer, role: "architect" },
     stateAtPhase("retro"),
-    undefined,
-    RETRO_REPORT
+    { report: RETRO_REPORT }
   );
   const reason = "The plan fit the work.";
   await expect(
@@ -2750,10 +2749,18 @@ test("declare_wait posts its own claim and session, then tells the host the retu
   const posted: { route: string; body: unknown }[] = [];
   const declared: string[] = [];
   const wait = {
-    id: "wait-a", issue: "LEGION-208", generation: 1, task: "a",
-    kind: "step", position: 1, attempt: 1, claim: implementer.claimToken,
-    waitingOn: "the check result", declaredAt: "2026-12-09T12:00:00Z",
-    wakeAt: "2026-12-09T13:00:00Z", takenEntry: 1,
+    id: "wait-a",
+    issue: "LEGION-208",
+    generation: 1,
+    task: "a",
+    kind: "step",
+    position: 1,
+    attempt: 1,
+    claim: implementer.claimToken,
+    waitingOn: "the check result",
+    declaredAt: "2026-12-09T12:00:00Z",
+    wakeAt: "2026-12-09T13:00:00Z",
+    takenEntry: 1,
   };
   const daemon = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
@@ -2765,20 +2772,30 @@ test("declare_wait posts its own claim and session, then tells the host the retu
       return Response.json({ wait });
     }) as typeof fetch,
   });
-  await expect(executePhaseOp(
-    { ...ops, daemon, waitDeclared: (id) => declared.push(id) },
-    { op: "declare_wait", waiting_on: "the check result", wake_at: wait.wakeAt }
-  )).resolves.toEqual({ wait });
-  expect(posted).toEqual([{
-    route: "/legion/v1/claims/wait",
-    body: {
-      claimToken: implementer.claimToken,
-      sessionId: implementer.sessionID,
-      secret: implementer.secret,
-      waitingOn: "the check result",
-      wakeAt: wait.wakeAt,
+  await expect(
+    executePhaseOp(
+      {
+        ...ops,
+        daemon,
+        onWaitDeclared: (id) => {
+          declared.push(id);
+        },
+      },
+      { op: "declare_wait", waiting_on: "the check result", wake_at: wait.wakeAt }
+    )
+  ).resolves.toEqual({ wait });
+  expect(posted).toEqual([
+    {
+      route: "/legion/v1/claims/wait",
+      body: {
+        claimToken: implementer.claimToken,
+        sessionId: implementer.sessionID,
+        secret: implementer.secret,
+        waitingOn: "the check result",
+        wakeAt: wait.wakeAt,
+      },
     },
-  }]);
+  ]);
   expect(declared).toEqual([wait.id]);
 });
 
@@ -2786,10 +2803,17 @@ test("declare_wait rejects missing fields before a request or a host declaration
   for (const fields of [{}, { waiting_on: "the result" }, { wake_at: "2026-12-09T13:00:00Z" }]) {
     const { ops, routes } = runtime();
     const declared: string[] = [];
-    await expect(executePhaseOp(
-      { ...ops, waitDeclared: (id) => declared.push(id) },
-      { op: "declare_wait", ...fields }
-    )).rejects.toThrow();
+    await expect(
+      executePhaseOp(
+        {
+          ...ops,
+          onWaitDeclared: (id) => {
+            declared.push(id);
+          },
+        },
+        { op: "declare_wait", ...fields }
+      )
+    ).rejects.toThrow();
     expect(routes).toEqual([]);
     expect(declared).toEqual([]);
   }

@@ -96,7 +96,10 @@ export async function answerLegionTool(
   signal?: AbortSignal,
 ): Promise<unknown> {
   const answer = await executeLegionTool(
-    { ...runtime, ...(hooks.waitDeclared === undefined ? {} : { onWaitDeclared: hooks.waitDeclared }) },
+    {
+      ...runtime,
+      ...(hooks.waitDeclared === undefined ? {} : { onWaitDeclared: hooks.waitDeclared }),
+    },
     args,
     signal,
   )
