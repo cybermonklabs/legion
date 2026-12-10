@@ -129,7 +129,7 @@ func buildDisplayTrees(count int, build func(index int)) {
 
 // shapeBuilt shapes one row of a response that reads its texts where they stand rather than
 // from the table: a write's own answer, which carries the text the request has just written and
-// stored the tree of, and a cut or a piece of a stored text a read answers - an edge's excerpt, an
+// stores the tree of, and a cut or a piece of a stored text a read answers - an edge's excerpt, an
 // Inbox row's subject, an ambiguous id's candidate first line, a string inside a handoff's body -
 // which no writer stores a tree of. The shaping is the shaping every read uses, over a reader of
 // its own that is resolved before the row is handed back (builtDisplayTrees).

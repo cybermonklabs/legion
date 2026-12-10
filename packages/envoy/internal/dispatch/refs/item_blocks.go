@@ -372,12 +372,17 @@ func ReadItemIndex(ctx context.Context, q store.Queryer, kind ItemKind, itemID s
 }
 
 // ItemIndexRead is ReadItemIndex with its first read, the item's state row, queued on a batch
-// (QueueItemIndex) that its caller sends with other reads in one round trip.
+// (QueueItemIndex) that its caller sends with other reads in one round trip, and with the reads
+// after it queued there too where the caller asked for the whole index (QueueWholeItemIndex).
 type ItemIndexRead struct {
 	kind   ItemKind
 	tables itemTables
 	itemID string
 	state  itemState
+	// whole says the item's blocks and their mentions were queued beside its state row, and
+	// index holds what those two reads found.
+	whole bool
+	index ItemIndex
 }
 
 // QueueItemIndex queues in b the first read of ReadItemIndex for comment, message or ask itemID,
@@ -396,11 +401,49 @@ func QueueItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead,
 	return read, nil
 }
 
+// QueueWholeItemIndex is QueueItemIndex with every read of ReadItemIndex queued in b, in its
+// order: the state row, the item's blocks, and their mentions (for an ask, with the targets of its
+// own references, HeldRefs). The two reads after the state go out before it is known, so they run
+// whatever it says, and Index answers what they found only where it says a block-aware build
+// indexed the item, as ReadItemIndex reads them only then: an item never indexed holds no block
+// and no mention, so for it they are two statements of the batch that find nothing. Once the
+// caller has sent b, Index reads nothing more.
+func QueueWholeItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead, error) {
+	read, err := QueueItemIndex(b, kind, itemID)
+	if err != nil {
+		return nil, err
+	}
+	read.whole = true
+	b.Queue(storedItemBlocksStatement(read.tables), itemID).Query(func(rows pgx.Rows) error {
+		var err error
+		if read.index.stored, read.index.excerpts, err = scanStoredItemBlocks(rows, kind, itemID); err != nil {
+			return fmt.Errorf("read the blocks of %s %s: %w", kind, itemID, err)
+		}
+		return nil
+	})
+	query, args, refsRead := heldItemBlockLinksQuery(kind, read.tables, itemID)
+	b.Queue(query, args...).Query(func(rows pgx.Rows) error {
+		var err error
+		if read.index.held, read.index.refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
+			return err
+		}
+		read.index.refsRead = refsRead
+		return nil
+	})
+	return read, nil
+}
+
 // Index is what ReadItemIndex answers, once the batch QueueItemIndex queued the state read on has
 // run. As ReadItemIndex does, it reads the item's blocks and their mentions in q only when that
-// state says a block-aware build indexed the item, so an item never indexed costs no more read.
+// state says a block-aware build indexed the item, so an item never indexed costs no more read;
+// a read QueueWholeItemIndex queued has read them already, and reads nothing in q.
 func (r *ItemIndexRead) Index(ctx context.Context, q store.Queryer) (ItemIndex, error) {
-	return readIndexOf(ctx, q, r.kind, r.tables, r.itemID, r.state)
+	if !r.whole || !r.state.indexed {
+		return readIndexOf(ctx, q, r.kind, r.tables, r.itemID, r.state)
+	}
+	index := r.index
+	index.state = r.state
+	return index, nil
 }
 
 // readIndexOf is the item's index given its state row: the blocks it holds and their mentions,
@@ -939,28 +982,42 @@ func scanItemState(row pgx.Row, kind ItemKind, tables itemTables, itemID string)
 // question's references after them (PlanAskParts), and plans that against these rows rather than
 // a read of its own (ItemIndex.HeldRefs).
 func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
-	query, args := `
-		select block_id, kind, to_kind, to_id from `+tables.refs+` where `+tables.item+` = $1::uuid
-	`, []any{itemID}
-	if kind == ItemAsk {
-		query = `
-			select block_id, kind, to_kind, to_id from ask_block_refs where ask_id = $1::uuid
-			union all
-			select null, null, to_kind, to_id from refs where from_kind = 'ask' and from_id = $2 and to_kind = any($3)
-		`
-		args, read = []any{itemID, itemID, nodeKinds}, true
-	}
+	query, args, read := heldItemBlockLinksQuery(kind, tables, itemID)
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("read the block mentions of %s %s: %w", kind, itemID, err)
 	}
+	if held, refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
+		return nil, nil, false, err
+	}
+	return held, refs, read, nil
+}
+
+// heldItemBlockLinksQuery is heldItemBlockLinks' statement and its arguments, and whether it
+// reads the targets of the item's own references too, which it does for an ask alone.
+func heldItemBlockLinksQuery(kind ItemKind, tables itemTables, itemID string) (query string, args []any, refsRead bool) {
+	if kind == ItemAsk {
+		return `
+			select block_id, kind, to_kind, to_id from ask_block_refs where ask_id = $1::uuid
+			union all
+			select null, null, to_kind, to_id from refs where from_kind = 'ask' and from_id = $2 and to_kind = any($3)
+		`, []any{itemID, itemID, nodeKinds}, true
+	}
+	return `
+		select block_id, kind, to_kind, to_id from ` + tables.refs + ` where ` + tables.item + ` = $1::uuid
+	`, []any{itemID}, false
+}
+
+// scanHeldItemBlockLinks reads the rows heldItemBlockLinksQuery's statement returns: the block
+// mentions, and apart from them each row that names no block, a target of the item's own refs.
+func scanHeldItemBlockLinks(rows pgx.Rows, kind ItemKind, itemID string) ([]itemBlockLink, []Target, error) {
 	defer rows.Close()
-	held, refs = []itemBlockLink{}, []Target{}
+	held, refs := []itemBlockLink{}, []Target{}
 	for rows.Next() {
 		var blockID, linkKind *string
 		var target Target
 		if err := rows.Scan(&blockID, &linkKind, &target.Kind, &target.ID); err != nil {
-			return nil, nil, false, fmt.Errorf("scan a block mention of %s %s: %w", kind, itemID, err)
+			return nil, nil, fmt.Errorf("scan a block mention of %s %s: %w", kind, itemID, err)
 		}
 		if blockID == nil || linkKind == nil {
 			refs = append(refs, target)
@@ -969,9 +1026,9 @@ func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, tab
 		held = append(held, itemBlockLink{blockID: *blockID, kind: *linkKind, target: target})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, false, fmt.Errorf("read the block mentions of %s %s: %w", kind, itemID, err)
+		return nil, nil, fmt.Errorf("read the block mentions of %s %s: %w", kind, itemID, err)
 	}
-	return held, refs, read, nil
+	return held, refs, nil
 }
 
 // queueStateLock queues the item's state row, the first statements of the index's write phase:
@@ -991,14 +1048,25 @@ func (i ItemIndexing) queueStateLock(b *store.WriteBatch) {
 // removed ones, the most recently removed first, so Align's first untaken match prefers the block
 // in place and, among removed blocks of equal text, the last removed.
 func storedItemBlocks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Stored, map[string]string, error) {
-	rows, err := q.Query(ctx, `
-		select block_id, type, text_sha256, coalesce(position, -1), excerpt from `+tables.blocks+`
-		where `+tables.item+` = $1::uuid
-		order by position nulls last, removed_at desc, length(block_id), block_id
-	`, itemID)
+	rows, err := q.Query(ctx, storedItemBlocksStatement(tables), itemID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the blocks of %s %s: %w", kind, itemID, err)
 	}
+	return scanStoredItemBlocks(rows, kind, itemID)
+}
+
+// storedItemBlocksStatement is storedItemBlocks' read over tables, $1 the item's id.
+func storedItemBlocksStatement(tables itemTables) string {
+	return `
+		select block_id, type, text_sha256, coalesce(position, -1), excerpt from ` + tables.blocks + `
+		where ` + tables.item + ` = $1::uuid
+		order by position nulls last, removed_at desc, length(block_id), block_id
+	`
+}
+
+// scanStoredItemBlocks reads the rows storedItemBlocksStatement returns: every block, and the
+// excerpt of each current one by its id.
+func scanStoredItemBlocks(rows pgx.Rows, kind ItemKind, itemID string) ([]itemblocks.Stored, map[string]string, error) {
 	defer rows.Close()
 	stored := []itemblocks.Stored{}
 	excerpts := map[string]string{}

@@ -5,13 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // requireStoredTree fails unless the table holds the display tree of text, in the latest mode a
@@ -30,18 +31,14 @@ func requireStoredBodyTree(t *testing.T, database *store.Store, what, text strin
 	requireStoredTreeIn(t, database, pmdoc.DisplayBody, what, text)
 }
 
-// requireStoredTreeIn is requireStoredTree in mode.
+// requireStoredTreeIn is requireStoredTree in mode. It asks once the stores of trees the servers on
+// database hand their background work have run (storedTreeIn).
 func requireStoredTreeIn(t *testing.T, database *store.Store, mode pmdoc.DisplayMode, what, text string) {
 	t.Helper()
 	if text == "" {
 		t.Fatalf("%s: the test's text is empty, which has no tree and stores no row", what)
 	}
-	key := texttrees.Key{Sum: pmdoc.TextSum(text), Mode: mode}
-	stored, err := texttrees.New(database.Pool).ReadKeys(context.Background(), []texttrees.Key{key})
-	if err != nil {
-		t.Fatalf("%s: read the stored tree: %v", what, err)
-	}
-	tree, held := stored[key]
+	tree, held := storedTreeIn(t, database, mode, text)
 	if !held {
 		t.Fatalf("%s: the table holds no display tree of %q in mode %d", what, text, mode)
 	}
@@ -50,10 +47,11 @@ func requireStoredTreeIn(t *testing.T, database *store.Store, mode pmdoc.Display
 	}
 }
 
-// Every write of a stored text stores that text's display tree, in the one request that wrote it:
-// a comment, its edit, a message, an ask with its options, an ask's edit, an answer, a
-// resolution's reason, a review's reason and a document version's markdown. Each is driven through
-// the routes a client calls, so what the row is compared with is what the write stored.
+// Every write of a stored text stores that text's display tree, through the store the one request
+// that wrote it hands the server's background work (storeTreesDetached): a comment, its edit, a
+// message, an ask with its options, an ask's edit, an answer, a resolution's reason, a review's
+// reason and a document version's markdown. Each is driven through the routes a client calls, so
+// what the row is compared with is what the write stored.
 func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -241,7 +239,8 @@ func TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts(t *testing.T) {
 		previousTwo = "Wait for the *rehearsal*"
 		answer      = "Shipping, as the event says."
 	)
-	directServer(deps).storeEventDisplayTrees(context.Background(), []model.Event{{
+	served := directServer(deps)
+	served.storeEventDisplayTrees(context.Background(), []model.Event{{
 		Type: "ask.edited",
 		Payload: map[string]any{
 			"question": question,
@@ -253,6 +252,8 @@ func TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts(t *testing.T) {
 			"previous_answer": map[string]string{"text": answer},
 		},
 	}})
+	// The store runs on the server's background work (storeTreesDetached).
+	served.detached.wait()
 	for what, text := range map[string]string{
 		"the question an event carries":         question,
 		"an option label an event carries":      label,
@@ -285,6 +286,91 @@ func TestAWriteWhoseTreeCannotBeStoredStillSucceeds(t *testing.T) {
 	}
 	// And the read answers the tree all the same, built from the markdown as it always was.
 	requireDisplayTree(t, handler, "/api/v1/issues/"+issue.Key+"/comments", "0.body", "0.body_tree")
+}
+
+// A write hands the store of its display trees to the server's background work and answers
+// without waiting for it (storeTreesDetached), so a read of what it wrote answers the same bytes
+// before the tree is stored as after, and carries the tree the write's own answer carried. Each
+// store is held at its start (beforeTreeStore) while an answer and a comment are written and each
+// is read right after its write: the table holds no tree of the answer's text or of the comment's
+// body then. Once the stores are let go and have run, it holds the tree both answers carried, and
+// the same reads answer the same bytes.
+func TestAWrittenTextReadsTheSameBeforeItsTreeIsStoredAsAfter(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "HELD", "Trees stored behind their writes", "# Spec\n\nWritten here.\n")
+	ask := createChangeableAsk(t, handler, issue.Key)
+	// The setup's own stores have run before the stores are held, and the hold is set before the
+	// first request it holds.
+	awaitQuietDatabase(t, database, false)
+	release := make(chan struct{})
+	var released sync.Once
+	releaseStores := func() { released.Do(func() { close(release) }) }
+	t.Cleanup(releaseStores)
+	served.beforeTreeStore = func() { <-release }
+
+	write := func(target string, body any, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		request := newDispatchRequest(t, http.MethodPost, target, body, "alice")
+		request.Header.Set(displayTreesHeader, "1")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != status {
+			t.Fatalf("POST %s: status=%d body=%s", target, response.Code, response.Body.String())
+		}
+		return response
+	}
+	answerText := unshownText("Shipping **now**, with the tree's store held.")
+	commentBody := unshownText("A **comment** posted with the tree's store held.")
+	answered := write("/api/v1/asks/"+ask.ID+"/answer",
+		map[string]any{"selected": []string{"Ship"}, "text": answerText}, http.StatusOK)
+	posted := write("/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": commentBody}, http.StatusCreated)
+	reads := []struct {
+		name, target, treePath string
+		written                *httptest.ResponseRecorder
+		writtenPath            string
+		mode                   pmdoc.DisplayMode
+		text                   string
+	}{
+		{"the answered ask", "/api/v1/asks/" + ask.ID, "ask.answer.text_tree", answered, "answer.text_tree", pmdoc.DisplayLatest, answerText},
+		{"the posted comment", "/api/v1/comments/" + decodeBody[model.Comment](t, posted).ID, "comment.body_tree", posted, "body_tree", pmdoc.DisplayBody, commentBody},
+	}
+	before := make([][]byte, len(reads))
+	for index, read := range reads {
+		before[index] = treesRequest(t, handler, read.target, true).Body.Bytes()
+	}
+	for _, read := range reads {
+		if _, stored := tableTreeIn(t, database, read.mode, read.text); stored {
+			t.Fatalf("%s: the table holds the tree of %q while every store of a tree is held: its write stored it on its request", read.name, read.text)
+		}
+	}
+
+	releaseStores()
+	awaitQuietDatabase(t, database, false)
+	for index, read := range reads {
+		stored, held := storedTreeIn(t, database, read.mode, read.text)
+		if !held {
+			t.Fatalf("%s: the table holds no tree of %q once the stores have run", read.name, read.text)
+		}
+		after := treesRequest(t, handler, read.target, true)
+		if !bytes.Equal(after.Body.Bytes(), before[index]) {
+			t.Errorf("%s answered before its tree was stored\n\t%s\nand after\n\t%s", read.name, before[index], after.Body.Bytes())
+		}
+		tree, held := valueAt(t, after, read.treePath)
+		if !held {
+			t.Fatalf("%s carries no %s:\n\t%s", read.name, read.treePath, after.Body.Bytes())
+		}
+		written, held := valueAt(t, read.written, read.writtenPath)
+		if !held {
+			t.Fatalf("the write of %s answered no %s:\n\t%s", read.name, read.writtenPath, read.written.Body.Bytes())
+		}
+		if !bytes.Equal(tree, written) {
+			t.Errorf("%s: the read's %s is\n\t%s\nand the write's %s\n\t%s", read.name, read.treePath, tree, read.writtenPath, written)
+		}
+		if want := sameShape(t, stored); !bytes.Equal(tree, want) {
+			t.Errorf("%s: the read's %s is\n\t%s\nand the stored tree\n\t%s", read.name, read.treePath, tree, want)
+		}
+	}
 }
 
 // A delete takes a post's text off every read of it, and the text's display tree with it. The

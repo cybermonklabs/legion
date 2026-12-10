@@ -554,19 +554,29 @@ func planReplaceCounted(
 // the answer it carries - read through r, the Reader of the write that holds the ask's text,
 // and returns the plan, which writes nothing (refs.PlanAskParts), with the index it planned
 // against. It plans against what the index holds: as the transaction's own queued writes of the
-// same ask leave it, when there is one, else as read in tx; and it records what this one leaves
-// for a later plan of the same ask. A version write that moves an open approval request and then
-// answers it plans the one ask's parts twice, and the answer takes a revision of its own because
-// it runs against the move's rows rather than the stored ones.
+// same ask leave it, when there is one, else as read in tx, which the ledger's read phase may
+// have read ahead (Ledger.QueueAskReads); and it records what this one leaves for a later plan of
+// the same ask. A version write that moves an open approval request and then answers it plans the
+// one ask's parts twice, and the answer takes a revision of its own because it runs against the
+// move's rows rather than the stored ones.
 func planAskPartIndex(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, at time.Time) (refs.ItemIndexing, refs.ItemIndex, error) {
 	ledger := queueFor(ctx, tx)
 	index, held := refs.ItemIndex{}, false
+	var ahead *refs.ItemIndexRead
 	if ledger != nil {
-		index, held = ledger.askParts[ask.ID]
+		if index, held = ledger.askParts[ask.ID]; !held {
+			ahead = ledger.partReads[ask.ID]
+			delete(ledger.partReads, ask.ID)
+		}
 	}
 	if !held {
 		var err error
-		if index, err = refs.ReadItemIndex(ctx, tx, refs.ItemAsk, ask.ID); err != nil {
+		if ahead != nil {
+			index, err = ahead.Index(ctx, tx)
+		} else {
+			index, err = refs.ReadItemIndex(ctx, tx, refs.ItemAsk, ask.ID)
+		}
+		if err != nil {
 			return refs.ItemIndexing{}, refs.ItemIndex{}, fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 		}
 	}

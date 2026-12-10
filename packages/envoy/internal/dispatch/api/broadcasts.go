@@ -262,8 +262,8 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	sending := detachedFrom(r.Context())
 	s.detached.goDetached(func() { s.deliverBroadcast(sending, sends, delivery, actor) })
-	// The send's own answer carries the body it has just stored the tree of, so it is read where
-	// it stands rather than from the table.
+	// The send's own answer carries the body whose tree it stores, so it is read where it stands
+	// rather than from the table.
 	shapeBuilt(wantsDisplayTrees(r), created.attachTrees)
 	WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: created, Excluded: excluded})
 }

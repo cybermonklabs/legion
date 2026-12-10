@@ -59,28 +59,31 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// also write the answer into the spec through its room, in the answer's own transaction, and
 	// the change, made once that room is unloaded, first loads the document in a read-only
 	// transaction of its own. A round trip is one query or one whole batch (roundTrips), so the
-	// statements a batch holds count once there.
+	// statements a batch holds count once there. The answers read the ask after its owner's lock in
+	// one batch, with the transaction's now() in the ask's own row (readTransitionAsk), and no
+	// write stores its display trees on its request: the server's background work stores them
+	// (storeTreesDetached), on a context this trace does not count.
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             11,
 		"bearer-get-ask":             9,
 		expertPressColdComments:      5,
-		"cookie-post-answer":         40,
-		"cookie-post-comment":        35,
-		expertPressSendName:          37,
-		expertPressBlockAnswer:       62,
-		expertPressBlockAnswerChange: 66,
-		expertPressAskReply:          38,
+		"cookie-post-answer":         37,
+		"cookie-post-comment":        34,
+		expertPressSendName:          36,
+		expertPressBlockAnswer:       59,
+		expertPressBlockAnswerChange: 64,
+		expertPressAskReply:          37,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             11,
 		"bearer-get-ask":             9,
 		expertPressColdComments:      5,
-		"cookie-post-answer":         19,
-		"cookie-post-comment":        11,
-		expertPressSendName:          22,
-		expertPressBlockAnswer:       34,
-		expertPressBlockAnswerChange: 37,
-		expertPressAskReply:          12,
+		"cookie-post-answer":         11,
+		"cookie-post-comment":        10,
+		expertPressSendName:          21,
+		expertPressBlockAnswer:       26,
+		expertPressBlockAnswerChange: 30,
+		expertPressAskReply:          11,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {
@@ -142,8 +145,12 @@ func seedSmallExpertPress(t *testing.T, rig *expertPressRig, commentBody string)
 	return issueKey, askID
 }
 
+// forgetExpertPressCommentTree deletes the stored tree of body, once the store of it that body's
+// write handed the server's background work (storeTreesDetached) has run, so a later read of
+// body finds no tree in the table.
 func forgetExpertPressCommentTree(t *testing.T, database *store.Store, body string) {
 	t.Helper()
+	awaitQuietDatabase(t, database, false)
 	sum := pmdoc.TextSum(body)
 	if _, err := database.Pool.Exec(t.Context(), `delete from text_trees where sum = $1`, sum[:]); err != nil {
 		t.Fatalf("forget the comment's stored tree: %v", err)

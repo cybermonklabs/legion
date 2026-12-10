@@ -529,7 +529,9 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	}
 	nothingOwed(t, database)
 	// Every display tree the corpus's writes stored goes, so the reads find the cache cold, as a
-	// seed written by psql leaves it, and each read stores the trees it builds.
+	// seed written by psql leaves it, and each read stores the trees it builds. The writes hand
+	// their stores to the server's detached work (storeTreesDetached), which has run first.
+	served.detached.wait()
 	if _, err := database.Pool.Exec(context.Background(), `delete from text_trees`); err != nil {
 		t.Fatalf("empty the display-tree cache: %v", err)
 	}

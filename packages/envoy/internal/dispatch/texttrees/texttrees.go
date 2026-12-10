@@ -72,8 +72,7 @@ type ModeTree struct {
 	Tree json.RawMessage
 }
 
-// ModeText is a text paired with the display mode it is read and stored in (Table.StoreModes,
-// StoreModesFor).
+// ModeText is a text paired with the display mode it is read and stored in (Table.StoreModes).
 type ModeText struct {
 	Mode pmdoc.DisplayMode
 	Text string
@@ -96,12 +95,13 @@ func ModeOfKind(kind string) pmdoc.DisplayMode {
 	return pmdoc.DisplayLatest
 }
 
-// StoreFor stores the display trees of texts read in mode through st's pool, under the one policy
-// every path that writes a stored text keeps (api's storeDisplayTrees and storeBodyDisplayTrees,
-// docs' storeVersionTrees, architecture's storeComponentTrees): the store stands behind that
-// write's own commit, never inside its transaction, and what it answers is logged by its caller
-// under a subject of that caller's and changes no answer, because a tree that cannot be stored
-// costs a later reader a markdown read and nothing more.
+// StoreFor stores the display trees of texts read in mode through st's pool, under the policy
+// every path that writes a stored text keeps (docs' storeVersionTrees, architecture's
+// storeComponentTrees, and api's writes, which run their Store on a goroutine of the server's
+// background work): the store stands behind that write's own commit, never inside its
+// transaction, and what it answers is logged by its caller under a subject of that caller's and
+// changes no answer, because a tree that cannot be stored costs a later reader a markdown read and
+// nothing more.
 //
 // It stores nothing and answers nil in the two cases that are no failure. There is no text to
 // store; or the caller still holds a pooled connection, where taking a second one is the
@@ -114,15 +114,6 @@ func StoreFor(ctx context.Context, st *store.Store, mode pmdoc.DisplayMode, text
 		return nil
 	}
 	return For(st).Store(ctx, mode, texts...)
-}
-
-// StoreModesFor is StoreFor for a batch whose texts span more than one display mode, storing
-// every row in one statement (Table.StoreModes).
-func StoreModesFor(ctx context.Context, st *store.Store, texts []ModeText) error {
-	if len(texts) == 0 || store.HoldsPooledConnection(ctx) {
-		return nil
-	}
-	return For(st).StoreModes(ctx, texts)
 }
 
 // Store reads each of texts for display in mode and stores the trees (StoreModeTrees).

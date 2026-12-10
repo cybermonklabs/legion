@@ -56,8 +56,18 @@ func storedBodyTreeOf(t *testing.T, database *store.Store, text string) (json.Ra
 
 // storedTreeIn is storedTreeOf in one named mode: a past version's tree is stored in the version
 // mode, a body's in the body mode and every other in the latest one, and one text's modes are rows
-// of their own.
+// of their own. It asks once the work the servers on database run past their requests has ended
+// (awaitQuietDatabase): a write and a read each hand the store of their trees to that work
+// (storeTreesDetached), so what either stored is in the table only once that work has run.
 func storedTreeIn(t *testing.T, database *store.Store, mode pmdoc.DisplayMode, text string) (json.RawMessage, bool) {
+	t.Helper()
+	awaitQuietDatabase(t, database, false)
+	return tableTreeIn(t, database, mode, text)
+}
+
+// tableTreeIn is storedTreeIn without the wait: the tree the table holds of text in mode as it
+// stands, for a test that holds the stores of trees (beforeTreeStore) while it asks.
+func tableTreeIn(t *testing.T, database *store.Store, mode pmdoc.DisplayMode, text string) (json.RawMessage, bool) {
 	t.Helper()
 	key := texttrees.Key{Sum: pmdoc.TextSum(text), Mode: mode}
 	stored, err := texttrees.New(database.Pool).ReadKeys(context.Background(), []texttrees.Key{key})
@@ -134,6 +144,9 @@ func TestAReadOfAnUnstoredTextBuildsItsTreeAndStoresIt(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	commentBody := unshownText("A body *no* row holds a tree of yet, read the long way.")
 	key := commentingIssue(t, handler, "UNSTR", commentBody)
+	// The write hands the store of its tree to the server's background work, which runs before
+	// the rows go.
+	awaitBackgroundWrites(t, served)
 	if _, err := database.Pool.Exec(context.Background(), `delete from text_trees`); err != nil {
 		t.Fatalf("drop the stored trees: %v", err)
 	}
@@ -238,6 +251,9 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 			t.Fatalf("create the comment %q: status=%d body=%s", body, created.Code, created.Body.String())
 		}
 	}
+	// The writes hand the stores of their trees to the server's background work, which has run
+	// before the read is counted.
+	awaitQuietDatabase(t, database, false)
 	counter.take()
 
 	response := countedTreesRead(t, handler, "/api/v1/issues/"+issue.Key+"/comments")
@@ -292,6 +308,7 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 	}
 
 	served.storeBodyDisplayTrees(context.Background(), "the same texts outside it", body)
+	served.detached.wait()
 	if _, stored := storedBodyTreeOf(t, database, body); !stored {
 		t.Errorf("the same store outside the transaction stored no tree of %q", body)
 	}

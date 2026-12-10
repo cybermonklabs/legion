@@ -1503,14 +1503,11 @@ var (
 // refresh - holds its owner's lock first, so two transitions of the same ask, and a reply against
 // a transition, run one after the other, and the ask read here holds still until this transaction
 // ends. (The boot's restoration of decided wordings, docs.RestoreDecidedWordings, runs before the
-// server serves anything.)
+// server serves anything.) A transition reads the same row in a batch of its own reads
+// (readTransitionAsk).
 func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, string, error) {
 	var scope *string
-	ask, err := scanAskRow(tx.QueryRow(ctx, `
-		select `+askRowColumns+`, `+askScopeColumn+`
-		`+askRowFrom+askScopeJoin+`
-		where a.id = $1
-	`, id), &scope)
+	ask, err := scanAskRow(tx.QueryRow(ctx, askForTransitionSelect+askForTransitionFrom, id), &scope)
 	if err != nil {
 		return model.Ask{}, "", err
 	}
@@ -1519,6 +1516,17 @@ func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string)
 	}
 	return ask, deref(scope), nil
 }
+
+// askForTransitionSelect and askForTransitionFrom are readAskForTransition's statement either side
+// of where a caller adds a column of its own: the ask's row and its scope, $1 the ask's id.
+var (
+	askForTransitionSelect = `
+		select ` + askRowColumns + `, ` + askScopeColumn
+	askForTransitionFrom = `
+		` + askRowFrom + askScopeJoin + `
+		where a.id = $1
+	`
+)
 
 func (s *server) attachOpenedEventIDs(
 	ctx context.Context,
