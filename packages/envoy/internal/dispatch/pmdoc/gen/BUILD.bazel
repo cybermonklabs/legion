@@ -18,8 +18,9 @@ bun_script_test(
 # internal/dispatch/pmdoc/gen` from packages/envoy, which checks every generator script, those
 # the fixture check does not run among them. gen/engine.ts and gen/gen.ts import the proof
 # editor's headless and reading entry points, whose sources import @legion/contracts and its
-# Dispatch API modules (GEN_API writes them in the copy, as bun install's postinstall writes them
-# in a checkout); tsconfig.json maps no path of a package it resolves through that package's
+# Dispatch API modules. The root postinstall writes them, and the install of
+# bazel/bun/repositories.bzl does not run it (--ignore-scripts), so GEN_API writes them in the
+# copy first. tsconfig.json maps no path of a package it resolves through that package's
 # manifest, so the proof editor's sources are read through its exports.
 bun_script_test(
     name = "typecheck",

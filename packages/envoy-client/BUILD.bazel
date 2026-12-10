@@ -256,6 +256,10 @@ bun_test(
         # doc-edit` sends for a paragraph inside a requirement lands the markdown inside that
         # requirement, which the server's own Go rows of that route cannot show for the CLI.
         ("typed_block_insert", "src/__tests__/typed-block-insert.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
+        # A retired document over the same real CLI and real Dispatch: the CLI reads a document the
+        # pre-mortem conversion retired by its slug, its whole id and a pinned version, and prints
+        # that it is retired, while the issue's lists leave it out and a write to it is refused.
+        ("retired_document_read", "src/__tests__/retired-document-read.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
         ("result_role", "src/__tests__/result-role.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
     ]
 ]

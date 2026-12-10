@@ -419,13 +419,16 @@ def unit_command(command):
 
 def flag_words(text):
     """The words of text as `read -r -a` splits a line: the first line alone, split on spaces and
-    tabs, no word empty; an unresolved Actions expression is kept intact inside its word."""
+    tabs, no word empty; complete Actions expression spans from the shared scanner stay intact
+    inside their word."""
     line = text.split("\n", 1)[0]
     if "${{" not in line:
         return [word for word in re.split(r"[ \t]+", line) if word]
-    from ci_router_outputs import EMBEDDED
+    from ci_router_outputs import substitute_embedded
 
-    return [match.group(0) for match in re.finditer(r"(?:" + EMBEDDED.pattern + r"|[^ \t])+", line, re.S)]
+    # Equal-length masks hide expression whitespace and preserve offsets into the original line.
+    masked = substitute_embedded(line, lambda span: "_" * (span[3] - span[0]))
+    return [line[word.start():word.end()] for word in re.finditer(r"[^ \t]+", masked)]
 
 
 def output(pairs):
