@@ -630,10 +630,11 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 
 // reportMigration reports one migration that conn applied, from start until now, to the
 // migrationtime observer: the database conn's configuration names, the migration's version and
-// name, and whether err says it failed. Where no observer is set, as in every production process,
-// it returns before it reads anything, so a runner pays one atomic load and allocates nothing;
-// conn.Config() is read only for an observer, since pgx answers it with a copy of the
-// configuration.
+// name, and whether err says it failed. Exec and ExecNonTransactional call it only where their own
+// migrationtime.Observed check answered true, so where no observer is set, as in every production
+// process, a runner pays that one atomic load and allocates nothing. Its own check returns before
+// conn.Config() is read where the observer was cleared since the caller's; pgx answers
+// conn.Config() with a copy of the configuration.
 func reportMigration(conn *pgx.Conn, migration Migration, start time.Time, err error) {
 	if !migrationtime.Observed() {
 		return

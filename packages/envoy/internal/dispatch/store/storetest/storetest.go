@@ -901,7 +901,7 @@ const leftOpenQueryShown = 200
 // Postgres has ended them; any session listed then is one the Fill left open, and it fails at
 // once.
 //
-// Only a Fill is checked. A migrate, this tree's runner (migrateWith) or an OpenFrom
+// Only a Fill is checked. A migrate, this tree's runner (migrateOver) or an OpenFrom
 // caller's, closes connections no pool records: the runner closes the ones it takes out of its
 // pool for a migration that runs outside a transaction, and an OpenFrom caller's migrate opens its
 // own from the URL. The check could not tell their backends, still ending, from a session left
