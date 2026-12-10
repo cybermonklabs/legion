@@ -276,7 +276,7 @@ The candidate may remain unmerged.
 - Give genuine jobs only `contents: read`, `checks: read` and `id-token: write`.
   Pass the runner's `GITHUB_TOKEN` as an environment variable.
   Keep `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` available to the driver.
-  The helper requests a genuine token for its proof-only audience after the candidate build.
+  After the candidate build, the helper requests a genuine token for the candidate's audience (Caller command, below).
   It never changes the candidate's GitHub issuer or verifier.
   Outbound HTTPS to GitHub's API and Actions issuer must work.
   The helper also requires the default public Go module proxy and checksum database, `proxy.golang.org` and `sum.golang.org`.
@@ -317,9 +317,16 @@ bun "$DRIVER_CHECKOUT/packages/envoy-client/test/actions-result-proof.ts" \
   --sandbox-commit "$WORKFLOW_SURFACE_COMMIT" \
   --checked-ancestor "$FIXTURE_ANCESTOR_COMMIT" --check "$FIXTURE_CHECK_ID" \
   --probe-context "$PROBE_CONTEXT" --default-branch main \
-  --audience dispatch-actions-result-proof \
   --receipt "$RECEIPT_DIRECTORY/$PROBE_CONTEXT.json"
 ```
+
+The command passes no `--audience`.
+The token's audience is then the candidate's canonical `DISPATCH_SERVER_URL`, its loopback `http://127.0.0.1:<port>`, and the helper sets no audience setting on the candidate.
+A candidate that takes GitHub Actions tokens takes one minted for its `DISPATCH_SERVER_URL`.
+An explicit `--audience`, which must not be empty, reaches the candidate as `DISPATCH_RESULTS_OIDC_AUDIENCE`, for a candidate that reads that setting.
+When it is an `http` or `https` origin as Dispatch writes one, with no path, user, query or fragment, a lowercase scheme and host and no default port, the helper also passes it as `DISPATCH_SERVED_ORIGINS`, so a candidate that takes a token minted for a served address takes it too.
+One trailing slash is trimmed from such an origin, in the token's audience and in both settings.
+Its host must not be `127.0.0.1`, the host of `DISPATCH_SERVER_URL`, since Dispatch refuses to start with a served address on that host.
 
 For `nonancestor`, `offdefault` and `checkrun-mismatch`, also pass:
 
