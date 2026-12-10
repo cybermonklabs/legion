@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import { createHeadlessProof } from "@legion/proof-editor/headless";
-import { EditorState, type ProseMirrorNode } from "@legion/proof-editor/testing";
+import {
+  EditorState,
+  listTabTransaction,
+  type ProseMirrorNode,
+  TextSelection,
+} from "@legion/proof-editor/testing";
 
 import { gfmItems } from "../../__tests__/markdown-list-items";
 import { listenListTyping, listTabEdit, listTypingEdit } from "./textarea-list-tab";
@@ -13,11 +18,9 @@ import {
 
 const engine = createHeadlessProof();
 
-/** What the Proof editor holds and writes when `typed` is typed at the start of the first
- *  paragraph of the list item `index`, counted in document order, of `doc`: whether that
- *  paragraph was empty, and the Markdown the editor then writes. */
-async function typeInItem(doc: ProseMirrorNode, index: number, typed: string) {
-  const proof = await engine;
+/** Where the first paragraph of the list item `index`, counted in document order, of `doc`
+ *  starts, and whether that paragraph is empty. */
+function firstParagraph(doc: ProseMirrorNode, index: number) {
   let seen = 0;
   let found: { readonly at: number; readonly empty: boolean } | undefined;
   doc.descendants((node, position) => {
@@ -29,9 +32,18 @@ async function typeInItem(doc: ProseMirrorNode, index: number, typed: string) {
     return false;
   });
   if (found === undefined) throw new Error(`No list item ${index} opens with a paragraph`);
+  return found;
+}
+
+/** What the Proof editor holds and writes when `typed` is typed at the start of the first
+ *  paragraph of the list item `index`, counted in document order, of `doc`: whether that
+ *  paragraph was empty, and the Markdown the editor then writes. */
+async function typeInItem(doc: ProseMirrorNode, index: number, typed: string) {
+  const proof = await engine;
+  const { at, empty } = firstParagraph(doc, index);
   const state = EditorState.create({ doc, schema: proof.schema });
-  const saved = proof.serializeMarkdown(state.apply(state.tr.insertText(typed, found.at)).doc);
-  return { empty: found.empty, saved };
+  const saved = proof.serializeMarkdown(state.apply(state.tr.insertText(typed, at)).doc);
+  return { empty, saved };
 }
 
 /** `typeInItem` in the document the Proof editor opens `markdown` as. */
@@ -39,34 +51,18 @@ async function editorTyping(markdown: string, index: number, typed: string) {
   return typeInItem((await engine).parseMarkdown(markdown), index, typed);
 }
 
-/** `typeInItem` in the document the Proof editor opens `markdown` as after its Tab on the list
- *  item `index`, counted in document order. The item before it ends with no sublist, so Tab
- *  (`sinkListItem`) puts the item, with all it holds, in a new list of its own list's kind at the
- *  end of that item, which keeps every item's place in document order. */
+/** `typeInItem` in the document the Proof editor opens `markdown` as after its own Tab
+ *  (`listTabTransaction`) with the caret at the start of the first paragraph of the list item
+ *  `index`, counted in document order. Tab moves that item into the item before it, which keeps
+ *  every item's place in document order. */
 async function editorTabTyping(markdown: string, index: number, typed: string) {
   const proof = await engine;
   const doc = proof.parseMarkdown(markdown);
-  let seen = 0;
-  let found: { at: number; item: number; list: ProseMirrorNode } | undefined;
-  doc.descendants((node, position, parent, item) => {
-    if (found !== undefined) return false;
-    if (node.type.name !== "list_item" || seen++ !== index) return true;
-    if (parent !== null) found = { at: doc.resolve(position).before(), item, list: parent };
-    return false;
-  });
-  if (found === undefined || found.item === 0) throw new Error(`No list item ${index} to sink`);
-  const { at, item, list } = found;
-  const previous = list.child(item - 1);
-  if (previous.lastChild?.type === list.type) throw new Error(`Item ${index - 1} ends with a list`);
-  const sublist = list.type.create(null, list.child(item));
-  const items: ProseMirrorNode[] = [];
-  list.forEach((child, _offset, place) => {
-    if (place === item - 1) items.push(previous.copy(previous.content.addToEnd(sublist)));
-    else if (place !== item) items.push(child);
-  });
-  const state = EditorState.create({ doc, schema: proof.schema });
-  const tabbed = state.tr.replaceWith(at, at + list.nodeSize, list.type.create(list.attrs, items));
-  return typeInItem(tabbed.doc, index, typed);
+  const selection = TextSelection.create(doc, firstParagraph(doc, index).at);
+  const state = EditorState.create({ doc, schema: proof.schema, selection });
+  const tab = listTabTransaction(state, false);
+  if (tab === undefined || !tab.docChanged) throw new Error(`Tab moves no list item ${index}`);
+  return typeInItem(tab.doc, index, typed);
 }
 
 /** `text` with `edit` made to it, and where the caret then stands. */
