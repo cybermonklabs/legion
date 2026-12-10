@@ -26,7 +26,7 @@ type provisioning struct {
 	// inputs are the inputs the table is declared for (topology.DeclaredFor).
 	inputs topology.Inputs
 	// replicas is the copies every store and every declared consumer takes, 0 while no option
-	// names them (fixtureReplicas).
+	// names them (the server's own count, reconcile.Copies).
 	replicas int
 	// maxBytesCap is the largest byte limit a row keeps, 0 for none (WithMaxBytesCap).
 	maxBytesCap int64
@@ -36,13 +36,18 @@ type provisioning struct {
 }
 
 // WithInputs declares the table for inputs (topology.DeclaredFor), each unset input at its
-// default, in place of topology.DefaultInputs.
+// default, in place of topology.DefaultInputs. Its copies are not taken: WithReplicas or the
+// server's own count (reconcile.Copies) sets them.
 func WithInputs(inputs topology.Inputs) ProvisionOption {
 	return func(p *provisioning) { p.inputs = inputs }
 }
 
 // WithReplicas gives every store and every declared consumer n copies, at least 1, in place of the
-// fixture's own count (fixtureReplicas): a cluster of other than three servers names its own count.
+// count the server takes (reconcile.Copies, the count `envoy-infra topology apply` takes): 1 on a
+// lone server and the table's three on a cluster. A cluster of other than three servers names its
+// own count, since a client reads no count of a cluster's members: this package's members
+// advertise no client URL (clusterConfig's no_advertise), and JetStream's account info names none.
+// The rows' inputs digest carries the count (topology.InputsDigest).
 func WithReplicas(n int) ProvisionOption {
 	return func(p *provisioning) { p.replicas = max(n, 1) }
 }
@@ -126,48 +131,17 @@ func rowMaxBytes(row *topology.Store) *int64 {
 	}
 }
 
-// setReplicas gives row and each of its declared consumers n copies.
-func setReplicas(row *topology.Store, n int) {
-	switch {
-	case row.Bucket != nil:
-		row.Bucket.Replicas = n
-	case row.ObjectStore != nil:
-		row.ObjectStore.Replicas = n
-	default:
-		row.Stream.Replicas = n
-	}
-	for i := range row.Consumers {
-		row.Consumers[i].Config.Replicas = n
-	}
-}
-
-// fixtureReplicas is the copies every store takes on the server conn reaches when no option names
-// them: 1 on a lone server, which refuses a create of more than one copy (stream_replicas_test.go
-// in internal/bus, TestARefusedStreamNamesTheSettingsItCarried), and 0, the table's own three
-// copies, on a cluster: every cluster of this module's tests that takes the table has three
-// servers. A cluster of another size names its count (WithReplicas), since a client reads no count
-// of a cluster's members: this package's members advertise no client URL (clusterConfig's
-// no_advertise), and JetStream's account info names none.
-func fixtureReplicas(conn *natsgo.Conn) int {
-	if conn.ConnectedClusterName() == "" {
-		return 1
-	}
-	return 0
-}
-
-// rows are the table's rows for p on the server conn reaches: declared for p's inputs, at p's
-// copies or the fixture's own (fixtureReplicas), each byte limit under p's cap, and then each of
-// p's row changes made in its order.
+// rows are the table's rows for p on the server conn reaches: declared for p's inputs at p's copies
+// or the server's own (reconcile.Copies), each byte limit under p's cap, and then each of p's row
+// changes made in its order; and the copies they take.
 func (p *provisioning) rows(conn *natsgo.Conn) (rows []topology.Store, replicas int, err error) {
-	rows = topology.DeclaredFor(p.inputs)
-	replicas = p.replicas
-	if replicas == 0 {
-		replicas = fixtureReplicas(conn)
+	inputs := p.inputs
+	inputs.Replicas = p.replicas
+	if inputs.Replicas == 0 {
+		inputs.Replicas = reconcile.Copies(conn)
 	}
+	rows = topology.DeclaredFor(inputs)
 	for i := range rows {
-		if replicas > 0 {
-			setReplicas(&rows[i], replicas)
-		}
 		if limit := rowMaxBytes(&rows[i]); p.maxBytesCap > 0 && *limit > p.maxBytesCap {
 			*limit = p.maxBytesCap
 		}
@@ -177,7 +151,7 @@ func (p *provisioning) rows(conn *natsgo.Conn) (rows []topology.Store, replicas 
 			return nil, 0, err
 		}
 	}
-	return rows, replicas, nil
+	return rows, inputs.Replicas, nil
 }
 
 // Provisioned applies the table (topology.DeclaredFor) to the server at url, through a connection
@@ -207,7 +181,7 @@ func ProvisionedConn(t testing.TB, conn *natsgo.Conn, opts ...ProvisionOption) {
 // Provision applies the table (topology.DeclaredFor), with opts' changes, to the server conn
 // reaches, through internal/topology's Apply in the fixed consumer-name mode, and returns the
 // changes Apply made: every stream, bucket and object store the server lacks, and each declared
-// consumer, each store at the fixture's server count of copies (fixtureReplicas, WithReplicas) on
+// consumer, each store at the copies the server takes (reconcile.Copies) or WithReplicas names, on
 // file storage, and each store the server holds moved toward its row as Apply moves one: it
 // lowers no age, message limit or copy count, sets no byte limit below the bytes a store holds,
 // and deletes nothing, and refuses each such difference in its error. So a second run with the
@@ -252,11 +226,7 @@ func Provision(ctx context.Context, conn *natsgo.Conn, opts ...ProvisionOption) 
 	}
 	changes, err := reconcile.Apply(ctx, js, updater, rows, reconcile.FixedNames)
 	if err != nil {
-		copies := fmt.Sprint(replicas)
-		if replicas == 0 {
-			copies = "the table's own"
-		}
-		return changes, fmt.Errorf("provision the table at %s copies: %w", copies, err)
+		return changes, fmt.Errorf("provision the table at %d copies: %w", replicas, err)
 	}
 	return changes, nil
 }

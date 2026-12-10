@@ -99,11 +99,13 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
 
 - `compose/listener.compose.yml` — host-network listener container, on a shared NATS whose
   key-value buckets the deployment's operator makes (Listener configuration, below).
-- `compose/single-node.compose.yml` — Envoy on one machine: a JetStream NATS of its own, a
-  one-shot `buckets` service that makes the key-value buckets the listener copies
-  (`envoy-infra buckets create`, built from this checkout by `compose/buckets.Dockerfile`), and
-  the listener, all on loopback, for sessions that need to reach only each other. The site's Envoy
-  page ("Running Envoy on one machine") walks through it.
+- `compose/single-node.compose.yml` — Envoy on one machine: a JetStream NATS of its own, configured
+  by `compose/single-node.nats.conf` with a file store that holds the topology table's byte limits,
+  a one-shot `topology` service that applies the table to it at one copy, the key-value buckets the
+  listener copies among its stores (`envoy-infra topology apply --no-credential`, built from this
+  checkout by `compose/buckets.Dockerfile`), and the listener, all on loopback, for sessions that
+  need to reach only each other. The site's Envoy page ("Running Envoy on one machine") walks
+  through it.
 - `compose/dispatch.compose.yml` — the production Dispatch server against an external database
   (`DATABASE_URL`).
 - `compose/dispatch.acceptance.compose.yml` — isolated Postgres and Dispatch services for a
@@ -275,13 +277,15 @@ A listener creates none of the key-value buckets it keeps a copy of (`envoy_inte
 `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, and `envoy_ci_state` with the GitHub
 route): a bucket deleted and created again under a running listener loses every write the deleted
 one acknowledged. So before `scripts/up-listener.sh` first starts one on a NATS server, the
-deployment's operator makes them with `envoy-infra buckets create`
-([`../infra/README.md`](../infra/README.md#envoy-infra-buckets)). A start that finds one missing
+deployment's operator makes them, by the route of the hub's kind
+([`../infra/README.md`](../infra/README.md#a-missing-bucket-on-each-hub-kind)): `envoy-infra
+topology apply` on a hub that runs no hold, `envoy-infra buckets create` inside a buckets-create
+hold on one that does. A start that finds one missing
 waits, every route answering 503 and `/healthz` 503 `waiting` (its health check fails), and logs
 the ERROR `listener KV bucket is missing` until the bucket exists, but for `envoy_known_sessions`:
 a listener starts and serves without it, `/healthz` 200 `degraded` naming it, and logs it once at
-WARN. `compose/single-node.compose.yml`
-runs that command itself, as its `buckets` one-shot, since its NATS is its own.
+WARN. `compose/single-node.compose.yml` applies the topology table itself, as its `topology`
+one-shot (`envoy-infra topology apply --no-credential`), since its NATS is its own.
 
 The base Compose files do not pass `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` or
 `ENVOY_PROXY_PORT` to the container. Setting either value only in `.env` does not enable it.
@@ -546,4 +550,4 @@ restore tooling. `scripts/autodeploy.sh` still takes its own pre-deploy dump of
 
 This ships only `deploy/`; the remote runs a pinned image and does not build
 the listener or Dispatch image locally. `compose/single-node.compose.yml` is not
-for such a host: its `buckets` image builds from the whole checkout.
+for such a host: its `topology` image builds from the whole checkout.

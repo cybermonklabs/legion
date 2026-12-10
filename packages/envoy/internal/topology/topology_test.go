@@ -88,8 +88,10 @@ func madeOnEmptyHub(stores []topology.Store, names reconcile.ConsumerNames) []re
 // with the connection the topology's calls take and the test's own admin connection.
 type hub struct {
 	cluster *testnats.Cluster
-	// js is the topology's connection's JetStream context. Its connection is to member 0, where
-	// the write watch listens (watchWrites).
+	// conn is the topology's connection, to member 0, where the write watch listens
+	// (watchWrites): the connection whose server decides the copies (reconcile.Rows).
+	conn *nats.Conn
+	// js is the topology's connection's JetStream context.
 	js nats.JetStreamContext
 	// updater is the jetstream client on the same connection as js, through which the topology
 	// reads and updates existing stores and consumers.
@@ -113,7 +115,7 @@ func startHub(t *testing.T) *hub {
 	if err != nil {
 		t.Fatalf("open the jetstream client: %v", err)
 	}
-	return &hub{cluster: cluster, js: js, updater: updater, admin: jetStreamOn(t, cluster.URL())}
+	return &hub{cluster: cluster, conn: conn, js: js, updater: updater, admin: jetStreamOn(t, cluster.URL())}
 }
 
 // jetStreamOn is a JetStream context of a connection of its own to url, closed when t ends.

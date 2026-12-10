@@ -180,6 +180,28 @@ func lines(text string) []string {
 	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 }
 
+// copiesLog is the line apply or check (word) logs once connected: the copies of every store it
+// takes, one on a server in no cluster and the table's three on a server in a cluster.
+func copiesLog(word string, copies int) string {
+	if copies == 1 {
+		return "envoy-infra topology " + word + ": 1 copy of every store (the server is in no cluster)"
+	}
+	return fmt.Sprintf("envoy-infra topology %s: %d copies of every store (the server is in a cluster)", word, copies)
+}
+
+// besideCopiesLog are text's lines but each copies line apply and check log (copiesLog): the
+// lines the runs that wrote text logged beside it.
+func besideCopiesLog(text string) []string {
+	logged := []string{copiesLog("apply", 1), copiesLog("apply", 3), copiesLog("check", 1), copiesLog("check", 3)}
+	var beside []string
+	for _, line := range lines(text) {
+		if !slices.Contains(logged, line) {
+			beside = append(beside, line)
+		}
+	}
+	return beside
+}
+
 // writeSubjects cover stream creates, updates and deletes, and consumer creates and deletes.
 var writeSubjects = []string{
 	"$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>", "$JS.API.STREAM.DELETE.>",
@@ -229,7 +251,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 1, run(testwait.Context(t), h.args("check"), "", &stdout, &stderr), stderr.String())
 	require.Equal(t, missingLines(), lines(stdout.String()))
-	require.Empty(t, stderr.String())
+	require.Equal(t, []string{copiesLog("check", 3)}, lines(stderr.String()), "check on a clustered hub logs the table's three copies")
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
@@ -238,7 +260,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("check"), "fixed", &stdout, &stderr), stderr.String())
 	require.Empty(t, stdout.String())
-	require.Empty(t, stderr.String())
+	require.Empty(t, besideCopiesLog(stderr.String()))
 	require.Empty(t, watch.take(t))
 }
 
@@ -252,7 +274,7 @@ func TestTopologyApplyWritesEveryRow(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
 	require.Equal(t, madeLines(reconcile.FixedNames), lines(stdout.String()))
-	require.Empty(t, stderr.String())
+	require.Equal(t, []string{copiesLog("apply", 3)}, lines(stderr.String()), "apply on a clustered hub logs the table's three copies")
 	h.settle(t, reconcile.FixedNames)
 	writes := watch.take(t)
 	require.Len(t, writes, len(madeLines(reconcile.FixedNames)))
@@ -264,7 +286,7 @@ func TestTopologyApplyWritesEveryRow(t *testing.T) {
 	require.Empty(t, stdout.String())
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
 	require.Empty(t, stdout.String())
-	require.Empty(t, stderr.String())
+	require.Empty(t, besideCopiesLog(stderr.String()))
 	require.Empty(t, watch.take(t))
 }
 
@@ -276,7 +298,7 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
 	require.Equal(t, madeLines(reconcile.FixedNames), lines(stdout.String()))
-	require.Empty(t, stderr.String())
+	require.Empty(t, besideCopiesLog(stderr.String()))
 	require.NotContains(t, stdout.String()+stderr.String(), listedToken)
 	h.settle(t, reconcile.FixedNames)
 	watch := h.watchWrites(t)
@@ -310,7 +332,7 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	stderr.Reset()
 	require.Equal(t, 1, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr))
 	require.Empty(t, stdout.String())
-	require.Len(t, lines(stderr.String()), 1)
+	require.Len(t, besideCopiesLog(stderr.String()), 1)
 	for _, text := range []string{"ENVOY_MEASURE", "max_bytes", "4194304", "1048576", fmt.Sprint(stored), "below the stored bytes"} {
 		require.Contains(t, stderr.String(), text)
 	}
@@ -330,7 +352,7 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 		stderr.Reset()
 		require.Equal(t, 1, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr))
 		require.Empty(t, stdout.String())
-		require.Len(t, lines(stderr.String()), 2)
+		require.Len(t, besideCopiesLog(stderr.String()), 2)
 		require.Contains(t, stderr.String(), "ENVOY_MEASURE: max_bytes")
 		require.Contains(t, stderr.String(), "KV_legion_tasks: max_msgs_per_subject")
 		require.Empty(t, watch.take(t))
@@ -366,7 +388,7 @@ func TestTopologyCheckNamesEachDifference(t *testing.T) {
 		want = append(want, fmt.Sprintf("stream %s: metadata.%s is %q, declared %q", store.Name(), topology.InputsMetadataKey, applied, checked))
 	}
 	require.Equal(t, want, lines(stdout.String()))
-	require.Empty(t, stderr.String())
+	require.Empty(t, besideCopiesLog(stderr.String()))
 	require.Empty(t, watch.take(t))
 }
 
@@ -706,7 +728,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					requireRefusals(t, text, times)
 					switch row {
 					case "A1":
-						require.Empty(t, text)
+						require.Empty(t, besideCopiesLog(text))
 						require.Empty(t, times)
 					case "A2", "A2b":
 						require.Less(t, elapsed, 5*time.Second)
@@ -763,7 +785,7 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 		} else {
 			require.Empty(t, stdout.String())
 		}
-		require.Empty(t, stderr.String())
+		require.Empty(t, besideCopiesLog(stderr.String()))
 		require.NotContains(t, stdout.String()+stderr.String(), h.seed)
 	}
 	for _, flag := range []string{"--seed-file", "--token-file"} {
@@ -808,19 +830,29 @@ func connectionProbe(t *testing.T) (string, func()) {
 	return "nats://" + listener.Addr().String(), finish
 }
 
-// Exactly one credential is required by either word, before it connects or reads either file.
+// Exactly one of --token-file, --seed-file and --no-credential is required by either word, before
+// it connects or reads either file: none, any two and all three are each a usage error naming the
+// three.
 func TestTopologyRefusesTwoCredentialsOrNone(t *testing.T) {
 	t.Parallel()
+	token, seed, none := []string{"--token-file", "unread-token"}, []string{"--seed-file", "unread-seed"}, []string{"--no-credential"}
 	for _, word := range []string{"apply", "check"} {
-		for _, credentials := range [][]string{nil, {"--token-file", "unread-token", "--seed-file", "unread-seed"}} {
-			t.Run(fmt.Sprintf("%s/%d_flags", word, len(credentials)/2), func(t *testing.T) {
+		for name, credentials := range map[string][]string{
+			"none":                       nil,
+			"token_and_seed":             slices.Concat(token, seed),
+			"token_and_no_credential":    slices.Concat(token, none),
+			"seed_and_no_credential":     slices.Concat(seed, none),
+			"all_three":                  slices.Concat(token, seed, none),
+			"no_credential_set_to_true":  slices.Concat(token, []string{"--no-credential=true"}),
+			"no_credential_set_to_false": {"--no-credential=false"},
+		} {
+			t.Run(word+"/"+name, func(t *testing.T) {
 				url, finish := connectionProbe(t)
 				var stdout, stderr bytes.Buffer
 				args := append([]string{word, "--servers", url}, credentials...)
 				require.Equal(t, 2, run(testwait.Context(t), args, "", &stdout, &stderr))
 				require.Empty(t, stdout.String())
-				require.Contains(t, stderr.String(), "--token-file")
-				require.Contains(t, stderr.String(), "--seed-file")
+				require.Contains(t, stderr.String(), "exactly one of --token-file, --seed-file and --no-credential is required")
 				finish()
 			})
 		}
@@ -835,7 +867,7 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		require.Equal(t, 0, run(context.Background(), args, "", &stdout, &stderr))
 		require.Empty(t, stdout.String())
-		for _, text := range []string{"apply", "check", "list", "--servers", "--token-file", "--seed-file", "--admit-wait", "--session-max-age", "--json"} {
+		for _, text := range []string{"apply", "check", "list", "--servers", "--token-file", "--seed-file", "--no-credential", "--admit-wait", "--session-max-age", "--json"} {
 			require.Contains(t, stderr.String(), text)
 		}
 	}
@@ -871,7 +903,7 @@ func TestTopologyApplyMakesNoDurableInTheFreshMode(t *testing.T) {
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("check"), "fresh", &stdout, &stderr), stderr.String())
 	require.Equal(t, "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch\n", stdout.String())
-	require.Empty(t, stderr.String())
+	require.Empty(t, besideCopiesLog(stderr.String()))
 	require.Empty(t, watch.take(t))
 }
 

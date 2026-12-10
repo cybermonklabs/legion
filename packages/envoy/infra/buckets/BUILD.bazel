@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "buckets",
     srcs = [
-        "break_glass.go",
         "buckets.go",
         "restore.go",
     ],
@@ -25,7 +24,6 @@ go_test(
     name = "buckets_test",
     timeout = "eternal",  # keep
     srcs = [
-        "break_glass_test.go",
         "buckets_test.go",
         "delete_bound_test.go",
         "delete_readback_test.go",
@@ -46,22 +44,17 @@ go_test(
         "//packages/envoy/infra/writerhold",
         "//packages/envoy/infra/writerhold/holdtest",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/fixtureenv",
-        "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/holdrecord",
         "//packages/envoy/internal/holdrecord/holdrecordtest",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/streamset",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "@com_github_nats_io_jsm_go//:jsm_go",
         "@com_github_nats_io_jsm_go//api",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
-        "@com_github_nats_io_nkeys//:nkeys",
     ],
 )

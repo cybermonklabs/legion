@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"runtime"
 	"sync"
@@ -30,66 +29,31 @@ func CreateCopiedBucketsOn(conn *nats.Conn) {
 
 // ErrBucketMissing is a bucket a listener copies that an open found missing (EnsureKeyValue). It
 // wraps nats.ErrBucketNotFound, so a caller that reads that error reads this one too.
-var ErrBucketMissing = fmt.Errorf("bucket is missing; only `envoy-infra buckets` creates it: `create --break-glass` while its writers run, or the normal create once every writer of it has ended: %w", nats.ErrBucketNotFound)
-
-// ErrBucketExists is a bucket a create-only open found there (CreateMissingCopiedBucket): at its
-// lookup, or in the answer "stream name already in use" to its create, when another client made
-// the bucket between the two. The open leaves it as it is.
-var ErrBucketExists = errors.New("bucket exists; a create-only open creates only a missing bucket, and leaves one that is there as it is")
+var ErrBucketMissing = fmt.Errorf("bucket is missing; no listener creates it: `envoy-infra topology apply` makes it on a hub that runs no hold, and `envoy-infra buckets create` inside a buckets-create hold on one that does: %w", nats.ErrBucketNotFound)
 
 // CreateCopiedBucket creates bucket, one a listener copies, with its configuration at replicas
 // copies (CopiedBucketConfig), or opens it as it is when it exists: the operator's creation,
 // `envoy-infra buckets`, and a test fixture's (internal/bus/bustest), on a server of its own. Its
 // waits end with ctx, the caller's, or at the start's hang guard (EnsureKeyValue).
 func CreateCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int) (KeyValue, error) {
-	return openCopiedBucket(ctx, conn, js, bucket, replicas, openOrCreate)
-}
-
-// CreateMissingCopiedBucket creates bucket, one a listener copies, with its configuration at
-// replicas copies (CopiedBucketConfig), only when the server does not hold it: a bucket its lookup
-// finds, or one another client makes between that lookup and its create, is ErrBucketExists, and is
-// neither opened, raised nor updated (createOnly). As CreateCopiedBucket does, it sends a lookup or
-// a create the server leaves unanswered again (sentAgain), looks the bucket up until the member
-// answering has applied the create, and opens the handle it answers with (awaitBucketApplied,
-// wrapKeyValue). `envoy-infra buckets create --break-glass` calls it.
-func CreateMissingCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int) (KeyValue, error) {
-	return openCopiedBucket(ctx, conn, js, bucket, replicas, createOnly)
+	config, ok := CopiedBucketConfig(bucket, replicas)
+	if !ok {
+		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", bucket)
+	}
+	return CreateBucket(ctx, conn, js, config)
 }
 
 // CreateBucket is CreateCopiedBucket with config in place of CopiedBucketConfig: it creates the
 // bucket config names with config, or opens it as it is when it exists, with the same resend of an
 // unanswered lookup or create and the same wait for the member answering to apply it.
 // `envoy-infra buckets` calls it with the bucket's row of the topology table
-// (streamset.BucketConfig), the configuration `envoy-infra streams update` holds the bucket to.
+// (streamset.BucketConfig), the configuration `envoy-infra streams update` holds the bucket to. Its
+// lines go where EnsureKeyValue's do: where the client that owns conn writes, and where
+// slog.Default() points at each line when no client owns it (loggerOwning); and its hang guard and
+// the limits of its reads run on that client's clock, the real one when no client owns conn
+// (WithClock, ownClock), and the guard is that client's (WithStartHangGuard, ownStartGuard), as
+// EnsureKeyValue's do: it looks that client up once (clientOwning).
 func CreateBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config nats.KeyValueConfig) (KeyValue, error) {
-	return openBucket(ctx, conn, js, config, openOrCreate)
-}
-
-// CreateMissingBucket is CreateMissingCopiedBucket with config in place of CopiedBucketConfig: a
-// bucket its lookup finds, or one another client makes between that lookup and its create, is
-// ErrBucketExists, and is neither opened, raised nor updated. `envoy-infra buckets create
-// --break-glass` calls it with the bucket's row of the topology table.
-func CreateMissingBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config nats.KeyValueConfig) (KeyValue, error) {
-	return openBucket(ctx, conn, js, config, createOnly)
-}
-
-// openCopiedBucket opens bucket, one a listener copies, with its configuration at replicas copies
-// (CopiedBucketConfig), as mode says: CreateCopiedBucket's and CreateMissingCopiedBucket's one body.
-func openCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int, mode bucketOpen) (KeyValue, error) {
-	config, ok := CopiedBucketConfig(bucket, replicas)
-	if !ok {
-		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", bucket)
-	}
-	return openBucket(ctx, conn, js, config, mode)
-}
-
-// openBucket opens the bucket config names with config, as mode says. Its lines go where
-// EnsureKeyValue's do: where the client that owns conn writes, and where slog.Default() points at
-// each line when no client owns it (loggerOwning); and its hang guard and the limits of its reads
-// run on that client's clock, the real one when no client owns conn (WithClock, ownClock), and the
-// guard is that client's (WithStartHangGuard, ownStartGuard), as EnsureKeyValue's do: it looks that
-// client up once (clientOwning).
-func openBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config nats.KeyValueConfig, mode bucketOpen) (KeyValue, error) {
 	owner := clientOwning(conn)
-	return openKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), owner.ownStartGuard(), owner, conn, js, &config, mode)
+	return openKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), owner.ownStartGuard(), owner, conn, js, &config, openOrCreate)
 }

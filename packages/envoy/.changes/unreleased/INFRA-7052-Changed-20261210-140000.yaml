@@ -1,0 +1,25 @@
+kind: Changed
+body: |-
+  `envoy-infra topology apply` and `check` take the copies of every store and declared consumer
+  from the server they reach: one copy on a server in no cluster (the single-node compose file,
+  `aws:NatsService`, the VM hub), which refuses more, and the table's three on a server in a
+  cluster, however many of its servers run, so an apply while a server is down still asks for
+  three. No flag, setting or environment variable changes the count; each run logs it on standard
+  error (`3 copies of every store (the server is in a cluster)`), and the inputs digest each store
+  records (`envoy.topology.inputs`) names any count but three, so a store made at one copy reads
+  stale on a clustered hub. Both commands take `--no-credential` beside `--token-file` and
+  `--seed-file`, exactly one of the three, to connect with no credential to a hub with no
+  authorization. The single-node compose file's one-shot, now `topology`, runs `envoy-infra
+  topology apply --no-credential`, which makes every stream and bucket the listener needs, and its
+  NATS server takes `single-node.nats.conf`, whose `max_file_store` holds the table's byte limits.
+  `envoy-infra buckets create` no longer makes a copied bucket outside a hold as a listener's NATS
+  user: no listener's grant holds a stream create. A missing bucket on a hub that runs no hold is
+  made by `envoy-infra topology apply` under the topology's identity (`--seed-file` as the static
+  topology user on a hub with static users and no auth callout, `--token-file` as the topology
+  service through the auth service, `--no-credential` on a hub with no authorization), and on a
+  hub that runs the writer hold by `envoy-infra buckets create` inside a buckets-create hold. The
+  listener's `/healthz` error and its `listener KV bucket is missing` line, and the AWS
+  `bucket-missing` alarm, name those routes.
+time: 2026-12-10T14:00:00Z
+custom:
+    Issue: INFRA-7052

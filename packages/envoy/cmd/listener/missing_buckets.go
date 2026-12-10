@@ -29,8 +29,8 @@ import (
 // missing bucket answers the bus-unavailable 503 (writeStoreError) while /healthz names the bucket
 // and the self-health monitor neither rebuilds nor restarts over it. Every check logs
 // missingBucketLine at ERROR, which the AWS listener's bucket-missing alarm pages on
-// (infra/aws/rendering/metricfilters.go). The operator makes the bucket with `envoy-infra buckets
-// create` (missingBucketRepair).
+// (infra/aws/rendering/metricfilters.go). The operator makes the bucket by the route of its hub's
+// kind (missingBucketRepair).
 //
 // With topology reporting enabled, known sessions is checked and held at startup like every
 // other needed store. The copied-bucket-only helpers retain their earlier optional-store
@@ -47,10 +47,10 @@ const optionalBucketMissingLine = "listener KV bucket is missing; the listener s
 const missingBucketLine = "listener KV bucket is missing"
 
 // missingBucketRepair is the repair a listener names for a missing bucket, in /healthz's error and
-// in missingBucketLine's action: the runbook's create, which until the auth service's cutover
-// no hub holds the key for but as `--break-glass`, run as a listener's NATS user, which
-// stops no listener.
-const missingBucketRepair = "make it with `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"
+// in missingBucketLine's action: the runbook's route for the hub's kind, `envoy-infra topology
+// apply` under the topology's identity on a hub that runs no hold, or `envoy-infra buckets create`
+// inside a buckets-create hold on one that does. Neither stops a listener.
+const missingBucketRepair = "make it with `envoy-infra topology apply` on a hub that runs no hold, or `envoy-infra buckets create` inside a buckets-create hold on one that does, by the runbook at packages/envoy/infra/README.md#a-missing-bucket-on-each-hub-kind"
 
 // bucketWaitInterval is how often a start that found a copied bucket missing asks again, and
 // missingBucketLogInterval how often it logs missingBucketLine while one stays missing: as often

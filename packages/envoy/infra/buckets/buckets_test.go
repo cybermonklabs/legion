@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -22,8 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// noHold is the Deps of a run that must reach no hold: a break-glass create or a usage error. A
-// call of either opener fails the test.
+// noHold is the Deps of a run that must reach no hold: a usage error, or a URL the command refuses
+// before it opens anything. A call of either opener fails the test.
 func noHold(t *testing.T) writerhold.Deps {
 	return writerhold.Deps{
 		Records: func(context.Context, writerhold.HubFlags, bool) (*holdrecord.Client, error) {
@@ -107,9 +106,8 @@ func watchStreamRequests(t *testing.T, conn *natsgo.Conn) *streamRequests {
 }
 
 // take returns each request since the last take, as <verb>.<stream> in the order they came, but
-// those of the notification stream, whose info every connect reads (bus.Connect), and a racer's own
-// (racerInbox). The flush, a round trip after the run ended, leaves each request that reached the
-// server queued here.
+// those of the notification stream, whose info every connect reads (bus.Connect). The flush, a
+// round trip after the run ended, leaves each request that reached the server queued here.
 func (r *streamRequests) take(t *testing.T) []string {
 	t.Helper()
 	if err := r.conn.Flush(); err != nil {
@@ -121,49 +119,9 @@ func (r *streamRequests) take(t *testing.T) []string {
 		if err != nil {
 			return requests
 		}
-		if strings.HasPrefix(msg.Reply, racerInbox+".") {
-			continue
-		}
 		if request := strings.TrimPrefix(msg.Subject, "$JS.API.STREAM."); !strings.HasSuffix(request, "."+bus.Stream) {
 			requests = append(requests, request)
 		}
-	}
-}
-
-// The single-node compose file's first `up`: the server holds no bucket, and `create --break-glass`
-// creates each missing bucket at the deployment's copies, opens no hold, and logs one line per
-// bucket naming the operator, the server and break-glass. Its next `up`, an upgrade beside the
-// running listener, finds every bucket there, changes nothing and exits 0, which the compose file's
-// every later `up` reaches.
-func TestBreakGlassCreatesTheMissingBucketsAtTheFirstUp(t *testing.T) {
-	t.Setenv(bus.ReplicasEnvVar, "")
-	uri, _, seed := listenerUserServer(t)
-	t.Setenv("NATS_NKEY_SEED", seed)
-	single := []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket}
-	args := []string{"create", "--break-glass", "--operator", "compose", "--nats", uri}
-	for _, bucket := range single {
-		args = append(args, "--bucket", bucket)
-	}
-	code, stdout, stderr := runCommand(t, noHold(t), args...)
-	if code != 0 || strings.Count(stdout, "created ") != len(single) || strings.Count(stderr, "break-glass: operator compose creates") != len(single) {
-		t.Fatalf("the first up's create = %d, want every bucket created and logged\n%s%s", code, stdout, stderr)
-	}
-	_, js := jetStream(t, uri)
-	for _, bucket := range single {
-		if _, err := js.StreamInfo("KV_" + bucket); err != nil {
-			t.Fatalf("the first up made no %s: %v", bucket, err)
-		}
-	}
-	// The next up, an upgrade: the listener the first up started still serves, and every bucket is
-	// there, so the run changes nothing and exits 0.
-	listener, err := testnats.ConnectSeed(t, uri, seed, natsgo.Name("envoy-listener"))
-	if err != nil {
-		t.Fatalf("connect the listener: %v", err)
-	}
-	t.Cleanup(listener.Close)
-	code, stdout, stderr = runCommand(t, noHold(t), args...)
-	if code != 0 || !strings.Contains(stdout, "nothing to create") || strings.Contains(stdout, "created") {
-		t.Fatalf("the next up's create beside the listener = %d, want 0 with nothing created\n%s%s", code, stdout, stderr)
 	}
 }
 
@@ -212,36 +170,6 @@ func TestACreateWithEveryBucketThereNeedsNoHold(t *testing.T) {
 	}
 }
 
-// A --nats URL may carry its credential in its userinfo, a token or a user and password, which
-// nats.go authenticates with, and bus.Connect takes it without a scheme too. No line the command
-// writes carries that credential: neither the break-glass line, which names the server, nor its
-// connect failure.
-func TestNoLineTheCommandWritesCarriesTheURLsCredential(t *testing.T) {
-	t.Setenv(bus.ReplicasEnvVar, "")
-	for _, name := range []string{"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE"} {
-		t.Setenv(name, "")
-		if err := os.Unsetenv(name); err != nil {
-			t.Fatalf("unset %s: %v", name, err)
-		}
-	}
-	const secret = "s3cret-token"
-	_, uri := testnats.Start(t)
-	hub := strings.TrimPrefix(uri, "nats://")
-	code, stdout, stderr := runCommand(t, noHold(t), "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket,
-		"--nats", "user:"+secret+"@"+hub)
-	if code != 0 || !strings.Contains(stderr, " on nats://"+hub+",") {
-		t.Fatalf("create --break-glass over a scheme-less URL with a credential = %d, want 0 and a line naming nats://%s\n%s%s", code, hub, stdout, stderr)
-	}
-	if strings.Contains(stdout+stderr, secret) {
-		t.Fatalf("create --break-glass wrote the URL's credential:\n%s%s", stdout, stderr)
-	}
-	code, stdout, stderr = runCommand(t, noHold(t), "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket,
-		"--nats", "user:"+secret+"@127.0.0.1:1")
-	if code != 1 || !strings.Contains(stderr, "connect to nats://127.0.0.1:1:") || strings.Contains(stdout+stderr, secret) {
-		t.Fatalf("create --break-glass to a closed port = %d, want 1 naming nats://127.0.0.1:1 and no credential\n%s%s", code, stdout, stderr)
-	}
-}
-
 // fixtureSecret is a credential a test hands the command: random, so no literal of the source reads
 // as one and no word of it is on a line for any other reason, and tag names it in a failure. Its "+"
 // is no host name character, so a host read from it fails its lookup at once: Go's resolver refuses
@@ -258,10 +186,9 @@ func fixtureSecret(tag string) string {
 // with no user info that nats.go cannot parse, such as a port that is no number, fails nats.go's
 // parse with that *url.Error. The command refuses each before any dial, the white space with a line
 // naming it and every other with the first's fixed text: no part of the URL, not even the host. The
-// command reaches nats.go with any URL, since a break-glass create sets bus.AllowRemoteEnvVar and
-// the held path's operator connects through nats.go itself (writerhold.ConnectOperator). Both
-// paths, the held one's with every hold flag given and --break-glass's, print the same text for
-// each, and the held one reaches neither the broker's hold routes nor the hub (noHold). The
+// command reaches nats.go with any URL, since the held path's operator connects through nats.go
+// itself (writerhold.ConnectOperator). The held path, with every hold flag given, reaches neither
+// the broker's hold routes nor the hub (noHold). The
 // controls: a command that passes the URL to nats.go unchecked prints `lookup <the credential's
 // head>: no such host` for the two URLs that parse, and one that checks no white space tries a URL
 // with white space at either end ten times, a second apart, and then refuses it with the first's
@@ -288,7 +215,6 @@ func TestAConnectToAURLThatDoesNotParsePrintsNoPartOfIt(t *testing.T) {
 		}{
 			{"the held path", []string{"create", "--reason", "a deploy", "--broker-url", "https://broker", "--token-file", "/dev/null",
 				"--verify-keys", "k", "--signing-key-secret", "s", "--probe-token-file", "p", "--nats", c.url}},
-			{"--break-glass", []string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", c.url}},
 		} {
 			code, stdout, stderr := runCommand(t, noHold(t), path.args...)
 			if code != 1 || !strings.Contains(stderr, c.want) {
@@ -320,7 +246,6 @@ func TestNoWordTheCommandCannotReadIsEchoed(t *testing.T) {
 		{"a stray argument after --", []string{"backup", "--", seed}, `word 3 after "buckets" is no flag and no flag's value`},
 		{"a malformed number", []string{"create", "--nats", nowhere, "--replicas", seed}, "--replicas: a malformed value"},
 		{"a malformed number after =", []string{"create", "--nats", nowhere, "--replicas=" + seed}, "--replicas: a malformed value"},
-		{"a malformed boolean", []string{"create", "--nats", nowhere, "--break-glass=" + seed}, "--break-glass: a malformed value"},
 		{"an unknown flag", []string{"create", "--nats", nowhere, "--" + seed}, "a flag this command does not take, or a malformed one"},
 		{"a flag of bad syntax", []string{"create", "---" + seed}, "a flag this command does not take, or a malformed one"},
 		{"a seed as --reason", []string{"create", "--nats", nowhere, "--reason", seed}, "--reason: an nkey seed, which is never an argument"},
@@ -348,7 +273,6 @@ func TestAReplicaCountOutsideOneToFiveIsAUsageError(t *testing.T) {
 	const nowhere = "nats://127.0.0.1:1"
 	held := []string{"--reason", "r", "--broker-url", "https://broker", "--token-file", "f", "--verify-keys", "k",
 		"--signing-key-secret", "s", "--probe-token-file", "p"}
-	breakGlass := []string{"--break-glass", "--operator", "op", "--bucket", bus.SessionBucket}
 	for _, c := range []struct {
 		env  string
 		args []string
@@ -359,7 +283,6 @@ func TestAReplicaCountOutsideOneToFiveIsAUsageError(t *testing.T) {
 		{"", append(slices.Clone(held), "--replicas", "-1"), "--replicas -1"},
 		{"6", held, bus.ReplicasEnvVar + ` "6"`},
 		{"three", held, bus.ReplicasEnvVar + ` "three"`},
-		{"6", breakGlass, bus.ReplicasEnvVar + ` "6"`},
 	} {
 		t.Run(fmt.Sprintf("%s=%q %v", bus.ReplicasEnvVar, c.env, c.args), func(t *testing.T) {
 			t.Setenv(bus.ReplicasEnvVar, c.env)
@@ -373,10 +296,9 @@ func TestAReplicaCountOutsideOneToFiveIsAUsageError(t *testing.T) {
 }
 
 // Every flag a word does not read is refused, as a usage error (2) naming it, before anything
-// opens: --workflow is backup's alone, --replicas is create's and recreate's, the copies they make
-// a bucket with, and a --break-glass create takes no --workflow, as it takes no other flag of the
-// hold. The control is a parse that ignores --workflow outside backup and --replicas on restore
-// and backup, and goes on to run the word.
+// opens: --workflow is backup's alone, and --replicas is create's and recreate's, the copies they
+// make a bucket with. The control is a parse that ignores --workflow outside backup and --replicas
+// on restore and backup, and goes on to run the word.
 func TestAFlagItsWordDoesNotReadIsRefused(t *testing.T) {
 	const nowhere = "nats://127.0.0.1:1"
 	dir := t.TempDir()
@@ -401,32 +323,35 @@ func TestAFlagItsWordDoesNotReadIsRefused(t *testing.T) {
 			}
 		})
 	}
-	t.Run("create --break-glass --workflow", func(t *testing.T) {
-		code, stdout, stderr := runCommand(t, noHold(t), "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket,
-			"--nats", nowhere, "--workflow", "restore")
-		if code != 2 || !strings.Contains(stderr, "--workflow") {
-			t.Fatalf("create --break-glass --workflow = %d, want the usage error naming --workflow\n%s%s", code, stdout, stderr)
-		}
-	})
 }
 
-// A --bucket named twice is one bucket: a break-glass create reads, logs and creates it once, as
-// one named once.
+// A --bucket named twice is one bucket: a create reads and names it once, as one named once. With
+// the bucket there the create changes nothing and sets no hold, so its one read of the bucket's
+// stream is every request it sends.
 func TestABucketNamedTwiceIsOneBucket(t *testing.T) {
-	t.Setenv(bus.ReplicasEnvVar, "")
-	uri, _, seed := listenerUserServer(t)
-	t.Setenv("NATS_NKEY_SEED", seed)
-	watcher, _ := jetStream(t, uri)
+	uri, _, _ := listenerUserServer(t)
+	watcher, js := jetStream(t, uri)
+	if _, err := js.CreateKeyValue(streamset.BucketConfig(bus.SessionBucket, streamset.Settings{})); err != nil {
+		t.Fatalf("create %s: %v", bus.SessionBucket, err)
+	}
 	requests := watchStreamRequests(t, watcher)
 	stream := "KV_" + bus.SessionBucket
-	code, stdout, stderr := runCommand(t, noHold(t), "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--bucket", bus.SessionBucket,
-		"--nats", uri)
-	if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)\n" || strings.Count(stderr, "break-glass: operator op creates") != 1 {
-		t.Fatalf("create --break-glass with %s named twice = %d, want it created and logged once\n%s%s", bus.SessionBucket, code, stdout, stderr)
+	d := writerhold.Deps{
+		Records: func(context.Context, writerhold.HubFlags, bool) (*holdrecord.Client, error) {
+			t.Error("the run opened the broker's hold routes")
+			return nil, errors.New("no hold here")
+		},
+		Operator: func(context.Context, writerhold.HubFlags) (*writerhold.Operator, error) {
+			return &writerhold.Operator{Connect: func(context.Context) (*natsgo.Conn, error) { return natsgo.Connect(uri) }}, nil
+		},
 	}
-	// The run's read, the create's own lookup, the create, the lookup after it and the handle open,
-	// once each.
-	if got, want := requests.take(t), []string{"INFO." + stream, "INFO." + stream, "CREATE." + stream, "INFO." + stream, "INFO." + stream}; !slices.Equal(got, want) {
-		t.Fatalf("create --break-glass with %s named twice sent %v, want %v", bus.SessionBucket, got, want)
+	code, stdout, stderr := runCommand(t, d, "create", "--reason", "a deploy", "--broker-url", "https://broker", "--token-file", "/dev/null",
+		"--verify-keys", "k", "--signing-key-secret", "s", "--probe-token-file", "p", "--nats", uri,
+		"--bucket", bus.SessionBucket, "--bucket", bus.SessionBucket)
+	if want := "every bucket named exists (" + bus.SessionBucket + "): nothing to create, so no hold is set\n"; code != 0 || stdout != want {
+		t.Fatalf("create with %s named twice = %d, want 0 and %q\n%s%s", bus.SessionBucket, code, want, stdout, stderr)
+	}
+	if got, want := requests.take(t), []string{"INFO." + stream}; !slices.Equal(got, want) {
+		t.Fatalf("create with %s named twice sent %v, want %v", bus.SessionBucket, got, want)
 	}
 }

@@ -175,11 +175,11 @@ func (h HubFlags) Problems(holdID string) []string {
 // written to stderr, under program's name, the fixed line that says why. Every command that takes
 // HubFlags (`envoy-infra hold`, `envoy-infra streams`, `envoy-infra buckets`) runs it once its flags
 // are read and before anything connects. The operator connects through nats.go itself, every
-// --nats URL joined with commas (ConnectOperator), and a break-glass create through bus with
-// bus.AllowRemoteEnvVar set, so nats.go is handed any URL. So it refuses a URL with white space at
-// either end: bus reads the URL trimmed, and nats.go as given, so the two would read different
-// URLs, and nats.go's parse would fail only after a connect's tries a second apart. And it refuses
-// a URL nats.go would not read as written, by bus's own reading of a server list before any dial
+// --nats URL joined with commas (ConnectOperator), so nats.go is handed any URL. So it refuses a
+// URL with white space at either end: bus reads the URL trimmed, and nats.go as given, so the two
+// would read different URLs, and nats.go's parse would fail only after a connect's tries a second
+// apart. And it refuses a URL nats.go would not read as written, by bus's own reading of a server
+// list before any dial
 // (natsurl.Check): one that does not parse, such as a port that is no number, and one whose user
 // info a parse does not read where it is written - a `/`, `?` or `#` in its user or password ends
 // the authority there, and nats.go would dial the credential's head as the host. Neither line

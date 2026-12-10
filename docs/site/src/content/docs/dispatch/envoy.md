@@ -1206,14 +1206,15 @@ deliveries in progress finish, then exits with a non-zero code so a restart poli
 
 `packages/envoy/deploy/compose/single-node.compose.yml` runs a NATS server with JetStream of its
 own and the listener in front of it, both on `127.0.0.1` only, and between them a one-shot
-`buckets` service that makes the key-value buckets the listener copies before it starts. The agent
+`topology` service that applies Envoy's topology table to the server before the listener starts:
+every stream and bucket Envoy declares, the key-value buckets the listener copies among them. The agent
 sessions on that machine register, subscribe, claim roles and send each other messages through
 it. Nothing on another machine reaches it, and no GitHub or Slack webhook arrives, so no pull
 request or check events reach the sessions. NATS takes no credential, so every user on the
 machine can read and send messages through it: run it on a machine whose users you trust.
 
 You need Linux with Docker Engine and the Compose plugin (`docker compose version` answers), and a
-checkout of this repository. The NATS and listener images are public. The `buckets` service runs
+checkout of this repository. The NATS and listener images are public. The `topology` service runs
 `envoy-infra`, which the published image does not carry, so `up` builds its image from the
 checkout, on the pinned Go image from `ghcr.io` with the Go modules from `proxy.golang.org`. The
 services listen on `4222` (NATS), `8222` (NATS monitoring) and `9020` (the listener). When
@@ -1264,13 +1265,13 @@ candidates. The 2.15.1 this file pins is past all of them; a machine still on an
    curl http://127.0.0.1:9020/healthz
    ```
 
-   The first `up` builds the `buckets` image from the checkout, which takes a minute or so; each
-   later `up` rebuilds it from cached layers in seconds. `up` starts NATS, then runs `buckets`,
-   which makes the buckets and exits, then starts the listener. `--wait` returns once `buckets`
-   has exited 0 and NATS and the listener pass their health checks. The answer's `status` is then
-   `healthy`, or `starting` for a few seconds ([Health and readiness](#health-and-readiness)). NATS
-   and the listener restart with Docker unless you stop them. `up` refuses an empty
-   `ENVOY_MACHINE_ID` and an `ENVOY_IMAGE_TAG` that was never published; when `buckets` fails or a
+   The first `up` builds the `topology` image from the checkout, which takes a minute or so; each
+   later `up` rebuilds it from cached layers in seconds. `up` starts NATS, then runs `topology`,
+   which makes the streams and buckets and exits, then starts the listener. `--wait` returns once
+   `topology` has exited 0 and NATS and the listener pass their health checks. The answer's `status`
+   is then `healthy`, or `starting` for a few seconds ([Health and readiness](#health-and-readiness)).
+   NATS and the listener restart with Docker unless you stop them. `up` refuses an empty
+   `ENVOY_MACHINE_ID` and an `ENVOY_IMAGE_TAG` that was never published; when `topology` fails or a
    container stays unhealthy instead (a port already in use, say),
    `docker compose -f single-node.compose.yml logs --tail 50` says why.
 
@@ -1315,31 +1316,33 @@ candidates. The 2.15.1 this file pins is past all of them; a machine still on an
 
 No listener creates a key-value bucket it keeps a copy of: a bucket deleted and created again
 under a running listener loses every write the deleted one acknowledged.
+[`envoy-infra topology apply`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#envoy-infra-topology)
+makes every stream and bucket of Envoy's topology table on a hub that runs no hold, such as this
+single-machine deployment: it makes each store the hub lacks, moves each one it holds toward its
+row without lowering a limit, deletes nothing and needs no listener stopped.
+On a clustered hub that runs the writer hold,
 [`envoy-infra buckets`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#envoy-infra-buckets)
-makes these buckets.
-On a clustered hub that runs the writer hold, `create` makes missing buckets and `recreate`
-replaces backed-up buckets only inside that hold, which excludes every writer at the servers.
-On a hub that runs no hold, such as this single-machine deployment,
-[`create --break-glass`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#until-the-cutover-create---break-glass)
-makes only missing buckets as a listener's NATS user of that same hub, or with no credential on
-loopback, and needs no listener stopped.
-It changes nothing when every named bucket exists and does not authorize a restore.
+`create` makes missing buckets and `recreate` replaces backed-up buckets only inside that hold,
+which excludes every writer at the servers.
+[A missing bucket on each hub kind](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#a-missing-bucket-on-each-hub-kind)
+gives the route for each kind of hub.
 
 A listener that starts with a bucket missing waits, answering `/healthz` `503` `waiting` and every
 route `503` ([Health and readiness](#health-and-readiness)), but for `envoy_known_sessions`, which
-it serves without. The `buckets` service runs `create` for the
-four buckets this listener copies: `envoy_interests`, `envoy_roles`, `envoy_sessions` and
-`envoy_known_sessions` (it mounts no GitHub route, so it opens no `envoy_ci_state`). One machine has
-no writer hold, so it runs as `create --break-glass`: it only creates the buckets the server reports
-missing, leaves each existing one as it is, deletes nothing, and takes no writer proof.
+it serves without. The `topology` service runs `envoy-infra topology apply --no-credential`, since
+this NATS takes no credential. Its server is in no cluster, so the apply makes every store at one
+copy, and logs `1 copy of every store (the server is in no cluster)`. Its stores include the four
+buckets this listener copies: `envoy_interests`, `envoy_roles`, `envoy_sessions` and
+`envoy_known_sessions` (it mounts no GitHub route, so it opens no `envoy_ci_state`). The server's
+configuration, `single-node.nats.conf`, gives JetStream a file store that holds every store's byte
+limit, which nats-server reserves without writing it.
 
-Every `up` runs `buckets` again, an upgrade's included. When every bucket exists it changes
-nothing and exits 0, and its log (`docker compose -f single-node.compose.yml logs buckets`) says
-`every bucket named exists (...): nothing to create`, so `up -d --wait` goes on while the listener
-serves. When a bucket is missing, `buckets` creates only the missing bucket and leaves the others as
-they are.
+Every `up` runs `topology` again, an upgrade's included. When every store matches the table it
+changes nothing, prints no change and exits 0, so `up -d --wait` goes on while the listener serves;
+its log (`docker compose -f single-node.compose.yml logs topology`) names the copies it took. When
+a store is missing, `topology` makes only the missing store and leaves the others as they are.
 
-`down -v` deletes the buckets with the rest of the volume, and the next `up` makes them again.
+`down -v` deletes the stores with the rest of the volume, and the next `up` makes them again.
 
 NATS keeps the event stream and Envoy's key-value buckets in the `envoy-single-node_nats-data`
 volume. A restart keeps the last 72 hours of events, and the subscriptions and role claims of every
@@ -1353,7 +1356,7 @@ and recovers what the stream kept for them.
 
 | Task | Command, from `packages/envoy/deploy/compose` |
 | --- | --- |
-| Upgrade to the newest published image | `docker compose -f single-node.compose.yml pull && docker compose -f single-node.compose.yml up -d --wait` (`pull` skips `buckets`, whose image `up` builds from the checkout, so update the checkout first) |
+| Upgrade to the newest published image | `docker compose -f single-node.compose.yml pull && docker compose -f single-node.compose.yml up -d --wait` (`pull` skips `topology`, whose image `up` builds from the checkout, so update the checkout first) |
 | Read the logs | `docker compose -f single-node.compose.yml logs -f` |
 | Stop it, keeping its data | `docker compose -f single-node.compose.yml down` |
-| Stop it and delete its data | `docker compose -f single-node.compose.yml down -v` (the next `up` makes the buckets again) |
+| Stop it and delete its data | `docker compose -f single-node.compose.yml down -v` (the next `up` makes the stores again) |

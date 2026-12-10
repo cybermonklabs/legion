@@ -134,12 +134,24 @@ const (
 	InputsMetadataKey = "envoy.topology.inputs"
 )
 
-// Inputs are the settings of the table that a deployment chooses, which an apply takes beside the
-// table: the session bucket's age alone.
+// Replicas is the copies the table keeps of every store and each declared consumer, on file
+// storage, on a hub whose servers form a cluster (R6), however many of its servers run. Every row
+// declares it (TestEveryStoreKeepsThreeFileCopies), and DeclaredFor renders every row at it unless
+// its inputs name another count.
+const Replicas = 3
+
+// Inputs are what an apply takes beside the table: the session bucket's age, the one setting of
+// the table a deployment chooses, and the copies every store takes, which no deployment chooses.
 type Inputs struct {
 	// SessionMaxAge is SessionBucket's age, the lifetime of a session's registration record. 0 or
 	// less is the default, 2 hours (DefaultInputs).
 	SessionMaxAge time.Duration
+	// Replicas is the copies every store and each declared consumer takes. 0 or less is the
+	// table's own, Replicas. No flag, setting or environment variable sets it: an apply reads it
+	// from the server it reaches (internal/topology.Copies), one copy on a server in no cluster,
+	// which refuses more, and Replicas on a server in a cluster; a test fixture of a cluster of
+	// another size names its own (internal/testnats.WithReplicas).
+	Replicas int
 }
 
 // defaultSessionMaxAge is SessionBucket's age when a deployment sets none: 2 hours, the
@@ -147,23 +159,37 @@ type Inputs struct {
 // internal/bus.SessionBucketMaxAge.
 const defaultSessionMaxAge = 2 * time.Hour
 
-// DefaultInputs are the inputs of a deployment that sets none: a session age of 2 hours.
-func DefaultInputs() Inputs { return Inputs{SessionMaxAge: defaultSessionMaxAge} }
+// DefaultInputs are the inputs of a deployment that sets none: a session age of 2 hours, at the
+// table's own copies.
+func DefaultInputs() Inputs { return Inputs{SessionMaxAge: defaultSessionMaxAge, Replicas: Replicas} }
 
 // resolved is i with each unset input at its default.
 func (i Inputs) resolved() Inputs {
 	if i.SessionMaxAge <= 0 {
 		i.SessionMaxAge = defaultSessionMaxAge
 	}
+	if i.Replicas <= 0 {
+		i.Replicas = Replicas
+	}
 	return i
 }
 
 // InputsDigest is the value of InputsMetadataKey for rows declared for inputs: "sha256:" and the
-// lowercase hex SHA-256 of the inputs' canonical JSON, {"session_max_age":"<Go duration>"}, each
-// unset input at its default. So rows declared at the same version for another age carry another
-// digest on every store. A Go duration's text holds no quote or backslash, so it needs no escape.
+// lowercase hex SHA-256 of the inputs' canonical JSON, each unset input at its default:
+// {"session_max_age":"<Go duration>"} at the table's own copies, Replicas, and
+// {"replicas":<copies>,"session_max_age":"<Go duration>"} at any other count. So rows declared at
+// the same version for another age, or at another count of copies, carry another digest on every
+// store: a store made at one copy reads stale on a hub whose stores carry the table's own. The
+// table at its own copies keeps the digest it carried before the copies entered the digest, the one
+// testdata/version-2.json pins and every hub applied at that version holds. A Go duration's text
+// holds no quote or backslash, so it needs no escape.
 func InputsDigest(inputs Inputs) string {
-	canonical := `{"session_max_age":"` + inputs.resolved().SessionMaxAge.String() + `"}`
+	inputs = inputs.resolved()
+	age := `"session_max_age":"` + inputs.SessionMaxAge.String() + `"`
+	canonical := "{" + age + "}"
+	if inputs.Replicas != Replicas {
+		canonical = `{"replicas":` + strconv.Itoa(inputs.Replicas) + "," + age + "}"
+	}
 	sum := sha256.Sum256([]byte(canonical))
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
@@ -361,8 +387,10 @@ func Declared() []Store { return DeclaredFor(DefaultInputs()) }
 // DeclaredFor is the table for inputs, each unset input at its default, in its owners' order:
 // INFRA-7052's rows (rows_infra-7052.go), then INFRA-7053's, INFRA-7051's, INFRA-7056's,
 // INFRA-557's, INFRA-4015's and INFRA-3862's, each file's rows in its own order. Every row is on
-// file storage at 3 replicas, and its rendered configuration carries Version and the inputs'
-// digest (Config). Each call returns fresh values, so a caller may change its copy.
+// file storage at the copies its owner declares, Replicas, and where inputs name another count
+// every store and each declared consumer takes that count instead (setReplicas). Its rendered
+// configuration carries Version and the inputs' digest (Config), which names any count but the
+// table's own. Each call returns fresh values, so a caller may change its copy.
 func DeclaredFor(inputs Inputs) []Store {
 	inputs = inputs.resolved()
 	digest := InputsDigest(inputs)
@@ -376,12 +404,31 @@ func DeclaredFor(inputs Inputs) []Store {
 		rowsINFRA3862(),
 	)
 	for i := range stores {
+		if inputs.Replicas != Replicas {
+			stores[i].setReplicas(inputs.Replicas)
+		}
 		stores[i].stamps = map[string]string{VersionMetadataKey: Version, InputsMetadataKey: digest}
 		if stores[i].Name() == Stream {
 			stores[i].stamps[StreamGenerationMetadataKey] = StreamGeneration
 		}
 	}
 	return stores
+}
+
+// setReplicas gives the row's stream, bucket or object store and each of its declared consumers n
+// copies.
+func (s *Store) setReplicas(n int) {
+	switch {
+	case s.Bucket != nil:
+		s.Bucket.Replicas = n
+	case s.ObjectStore != nil:
+		s.ObjectStore.Replicas = n
+	default:
+		s.Stream.Replicas = n
+	}
+	for i := range s.Consumers {
+		s.Consumers[i].Config.Replicas = n
+	}
 }
 
 // Name is the name of the store's stream: Stream's name, KV_<bucket> for a bucket, or

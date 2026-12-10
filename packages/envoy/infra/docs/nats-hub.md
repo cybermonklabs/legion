@@ -1010,14 +1010,15 @@ A deployment that has moved its clients to
 as [the module README](../README.md#envoy-infra-buckets) says, and runs none of these steps
 against its former VM.
 
-The VM hub runs no writer hold, and until the auth service's cutover admits an operator
-identity, the clustered hub runs no hold either.
-After `pulumi up`, create each missing copied bucket with `envoy-infra buckets create
---break-glass`, as a listener's NATS user of that same hub, with one `--bucket` for each missing
-bucket ([the module README](../README.md#until-the-cutover-create---break-glass) has the command).
+The VM hub runs no writer hold.
+After `pulumi up`, make each missing store, every missing copied bucket among them, with
+`envoy-infra topology apply --seed-file <path>` as the hub's static topology user, a `permissions`
+user whose rules copy `natsgrant.Topology()`
+([the module README](../README.md#a-missing-bucket-on-each-hub-kind) has the command).
 Read that user's seed for that run alone, through a pipe, and never write it to disk.
-It creates only buckets the hub reports missing, leaves each existing bucket as it is, takes no
-writer proof and needs no listener or Dispatch stopped.
+The hub runs one server, in no cluster, so the apply makes every store at one copy. It makes only
+what the hub lacks or holds below its row, deletes nothing, takes no writer proof and needs no
+listener or Dispatch stopped.
 A replacement that keeps the disk (`recreate-instances`, a new template) keeps every bucket,
 and needs none of this.
 
@@ -1218,11 +1219,13 @@ A move from the VM hub to the clustered hub carries no key-value bucket in this 
 bucket can be backed up there; and `envoy-infra buckets restore --from <dir>` takes only a
 directory whose `manifest.json` a `buckets backup` wrote (the module README's
 [`envoy-infra buckets`](../README.md#envoy-infra-buckets)).
-So the clustered hub's buckets are made new and empty, with three copies: inside its writer
-hold with `envoy-infra buckets create --reason <why> --replicas 3`, or, before the hold runs
-there, with `create --break-glass --replicas 3` as
-[the module README](../README.md#until-the-cutover-create---break-glass) gives.
-With no `--replicas`, a bucket gets `ENVOY_NATS_REPLICAS` copies, or 1 where that is unset.
+So the clustered hub's stores are made new and empty, with three copies: by `envoy-infra topology
+apply`, which takes the table's three copies on any server in a cluster, as the topology service
+through the auth service, or, inside its writer hold once the hold runs there, with
+`envoy-infra buckets create --reason <why> --replicas 3`
+([the module README](../README.md#a-missing-bucket-on-each-hub-kind) gives each route).
+With no `--replicas`, `buckets create` gives a bucket `ENVOY_NATS_REPLICAS` copies, or 1 where that
+is unset.
 Never restore a bucket with `nats stream restore`, which nothing holds.
 
 The rendered `auth.conf` is a key of the chart's ConfigMap `<n>-config`, beside `nats.conf`, which
@@ -2004,9 +2007,10 @@ which the pod-down alert covers.
 
 A key-value bucket a listener copies that is missing has no series either, while the pods serve:
 no listener creates one, so every write that needs it answers 503 until
-the operator recreates it ([`envoy-infra buckets`](../README.md#envoy-infra-buckets), with
-`--break-glass` until the auth service's cutover, as
-[its runbook line](../README.md#until-the-cutover-create---break-glass) says).
+the operator makes it again by the route of the hub's kind
+([the module README](../README.md#a-missing-bucket-on-each-hub-kind): `envoy-infra topology apply`
+as the topology service before the auth service's cutover, `envoy-infra buckets create` inside a
+buckets-create hold after it).
 Alert on each bucket's absence, with a `for` of a few scrapes and the pod-down alert's silence
 while a pod is down:
 

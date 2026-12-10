@@ -1,7 +1,8 @@
-# Envoy on one machine: a NATS server with JetStream of its own, the one-shot that makes the
-# key-value buckets the listener copies, and the Envoy listener, all on loopback. The Envoy page of
-# the docs site ("Running Envoy on one machine", from docs/site/src/content/docs/dispatch/envoy.md)
-# covers what it serves and how to run it.
+# Envoy on one machine: a NATS server with JetStream of its own, the one-shot that applies the
+# topology table to it (every stream and bucket, the key-value buckets the listener copies among
+# them), and the Envoy listener, all on loopback. The Envoy page of the docs site ("Running Envoy on
+# one machine", from docs/site/src/content/docs/dispatch/envoy.md) covers what it serves and how to
+# run it.
 name: envoy-single-node
 
 services:
@@ -24,15 +25,16 @@ services:
     # next start raises it to 24000.
     image: mirror.gcr.io/library/nats:2.15.1-alpine@sha256:2ae57dfba3063d5e25fecb75256118c0882a1a2d2cf7d0fba17a7c701df956f6
     network_mode: host
-    # No configuration file: the image's default one opens a cluster port this server has no use
-    # for. The monitoring port follows --addr onto loopback.
+    # Its own configuration file, single-node.nats.conf, in place of the image's default one, which
+    # opens a cluster port this server has no use for: JetStream's store on the volume and a file
+    # store that holds the topology table's byte limits. The monitoring port follows --addr onto
+    # loopback.
     command:
+      - --config=/etc/nats/single-node.nats.conf
       - --name=envoy-nats
       - --addr=127.0.0.1
       - --port=${NATS_PORT:-4222}
       - --http_port=${NATS_MONITOR_PORT:-8222}
-      - --jetstream
-      - --store_dir=/data
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:${NATS_MONITOR_PORT:-8222}/healthz?js-enabled-only=true"]
@@ -44,27 +46,25 @@ services:
       # The ENVOY_NOTIFICATIONS stream and Envoy's key-value buckets: a restart keeps the last 72
       # hours of events, and the subscriptions and role claims of every session still running.
       - nats-data:/data
+      - ./single-node.nats.conf:/etc/nats/single-node.nats.conf:ro
 
-  # The key-value buckets the listener keeps a copy of, made before it starts. No listener creates
-  # one, since a bucket deleted and created again under a running listener loses every write the
-  # deleted one acknowledged; a listener that finds one missing at its start waits, every route
-  # answering 503, until this command makes it (packages/envoy/infra/README.md, "envoy-infra
-  # buckets").
+  # The topology table, applied before the listener starts: every stream and bucket Envoy declares,
+  # the key-value buckets the listener copies among them. No listener creates a bucket it copies,
+  # since a bucket deleted and created again under a running listener loses every write the deleted
+  # one acknowledged; a listener that finds one missing at its start waits, every route answering
+  # 503, until this command makes it (packages/envoy/infra/README.md, "A missing bucket on each hub
+  # kind").
   #
-  # The four buckets are the ones a listener that mounts no GitHub webhook route copies
-  # (listenerCopiedBuckets(false) in packages/envoy/cmd/listener/missing_buckets.go), and this
-  # listener mounts none.
-  #
-  # One machine has no auth service, broker or writer hold, so the command runs as
-  # `create --break-glass`, a client of the server like the listener, with no credential: it only
-  # creates the buckets the server reports missing, leaves any bucket that already exists as it is,
-  # deletes nothing, and takes no writer proof. Every `up`, an upgrade (`up -d --wait`) while the
-  # listener still serves included, finds every bucket there, changes nothing and exits 0.
+  # The server takes no credential, so the command connects with none (--no-credential). It is in
+  # no cluster, so the command makes every store at one copy, and logs that count. It makes each
+  # store the server lacks, moves each one it holds toward its row without lowering a limit, and
+  # deletes nothing: every `up`, an upgrade (`up -d --wait`) while the listener still serves
+  # included, finds every store there, changes nothing and exits 0.
   #
   # envoy-infra is not in the published envoy image, so this image is built from the checkout
   # (buckets.Dockerfile), and pull_policy: build rebuilds it from the checkout on every `up`; the
   # build's layers and Go caches make that quick once the first `up` has built it.
-  buckets:
+  topology:
     build:
       context: ../../../..
       dockerfile: packages/envoy/deploy/compose/buckets.Dockerfile
@@ -75,15 +75,10 @@ services:
       nats:
         condition: service_healthy
     command:
-      - buckets
-      - create
-      - --break-glass
-      - --operator=single-node compose
-      - --nats=nats://127.0.0.1:${NATS_PORT:-4222}
-      - --bucket=envoy_interests
-      - --bucket=envoy_roles
-      - --bucket=envoy_sessions
-      - --bucket=envoy_known_sessions
+      - topology
+      - apply
+      - --no-credential
+      - --servers=nats://127.0.0.1:${NATS_PORT:-4222}
 
   listener:
     image: ghcr.io/cybermonklabs/legion/envoy:${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG (see single-node.env.example)}
@@ -91,7 +86,7 @@ services:
     depends_on:
       nats:
         condition: service_healthy
-      buckets:
+      topology:
         condition: service_completed_successfully
     restart: unless-stopped
     # A SIGTERM runs the listener's ordered shutdown: up to 10 s for HTTP, up to 5 s to drain the

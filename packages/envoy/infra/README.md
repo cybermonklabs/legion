@@ -61,7 +61,7 @@ nothing needs stopping by hand and no writer gets past it. A `create` that finds
 names already there changes nothing and needs no hold.
 
 Each held command below also takes the hold's flags
-([`envoy-infra buckets`](#envoy-infra-buckets)); `--break-glass` takes none of them but `--nats`.
+([`envoy-infra buckets`](#envoy-infra-buckets)).
 
 - **A first deployment:** once the hub is up, run `envoy-infra buckets create --reason <why>`,
   which sets its own `buckets-create` hold, creates every copied bucket, and leaves the hold set
@@ -75,8 +75,9 @@ Each held command below also takes the hold's flags
   Never delete one with `nats kv rm` or `nats stream rm`.
 - **A hub whose storage is replaced** (`gcp:NatsHub` on a new disk, a new `hostname` or `zone`,
   [docs/nats-hub.md](docs/nats-hub.md#updating-a-hub)) comes up with no bucket.
-  On a VM hub that runs no hold, use `envoy-infra buckets create --break-glass` as a listener's
-  NATS user of that same hub, with no listener stopped.
+  On a VM hub, which runs no hold, run `envoy-infra topology apply --seed-file <path>` as the
+  static topology user of that same hub, with no listener stopped
+  ([A missing bucket on each hub kind](#a-missing-bucket-on-each-hub-kind)).
   On a clustered hub that runs the hold, `envoy-infra buckets create --reason <why>` makes
   missing copied buckets in its own hold.
   A deployment that has moved its clients to a clustered hub runs neither command against its
@@ -100,8 +101,9 @@ Each held command below also takes the hold's flags
   `envoy-infra buckets create --reason <why> --bucket envoy_known_sessions` creates it in its
   own hold (above).
   A hub that runs no hold (the VM hub, or the clustered hub before the hold runs there) makes
-  it with `envoy-infra buckets create --break-glass --bucket envoy_known_sessions` (below),
-  with no listener stopped, as a listener's user of that same hub, so it needs that grant.
+  it with `envoy-infra topology apply`, by the route of its kind
+  ([A missing bucket on each hub kind](#a-missing-bucket-on-each-hub-kind)), with no listener
+  stopped; the listener's user needs the bucket's grant to read it.
   Once the grant covers an existing bucket, the listener opens it without a restart, when the
   shared ten-minute no-grant backoff that the server's refusal started has passed.
   A NATS reconnect inside that backoff asks nothing, so a grant applied by a reload is read
@@ -111,13 +113,11 @@ Each held command below also takes the hold's flags
   An open store's watcher moves to the new connection at once after a reconnect.
   The listener's 30-second self-health check wakes the store once a read finds the bucket.
 
-Until the auth service's cutover admits an operator identity, and on a hub that runs no hold
-(the VM hub or the single-node compose file), use `envoy-infra buckets create --break-glass`
-for a missing bucket.
-Run it as a listener's NATS user of that same hub, or with no credential on loopback.
-Read that listener's seed, such as from its secret `<listener-seed-secret>`, for that run alone and
-never write it to disk ([the runbook line](#until-the-cutover-create---break-glass)).
-It creates only a missing bucket and needs no listener stopped.
+On a hub that runs no hold (the VM hub, the single-node compose file, and a clustered hub before
+the auth service's cutover admits an operator identity), `envoy-infra topology apply` makes a
+missing bucket, by the route of its hub's kind
+([A missing bucket on each hub kind](#a-missing-bucket-on-each-hub-kind)).
+It makes each missing store, deletes nothing and needs no listener stopped.
 
 A test or a dev rig that starts a listener on a NATS server of its own provisions that server
 first, with the one fixture helper: `internal/bus/bustest` in Go (`Provision` or `ProvisionURL`, or
@@ -3578,6 +3578,18 @@ listener its API token and alarm topic. Name a piece, and the component uses you
 A program usually runs both, the listener connecting to the NATS service's `internalUrl` and taking
 the NATS service's network from its outputs, as the [Python example](#python-example) does.
 
+Before the listener's first task starts, the deployer applies the topology table to the NATS
+service, which makes every stream and bucket the listener opens: no listener creates a bucket it
+copies, and a listener that finds one missing waits, every route answering 503. Run it from a host
+that reaches the service, in the VPC at `internalUrl` or on the tailnet at `tailnetHostname`:
+`envoy-infra topology apply --servers nats://<host>:4222 --no-credential` where the service has no
+`authorization`, or `--seed-file <path>` where it has, as an `aws:User` whose `publish` and
+`subscribe` rules copy `natsgrant.Topology()` and whose seed is in `<path>` for that run alone
+([`envoy-infra topology`](#envoy-infra-topology)). The service runs one server, in no cluster, so
+the apply makes every store at one copy, and the listener's `natsReplicas` stays `1`. Run it again
+after a release that changes the table; on a service that already matches the table it changes
+nothing ([A missing bucket on each hub kind](#a-missing-bucket-on-each-hub-kind)).
+
 What each component does with an input you leave out:
 
 | Input, both components unless noted | When unset |
@@ -3825,7 +3837,7 @@ it made, and `alarmTopicArn`, the topic its alarms page, yours or the one it mad
 | `platformVersion` | unset | The service's Fargate platform version, set only when given. |
 | `logGroupName`, `logRetentionDays` | `/ecs/<N>`, `30` | The log group, which the filters read and the alarms' descriptions name. `logGroupName`, given or `/ecs/<N>`, is at most 100 characters, since each alarm's description names it and CloudWatch takes at most 1,024 characters for one; the component refuses a longer one. |
 | `listenHost` | `0.0.0.0` | `ENVOY_LISTEN_HOST`. The listener binds `127.0.0.1` when it is blank, where the target group cannot reach it, so a blank one is refused. |
-| `natsReplicas` | `1` | `ENVOY_NATS_REPLICAS`, from 1 to 5: the deployment's replica count. The listener creates the `ENVOY_NOTIFICATIONS` stream and each bucket it opens that it keeps no copy of with this many copies. `envoy-infra buckets create` makes the copied buckets, with this many copies when the variable is set for it or `--replicas` says so. The listener raises the stream and every bucket it opens to this count when it finds fewer copies, at start and every 30 seconds after. Every Envoy program of the deployment carries the same value. More than 1 needs a clustered NATS; `aws:NatsService` runs one server. |
+| `natsReplicas` | `1` | `ENVOY_NATS_REPLICAS`, from 1 to 5. The deployer's `envoy-infra topology apply` makes the `ENVOY_NOTIFICATIONS` stream and every bucket before the listener starts, at one copy, the most `aws:NatsService`'s one server keeps ([The AWS components](#the-aws-components)); the listener makes no bucket it copies, and opens the stream and the other buckets as the apply made them. It raises a store it finds with fewer copies than this count, at start and every 30 seconds after, so leave it `1`: a server in no cluster refuses more, and the start then stops naming `ENVOY_NATS_REPLICAS`. Every Envoy program of the deployment carries the same value. |
 | `senderMessagesPerMinute` | unset | `ENVOY_SENDER_MESSAGES_PER_MINUTE`, from 1 to 60000: how many messages one agent session may send through the listener in a minute. Unset, there is no limit. See [The listener's sender limit](#the-listeners-sender-limit). |
 | `senderMessageBurst` | unset | `ENVOY_SENDER_MESSAGE_BURST`, at least 1 and only with `senderMessagesPerMinute`: how many of those messages one session may send at once. Unset, it equals the rate. |
 | `alarmTopicArn` | `<N>-alarms` | The SNS topic the alarms page and clear on. |
@@ -4437,54 +4449,30 @@ been pasted there: a stray argument is named by its position (`word 6 after "buc
 its flag cannot parse by the flag, and an unknown flag not at all. A flag value that holds an nkey
 seed is refused the same way, naming the flag, before anything reads it.
 
-### Until the cutover: `create --break-glass`
+### A missing bucket on each hub kind
 
-Until the auth service's cutover admits an operator identity, the clustered hub runs no writer
-hold, and the VM hub and the single-node compose file run none either.
-Make a missing copied bucket there with `--break-glass`, as a listener's NATS user of that same
-hub, with the bucket's create grant, or with no credential on loopback.
-Read that listener's seed from its secret, `<listener-seed-secret>`, for that run alone,
-through a pipe, and never write it to disk.
-Use that hub's address for `<hub>` below:
+No listener's NATS user holds a stream create, so a missing copied bucket, like any other missing
+store of the topology table, is made by the topology's identity or inside a hold, never by a
+listener's credential. Each kind of hub makes one this way, with no listener stopped; a listener
+that waits for the bucket opens it within its next check:
+
+| Hub | Route |
+| --- | --- |
+| The VM hub (`gcp:NatsHub`: one server, static users, no auth callout) | `envoy-infra topology apply --servers nats://<hub>:4222 --seed-file <path>`, as the static topology user: a `permissions` user whose rules copy `natsgrant.Topology()`. One copy of every store, since the server is in no cluster. |
+| `aws:NatsService` (one server, with no `authorization` or with static `aws:User`s) | `envoy-infra topology apply --servers nats://<host>:4222 --no-credential` with no `authorization`, or `--seed-file <path>` as an `aws:User` whose rules copy `natsgrant.Topology()` ([The AWS components](#the-aws-components)). One copy of every store. |
+| The single-node compose file (one server, no authorization) | Its one-shot `topology` service runs `envoy-infra topology apply --no-credential` on every `up`; by hand, `envoy-infra topology apply --servers nats://127.0.0.1:4222 --no-credential`. One copy of every store. |
+| A clustered hub before the auth service's cutover admits an operator identity | `envoy-infra topology apply --servers <urls> --token-file <path>`, as the topology service through the auth service (`topology/-/*=<account>` in `BROKER_NATS_SERVICES`), or `--seed-file <path>` as the static topology user on a hub with static users and no auth callout. Three copies of every store. |
+| A clustered hub after the cutover, which runs the writer hold | `envoy-infra buckets create --reason <why> --bucket <name>`, which makes each missing bucket in its own buckets-create hold, then `envoy-infra hold release --hold <id>` before reads or serving start. While its streams are not operator-made (`ENVOY_STREAMS_OPERATOR_MADE` unset), the topology apply above serves too. |
+
+`envoy-infra topology` names the copies it takes and why ([`envoy-infra topology`](#envoy-infra-topology)).
+Read the static topology user's seed from its secret for that run alone, through a pipe, and never
+write it to disk:
 
 ```sh
-NATS_NKEY_SEED_FILE=<(gcloud secrets versions access latest --secret=<listener-seed-secret> \
-    --project=<the deployment's project>) \
-  envoy-infra buckets create --break-glass --operator <you> --bucket envoy_sessions \
-  --nats nats://<hub>:4222
+envoy-infra topology apply --servers nats://<hub>:4222 \
+  --seed-file <(gcloud secrets versions access latest --secret=<topology-seed-secret> \
+    --project=<the deployment's project>)
 ```
-
-It creates each `--bucket` that `STREAM.INFO KV_<bucket>` reports missing, with `create`'s
-configuration, the bucket's row of the topology table, at `--replicas` or `ENVOY_NATS_REPLICAS`
-copies (set it to the deployment's count, 3 on a clustered hub), and does nothing else:
-
-- with every `--bucket` there it changes nothing and exits 0, so every `up` of the single-node
-  compose file after its first passes beside the running listener; when some exist and others are
-  missing, it leaves each existing one as it is, printing `<bucket> exists; left as it is`, and
-  creates only the missing ones;
-- a read that answers anything but "not found" refuses the run, and it creates none; a bucket
-  another client makes between its read and its create refuses the run there, and it creates none
-  after it; it never updates or deletes a bucket;
-- it takes its replies on the default `_INBOX.` prefix, which a listener's user may receive on;
-- it takes no writer proof and needs no listener stopped: a missing bucket only gains a create,
-  since the writes its deleted stream acknowledged were lost with it and no further write can
-  land while the bucket is missing, so a create while listeners run loses nothing more;
-- it logs one line to standard error for each bucket it creates, naming the operator
-  (`--operator`, required), the hub, the bucket and `break-glass`;
-- it is refused with `recreate`, `restore` or `backup`, beside a hold flag, without `--operator`
-  or a `--bucket`, and without exactly one `--nats`;
-- it is refused, before it connects, when it would present a service's credential: when its
-  environment names a platform token (`NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`),
-  or when the `--nats` URL's user info names a service's user, `service` or `stepdown`
-  (`natscred.IsServiceUser`), beside a password, which nats.go sends in its CONNECT in place of the
-  environment's credential (`bus.ServiceCredentialSources` reads both). The refusal names the
-  variable, or says the URL's user info names a service user and prints the URL without its user
-  info. Under a hold the auth service answers the operator's token with the held grant, which
-  holds the copied buckets' create, so a run with it would make a bucket outside the hold's
-  journal and postcheck. A run with a seed finds no user on a held hub: `hold set` refuses a hub
-  with any static user but the auth service's, and the hold's next proof or report stops it on a
-  reload that adds one; and a URL user that is no service's goes to the auth service, which
-  refuses it as no credential.
 
 ## `envoy-infra streams`
 
@@ -4621,8 +4609,22 @@ The token identifies a service listed as `topology/-/*=<account>` in `BROKER_NAT
 The broker must know the `topology` kind before it can admit the Job.
 On a hub without an auth callout, replace `--token-file` with `--seed-file <path>` and give the
 seeded user a copy of `natsgrant.Topology()` as its permissions.
-Exactly one credential flag is required.
+On a hub with no authorization, such as the single-node compose file's server, replace it with
+`--no-credential`, which connects with no credential; a hub that requires one refuses it.
+Exactly one of the three is required.
 Both commands use the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`).
+
+The copies are facts of the table: `apply` and `check` read whether the server they reach is in a
+cluster. On a server in no cluster (the single-node compose file, `aws:NatsService`, the VM hub)
+every store and declared consumer takes one copy, since a standalone nats-server refuses more.
+On a server in a cluster every store takes the table's three, however many of its servers run:
+an apply while a server is down still asks for three, which JetStream places or refuses, and
+never makes a store at fewer. No flag, setting or environment variable changes the count.
+Each run logs it on standard error, as `envoy-infra topology apply: 3 copies of every store (the
+server is in a cluster)` or `envoy-infra topology apply: 1 copy of every store (the server is in no
+cluster)`. The inputs' digest each store records (`envoy.topology.inputs`) names any count but
+three, so a store made at one copy differs on a clustered hub: `check` names its copies and its
+digest, and a serving process reports it `stale`.
 
 `apply` prints one line per item it creates and per field it changes.
 It changes nothing when the hub matches the table and never deletes a store or consumer.
@@ -4650,8 +4652,8 @@ At the bound it exits with the last refusal.
 Any other connection error ends the command immediately, and cancellation ends an admission wait.
 Exit `0` means apply succeeded or check found no difference.
 Exit `1` means drift, a refused change, a failed request or failed admission.
-Exit `2` means a usage error, including both credential flags, neither credential flag or an
-invalid consumer-name mode.
+Exit `2` means a usage error, including two credential flags or none, or an invalid consumer-name
+mode.
 
 ## The listener's sender limit
 

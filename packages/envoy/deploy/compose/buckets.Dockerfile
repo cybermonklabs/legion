@@ -1,4 +1,4 @@
-# The image of single-node.compose.yml's one-shot `buckets` service: `envoy-infra`, which the
+# The image of single-node.compose.yml's one-shot `topology` service: `envoy-infra`, which the
 # published envoy image does not carry, built from this checkout. Build context is the repository
 # root, read through buckets.Dockerfile.dockerignore beside this file, which admits the two Go
 # modules of packages/envoy (their module files and every Go source but tests) and nothing else:
@@ -36,8 +36,8 @@ LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 
 COPY --from=build /out/envoy-infra /usr/local/bin/envoy-infra
 
-# nobody: `create --break-glass` makes its missing buckets over NATS and needs no privilege of the
-# container's.
+# nobody: `topology apply --no-credential` makes the missing stores over NATS and needs no privilege
+# of the container's.
 USER 65534:65534
 
 ENTRYPOINT ["envoy-infra"]

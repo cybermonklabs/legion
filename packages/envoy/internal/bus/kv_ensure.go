@@ -160,7 +160,7 @@ func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duratio
 	return openKeyValue(ctx, logger, guard, owner, conn, js, config, mode)
 }
 
-// bucketOpen is what openKeyValue does with a bucket the server holds and with one it does not.
+// bucketOpen is what openKeyValue does with a bucket the server does not hold.
 type bucketOpen int
 
 const (
@@ -171,26 +171,12 @@ const (
 	// openOrCreate opens a bucket the server holds, raising its copies, and creates one it does
 	// not: EnsureKeyValue's for every other bucket, and CreateCopiedBucket's.
 	openOrCreate
-	// createOnly creates a bucket the server does not hold, and answers ErrBucketExists for one it
-	// holds, found by the lookup or made by another client between the lookup and the create,
-	// opening, raising and updating nothing: CreateMissingCopiedBucket's.
-	//
-	// Its create is the normal path's: nats.go's CreateKeyValue made one request at a time
-	// (createBucketStream). JetStream answers a create of a stream that exists with the same
-	// configuration as done, which changes nothing, and with another as "stream name already in
-	// use". The create follows that answer, as nats.go does, with an update only when the stream it
-	// then reads equals the configuration asked for in all but the discard policy and direct get,
-	// its metadata included (nats.go@v1.55.0 kv.go:534-543). nats-server 2.15.1, the hubs'
-	// version, answers every stream with metadata of its own (_nats.ver, _nats.level,
-	// _nats.req.level), which that configuration never carries, so there the update is never sent
-	// (infra/buckets, TestBreakGlassLeavesABucketMadeAfterItsReadAsItIs).
-	createOnly
 )
 
-// openKeyValue is EnsureKeyValue, CreateCopiedBucket and CreateMissingCopiedBucket, with guard,
-// the hang guard, and logger, where its lines go: mode says what it does with a bucket the server
-// holds and with one it does not (bucketOpen). owner is the client that owns conn, nil for none,
-// which each caller looked up once (clientOwning).
+// openKeyValue is EnsureKeyValue and CreateCopiedBucket, with guard, the hang guard, and logger,
+// where its lines go: mode says what it does with a bucket the server does not hold (bucketOpen).
+// owner is the client that owns conn, nil for none, which each caller looked up once
+// (clientOwning).
 func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, owner *Client, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, mode bucketOpen) (KeyValue, error) {
 	ctx, cancel := hangGuard(ctx, guard)
 	defer cancel()
@@ -249,11 +235,6 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 		// refused again.
 		_, err = sentAgain(ctx, logger, create, func() (struct{}, error) { return struct{}{}, createBucket(ctx, conn, js, config) })
 		switch {
-		case errors.Is(err, nats.ErrStreamNameAlreadyInUse) && mode == createOnly:
-			// Another client made the bucket between this call's lookup and its create, with
-			// another configuration: a create-only open leaves it as it is, and neither waits a
-			// member out for it nor opens it.
-			err = namedRequest(create, fmt.Errorf("%w: another client made it after the lookup: %w", ErrBucketExists, err))
 		case err == nil || errors.Is(err, nats.ErrStreamNameAlreadyInUse):
 			// The stream is there, and the member answering may not have applied its create:
 			// the create's answer came from the metadata group. So the bucket is looked up until
@@ -280,8 +261,6 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 			err = namedRequest(create, refusedSettings(err, nil, &nats.StreamConfig{Replicas: config.Replicas}))
 		}
 		created = err == nil
-	case err == nil && mode == createOnly:
-		err = namedRequest(lookup, ErrBucketExists)
 	case err == nil:
 		// The bucket is there: its stream is read for its copies and its leader, sent again while
 		// the server leaves the read unanswered as the lookup is (nats.go's lookup answers a

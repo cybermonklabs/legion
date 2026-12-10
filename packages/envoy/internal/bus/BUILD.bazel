@@ -140,7 +140,6 @@ go_test(
         "kept_expiry_test.go",
         "kept_test.go",
         "kv_catchup_test.go",
-        "kv_create_missing_test.go",
         "kv_create_test.go",
         "kv_delete_at_read_test.go",
         "kv_denied_test.go",

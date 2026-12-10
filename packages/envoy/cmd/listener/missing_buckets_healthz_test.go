@@ -180,12 +180,12 @@ func TestAWatcherEndedByADeletedBucketIsAnsweredAsTheMissingBucket(t *testing.T)
 }
 
 // The repair a listener names for a missing bucket, in /healthz's error and in the action of the
-// ERROR line the alarm pages on, is the runbook's: `envoy-infra buckets create`, with --break-glass
-// until the auth service's cutover, which needs no listener stopped. A repair that says "stop
-// every listener of the deployment, then run `envoy-infra buckets create`" fails this test: before
-// the cutover no hub holds the key that create needs, so an operator who followed it would take a
-// full outage for a create the hub then refuses.
-func TestTheMissingBucketRepairIsTheRunbooksBreakGlassCreate(t *testing.T) {
+// ERROR line the alarm pages on, is the runbook's route for each hub kind: `envoy-infra topology
+// apply` on a hub that runs no hold, or `envoy-infra buckets create` inside a buckets-create hold,
+// at the runbook's line, neither of which needs a listener stopped. A repair that names the create
+// a listener's NATS user once ran, which no listener's grant holds now, fails it for want of the
+// topology apply, and one that says "stop every listener of the deployment" fails it too.
+func TestTheMissingBucketRepairNamesTheRouteOfEachHubKind(t *testing.T) {
 	t.Parallel()
 	logs := &cmdtest.LockedBuffer{}
 	missing := &missingBuckets{}
@@ -201,13 +201,13 @@ func TestTheMissingBucketRepairIsTheRunbooksBreakGlassCreate(t *testing.T) {
 		"/healthz error":        (&bucketsMissingError{buckets: []string{bus.SessionBucket}}).Error(),
 		"the ERROR line action": line.Action,
 	} {
-		for _, want := range []string{"`envoy-infra buckets create`", "`--break-glass`", "packages/envoy/infra/README.md#envoy-infra-buckets"} {
+		for _, want := range []string{"`envoy-infra topology apply`", "`envoy-infra buckets create`", "buckets-create hold", "packages/envoy/infra/README.md#a-missing-bucket-on-each-hub-kind"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s = %q, want it to name %s", name, text, want)
 			}
 		}
 		if strings.Contains(text, "stop every listener") {
-			t.Errorf("%s = %q, want no step that stops every listener: a break-glass create needs none", name, text)
+			t.Errorf("%s = %q, want no step that stops every listener: neither route needs one", name, text)
 		}
 	}
 }

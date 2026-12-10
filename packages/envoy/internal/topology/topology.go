@@ -3,6 +3,8 @@
 // stores and updates existing settings without deleting data, setting a byte limit below the
 // stored bytes or lowering another limit, and refuses a table whose streams' subjects overlap
 // before it sends anything; Check compares the hub with the declaration and changes nothing.
+// Rows is the table at the copies the connected server takes (Copies): one on a server in no
+// cluster, the table's three on a server in a cluster, which the rows' inputs digest carries.
 // FileStore is the file store a hub member needs for a table's stores. Apply and Check take
 // declaration rows and a consumer-name mode: in fresh mode Apply creates no durable of Dispatch's,
 // and Check reports a missing one as owed to its creator.

@@ -223,6 +223,57 @@ func TestEveryStoreKeepsThreeFileCopies(t *testing.T) {
 	}
 }
 
+// The copies every store takes are an input of the apply, which the inputs digest carries: the
+// table declared at one copy renders every store and each declared consumer at one copy, with a
+// digest of its own on every store and every other setting the table's own, while the table at its
+// own three copies, named or unset, keeps the digest version 2's pinned rendering holds, so a hub
+// applied before the count entered the digest reads current. The control is another count, two
+// copies, whose digest is neither.
+func TestTheCopiesAreAnInputTheDigestCarries(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("testdata/version-" + topology.Version + ".json")
+	if err != nil {
+		t.Fatalf("version %s has no pinned rendering: %v", topology.Version, err)
+	}
+	var pinned struct {
+		Inputs string `json:"inputs"`
+	}
+	if err := json.Unmarshal(raw, &pinned); err != nil {
+		t.Fatalf("decode the pinned rendering: %v", err)
+	}
+	for _, inputs := range []topology.Inputs{{}, {Replicas: topology.Replicas}, {SessionMaxAge: 2 * time.Hour}, topology.DefaultInputs()} {
+		if got := topology.InputsDigest(inputs); got != pinned.Inputs {
+			t.Errorf("the inputs %+v digest to %s, want the pinned digest of the table's own copies, %s", inputs, got, pinned.Inputs)
+		}
+	}
+	single := topology.InputsDigest(topology.Inputs{Replicas: 1})
+	if single == pinned.Inputs {
+		t.Fatalf("the table at one copy digests to %s, the table's own copies' digest: a store made at one copy would read current on a clustered hub", single)
+	}
+	if two := topology.InputsDigest(topology.Inputs{Replicas: 2}); two == single || two == pinned.Inputs {
+		t.Fatalf("control: the table at two copies digests to %s, one of the digests at one copy (%s) and at three (%s)", two, single, pinned.Inputs)
+	}
+	table := topology.Declared()
+	rows := topology.DeclaredFor(topology.Inputs{Replicas: 1})
+	if len(rows) != len(table) {
+		t.Fatalf("the table at one copy holds %d rows, want the table's %d", len(rows), len(table))
+	}
+	for i, row := range rows {
+		config := row.Config()
+		want := table[i].Config()
+		want.Replicas = 1
+		want.Metadata[topology.InputsMetadataKey] = single
+		if !reflect.DeepEqual(config, want) {
+			t.Errorf("%s at one copy renders %+v, want the table's own row at one copy with the digest %s: %+v", row.Name(), config, single, want)
+		}
+		for _, consumer := range row.Consumers {
+			if consumer.Config.Replicas != 1 {
+				t.Errorf("consumer %s of %s at one copy keeps %d copies, want 1", consumer.Config.Durable, row.Name(), consumer.Config.Replicas)
+			}
+		}
+	}
+}
+
 // Every stream, bucket and object store has a byte limit.
 func TestEveryStoreHasAByteLimit(t *testing.T) {
 	t.Parallel()

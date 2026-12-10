@@ -323,8 +323,8 @@ func TestAStartsReadLimitRunsOnItsClientsClock(t *testing.T) {
 
 // The hang guard of a start's waits on the cluster runs on the clock of the client whose connection
 // the waits are on, at every place it is armed: the stream's ensure, EnsureKeyValue,
-// SetKeyValueMaxAge, and the operator's opens of a copied bucket (CreateCopiedBucket,
-// CreateMissingCopiedBucket), which find the client through the connection, and each step of the
+// SetKeyValueMaxAge, and the operator's open of a copied bucket (CreateCopiedBucket), which finds
+// the client through the connection, and each step of the
 // keeper's passes, whose guard here is the row's own (withKeeperStepGuard) so its deadline is the
 // only one due then. Each step is made on a JetStream context that answers no read; it is still
 // waiting while the fake stands just before the guard's end, and ends with errHangGuard once the
@@ -363,13 +363,6 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
 				_, err := CreateCopiedBucket(t.Context(), client.Connection(), js, SessionBucket, 1)
-				return struct{}{}, err
-			})
-		}},
-		{name: "CreateMissingCopiedBucket", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
-			return runCall(func() (struct{}, error) {
-				_, err := CreateMissingCopiedBucket(t.Context(), client.Connection(), js, SessionBucket, 1)
 				return struct{}{}, err
 			})
 		}},

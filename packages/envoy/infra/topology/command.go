@@ -23,8 +23,8 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>] [--session-max-age <duration>]
-       envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>] [--session-max-age <duration>]
+const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --no-credential) [--admit-wait <duration>] [--session-max-age <duration>]
+       envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path> | --no-credential) [--admit-wait <duration>] [--session-max-age <duration>]
        envoy-infra topology list --json [--session-max-age <duration>]
   apply makes missing stores and, in fixed consumer-name mode, their declared consumers, and
     updates toward the declared settings without deleting anything, setting a byte limit below
@@ -35,9 +35,14 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     Dispatch, not as a difference.
   list prints every declared store as JSON, with the table's version, the inputs' digest and the
     file store each hub member needs, in bytes. It connects to no server and reads no credential.
+  apply and check take every store and declared consumer at one copy on a server in no cluster,
+    which refuses more, and at the table's 3 on a server in a cluster, however many of its
+    servers run; they log the count. Nothing else changes it, and the inputs' digest on every
+    store names any count but 3.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
-    holds a static topology user's nkey seed. Exactly one credential file is required.
+    holds a static topology user's nkey seed. --no-credential connects with none, for a hub with
+    no authorization; a hub that requires one refuses it. Exactly one of the three is required.
   --admit-wait defaults to 0. Authorization refusals are logged with the time and retried every
     10 seconds until this duration passes. Any other connection error ends the command at once.
   --session-max-age is the session bucket's age, 2h0m0s when unset, and must be greater than 0.
@@ -57,7 +62,8 @@ const admissionInterval = 10 * time.Second
 // Command runs `envoy-infra topology` with args, the words after "topology", and returns its
 // exit code. It reads the consumer-name mode once through the caller's environment lookup before
 // connecting, so concurrent calls need not change the process environment. apply and check take
-// the rows declared for the session age --session-max-age gives (topology.DeclaredFor).
+// the rows declared for the session age --session-max-age gives at the copies of the server they
+// reach (reconcile.Rows), and log that count once connected.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	word := ""
 	if len(args) > 0 {
@@ -82,13 +88,14 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	servers := flags.String("servers", "", "the hub's NATS URLs, comma-separated")
 	tokenFile := flags.String("token-file", "", "the topology service's token file")
 	seedFile := flags.String("seed-file", "", "the static topology user's nkey seed file")
+	noCredential := flags.Bool("no-credential", false, "connect with no credential")
 	admitWait := flags.Duration("admit-wait", 0, "the bound on waiting for authorization")
 	sessionMaxAge := flags.Duration("session-max-age", topology.DefaultInputs().SessionMaxAge, "the session bucket's age")
 	if code, done := parse(flags, program, args[1:], stderr); done {
 		return code
 	}
-	if (*tokenFile == "") == (*seedFile == "") {
-		return usage(stderr, program, "exactly one of --token-file and --seed-file is required, not both or neither")
+	if countSet(*tokenFile != "", *seedFile != "", *noCredential) != 1 {
+		return usage(stderr, program, "exactly one of --token-file, --seed-file and --no-credential is required, not two or none")
 	}
 	if *servers == "" {
 		return usage(stderr, program, "--servers is required")
@@ -107,7 +114,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	if value == reconcile.FreshNames.String() {
 		names = reconcile.FreshNames
 	}
-	rows := topology.DeclaredFor(topology.Inputs{SessionMaxAge: *sessionMaxAge})
+	inputs := topology.Inputs{SessionMaxAge: *sessionMaxAge}
 
 	// A publish denied by the grant gets an asynchronous permissions error, not a JetStream
 	// reply. End that request with its refusal rather than leaving it waiting for a reply.
@@ -124,6 +131,8 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		return 1
 	}
 	defer conn.Close()
+	rows, copies := reconcile.Rows(conn, inputs)
+	fmt.Fprintln(stderr, copiesLine(program, copies, conn.ConnectedClusterName() != ""))
 	js, err := conn.JetStream()
 	if err != nil {
 		printErrors(stderr, program, err)
@@ -184,6 +193,27 @@ func usage(stderr io.Writer, program, problem string) int {
 	fmt.Fprintf(stderr, "%s: %s\n", program, problem)
 	fmt.Fprint(stderr, usageText)
 	return 2
+}
+
+// countSet is how many of set hold.
+func countSet(set ...bool) int {
+	n := 0
+	for _, s := range set {
+		if s {
+			n++
+		}
+	}
+	return n
+}
+
+// copiesLine is the line apply and check log once connected, before their first request: the
+// copies of every store and declared consumer they apply or compare (reconcile.Rows), and whether
+// the server they reached, which decides that count, is in a cluster.
+func copiesLine(program string, copies int, clustered bool) string {
+	if !clustered {
+		return fmt.Sprintf("%s: %d copy of every store (the server is in no cluster)", program, copies)
+	}
+	return fmt.Sprintf("%s: %d copies of every store (the server is in a cluster)", program, copies)
 }
 
 // listing is what list prints: the table's version, the session age and digest of the inputs its
@@ -270,12 +300,14 @@ func list(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// connect reads the chosen credential on each attempt. File errors name the flag and system
-// reason, never the path: a pasted token or seed may have been given where the path belongs.
+// connect reads the chosen credential on each attempt, and presents none where neither file is
+// named (--no-credential). File errors name the flag and system reason, never the path: a pasted
+// token or seed may have been given where the path belongs.
 func connect(servers, tokenFile, seedFile string, handler nats.Option) (*nats.Conn, error) {
 	options := []nats.Option{nats.Name("envoy-infra-topology"), nats.CustomInboxPrefix(natsgrant.TopologyInbox),
 		nats.Timeout(10 * time.Second), nats.MaxReconnects(0), handler}
-	if seedFile != "" {
+	switch {
+	case seedFile != "":
 		credential, err := nats.NkeyOptionFromSeed(seedFile)
 		if err != nil {
 			if errors.As(err, new(*fs.PathError)) {
@@ -284,7 +316,7 @@ func connect(servers, tokenFile, seedFile string, handler nats.Option) (*nats.Co
 			return nil, fmt.Errorf("--seed-file names a seed file that could not be read: %w", err)
 		}
 		options = append(options, credential)
-	} else {
+	case tokenFile != "":
 		token, err := natscred.ServiceFile(tokenFile, "--token-file").Read()
 		if err != nil {
 			return nil, err

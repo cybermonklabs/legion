@@ -189,8 +189,8 @@ var listenerSignals = []struct {
 			"`/healthz` lists `missing_buckets` and returns 503 `waiting` at startup. " +
 			"For `envoy_known_sessions`, the listener serves without it and logs a missing WARN once per start; " +
 			"the alarm clears after one five-minute period even if it is still missing. " +
-			"Run `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, " +
-			"as described in packages/envoy/infra/README.md#envoy-infra-buckets. Read /ecs/envoy-listener for the bucket.",
+			"Run `envoy-infra topology apply` against the NATS service (`--no-credential` without `authorization`, else `--seed-file` as its topology user), " +
+			"as described in packages/envoy/infra/README.md#a-missing-bucket-on-each-hub-kind. Read /ecs/envoy-listener for the bucket.",
 	},
 }
 
