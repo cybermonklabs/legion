@@ -84,8 +84,11 @@ const (
 )
 
 // The states of an alerting rule in Prometheus's /api/v1/rules answer, and the two of them an
-// active alert instance in /api/v1/alerts has.
+// active alert instance in /api/v1/alerts has. A rule is unknown until Prometheus first evaluates
+// it, with the zero time as its lastEvaluation, and inactive, pending or firing from then on
+// (rules/alerting.go of the pinned release).
 const (
+	ruleUnknown  = "unknown"
 	ruleInactive = "inactive"
 	rulePending  = "pending"
 	ruleFiring   = "firing"
@@ -196,12 +199,14 @@ type EvaluatorRule struct {
 	Transitions   []RuleTransition `json:"transitions"`
 }
 
-// RuleTransition is a rule's state from the evaluation at At, the rule's lastEvaluation, until
-// the next transition; ReadAt is when the harness first read it.
+// RuleTransition is a rule's state as Prometheus reported it, from the evaluation at At, the
+// rule's lastEvaluation, until the next transition; ReadAt is when the harness first read it. At
+// is nil where lastEvaluation is Prometheus's zero time: the unknown state of a rule it has not
+// evaluated yet, which no evaluation made and which shows no state of the rule's alert.
 type RuleTransition struct {
-	State  string    `json:"state"`
-	At     time.Time `json:"at"`
-	ReadAt time.Time `json:"read_at"`
+	State  string     `json:"state"`
+	At     *time.Time `json:"at"`
+	ReadAt time.Time  `json:"read_at"`
 }
 
 // MetricsAtStart is one /metrics answer Start read: its status, 200, or 404 from a build that
@@ -522,6 +527,8 @@ func (e *Evaluator) Start(ctx context.Context) error {
 // readMetricsAtStart reads the /metrics of each started target and sets the status of each rule
 // that is not not_run from the union of the series they serve. A target that answers 404 serves
 // no /metrics, so no series, as the route probe records it; any other answer but 200 fails.
+// controls/h-v-job-not-run-from-scrape.patch, a mutation no run applies, makes a rule not_run here
+// from the series these answers lack; the evaluator's test of a dropped listener series refuses it.
 func (e *Evaluator) readMetricsAtStart(ctx context.Context) error {
 	served := map[string]bool{}
 	var reads []MetricsAtStart
@@ -744,13 +751,10 @@ func (e *Evaluator) observeAlerts(alerts []promAlert, readAt time.Time) {
 	}
 }
 
-// observeRules records each change of an alerting rule's state, at the evaluation that made it. A
-// rule Prometheus has not evaluated yet has no state to record.
+// observeRules records each change of an alerting rule's state, with the evaluation that made it,
+// none for the unknown state of a rule Prometheus has not evaluated yet.
 func (e *Evaluator) observeRules(rules []promRule, readAt time.Time) {
 	for _, r := range rules {
-		if r.LastEvaluation.IsZero() {
-			continue
-		}
 		k := ruleKey{r.Group, r.Name}
 		o := e.observed[k]
 		if o == nil {
@@ -759,7 +763,12 @@ func (e *Evaluator) observeRules(rules []promRule, readAt time.Time) {
 		}
 		o.health, o.lastError = r.Health, r.LastError
 		if n := len(o.transitions); n == 0 || o.transitions[n-1].State != r.State {
-			o.transitions = append(o.transitions, RuleTransition{State: r.State, At: r.LastEvaluation, ReadAt: readAt})
+			tr := RuleTransition{State: r.State, ReadAt: readAt}
+			if !r.LastEvaluation.IsZero() {
+				at := r.LastEvaluation
+				tr.At = &at
+			}
+			o.transitions = append(o.transitions, tr)
 		}
 	}
 }
@@ -1167,8 +1176,11 @@ func parseAlertsAnswer(body []byte) ([]promAlert, error) {
 }
 
 // parseRulesAnswer is each alerting rule of an /api/v1/rules answer, in the answer's order; a
-// recording rule has no state and is left out. It refuses a state that is none of inactive,
-// pending and firing.
+// recording rule has no state and is left out. It refuses a state that is none of unknown,
+// inactive, pending and firing, and an inactive, pending or firing rule with no lastEvaluation,
+// which Prometheus reports as unknown. An unknown rule may carry a lastEvaluation: Prometheus
+// reads a rule's state before its evaluation time, so a read as the first evaluation ends can
+// see both.
 func parseRulesAnswer(body []byte) ([]promRule, error) {
 	var data struct {
 		Groups []struct {
@@ -1186,9 +1198,13 @@ func parseRulesAnswer(body []byte) ([]promRule, error) {
 				continue
 			}
 			switch r.State {
+			case ruleUnknown:
 			case ruleInactive, rulePending, ruleFiring:
+				if r.LastEvaluation.IsZero() {
+					return nil, fmt.Errorf("the rule %s/%s is %q with no lastEvaluation; Prometheus reports a rule it has not evaluated as %s", g.Name, r.Name, r.State, ruleUnknown)
+				}
 			default:
-				return nil, fmt.Errorf("the rule %s/%s is %q, none of %s, %s and %s", g.Name, r.Name, r.State, ruleInactive, rulePending, ruleFiring)
+				return nil, fmt.Errorf("the rule %s/%s is %q, none of %s, %s, %s and %s", g.Name, r.Name, r.State, ruleUnknown, ruleInactive, rulePending, ruleFiring)
 			}
 			r.Group = g.Name
 			rules = append(rules, r)

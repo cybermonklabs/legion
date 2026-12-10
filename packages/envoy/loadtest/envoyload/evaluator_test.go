@@ -250,18 +250,38 @@ func TestTheEvaluatorRendersTheRulesAtTheHarnessCommit(t *testing.T) {
 	})
 }
 
-// TestTheEvaluatorReadsAlertStatesAndScrapeTimesFromTheCapturedAnswers serves t-spike's unmodified
-// Prometheus answers (testdata/captured/prometheus/) as the evaluator's Prometheus: alerts.json
-// gives the two active instances, pending and firing, and nothing for the inactive rule;
-// rules.json the inactive, pending and firing states at each rule's evaluation; targets.json the
-// target's last scrape. A read of the same answers again adds nothing, a later evaluation in which
-// the pending rule fires adds that transition, and a failed read is counted.
+// TestTheEvaluatorReadsAlertStatesAndScrapeTimesFromTheCapturedAnswers serves t-spike's Prometheus
+// answers (testdata/captured/prometheus/) as the evaluator's Prometheus. It serves them first as
+// Prometheus answers before its first evaluation, a copy of the captured answers changed to that
+// state: each rule unknown, with the zero lastEvaluation, unknown health and no alert. That read
+// fails nothing and records each rule's unknown state with its read time and no evaluation. Then
+// the unmodified answers: alerts.json gives the two active instances, pending and firing, and
+// nothing for the inactive rule; rules.json the inactive, pending and firing states at each
+// rule's evaluation, each after its unknown state; targets.json the target's last scrape. A read
+// of the same answers again adds nothing, a later evaluation in which the pending rule fires adds
+// that transition, and a failed read is counted. A rules answer with a state none of Prometheus's
+// four, or an inactive rule with no lastEvaluation, fails its read and records nothing of the rules.
 func TestTheEvaluatorReadsAlertStatesAndScrapeTimesFromTheCapturedAnswers(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
+	capturedAlerts, capturedRules := capturedBytes(t, "prometheus/alerts.json"), capturedBytes(t, "prometheus/rules.json")
+	// notEvaluated is Prometheus's lastEvaluation of a rule it has not evaluated: time.Time{} as JSON.
+	const notEvaluated = "0001-01-01T00:00:00Z"
+	// eachRule is a rules answer in which edit changed each rule.
+	eachRule := func(answer []byte, edit func(rule map[string]any)) []byte {
+		t.Helper()
+		return editedAnswer(t, answer, func(data map[string]any) {
+			for _, r := range data["groups"].([]any)[0].(map[string]any)["rules"].([]any) {
+				edit(r.(map[string]any))
+			}
+		})
+	}
 	answers := map[string][]byte{
-		evaluatorAlertsPath:  capturedBytes(t, "prometheus/alerts.json"),
-		evaluatorRulesPath:   capturedBytes(t, "prometheus/rules.json"),
+		evaluatorAlertsPath: editedAnswer(t, capturedAlerts, func(data map[string]any) { data["alerts"] = []any{} }),
+		evaluatorRulesPath: eachRule(capturedRules, func(rule map[string]any) {
+			rule["state"], rule["health"], rule["alerts"] = ruleUnknown, "unknown", []any{}
+			rule["lastEvaluation"], rule["evaluationTime"] = notEvaluated, 0
+		}),
 		evaluatorTargetsPath: capturedBytes(t, "prometheus/targets.json"),
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -315,18 +335,24 @@ func TestTheEvaluatorReadsAlertStatesAndScrapeTimesFromTheCapturedAnswers(t *tes
 		state string
 		at    time.Time
 	}
+	// statesOf is each transition's state and evaluation, the zero time for none.
 	statesOf := func(trs []RuleTransition) []stateAt {
 		var out []stateAt
 		for _, tr := range trs {
-			out = append(out, stateAt{tr.State, tr.At.UTC()})
+			s := stateAt{state: tr.State}
+			if tr.At != nil {
+				s.at = tr.At.UTC()
+			}
+			out = append(out, s)
 		}
 		return out
 	}
+	unknown := stateAt{state: ruleUnknown}
 	activeAt := at("2026-12-09T23:59:27.171820975Z")
 	wantRules := map[string][]stateAt{
-		"SpikeInactive": {{ruleInactive, at("2026-12-09T23:59:33.172600528Z")}},
-		"SpikePending":  {{rulePending, at("2026-12-09T23:59:33.172745616Z")}},
-		"SpikeFiring":   {{ruleFiring, at("2026-12-09T23:59:33.172826928Z")}},
+		"SpikeInactive": {unknown, {ruleInactive, at("2026-12-09T23:59:33.172600528Z")}},
+		"SpikePending":  {unknown, {rulePending, at("2026-12-09T23:59:33.172745616Z")}},
+		"SpikeFiring":   {unknown, {ruleFiring, at("2026-12-09T23:59:33.172826928Z")}},
 	}
 	lastScrape := at("2026-12-09T23:59:32.346791325Z")
 	check := func(t *testing.T, reads int) EvaluatorRecord {
@@ -356,15 +382,49 @@ func TestTheEvaluatorReadsAlertStatesAndScrapeTimesFromTheCapturedAnswers(t *tes
 		return rec
 	}
 
+	// Before Prometheus's first evaluation: each rule unknown, with its read time and no evaluation,
+	// and no alert; no read fails.
 	if err := e.readOnce(t.Context()); err != nil {
-		t.Fatal(err)
+		t.Fatalf("a read of rules Prometheus has not evaluated yet failed: %v", err)
 	}
-	check(t, 1)
-	// The same answers again: no state of a rule or an alert changed, and no scrape is new.
+	if rec := e.Record(); len(rec.Alerts) != 0 || rec.Reads != 1 || rec.ReadFailures != 0 {
+		t.Errorf("before the first evaluation the record holds the alerts %+v and counts %d reads, %d failed (%v); want no alert and 1 read, none failed", rec.Alerts, rec.Reads, rec.ReadFailures, rec.ReadErrors)
+	}
+	transition := schemaAt(t, loadResultsSchema(t), "$defs", "evaluator", "properties", "rules", "items", "properties", "transitions", "items")
+	states := schemaAt(t, transition, "properties", "state")["enum"].([]any)
+	for name := range wantRules {
+		trs := transitionsOf(name)
+		if got := statesOf(trs); !slices.Equal(got, []stateAt{unknown}) {
+			t.Errorf("before the first evaluation spike/%s's transitions are %v; want %s alone, with no evaluation", name, got, ruleUnknown)
+			continue
+		}
+		var recorded map[string]any
+		if err := json.Unmarshal(runTestJSON(t, trs[0]), &recorded); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range transition["required"].([]any) {
+			if _, ok := recorded[key.(string)]; !ok {
+				t.Errorf("spike/%s's unknown transition %v has no %s, which the schema requires", name, recorded, key)
+			}
+		}
+		if !slices.Contains(states, recorded["state"]) || recorded["at"] != nil || recorded["read_at"] == nil {
+			t.Errorf("spike/%s's unknown transition is recorded as %v; want a state of %v, at null and its read_at", name, recorded, states)
+		}
+	}
+
+	// Prometheus's first evaluation: the captured answers as they are.
+	mu.Lock()
+	answers[evaluatorAlertsPath], answers[evaluatorRulesPath] = capturedAlerts, capturedRules
+	mu.Unlock()
 	if err := e.readOnce(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	check(t, 2)
+	// The same answers again: no state of a rule or an alert changed, and no scrape is new.
+	if err := e.readOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	check(t, 3)
 
 	// The next evaluation: the pending rule fires, and the target is scraped again.
 	fired, scraped := at("2026-12-09T23:59:34.172745616Z"), at("2026-12-09T23:59:33.346791325Z")
@@ -383,7 +443,7 @@ func TestTheEvaluatorReadsAlertStatesAndScrapeTimesFromTheCapturedAnswers(t *tes
 	if err := e.readOnce(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := statesOf(transitionsOf("SpikePending")), []stateAt{{rulePending, at("2026-12-09T23:59:33.172745616Z")}, {ruleFiring, fired}}; !slices.Equal(got, want) {
+	if got, want := statesOf(transitionsOf("SpikePending")), []stateAt{unknown, {rulePending, at("2026-12-09T23:59:33.172745616Z")}, {ruleFiring, fired}}; !slices.Equal(got, want) {
 		t.Errorf("spike/SpikePending's transitions are %v; want %v", got, want)
 	}
 	rec := e.Record()
@@ -398,8 +458,33 @@ func TestTheEvaluatorReadsAlertStatesAndScrapeTimesFromTheCapturedAnswers(t *tes
 	if err := e.readOnce(t.Context()); err == nil || !strings.Contains(err.Error(), evaluatorAlertsPath) {
 		t.Fatalf("a read with no alerts answer answered %v; want an error naming %s", err, evaluatorAlertsPath)
 	}
-	if rec := e.Record(); rec.Reads != 4 || rec.ReadFailures != 1 || len(rec.ReadErrors) != 1 || !strings.Contains(rec.ReadErrors[0].Error, evaluatorAlertsPath) {
-		t.Errorf("the record counts %d reads, %d failed (%+v); want 4 and the one", rec.Reads, rec.ReadFailures, rec.ReadErrors)
+	if rec := e.Record(); rec.Reads != 5 || rec.ReadFailures != 1 || len(rec.ReadErrors) != 1 || !strings.Contains(rec.ReadErrors[0].Error, evaluatorAlertsPath) {
+		t.Errorf("the record counts %d reads, %d failed (%+v); want 5 and the one", rec.Reads, rec.ReadFailures, rec.ReadErrors)
+	}
+
+	// A rule state none of Prometheus's four, and an inactive rule with no lastEvaluation, each fail
+	// the read, which records nothing of the rules.
+	for i, edit := range []func(rule map[string]any){
+		func(rule map[string]any) { rule["state"] = "evaluating" },
+		func(rule map[string]any) { rule["lastEvaluation"] = notEvaluated },
+	} {
+		mu.Lock()
+		answers[evaluatorAlertsPath] = capturedAlerts
+		answers[evaluatorRulesPath] = eachRule(capturedRules, func(rule map[string]any) {
+			if rule["name"] == "SpikeInactive" {
+				edit(rule)
+			}
+		})
+		mu.Unlock()
+		if err := e.readOnce(t.Context()); err == nil || !strings.Contains(err.Error(), evaluatorRulesPath) {
+			t.Errorf("a rules answer with an invalid rule state read as %v; want an error naming %s", err, evaluatorRulesPath)
+		}
+		if rec := e.Record(); rec.Reads != 6+i || rec.ReadFailures != 2+i {
+			t.Errorf("the record counts %d reads, %d failed (%+v); want %d and %d", rec.Reads, rec.ReadFailures, rec.ReadErrors, 6+i, 2+i)
+		}
+	}
+	if got, want := statesOf(transitionsOf("SpikeInactive")), wantRules["SpikeInactive"]; !slices.Equal(got, want) {
+		t.Errorf("after the refused reads spike/SpikeInactive's transitions are %v; want %v", got, want)
 	}
 }
 

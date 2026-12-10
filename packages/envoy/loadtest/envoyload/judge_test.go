@@ -392,6 +392,18 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			t.Errorf("a before_counters build's not-served rule reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
 		}
 
+		// The control runs/controls/h-v-job-drop-listener-series.yaml: the head's listener serves no
+		// envoy_sessions_without_consumer, so its rule is not_served and job.not-served alone fails,
+		// which the control expects.
+		m = base()
+		m["run"].(jobj)["expect_fail"] = jlist("job.not-served")
+		rule = m["evaluator"].(jobj)["rules"].([]any)[0].(jobj)
+		rule["alert"], rule["series"] = "envoy_session_without_consumer", jlist("envoy_sessions_without_consumer")
+		rule["status"], rule["missing_series"] = "not_served", jlist("envoy_sessions_without_consumer")
+		if r := judgeOK(t, reg, "h-v-job", m, JudgeOptions{}); !r.Passed || statusOf(r, "job.not-served") != ClauseFail {
+			t.Errorf("the dropped-listener-series control reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
+		}
+
 		// A probe rule is not_run in a run whose run file starts the listener and Dispatch but no
 		// probe: it passes, and the verdict names it.
 		m = base()

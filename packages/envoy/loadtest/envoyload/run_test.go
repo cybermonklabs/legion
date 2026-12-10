@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -970,6 +971,7 @@ func TestEveryCoreControlPatchAppliesAtTheHead(t *testing.T) {
 		"controls/h-v-api-audit-busiest-twice.patch", "controls/h-v-api-audit-close-after-10s.patch", "controls/h-v-api-audit-hold-30s.patch",
 		"controls/h-v-api-audit-hold-3s.patch", "controls/h-v-api-audit-nojs-counted.patch", "controls/h-v-api-audit-tenth-left-out.patch",
 		"controls/h-v-memory-cut-memstats.patch", "controls/h-v-memory-gcsys.patch", "controls/h-v-profiles-coupled-axes.patch",
+		"controls/h-v-job-drop-listener-series.patch", "controls/h-v-job-not-run-from-scrape.patch",
 	} {
 		if !slices.Contains(patches, want) {
 			t.Errorf("%s is not committed", want)
@@ -986,19 +988,21 @@ func TestEveryCoreControlPatchAppliesAtTheHead(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// A repository of its own, which holds each file the patch changes as this package holds
-			// it now, so the check needs no checkout and runs in a sandbox too.
+			// A repository of its own, which holds each file the patch changes as this module holds
+			// it now, so the check needs no checkout and runs in a sandbox too. A harness control
+			// changes the harness's files and a build control a program's, each a file of the envoy
+			// module, read from this package's directory two levels below the module's.
 			dir := t.TempDir()
 			sources := patchSources(data)
 			if len(sources) == 0 {
 				t.Fatalf("%s changes no file", p)
 			}
 			for _, name := range sources {
-				local, ok := strings.CutPrefix(name, "packages/envoy/loadtest/envoyload/")
-				if !ok {
-					t.Fatalf("%s changes %s, outside loadtest/envoyload: a core control changes the harness alone", p, name)
+				rel, ok := strings.CutPrefix(name, "packages/envoy/")
+				if !ok || path.Clean(name) != name || !filepath.IsLocal(filepath.FromSlash(rel)) {
+					t.Fatalf("%s changes %s, outside packages/envoy: a control changes the harness or a build of the envoy module alone", p, name)
 				}
-				content, err := os.ReadFile(filepath.FromSlash(local))
+				content, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(rel)))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1012,10 +1016,21 @@ func TestEveryCoreControlPatchAppliesAtTheHead(t *testing.T) {
 			}
 			for _, args := range [][]string{{"init", "--quiet"}, {"apply", "--check", patch}} {
 				cmd := exec.Command(git, append([]string{"-C", dir}, args...)...)
+				cmd.Env = gitFixtureEnv()
 				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
 				}
 			}
 		})
 	}
+}
+
+// gitFixtureEnv is the process's environment without the variables that point git at another
+// repository, so a test's git acts on its own repository alone
+// (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md).
+func gitFixtureEnv() []string {
+	return slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}, key)
+	})
 }

@@ -607,3 +607,10 @@ exports_files(
     ["testdata/served-series.txt"],
     visibility = ["//packages/envoy/alerts:__pkg__"],
 )
+
+# The load harness checks its missing-series build control against this source.
+# keep
+exports_files(
+    ["session_relay.go"],
+    visibility = ["//packages/envoy/loadtest/envoyload:__pkg__"],
+)

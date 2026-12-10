@@ -102,17 +102,14 @@ go_test(
         "storage_test.go",
         "workload_test.go",
     ],
-    data = glob(["testdata/**"]) + glob(["controls/**"]) + glob(["runs/**"]) + [
+    # Same-package inputs are supplied by go_test's all_files data.
+    data = [
         # keep
-        "README.md",
-        "api_audit.go",
-        "profiles.go",
-        "profiles.yaml",
-        "reads.go",
         "//:.github/ci-tools.yaml",
         "//packages/envoy/alerts:delivery.rules.rendered.yaml",
         "//packages/envoy/alerts:delivery.rules.yaml",
         "//packages/envoy/cmd/envoy-probe:testdata/served-series.txt",
+        "//packages/envoy/cmd/listener:session_relay.go",
         "//packages/envoy/internal/webhook:slack_fixtures",
         "//packages/envoy/scripts:files_fixtures_github_any",
     ],

@@ -1263,11 +1263,15 @@
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "required": ["state", "at"],
+                  "$comment": "Each change of the rule's state in Prometheus's /api/v1/rules answer, read at read_at. unknown is Prometheus's state of a rule it has not evaluated yet, whose lastEvaluation is the zero time: its at is null, and it is no evaluation of the rule. inactive, pending and firing each come from the evaluation at at. An unknown state read as the first evaluation ends may carry that evaluation's time.",
+                  "required": ["state", "at", "read_at"],
                   "properties": {
-                    "state": { "enum": ["inactive", "pending", "firing"] },
-                    "at": { "$ref": "#/$defs/time" }
-                  }
+                    "state": { "enum": ["unknown", "inactive", "pending", "firing"] },
+                    "at": { "$ref": "#/$defs/nullable_time" },
+                    "read_at": { "$ref": "#/$defs/time" }
+                  },
+                  "if": { "properties": { "state": { "enum": ["inactive", "pending", "firing"] } }, "required": ["state"] },
+                  "then": { "properties": { "at": { "$ref": "#/$defs/time" } } }
                 }
               }
             }
