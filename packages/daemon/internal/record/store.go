@@ -5356,14 +5356,14 @@ func (s *Postgres) QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue s
 }
 
 // PutConflictNotice is Store.PutConflictNotice.
-func (s *Postgres) PutConflictNotice(ctx context.Context, tx pgx.Tx, issue string, number int, notice ConflictNoticeState) error {
-	tag, err := tx.Exec(ctx, `update pull_requests set conflict_notice = $2 where issue = $1 and number = $3 and head_sha = $4`,
-		issue, notice, number, notice.Head)
+func (s *Postgres) PutConflictNotice(ctx context.Context, tx pgx.Tx, issue, repo string, number int, notice ConflictNoticeState) error {
+	tag, err := tx.Exec(ctx, `update pull_requests set conflict_notice = $2 where issue = $1 and repo = $3 and number = $4 and head_sha = $5`,
+		issue, notice, repo, number, notice.Head)
 	if err != nil {
-		return fmt.Errorf("put the conflict notice of %s's pull request #%d: %w", issue, number, err)
+		return fmt.Errorf("put the conflict notice of %s's pull request %s#%d: %w", issue, repo, number, err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("put the conflict notice of %s's pull request #%d: head %s is no longer recorded", issue, number, notice.Head)
+		return fmt.Errorf("put the conflict notice of %s's pull request %s#%d: head %s is no longer recorded", issue, repo, number, notice.Head)
 	}
 	return nil
 }

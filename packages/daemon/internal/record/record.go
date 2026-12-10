@@ -3449,11 +3449,12 @@ type Store interface {
 	// launch, so a row any launch was sent leaves a later send to that row (workflow's
 	// tellConflictAgain), as QueuedMergeForwardAsk does for an ask.
 	QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue string, owner claim.Token, conflict ConflictDelivery) (bool, error)
-	// PutConflictNotice writes the delivery state on issue's pull request numbered number at the
-	// recorded head under the fact lock, without reading or replacing the rest of the pull request
-	// or writing any other pull request of the issue. The number names the row, since two task rows
-	// of an issue can stand at the same head.
-	PutConflictNotice(ctx context.Context, tx pgx.Tx, issue string, number int, notice ConflictNoticeState) error
+	// PutConflictNotice writes the delivery state on issue's pull request of repo numbered number
+	// at the recorded head under the fact lock, without reading or replacing the rest of the pull
+	// request or writing any other pull request of the issue. The repository and the number name
+	// the row: two task rows of an issue can stand at the same head, and two repositories can each
+	// hold a pull request of one number. repo is the row's own spelling, as its caller read it.
+	PutConflictNotice(ctx context.Context, tx pgx.Tx, issue, repo string, number int, notice ConflictNoticeState) error
 	// SlottedIssues is the record of each issue of project that holds an admission slot, in slot
 	// order, in one read: another project's slot in the shared table, and every issue holding no
 	// slot, are left out of the read rather than of the caller's loop.
