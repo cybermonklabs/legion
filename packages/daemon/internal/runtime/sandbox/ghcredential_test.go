@@ -419,6 +419,51 @@ func TestAControllerIsRefreshedForTheOwnerItsSecretRecords(t *testing.T) {
 	}
 }
 
+// A tick that cannot read the stored claims still refreshes the controller's slot: no claim
+// decides its App (effectiveSlotApp), and its bundle is asked for by the owner its Secret records
+// (slotBundle), so a store that stays down past the hour a lease lasts does not leave the
+// controller's gh files on an expired token. Every other slot's App can follow a stored claim, so
+// an issue pod's slots keep their files until a tick that reads the claims.
+func TestATickThatCannotReadTheClaimsStillRefreshesTheController(t *testing.T) {
+	t.Parallel()
+	logs := &lockedLog{}
+	store := &claimsForReap{fakeStore: newFakeStore()}
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.Store = store
+		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	}))
+	g.spawn(rootSpec(t))
+	g.spawn(controllerSpec(t))
+	controller := roleSecretName(SandboxName(controllerToken), claim.RoleController)
+	architect := roleSecretName(SandboxName(rootToken), claim.RoleArchitect)
+	for _, name := range []string{controller, architect} {
+		editSecret(g, name, func(s *corev1.Secret) { s.Data[GitHubHostsKey("sjawhar")] = []byte(ghconfig.Hosts("ghs_stale_lease")) })
+	}
+	// Each read of the claims the two launches made has returned with its launch, so the tick's
+	// read is the first to fail.
+	store.err = errors.New("the claims table is unreachable")
+	g.clearActions()
+
+	g.r.refreshGitHubCredentials(g.ctx)
+
+	if updated := secretUpdates(g.writes()); !slices.Equal(updated, []string{controller}) {
+		t.Fatalf("the refresher updated %v while the claims were unreadable, want the controller's Secret %s alone", updated, controller)
+	}
+	if token, err := ghconfig.TokenFromHosts(g.secret(controller).Data[GitHubHostsKey("sjawhar")]); err != nil || token != staticCredentialToken(claim.RoleController) {
+		t.Errorf("the controller's sjawhar hosts.yml holds %q (%v), want the current lease %q", token, err, staticCredentialToken(claim.RoleController))
+	}
+	if token, err := ghconfig.TokenFromHosts(g.secret(architect).Data[GitHubHostsKey("sjawhar")]); err != nil || token != "ghs_stale_lease" {
+		t.Errorf("the architect's sjawhar hosts.yml holds %q (%v), want its last token kept until a tick reads the claims", token, err)
+	}
+	logged := logs.String()
+	if read := linesHolding(logged, "github credential refresh cannot read the stored claims"); len(read) != 1 || !strings.Contains(read[0], "the claims table is unreachable") {
+		t.Errorf("the runtime logged %q, want one line naming the failed read of the claims", read)
+	}
+	if failed := linesHolding(logged, "github credential refresh failed"); len(failed) != 0 {
+		t.Errorf("the runtime logged failed refreshes %q, want none", failed)
+	}
+}
+
 // A write the API server refuses as a conflict — a launch bound the Secret to its new pod between
 // the refresher's read and its write — is retried once on a fresh read, so the binding's annotation
 // and the new gh files both land.
