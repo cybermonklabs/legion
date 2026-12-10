@@ -373,7 +373,7 @@ judge() {
         throttled_usec_growth=$(details_of "$log" sidecar-cpu | jq -r '.throttled_usec_growth' 2>/dev/null) || throttled_usec_growth=''
         if [ "$verdict" != PASS ] || ! [[ $sidecars =~ ^[0-9]+$ && $throttled_sidecars =~ ^[0-9]+$ &&
           $throttled_growth =~ ^[0-9]+$ && $throttled_usec_growth =~ ^[0-9]+$ ]]; then
-          reasons+="${reasons:+, }HARNESS: sidecar-cpu $verdict: the sidecars' CPU figures give no measured growth: a read failed, a figure was missing or a counter fell, as the sidecar-cpu line names"
+          reasons+="${reasons:+, }HARNESS: sidecar-cpu $verdict: not every CPU figure was measured (a read failed or lacked a figure, a counter fell, a sidecar had no read in the window, or no sidecar-cpu line was printed), and a figure not measured is no measured zero"
         elif [ "$sidecars" -eq 0 ] || [ "$throttled_sidecars" -ne "$sidecars" ]; then
           reasons+="${reasons:+, }the run did not reproduce the cause: from minute 2 to the end the sidecars' nr_throttled grew by $throttled_growth and their throttled_usec by $throttled_usec_growth, nr_throttled on $throttled_sidecars of the $sidecars sidecars"
         fi
