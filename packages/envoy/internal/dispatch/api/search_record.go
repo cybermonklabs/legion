@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -422,7 +422,7 @@ func (t *searchTrace) noteMeaningTimeout() {
 
 // settle records how runSearch ended on ctx: its status, and where it answered, each result's
 // kind and id, the total and whether it broadened.
-func (t *searchTrace) settle(ctx context.Context, response model.SearchResponse, err error) {
+func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchResponse, err error) {
 	if t == nil {
 		return
 	}

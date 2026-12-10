@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -83,7 +84,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 		delete(body, "role")
 		return dispatchRequest(t, handler, http.MethodPost, prefix+"/issues/"+key+"/results", body, "alice")
 	}
-	recorded := func(t *testing.T, response *httptest.ResponseRecorder) model.CheckResult {
+	recorded := func(t *testing.T, response *httptest.ResponseRecorder) displaymodel.CheckResult {
 		t.Helper()
 		return decodeBody[recordedResult](t, answered(t, response, http.StatusCreated, "record the result")).Result
 	}

@@ -3,7 +3,7 @@ body: |-
   Stored Markdown readers treat lone carriage returns as line endings without moving source
   offsets or rejecting previously accepted text. Document versions keep CRs in ordinary text,
   titles and image alts as character references, and use line feeds in code, HTML and front matter.
-  Dispatch's renderer version is now 7, so a text read of a document renders it again where its
+  Dispatch's renderer version is now 8, so a text read of a document renders it again where its
   latest version was stored under an earlier renderer version.
   Code-language lines become code lines with the correct container prefixes, including empty
   code blocks. Ask rows containing CRs still match their blocks during settlement and approval carry.

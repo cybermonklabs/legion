@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -80,22 +81,22 @@ func missingFields(fields map[string]string) string {
 // that sent `Dispatch-Trees: 1` (constraintRead.shape), and none otherwise: every tree field is
 // omitempty, so an answer without the header keeps its bytes.
 type constraintRead struct {
-	Address         string            `json:"address"`
-	ID              string            `json:"id"`
-	Standard        *string           `json:"standard"`
-	StandardTree    model.DisplayTree `json:"standard_tree,omitempty"`
-	Reference       *string           `json:"reference"`
-	ReferenceTree   model.DisplayTree `json:"reference_tree,omitempty"`
-	Measurement     *string           `json:"measurement"`
-	MeasurementTree model.DisplayTree `json:"measurement_tree,omitempty"`
-	Value           *string           `json:"value"`
-	ValueTree       model.DisplayTree `json:"value_tree,omitempty"`
-	TakenWhere      *string           `json:"taken_where"`
-	TakenWhereTree  model.DisplayTree `json:"taken_where_tree,omitempty"`
-	Author          *reasoningAuthor  `json:"author"`
-	CreatedAt       time.Time         `json:"created_at"`
-	State           string            `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility      string            `json:"visibility" enum:"project,author"`
+	Address         string                   `json:"address"`
+	ID              string                   `json:"id"`
+	Standard        *string                  `json:"standard"`
+	StandardTree    displaymodel.DisplayTree `json:"standard_tree,omitempty"`
+	Reference       *string                  `json:"reference"`
+	ReferenceTree   displaymodel.DisplayTree `json:"reference_tree,omitempty"`
+	Measurement     *string                  `json:"measurement"`
+	MeasurementTree displaymodel.DisplayTree `json:"measurement_tree,omitempty"`
+	Value           *string                  `json:"value"`
+	ValueTree       displaymodel.DisplayTree `json:"value_tree,omitempty"`
+	TakenWhere      *string                  `json:"taken_where"`
+	TakenWhereTree  displaymodel.DisplayTree `json:"taken_where_tree,omitempty"`
+	Author          *reasoningAuthor         `json:"author"`
+	CreatedAt       time.Time                `json:"created_at"`
+	State           string                   `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility      string                   `json:"visibility" enum:"project,author"`
 }
 
 // texts walks each field of its shape the constraint holds, each beside its tree field, in the

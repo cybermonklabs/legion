@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -89,9 +90,9 @@ type broadcast struct {
 	Body   string      `json:"body"`
 	// BodyTree is the ProseMirror tree Body is shown as, present only for a caller that sent
 	// `Dispatch-Trees: 1`.
-	BodyTree  model.DisplayTree `json:"body_tree,omitempty"`
-	Delivery  string            `json:"delivery"`
-	CreatedAt time.Time         `json:"created_at"`
+	BodyTree  displaymodel.DisplayTree `json:"body_tree,omitempty"`
+	Delivery  string                   `json:"delivery"`
+	CreatedAt time.Time                `json:"created_at"`
 }
 
 // attachTrees registers the broadcast's body with the request's reader, which fills the tree
