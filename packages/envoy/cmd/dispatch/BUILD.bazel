@@ -434,6 +434,7 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",

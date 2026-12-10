@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -54,6 +55,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -1856,7 +1858,8 @@ var dispatchTestParallelism = 8
 // makes Open's template and the boot test's filled template under storetest.MainEager, before
 // running the tests, so no test pays for them. Only TestMain makes a server of a copy a test
 // starts: without it, such a copy runs the tests, each of which starts copies that run them again.
-// dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal).
+// dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
+// TestACopyStartedAsTheServerRunsMain fails in such a build by name.
 func TestMain(m *testing.M) {
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
@@ -1904,6 +1907,36 @@ func dispatchCopyRefusal() error {
 		return fmt.Errorf("this process has %s=1, so a test started it as a Dispatch server, but it runs the tests: this build of the tests has no TestMain that runs the server, and a copy started here would run the tests again", memoryTestServeEnv)
 	}
 	return nil
+}
+
+// dispatchCopyRefusal, which dispatchCopy asks before any copy starts, refuses a process that has
+// memoryTestServeEnv=1 and no other. While TestMain is in the build no copy reaches it, so this test
+// is what holds the refusal.
+func TestAProcessStartedAsTheServerStartsNoCopy(t *testing.T) {
+	// Not parallel: it sets environment variables for the whole process.
+	fixtureenv.Unset(t, memoryTestServeEnv)
+	if err := dispatchCopyRefusal(); err != nil {
+		t.Fatalf("with %s unset: %v, want no refusal", memoryTestServeEnv, err)
+	}
+	t.Setenv(memoryTestServeEnv, "1")
+	if err := dispatchCopyRefusal(); err == nil || !strings.Contains(err.Error(), memoryTestServeEnv+"=1") {
+		t.Fatalf("with %s=1: %v, want a refusal that names it", memoryTestServeEnv, err)
+	}
+}
+
+// A copy started with memoryTestServeEnv=1 runs main: given -h, main reads it as a subcommand it
+// does not know and refuses it, exit 2. In a build without TestMain, the testing package reads -h
+// before any test runs, prints its own flag usage and exits 0, so this test fails there by name and
+// its copy starts no copy of its own.
+func TestACopyStartedAsTheServerRunsMain(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command(dispatchCopy(t), "-h")
+	cmd.Env = append(os.Environ(), memoryTestServeEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if want := `envoy-dispatch: unknown subcommand "-h"`; !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.HasPrefix(string(out), want) {
+		t.Fatalf("a copy started as the Dispatch server with -h: %v, want exit 2 and a refusal that starts %q\n%s", err, want, out)
+	}
 }
 
 func TestWriteBlockIDBackfillReportLabelsSkippedDocuments(t *testing.T) {
