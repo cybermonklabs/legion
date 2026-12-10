@@ -22,6 +22,11 @@
 //     (Provision, ProvisionURL, or the fixturebuckets command for a script), and marks the server
 //     as a fixture's (MarkerStream), which refillrig's destructive commands require
 //     (RequireFixtureServer).
+//
+// It holds, too, the fixture of a test whose program connects to stores it no longer makes itself
+// (provisioned.go): Provisioned applies the table through testnats.Provisioned, at the server's
+// count of copies, and connects with bus.Connect. The bus's own tests call testnats.Provisioned
+// and bus.Connect directly.
 package bustest
 
 import (

@@ -26,6 +26,7 @@ go_library(
         "nkeys.go",
         "ordered_loss.go",
         "procnet.go",
+        "provisioned.go",
         "proxy.go",
         "relay.go",
         "replicating_write.go",
@@ -57,6 +58,8 @@ go_library(
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/internal/topology",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -65,6 +68,8 @@ go_library(
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/internal/topology",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -74,6 +79,8 @@ go_library(
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/internal/topology",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -82,6 +89,8 @@ go_library(
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/internal/topology",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -90,6 +99,8 @@ go_library(
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/internal/topology",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -98,6 +109,8 @@ go_library(
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/internal/topology",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -106,6 +119,8 @@ go_library(
         "@rules_go//go/platform:ios": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/internal/topology",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -114,6 +129,8 @@ go_library(
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/internal/topology",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -123,6 +140,8 @@ go_library(
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/internal/topology",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -131,6 +150,8 @@ go_library(
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/internal/topology",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
@@ -139,6 +160,8 @@ go_library(
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/internal/topology",
+            "//packages/envoy/topology",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",

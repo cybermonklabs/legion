@@ -3462,29 +3462,66 @@ var ErrInvalidSubject error = refusal("not a subject NATS accepts")
 // name one as its holder. Its error names the key, and still matches nats.ErrInvalidKey.
 var ErrInvalidKey error = refusal("not a key nats.go accepts")
 
-// ErrStreamFull is wrapped by the error of a JetStream publish the stream did not store because it
-// holds its byte limit (WithStreamMaxBytes): a full stream refuses new messages rather than drop
-// stored ones (streamCfg). It is not an ErrRefused: the same publish is taken once age has made
-// room or an operator raised the limit, so a caller retries it as any other failure, and the
-// webhook listener answers it 503, which GitHub redelivers. The error still matches nats-server's
+// ErrStoreFull is wrapped by the error of every write a JetStream store refused because it holds
+// its byte limit, or its message limit, with discard new: a publish to a full stream
+// (ErrStreamFull, one kind of it) and a put, create, update, delete or purge on a full bucket
+// (KeyValue, whose error names the bucket). nats-server answers each with error 10077 and
+// "maximum bytes exceeded" or "maximum messages exceeded" (storeFullAnswer). It is not an
+// ErrRefused: the same write is taken once age or a delete has made room or an operator raised the
+// limit, so a caller retries it as any other failure. The error still matches nats-server's
 // *nats.APIError.
-var ErrStreamFull = errors.New("stream " + Stream + " is full")
+var ErrStoreFull = errors.New("store is full")
+
+// fullStore is a kind of ErrStoreFull, its text naming the full store.
+type fullStore string
+
+func (f fullStore) Error() string { return string(f) }
+
+func (f fullStore) Is(target error) bool { return target == ErrStoreFull }
+
+// ErrStreamFull is the ErrStoreFull wrapped by the error of a JetStream publish the stream did not
+// store because it holds its byte limit (WithStreamMaxBytes, or the provisioning step's row) or its
+// message limit: a full stream refuses new messages rather than drop stored ones (streamCfg). The
+// same publish is taken once age has made room or an operator raised the limit, so a caller
+// retries it as any other failure, and the webhook listener answers it 503, which GitHub
+// redelivers. The error still matches nats-server's *nats.APIError.
+var ErrStreamFull error = fullStore("stream " + Stream + " is full")
 
 // jsStreamStoreFailed is nats-server's code for a message the stream did not store
-// (JSStreamStoreFailedF), and maxBytesExceeded its description when the store refused the message
-// because a DiscardNew stream holds its byte limit (nats-server's ErrMaxBytes). nats.go names
-// neither.
+// (JSStreamStoreFailedF). maxBytesExceeded is its description when the store refused the message
+// because a DiscardNew stream holds its byte limit (nats-server's ErrMaxBytes), and
+// maxMsgsExceeded its description when a DiscardNew stream holds its message limit (ErrMaxMsgs,
+// nats-server v2.15.3 server/store.go:50, answered at server/stream.go:7512-7513). nats.go names
+// none of them.
 const (
 	jsStreamStoreFailed = 10077
 	maxBytesExceeded    = "maximum bytes exceeded"
+	maxMsgsExceeded     = "maximum messages exceeded"
 )
+
+// storeFullAnswer reports whether err is nats-server's refusal of a write to a store that holds
+// its byte limit or its message limit (jsStreamStoreFailed with maxBytesExceeded or
+// maxMsgsExceeded). A bucket's stream carries no message limit, so a bucket answers the first.
+func storeFullAnswer(err error) bool {
+	var apiErr *nats.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamStoreFailed &&
+		(apiErr.Description == maxBytesExceeded || apiErr.Description == maxMsgsExceeded)
+}
 
 // streamFull names the server's answer to a JetStream publish that a full stream refused as the
 // ErrStreamFull it is, and returns any other error as it is.
 func streamFull(err error) error {
-	var apiErr *nats.APIError
-	if errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamStoreFailed && apiErr.Description == maxBytesExceeded {
+	if storeFullAnswer(err) {
 		return fmt.Errorf("%w: %w", ErrStreamFull, err)
+	}
+	return err
+}
+
+// bucketFull names the server's answer to a write that bucket refused because it is full as the
+// kind of ErrStoreFull that names the bucket, and returns any other error as it is.
+func bucketFull(bucket string, err error) error {
+	if storeFullAnswer(err) {
+		return fmt.Errorf("%w: %w", fullStore("bucket "+bucket+" is full"), err)
 	}
 	return err
 }

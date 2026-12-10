@@ -317,17 +317,15 @@ func TestAStartGivesItsByteLimitToAStreamWithNone(t *testing.T) {
 	}
 }
 
-// A full stream refuses a publish with ErrStreamFull, which is no ErrRefused, through Publish and
-// through a window's send, and keeps every message it stored before it filled: the same count,
-// first and last sequence, bytes and contents (single server, small limit).
+// A full stream refuses a publish with ErrStreamFull, an ErrStoreFull and no ErrRefused, through
+// Publish and through a window's send, and keeps every message it stored before it filled: the
+// same count, first and last sequence, bytes and contents (single server). The stream is the one
+// the provisioning step makes (testnats.Provisioned), with a small byte limit in its row, so a
+// change of that row, such as its discard rule, reaches this test.
 func TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage(t *testing.T) {
 	t.Parallel()
 	const limit = 16 << 10
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithStreamMaxBytes(limit))
-	if err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := provisionedClient(t, provisionedOnSharedServer(t, testnats.WithRowMaxBytes(Stream, limit)))
 	js := client.JS()
 	envelope := func(i int) contracts.Envelope {
 		return contracts.Envelope{
@@ -350,8 +348,8 @@ func TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage(t *testing.T) {
 		t.Fatalf("%d of %d publishes stored within %d bytes, want the stream to fill part way", stored, most, limit)
 	}
 	var apiErr *nats.APIError
-	if !errors.Is(full, ErrStreamFull) || errors.Is(full, ErrRefused) || !errors.As(full, &apiErr) {
-		t.Fatalf("publish %d into the full stream = %v, want ErrStreamFull matching the server's error and no ErrRefused", stored, full)
+	if !errors.Is(full, ErrStreamFull) || !errors.Is(full, ErrStoreFull) || errors.Is(full, ErrRefused) || !errors.As(full, &apiErr) {
+		t.Fatalf("publish %d into the full stream = %v, want ErrStreamFull and ErrStoreFull matching the server's error and no ErrRefused", stored, full)
 	}
 	t.Logf("publish into the full stream: %v", full)
 	before, err := js.StreamInfo(Stream)

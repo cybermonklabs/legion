@@ -406,6 +406,18 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 		ErrTooLarge, value, key, bucket, stream.CachedInfo().Config.MaxMsgSize, err)
 }
 
+// full names a write the bucket refused because it holds its byte limit as the kind of
+// ErrStoreFull that names the bucket (bucketFull), and returns any other error, nil among them, as
+// it is. Put, PutString, Create, Update, Delete and Purge each answer through it: a delete or a
+// purge is a marker the bucket stores as a message, which a full bucket refuses as it refuses a
+// value (nats-server's DiscardNew), unless it replaces a larger record of the same key.
+func (kv KeyValue) full(err error) error {
+	if err == nil {
+		return nil
+	}
+	return bucketFull(kv.Bucket(), err)
+}
+
 // Get reads key's latest value from the bucket.
 //
 // The read is a direct get, as every read of this build's buckets is but an edge listener's, which
@@ -823,7 +835,7 @@ func (kv KeyValue) Put(key string, value []byte) (uint64, error) {
 		return 0, err
 	}
 	revision, err := refusedAfterOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Put(key, value) })
-	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
+	return revision, kv.full(kv.tooLarge(key, len(value), kvAnswer(key, err)))
 }
 
 func (kv KeyValue) PutString(key string, value string) (uint64, error) {
@@ -831,7 +843,7 @@ func (kv KeyValue) PutString(key string, value string) (uint64, error) {
 		return 0, err
 	}
 	revision, err := refusedAfterOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.PutString(key, value) })
-	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
+	return revision, kv.full(kv.tooLarge(key, len(value), kvAnswer(key, err)))
 }
 
 // Create writes value under key when the bucket holds no value for it. A key whose newest entry is
@@ -845,7 +857,7 @@ func (kv KeyValue) Create(key string, value []byte) (uint64, error) {
 		return 0, err
 	}
 	revision, err := refusedAfterOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Create(key, value) })
-	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
+	return revision, kv.full(kv.tooLarge(key, len(value), kvAnswer(key, err)))
 }
 
 // Update writes value under key only while the key's newest entry is the one at revision last, a
@@ -864,7 +876,7 @@ func (kv KeyValue) Update(key string, value []byte, last uint64) (uint64, error)
 	if errors.Is(err, nats.ErrKeyRevisionMismatch) && !errors.Is(err, nats.ErrKeyExists) {
 		err = fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
 	}
-	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
+	return revision, kv.full(kv.tooLarge(key, len(value), kvAnswer(key, err)))
 }
 
 // IsCASConflict reports whether err is JetStream's refusal of a conditional write over a record
@@ -896,7 +908,7 @@ func (kv KeyValue) Delete(key string, opts ...nats.DeleteOpt) error {
 		return err
 	}
 	_, err := refusedAfterOn(kv, kv.keySubjects(key), func() (struct{}, error) { return struct{}{}, kv.legacy.Delete(key, opts...) })
-	return kvAnswer(key, err)
+	return kv.full(kvAnswer(key, err))
 }
 
 // ReadStored is key's newest record, read by a direct get and read again from the stream's leader
@@ -994,7 +1006,7 @@ func (kv KeyValue) Purge(key string, opts ...nats.DeleteOpt) error {
 		return err
 	}
 	_, err := refusedAfterOn(kv, kv.keySubjects(key), func() (struct{}, error) { return struct{}{}, kv.legacy.Purge(key, opts...) })
-	return kvAnswer(key, err)
+	return kv.full(kvAnswer(key, err))
 }
 
 // Status reads the bucket's status through the legacy handle, which waits out that handle's
