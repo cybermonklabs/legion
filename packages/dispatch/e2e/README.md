@@ -743,6 +743,10 @@ Intrinsic widths of capped paragraphs in auto table layout: `markdown-table-widt
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
 Scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
+Native textarea editing and undo: the tagged rows of `textarea-undo`, in which each box's own undo history (`web/src/features/conversation/textarea-history.ts`) answers this engine's keys and editing events, and each row writes out the text and caret every step and undo leaves.
+They cover a typed run and what ends one, a pick, a quote, an attachment's reference, two boxes of one draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
+The undo of a pick, a quote or an attachment's reference puts back the text and the selection the box held just before it.
+A row that holds a typed run whole across a page change reads when each input came by the page's clock, and tries again, on a newly seeded page or after a deletion of the box's text, until each key of the run came within 500 ms of the one before; it fails when no try of a bounded few does, and a row that pauses longer than 500 ms on purpose expects the run to split there.
 Where a caret lands beside a collaborator's own caret: `collab-cursor`'s three rows.
 A closed select's `change` dispatched inside the key's own task, which the live header
 pickers' keyboard-step rule rests on: all five rows of `keyboard-session-pickers`.
@@ -931,6 +935,11 @@ Intrinsic widths of capped paragraphs in auto table layout: `markdown-table-widt
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
 Scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
+Native textarea editing and undo: the tagged rows of `textarea-undo`, in which each box's own undo history (`web/src/features/conversation/textarea-history.ts`) answers this engine's keys and editing events, and each row writes out the text and caret every step and undo leaves.
+They cover a typed run and what ends one, a pick, a quote, an attachment's reference, two boxes of one draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
+The undo of a pick, a quote or an attachment's reference puts back the text and the selection the box held just before it.
+A row that holds a typed run whole across a page change reads when each input came by the page's clock, and tries again, on a newly seeded page or after a deletion of the box's text, until each key of the run came within 500 ms of the one before; it fails when no try of a bounded few does, and a row that pauses longer than 500 ms on purpose expects the run to split there.
+Firefox's layout reconstruction, which discards a text box's native history when an ancestor's `::after` appears or disappears: `textarea-undo`'s three foot-clearance rows, which undo from the box's own history after the column takes, releases or resizes its room.
 Native editing over what follows a block's last line break, which this engine mishandles:
 `code-line-replace`'s two rows.
 The engine's focus rule for a click on a link inside the editor, where Firefox focuses the

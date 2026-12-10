@@ -1,25 +1,31 @@
-/** @stack real a run of typing in a Dispatch box comes back in one step of the browser's own
- *  undo, as in a plain textarea in the same browser, also while a list beside the box changes,
- *  closes or opens again: the reference and slash lists it types through, and who its mentions
- *  name, while another box showing the same ask draft follows it, and while a read folds, hides
- *  or moves a node of the page between two keys. A picked reference, slash command, focused
- *  attachment append or Quote reply is a step of its own, and undo updates the saved draft. An
- *  attachment that arrives without focus leaves focus and native history alone. */
+/** @stack real each Dispatch box that is a textarea keeps its own undo history
+ *  (`features/conversation/textarea-history.ts`), so one undo takes back a typed run and leaves
+ *  the text and caret as they stood before it, alike in Chromium, Firefox and WebKit, whatever the
+ *  page changes between two keys: a list beside the box that narrows, closes or opens again, a
+ *  refusal line, a reference's answer, a status, a read mark, a turn of the session's, a read that
+ *  folds, hides or moves a node. A pause longer than 500 ms, a caret key, Select All and a deletion
+ *  of a selection end a run; a pick, a Quote reply and an attachment's reference are steps of their
+ *  own, whose undo puts back the text and selection the box held just before them, redo gives back
+ *  what undo took, two boxes of one ask's draft keep one history, and Chromium's own Undo command
+ *  acts as the key does. A row that holds a run whole across a page change reads when each input
+ *  came by the page's clock, and plays again until each key of the run came within 500 ms of the
+ *  one before, failing when no play of a bounded few does. Each row writes out the text and caret
+ *  after each step and each undo. */
+import type { Message } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
-import { SHARED_DRAFT_GUARD_ATTRIBUTE } from "../web/src/features/conversation/shared-draft-guard";
 import { CLEARANCE_PROPERTY, MARK_ATTRIBUTE } from "../web/src/hooks/useFootInset";
 import {
   agentGroupToggle,
   agentRow,
   listedSession,
   openAgents,
-  seedUnreadReply,
   setLiveSessions,
   setSessionLive,
   toggleAgentGroup,
 } from "./agents";
 import {
   answerAsk,
+  createAgentMessage,
   createAsk,
   createComment,
   createIssue,
@@ -30,6 +36,7 @@ import {
   patchIssue,
   publishAgentStreamFrame,
   putAgentState,
+  replyToMessageDelivery,
   requestApproval,
 } from "./api";
 import { selectWords, startAskBack } from "./ask-card";
@@ -59,9 +66,13 @@ import {
   recordBox,
   threadRow,
 } from "./issue-page-threads";
-import { pickerRows, refPicker } from "./ref-picker";
+import { modKey } from "./keyboard-palette";
+import { isLiveSocketUrl } from "./live-socket-watch";
+import { highlightedRow, pickerRows, refPicker } from "./ref-picker";
+import { resetDatabase } from "./seed";
 import { holdPosts, pasteFile, pastePicture } from "./sends";
-import { type Browser, expect, type Locator, type Page, test } from "./test";
+import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
+import { asUser } from "./users";
 import {
   DOOR_ROWS,
   OFF_ISSUE_PERSON,
@@ -71,8 +82,90 @@ import {
   seedWritingBoxes,
 } from "./writing-boxes";
 
-/** Undo, in either platform's chord. */
-const UNDO = "ControlOrMeta+z";
+/** Select All, the engine's own command, in the chord of the machine the browser runs on, which
+ *  `ControlOrMeta` picks. */
+const SELECT_ALL = "ControlOrMeta+a";
+
+/** Undo's and Redo's chords as a Dispatch box reads them (`undoKeyOf`): Cmd where the page's user
+ *  agent names a Mac, as Playwright's WebKit's does on any machine, and Ctrl elsewhere (`modKey`).
+ *  `ControlOrMeta` picks by the machine instead, so in that WebKit it presses Ctrl, which reaches
+ *  the box only through WebKit's own Undo and Redo commands, and only while WebKit holds an edit
+ *  of its own to take back or give back. */
+async function chords(page: Page): Promise<{ readonly redo: string; readonly undo: string }> {
+  const mod = await modKey(page);
+  return { redo: `${mod}+Shift+z`, undo: `${mod}+z` };
+}
+
+/** The longest pause between two keys of one typed run (R1): prosemirror-history's
+ *  `newGroupDelay`, by which the box's history groups its inputs, read off the page's clock. */
+const RUN_PAUSE = 500;
+
+/** A typed run a row claims whole: the indexes of its first and last steps, or keys, both
+ *  included. */
+type ClaimedRun = readonly [first: number, last: number];
+
+/** By the page's clock, when the inputs of each step, or key, of a row's typing came. */
+type InputTimes = readonly (readonly number[])[];
+
+/** The longest pause, by `inputs`, between two inputs of one of the `claimed` runs: a typed run
+ *  (R1) has none longer than RUN_PAUSE. Fails on a claimed step that made no input, since no pause
+ *  could be read of it. */
+function longestPause(inputs: InputTimes, claimed: readonly ClaimedRun[]): number {
+  let longest = 0;
+  for (const [first, last] of claimed) {
+    const steps = inputs.slice(first, last + 1);
+    if (steps.length !== last - first + 1 || steps.some((step) => step.length === 0)) {
+      throw new Error(`a step from ${first} to ${last} of a claimed run made no input`);
+    }
+    const times = steps.flat();
+    for (let index = 1; index < times.length; index += 1) {
+      longest = Math.max(longest, times[index] - times[index - 1]);
+    }
+  }
+  return longest;
+}
+
+/** How many fresh scenarios `withinRunPause` plays before it fails for want of one whose claimed
+ *  runs each came within a run's pause. */
+const SCENARIO_TRIES = 3;
+
+/** Plays `scenario` until a play types each of its `claimed` runs with no pause longer than
+ *  RUN_PAUSE between two inputs, and answers what that play typed. A slower play typed no run by
+ *  R1's own terms, so what its undo did shows nothing of R1, and it is read neither as a pass nor
+ *  as a fault. The first play is on the row's own page; each later one closes the page before it,
+ *  empties the database (`resetDatabase`) and plays on the page of a context of its own signed in
+ *  as alice (`asUser`), so its seed, its page and its box's history are all new. Fails when none
+ *  of SCENARIO_TRIES plays does, naming the longest pause of each. */
+async function withinRunPause<T extends { readonly inputs: InputTimes }>(
+  browser: Browser,
+  page: Page,
+  claimed: readonly ClaimedRun[],
+  scenario: (page: Page) => Promise<T>
+): Promise<T> {
+  const pauses: number[] = [];
+  let context: BrowserContext | undefined;
+  let current = page;
+  try {
+    for (let play = 0; play < SCENARIO_TRIES; play += 1) {
+      if (play > 0) {
+        if (context === undefined) await current.close();
+        else await context.close();
+        await resetDatabase();
+        context = await asUser(browser, "alice");
+        current = await context.newPage();
+      }
+      const typed = await scenario(current);
+      const longest = longestPause(typed.inputs, claimed);
+      if (longest <= RUN_PAUSE) return typed;
+      pauses.push(longest);
+    }
+  } finally {
+    await context?.close();
+  }
+  throw new Error(
+    `no play of ${SCENARIO_TRIES} typed its runs with each input within ${RUN_PAUSE} ms of the one before: ${pauses.join(", ")} ms`
+  );
+}
 
 /** Where a box stands: its text and its selection. */
 interface Reading {
@@ -88,90 +181,37 @@ function reading(field: Locator): Promise<Reading> {
   });
 }
 
-/** An edit of `[start, end)` that writes `text`. */
-interface Edit {
-  readonly end: number;
-  readonly start: number;
-  readonly text: string;
+/** A reading of `value` with the caret at `start`, its end unless given, or `[start, end)`
+ *  selected. */
+function at(value: string, start = value.length, end = start): Reading {
+  return { end, start, value };
 }
 
-/** Runs `run` on a plain textarea, on a blank page no script touches, in a context of its own in
- *  the same browser, and closes that context after. */
-async function withPlainTextarea<T>(
-  browser: Browser,
-  run: (field: Locator, page: Page) => Promise<T>
-): Promise<T> {
-  const context = await browser.newContext();
-  try {
-    const page = await context.newPage();
-    await page.setContent('<!doctype html><textarea id="plain"></textarea>');
-    return await run(page.locator("#plain"), page);
-  } finally {
-    await context.close();
-  }
+/** Presses `key` in whatever holds the page's focus, moving no focus first: a character as typed,
+ *  any other key as pressed. */
+async function pressKey(page: Page, key: string): Promise<void> {
+  if (key.length === 1) await page.keyboard.type(key);
+  else await page.keyboard.press(key);
 }
 
-/** `field` read now, then after each of `undos` undos. */
-async function undoAndRead(field: Locator, undos: number): Promise<Reading[]> {
-  const readings = [await reading(field)];
-  for (let undo = 0; undo < undos; undo += 1) {
-    await field.press(UNDO);
+/** Presses each of `keys` as `pressKey` does, and reads `field` after each. */
+async function readKeys(page: Page, field: Locator, keys: readonly string[]): Promise<Reading[]> {
+  const readings: Reading[] = [];
+  for (const key of keys) {
+    await pressKey(page, key);
     readings.push(await reading(field));
   }
   return readings;
 }
 
-/** The keys `expectPlainUndo` presses: `abc` a key at a time, End, `Ze` a key at a time, then two
- *  undos, the box read after the typing and after each undo. */
-async function typeAndUndo(field: Locator): Promise<Reading[]> {
-  await field.focus();
-  await field.pressSequentially("abc");
-  await field.press("End");
-  await field.pressSequentially("Ze");
-  const typed = await reading(field);
-  await field.press(UNDO);
-  const once = await reading(field);
-  await field.press(UNDO);
-  return [typed, once, await reading(field)];
-}
-
-/** The same keys in a plain textarea, on a page no script touches, in the same browser. Chromium
- *  and WebKit end the run at End, so one undo takes back `Ze` and the second `abc`; Firefox keeps
- *  one run, so the first undo takes back all of it. Either way the second leaves the box empty. */
-async function inPlainTextarea(browser: Browser): Promise<Reading[]> {
-  return withPlainTextarea(browser, async (field) => {
-    const readings = await typeAndUndo(field);
-    expect([readings[0]?.value, readings[2]?.value]).toEqual(["abcZe", ""]);
-    return readings;
-  });
-}
-
-async function expectPlainUndo(browser: Browser, field: Locator): Promise<void> {
-  await expect(field).toBeVisible();
-  await expect(field).toHaveValue("");
-  const plain = await inPlainTextarea(browser);
-  expect(await typeAndUndo(field)).toEqual(plain);
-}
-
-/** The edit a pick makes, made in a plain textarea on a blank page with no script of its own, in
- *  the same browser: `typed` a key at a time, then the browser's own `insertText` of `text` over
- *  `[start, end)`, then one undo, the box read after the edit and after the undo. */
-async function plainEdit(browser: Browser, typed: string, edit: Edit): Promise<Reading[]> {
-  return withPlainTextarea(browser, async (field) => {
-    await field.pressSequentially(typed);
-    await field.evaluate((node, { end, start, text }) => {
-      if (!(node instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
-      node.setSelectionRange(start, end);
-      if (!node.ownerDocument.execCommand("insertText", false, text)) {
-        throw new Error("The browser made no insertText edit");
-      }
-    }, edit);
-    const edited = await reading(field);
-    await field.press(UNDO);
-    const undone = await reading(field);
-    expect(undone.value).toBe(typed);
-    return [edited, undone];
-  });
+/** `field` read now, then after each of `undos` presses of `undo`. */
+async function undoAndRead(field: Locator, undos: number, undo: string): Promise<Reading[]> {
+  const readings = [await reading(field)];
+  for (let pressed = 0; pressed < undos; pressed += 1) {
+    await field.press(undo);
+    readings.push(await reading(field));
+  }
+  return readings;
 }
 
 function commentBox(page: Page): Locator {
@@ -180,8 +220,7 @@ function commentBox(page: Page): Locator {
     .getByRole("textbox", { exact: true, name: "Comment" });
 }
 
-/** The Conversation's `New` marks that show. A card's mark stays on the page, hidden, once the
- *  read mark clears it (`ConversationCards`'s `UnreadMark`), so a count of every `New` counts it. */
+/** The Conversation's `New` marks that show. */
 function shownNewMarks(page: Page): Locator {
   return page
     .getByRole("list", { name: "Conversation turns" })
@@ -193,8 +232,8 @@ function liveComposer(page: Page): Locator {
   return page.getByTestId("agent-composer").locator("textarea");
 }
 
-/** One step of a row that types through a list: its edit, then what the row waits for the page
- *  to show before the next step. */
+/** One step of a row's typing: its edit, then what the row waits for the page to show before the
+ *  next step. */
 interface ListStep {
   /** How the step makes its edit: `keys` typed a key at a time (the default), pressed as one key
    *  (`press`), or written over the whole box as one edit (`fill`). */
@@ -203,7 +242,7 @@ interface ListStep {
   readonly until?: () => Promise<void>;
 }
 
-/** Makes `step`'s edit in `field`, as both boxes of a row make it. */
+/** Makes `step`'s edit in `field`. */
 async function makeStep(field: Locator, { by, keys }: ListStep): Promise<void> {
   if (by === "press") await field.press(keys);
   else if (by === "fill") await field.fill(keys);
@@ -222,71 +261,210 @@ async function listBox(page: Page, box: "comment" | "agent live composer"): Prom
   return field;
 }
 
-/** Types `steps` into `field`, each step's keys then its wait, and undoes `undos` times, once
- *  unless a row asks for more: the box read after the typing and after each undo, and how long
- *  each step's wait took. */
+/** What `typeThroughList` read of a box. */
+interface TypedRun {
+  /** When each step's inputs came: none for a step that made no input. */
+  readonly inputs: InputTimes;
+  /** The box after the typing, then after each undo. */
+  readonly readings: readonly Reading[];
+  /** The box after each step's edit, before its wait. */
+  readonly steps: readonly Reading[];
+}
+
+/** Types `steps` into `field`, each step's edit then its wait, and undoes `undos` times, once
+ *  unless a row asks otherwise, in the chord the box reads (`chords`). */
 async function typeThroughList(
   field: Locator,
   steps: readonly ListStep[],
   undos = 1
-): Promise<{ readonly pauses: readonly number[]; readonly readings: readonly Reading[] }> {
+): Promise<TypedRun> {
   await field.focus();
-  const pauses: number[] = [];
+  // The box's history groups its inputs by the page's clock, so each input's time is read there.
+  const clock = await field.evaluateHandle((node) => {
+    const times: number[] = [];
+    const record = () => {
+      times.push(Date.now());
+    };
+    node.addEventListener("input", record, true);
+    return { node, record, times };
+  });
+  const inputs: number[][] = [];
+  const edited: Reading[] = [];
   for (const step of steps) {
     await makeStep(field, step);
-    const started = Date.now();
+    const { box, made } = await field.evaluate((node, { times }) => {
+      if (!(node instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
+      return {
+        box: { end: node.selectionEnd, start: node.selectionStart, value: node.value },
+        made: times.splice(0),
+      };
+    }, clock);
+    inputs.push(made);
+    edited.push(box);
     await step.until?.();
-    pauses.push(Date.now() - started);
   }
-  return { pauses, readings: await undoAndRead(field, undos) };
+  await clock.evaluate(({ node, record }) => node.removeEventListener("input", record, true));
+  await clock.dispose();
+  const { undo } = await chords(field.page());
+  return { inputs, readings: await undoAndRead(field, undos, undo), steps: edited };
 }
 
-/** The same steps in a plain textarea, on a page no script touches, in the same browser: each
- *  step's keys, then the pause its wait took in Dispatch, then `undos` undos, once unless a row
- *  asks for more, the box read after the typing and after each undo. */
-async function plainThroughList(
+/** The steps of a box's plain run: `abc` a key at a time, End, then `Ze`. */
+const PLAIN_RUN: readonly ListStep[] = [
+  { keys: "abc" },
+  { by: "press", keys: "End" },
+  { keys: "Ze" },
+];
+
+/** The typed runs of the plain run: `abc`, and `Ze`. */
+const PLAIN_RUNS: readonly ClaimedRun[] = [
+  [0, 0],
+  [2, 2],
+];
+
+/** Types the plain run into the box `open` draws on its page, empty, and undoes twice, in a play
+ *  whose typed runs each came within a run's pause (`withinRunPause`): End ends the first typed
+ *  run, so the first undo takes back `Ze` and the second `abc` (R1). */
+async function expectPlainRun(
   browser: Browser,
-  steps: readonly ListStep[],
-  pauses: readonly number[],
-  undos = 1
-): Promise<Reading[]> {
-  return withPlainTextarea(browser, async (field, page) => {
-    await field.focus();
-    for (const [index, step] of steps.entries()) {
-      await makeStep(field, step);
-      // The plain box waits as long as Dispatch's list took to change after the same keys, so the
-      // two boxes get the same keys and the same pauses, whatever an engine makes of a pause.
-      await page.waitForTimeout(pauses[index] ?? 0);
-    }
-    return undoAndRead(field, undos);
+  page: Page,
+  open: (page: Page) => Promise<Locator>
+): Promise<void> {
+  const run = await withinRunPause(browser, page, PLAIN_RUNS, async (page) => {
+    const field = await open(page);
+    await expect(field).toBeVisible();
+    await expect(field).toHaveValue("");
+    const run = await typeThroughList(field, PLAIN_RUN, 2);
+    expect(run.steps).toEqual([at("abc"), at("abc"), at("abcZe")]);
+    return run;
   });
+  expect(run.readings).toEqual([at("abcZe"), at("abc"), at("")]);
 }
 
-// React wrote a controlled textarea's defaultValue on every change, which replaced its text node.
-// SLOW(>=2s): opens the issue's Conversation, then types and undoes in it and in a plain textarea.
-test("comment: a typed run is one undo step, as in a plain textarea", async ({ browser, page }) => {
+// The plain run, key by key: one undo takes back a typed run with the caret where it began, and
+// redo gives it back. A caret key, a pause longer than a run's and Select All each end a run, and
+// a deletion of the selection, which empties the box between the runs, is a step of its own.
+// Native textarea editing and undo.
+// SLOW(>=2s): opens the issue's Conversation, then types and undoes three runs a key at a time.
+test("comment: a typed run is one undo step that redo gives back, and a caret key, a pause or Select All ends it @webkit @firefox", async ({
+  page,
+}) => {
   const world = await seedWritingBoxes();
   await page.goto(`/issues/${world.host}/conversation`);
-  await expectPlainUndo(browser, commentBox(page));
+  const field = commentBox(page);
+  await expect(field).toBeVisible();
+  await expect(field).toHaveValue("");
+  const { redo, undo } = await chords(page);
+  await field.focus();
+  expect(await readKeys(page, field, [..."abc", "End", ..."Ze", undo, undo, redo])).toEqual([
+    at("a"),
+    at("ab"),
+    at("abc"),
+    at("abc"),
+    at("abcZ"),
+    at("abcZe"),
+    at("abc"),
+    at(""),
+    at("abc"),
+  ]);
+  expect(await readKeys(page, field, [SELECT_ALL, "Delete", ..."abc"])).toEqual([
+    at("abc", 0, 3),
+    at(""),
+    at("a"),
+    at("ab"),
+    at("abc"),
+  ]);
+  // A pause longer than a run's, on purpose: it ends the typed run, so `de` is a run of its own
+  // (R1). The wait is the row's boundary, not a wait for the page.
+  await page.waitForTimeout(RUN_PAUSE + 100);
+  expect(await readKeys(page, field, [..."de", undo])).toEqual([
+    at("abcd"),
+    at("abcde"),
+    at("abc"),
+  ]);
+  expect(
+    await readKeys(page, field, [
+      SELECT_ALL,
+      "Delete",
+      ..."xyz",
+      "Home",
+      ..."abc",
+      SELECT_ALL,
+      "q",
+      undo,
+      undo,
+      undo,
+    ])
+  ).toEqual([
+    at("abc", 0, 3),
+    at(""),
+    at("x"),
+    at("xy"),
+    at("xyz"),
+    at("xyz", 0),
+    at("axyz", 1),
+    at("abxyz", 2),
+    at("abcxyz", 3),
+    at("abcxyz", 0, 6),
+    at("q"),
+    at("abcxyz", 0, 6),
+    at("xyz", 0),
+    at(""),
+  ]);
+});
+
+// The browser's own Undo, as its Edit menu sends it: Chromium's DevTools protocol runs the editing
+// command, which sends the box a cancelable `historyUndo`, and the box answers it from its own
+// history as it answers Ctrl+Z, so the pause longer than a run's splits `abcde` in two (R1). A
+// redo by the key between two of them comes from the same history. Chromium alone takes the
+// command from the protocol.
+// SLOW(>=2s): opens the issue's Conversation, types two runs, then undoes them by the command.
+test("comment: Chromium's own Undo command takes back a typed run as Ctrl+Z does", async ({
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  await page.goto(`/issues/${world.host}/conversation`);
+  const field = commentBox(page);
+  await expect(field).toBeVisible();
+  await expect(field).toHaveValue("");
+  const { redo } = await chords(page);
+  // Each `historyUndo` the page is sent, read before any handler of the box's.
+  const sent = await field.evaluateHandle((node) => {
+    const commands: { cancelable: boolean; type: string }[] = [];
+    node.ownerDocument.addEventListener(
+      "beforeinput",
+      (event) => {
+        if (event instanceof InputEvent && event.inputType === "historyUndo") {
+          commands.push({ cancelable: event.cancelable, type: event.inputType });
+        }
+      },
+      true
+    );
+    return commands;
+  });
+  const cdp = await page.context().newCDPSession(page);
+  const browserUndo = async () => {
+    await cdp.send("Input.dispatchKeyEvent", { commands: ["undo"], type: "rawKeyDown" });
+    return reading(field);
+  };
+  await field.focus();
+  expect(await readKeys(page, field, [..."abc"])).toEqual([at("a"), at("ab"), at("abc")]);
+  // A pause longer than a run's, on purpose: it ends the typed run, so the command takes back `de`
+  // alone (R1). The wait is the row's boundary, not a wait for the page.
+  await page.waitForTimeout(RUN_PAUSE + 100);
+  expect(await readKeys(page, field, [..."de"])).toEqual([at("abcd"), at("abcde")]);
+  expect(await browserUndo()).toEqual(at("abc"));
+  expect(await readKeys(page, field, [redo])).toEqual([at("abcde")]);
+  expect([await browserUndo(), await browserUndo()]).toEqual([at("abc"), at("")]);
+  const command = { cancelable: true, type: "historyUndo" };
+  expect(await sent.jsonValue()).toEqual([command, command, command]);
 });
 
 for (const pass of ["takes room", "releases room", "resizes with room"] as const) {
-  // Firefox drops descendant textarea history when an ancestor's ::after appears or goes.
-  // A resize unmarks and marks the column again; its spacer must remain present in that pass too.
-  // SLOW(>=2s): opens the frame, types beside a real update banner, and compares native undo.
-  test(`issue page composer: a typed run survives when its column ${pass} @firefox`, async ({
-    browser,
-    browserName,
-    page,
-  }) => {
-    // Chromium ends a typed run whenever a node leaves the page, which the banner does when it
-    // goes, whatever the clearance does; the clearance's own cause is Firefox's alone.
-    test.skip(
-      browserName !== "firefox",
-      "Only Firefox drops the history with an ancestor's ::after"
-    );
+  /** One play of the row: `abc`, End, then `Z` and `e` with the column's room changed between
+   *  them, undone once. */
+  const acrossRoom = async (page: Page): Promise<TypedRun> => {
     const issue = await seedRefusedMove();
-    const plain = (await inPlainTextarea(browser)).slice(0, 2);
     await withIssuePage(page.context(), "alice");
     await routeFloats(page, issue.key);
     await page.setViewportSize({ height: 720, width: 1280 });
@@ -307,123 +485,149 @@ for (const pass of ["takes room", "releases room", "resizes with room"] as const
     // The reader is outside any room that a disappearing float would otherwise leave held.
     await page.evaluate(() => window.scrollTo(0, 0));
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
-    await field.focus();
-    await field.pressSequentially("abc");
-    await field.press("End");
-    await field.pressSequentially("Z");
-    const content = await column.evaluate((box) => getComputedStyle(box, "::after").content);
-    if (pass === "takes room") {
-      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await expect(updateBanner(page)).toBeVisible();
-      await expect(column).toHaveAttribute(MARK_ATTRIBUTE, "after");
-    } else if (pass === "releases room") {
-      // Dispatch the notice's own dismissal without a focus change splitting the typed run.
-      await updateBanner(page)
-        .getByRole("button", { name: "Dismiss update notice" })
-        .dispatchEvent("click");
-      await expect(updateBanner(page)).toHaveCount(0);
-      await expect(column).not.toHaveAttribute(MARK_ATTRIBUTE);
-    } else {
-      const resize = await column.evaluateHandle((box, mark) => {
-        const changes: (string | null)[] = [];
-        const observer = new MutationObserver((records) => {
-          changes.push(...records.map((record) => record.oldValue));
-        });
-        observer.observe(box, { attributeFilter: [mark], attributeOldValue: true });
-        return { changes, observer };
-      }, MARK_ATTRIBUTE);
-      try {
-        await page.setViewportSize({ height: 640, width: 1280 });
-        // Both halves of the resize pass ran, even when the room's final height is unchanged.
+    const changeRoom = async () => {
+      if (pass === "takes room") {
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await expect(updateBanner(page)).toBeVisible();
+        await expect(column).toHaveAttribute(MARK_ATTRIBUTE, "after");
+      } else if (pass === "releases room") {
+        // Dispatch the notice's own dismissal without a focus change splitting the typed run.
+        await updateBanner(page)
+          .getByRole("button", { name: "Dismiss update notice" })
+          .dispatchEvent("click");
+        await expect(updateBanner(page)).toHaveCount(0);
+        await expect(column).not.toHaveAttribute(MARK_ATTRIBUTE);
+      } else {
+        const resize = await column.evaluateHandle((box, mark) => {
+          const changes: (string | null)[] = [];
+          const observer = new MutationObserver((records) => {
+            changes.push(...records.map((record) => record.oldValue));
+          });
+          observer.observe(box, { attributeFilter: [mark], attributeOldValue: true });
+          return { changes, observer };
+        }, MARK_ATTRIBUTE);
+        try {
+          await page.setViewportSize({ height: 640, width: 1280 });
+          // Both halves of the resize pass ran, even when the room's final height is unchanged.
+          await expect
+            .poll(() =>
+              resize.evaluate(({ changes }) => changes.includes("after") && changes.includes(null))
+            )
+            .toBe(true);
+          await expect(column).toHaveAttribute(MARK_ATTRIBUTE, "after");
+        } finally {
+          await resize.evaluate(({ observer }) => observer.disconnect());
+          await resize.dispose();
+        }
+      }
+      if (pass !== "releases room") {
         await expect
           .poll(() =>
-            resize.evaluate(({ changes }) => changes.includes("after") && changes.includes(null))
+            column.evaluate(
+              (box, property) => Number.parseFloat(box.style.getPropertyValue(property)) || 0,
+              CLEARANCE_PROPERTY
+            )
           )
-          .toBe(true);
-        await expect(column).toHaveAttribute(MARK_ATTRIBUTE, "after");
-      } finally {
-        await resize.evaluate(({ observer }) => observer.disconnect());
-        await resize.dispose();
+          .toBeGreaterThan(0);
       }
-    }
-    expect(await column.evaluate((box) => getComputedStyle(box, "::after").content)).toBe(content);
-    if (pass !== "releases room") {
-      await expect
-        .poll(() =>
-          column.evaluate(
-            (box, property) => Number.parseFloat(box.style.getPropertyValue(property)) || 0,
-            CLEARANCE_PROPERTY
-          )
-        )
-        .toBeGreaterThan(0);
-    }
-    await expect(field).toBeFocused();
-    await field.pressSequentially("e");
-    const typed = await reading(field);
-    await field.press(UNDO);
-    expect([typed, await reading(field)]).toEqual(plain);
+      await expect(field).toBeFocused();
+    };
+    const run = await typeThroughList(field, [
+      { keys: "abc" },
+      { by: "press", keys: "End" },
+      { keys: "Z", until: changeRoom },
+      { keys: "e" },
+    ]);
+    expect(run.steps).toEqual([at("abc"), at("abc"), at("abcZ"), at("abcZe")]);
+    return run;
+  };
+  // Firefox's layout reconstruction discards a box's native history when an ancestor's `::after`
+  // appears or goes, as the column's spacer does with its room; the box's own history still takes
+  // the typed run back. A resize unmarks and marks the column again. End ends the first typed run,
+  // and `Ze` is one across the change of room, in a play whose `Z` and `e` came within a run's
+  // pause (`withinRunPause`).
+  // SLOW(>=2s): opens the frame, types beside a real update banner, and undoes once, in up to
+  // three plays.
+  test(`issue page composer: a typed run survives when its column ${pass} @firefox`, async ({
+    browser,
+    browserName,
+    page,
+  }) => {
+    test.skip(
+      browserName !== "firefox",
+      "Only Firefox discards a box's native history with an ancestor's ::after"
+    );
+    const run = await withinRunPause(browser, page, [[2, 3]], acrossRoom);
+    expect(run.readings).toEqual([at("abcZe"), at("abc")]);
   });
 }
 
-// Send's own reason line, "Type a message first.", left the page at the first key.
-// SLOW(>=2s): opens the Agents page's broadcast, then types and undoes in it and in a plain textarea.
-test("broadcast: a typed run is one undo step, as in a plain textarea", async ({
-  browser,
-  page,
-}) => {
+/** Opens the Agents page's broadcast with the session picked, and answers its box. */
+async function broadcastBox(page: Page): Promise<Locator> {
   await seedWritingBoxes();
   await page.goto("/agents");
   await page.getByRole("checkbox", { name: `Select ${SESSION.title} for broadcast` }).check();
   const region = page.getByRole("region", { name: "Broadcast" });
-  await expectPlainUndo(browser, region.getByRole("textbox", { name: "Broadcast message" }));
+  return region.getByRole("textbox", { name: "Broadcast message" });
+}
+
+// Send's own reason line, "Type a message first.", leaves the page at the first key.
+// SLOW(>=2s): opens the Agents page's broadcast, then types and undoes in it.
+test("broadcast: a typed run is one undo step", async ({ browser, page }) => {
+  await expectPlainRun(browser, page, broadcastBox);
 });
 
-// The dialog's refusal line, "Say what needs to change.", left the page at the first key.
-// SLOW(>=2s): opens Request changes on an approval request, then types and undoes in its reason.
-test("approval reason: a typed run is one undo step, as in a plain textarea", async ({
-  browser,
-  page,
-}) => {
+/** Opens Request changes on an approval request, and answers its reason's box. */
+async function approvalReasonBox(page: Page): Promise<Locator> {
   const world = await seedWritingBoxes();
   await requestApproval(world.spec, {}, asSession(SESSION));
   await page.goto(`/issues/${world.host}`);
   await page.getByRole("button", { name: "Request changes" }).click();
   const dialog = page.getByRole("dialog", { name: "Request changes" });
-  await expectPlainUndo(browser, dialog.getByRole("textbox", { name: "Reason" }));
+  return dialog.getByRole("textbox", { name: "Reason" });
+}
+
+// The dialog's refusal line, "Say what needs to change.", leaves the page at the first key.
+// SLOW(>=2s): opens Request changes on an approval request, then types and undoes in its reason.
+test("approval reason: a typed run is one undo step", async ({ browser, page }) => {
+  await expectPlainRun(browser, page, approvalReasonBox);
 });
 
-// `react-textarea-autosize` wrote a hidden textarea's value on every change to measure the box.
-// SLOW(>=2s): opens the session's live view, then types and undoes in its composer.
-test("agent live composer: a typed run is one undo step, as in a plain textarea", async ({
-  browser,
-  page,
-}) => {
+/** Opens the session's live view, and answers its composer. */
+async function liveComposerBox(page: Page): Promise<Locator> {
   await seedWritingBoxes();
   await page.goto(`/agents/${SESSION.session_id}/live`);
-  await expectPlainUndo(browser, liveComposer(page));
+  return liveComposer(page);
+}
+
+// `react-textarea-autosize` writes a hidden textarea's value on every change to measure the box.
+// SLOW(>=2s): opens the session's live view, then types and undoes in its composer.
+test("agent live composer: a typed run is one undo step", async ({ browser, page }) => {
+  await expectPlainRun(browser, page, liveComposerBox);
 });
 
-// After a refused Send, the line under the box lost its reason's text node at the first key.
-// SLOW(>=2s): opens the session's live view and presses Send with nothing typed before typing.
-test("agent live composer: a typed run after a refused Send is one undo step", async ({
-  browser,
-  page,
-}) => {
+/** Opens the session's live view and presses Send with nothing typed, and answers its composer. */
+async function refusedLiveComposer(page: Page): Promise<Locator> {
   await seedWritingBoxes();
   await page.goto(`/agents/${SESSION.session_id}/live`);
   const composer = page.getByTestId("agent-composer");
   await composer.getByRole("button", { exact: true, name: "Send" }).click({ force: true });
   await expect(composer.getByTestId("agent-composer-hint")).toHaveText("Type a message first.");
-  await expectPlainUndo(browser, liveComposer(page));
-});
+  return liveComposer(page);
+}
 
-// After a refused Send, the issue page line's reason line lost its words' Text node at the first
-// key, and Chromium ended the run of typing there; each engine ends a run by its own rules.
-// SLOW(>=2s): opens the issue page, presses its Send with nothing typed, then types and undoes.
-test("issue page composer: a typed run after a refused Send is one undo step @webkit @firefox", async ({
+// After a refused Send, the line under the box loses its reason's text node at the first key.
+// SLOW(>=2s): opens the session's live view and presses Send with nothing typed before typing.
+test("agent live composer: a typed run after a refused Send is one undo step", async ({
   browser,
   page,
 }) => {
+  await expectPlainRun(browser, page, refusedLiveComposer);
+});
+
+/** Opens the issue page and presses its Send with nothing typed, until its reason line shows, and
+ *  answers its composer. */
+async function refusedIssueComposer(page: Page): Promise<Locator> {
   const world = await seedWritingBoxes();
   await withIssuePage(page.context(), "alice");
   await page.goto(`/issues/${world.host}/conversation`);
@@ -436,7 +640,17 @@ test("issue page composer: a typed run after a refused Send is one undo step @we
   await expect(line).toBeVisible();
   await expect(line).not.toHaveClass(/\bsr-only\b/);
   await expect(send).toHaveAccessibleDescription("Type a message first.");
-  await expectPlainUndo(browser, field);
+  return field;
+}
+
+// After a refused Send, the issue page line's reason line loses its words' Text node at the first
+// key. Native textarea editing and undo.
+// SLOW(>=2s): opens the issue page, presses its Send with nothing typed, then types and undoes.
+test("issue page composer: a typed run after a refused Send is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  await expectPlainRun(browser, page, refusedIssueComposer);
 });
 
 /** Why the open ask's Answer refuses an empty box while no option is picked. */
@@ -492,15 +706,9 @@ async function askSend(
 }
 
 for (const send of ["Answer over options", "Ask back", "Reply"] as const) {
-  // After a refused press, the line under the box left the page at the first key, and Chromium
-  // ended the run of typing there. Over options Answer stays refused as the box fills, so the
-  // line alone left; that key ends Ask back's and Reply's refusal as well. Each engine ends a run
-  // of typing by its own rules.
-  // SLOW(>=2s): opens the ask's box in the Inbox, presses its refused send, then types and undoes.
-  test(`${send === "Reply" ? "ask reply" : "ask answer"}: a typed run after a refused ${send} is one undo step @webkit @firefox`, async ({
-    browser,
-    page,
-  }) => {
+  /** Opens the ask's box in the Inbox and presses its send with the box empty, until the line
+   *  under the box gives the refusal's reason, and answers the box. */
+  const refusedAskBox = async (page: Page): Promise<Locator> => {
     const { button, card, field, reason } = await askSend(page, send);
     await button.focus();
     await button.scrollIntoViewIfNeeded();
@@ -509,62 +717,43 @@ for (const send of ["Answer over options", "Ask back", "Reply"] as const) {
     const line = card.getByText(reason, { exact: true });
     await expect(line).toBeVisible();
     await expect(line).not.toHaveClass(/\bsr-only\b/);
-    await expectPlainUndo(browser, field);
+    return field;
+  };
+  // After a refused press, the line under the box leaves the page at the first key. Over options
+  // Answer stays refused as the box fills, so the line alone leaves; that key ends Ask back's and
+  // Reply's refusal as well. Native textarea editing and undo.
+  // SLOW(>=2s): opens the ask's box in the Inbox, presses its refused send, then types and undoes.
+  test(`${send === "Reply" ? "ask reply" : "ask answer"}: a typed run after a refused ${send} is one undo step @webkit @firefox`, async ({
+    browser,
+    page,
+  }) => {
+    await expectPlainRun(browser, page, refusedAskBox);
   });
 }
 
-// Answer's own hidden reason left the page at the first key, which ends a free-text ask's
-// refusal, and Chromium ended the run of typing there; each engine ends a run by its own rules.
+/** Opens a free-text ask's box in the Inbox, whose Answer gives its refusal's reason, and answers
+ *  the box. */
+async function freeTextAnswerBox(page: Page): Promise<Locator> {
+  const { button, field, reason } = await askSend(page, "free-text Answer");
+  await expect(button).toHaveAccessibleDescription(reason);
+  return field;
+}
+
+// Answer's own hidden reason leaves the page at the first key, which ends a free-text ask's
+// refusal. Native textarea editing and undo.
 // SLOW(>=2s): opens a free-text ask's box in the Inbox, then types and undoes in it.
 test("ask answer: a typed run that ends a free-text Answer's refusal is one undo step @webkit @firefox", async ({
   browser,
   page,
 }) => {
-  const { button, field, reason } = await askSend(page, "free-text Answer");
-  await expect(button).toHaveAccessibleDescription(reason);
-  await expectPlainUndo(browser, field);
+  await expectPlainRun(browser, page, freeTextAnswerBox);
 });
 
-/** The plain run of the shared-draft row: `abc` a key at a time, End, `Ze`, then two undos. */
-const TYPED_RUN = [..."abc", "End", ..."Ze", UNDO, UNDO];
-
-/** The run after it, which its deletions empty before typing resumes: `abc`, a Backspace for each
- *  letter, `x`, then four undos. Each deletion empties the draft's other box before it runs, and
- *  the last one empties the box typed in as well. */
-const EMPTIED_RUN = [..."abc", "Backspace", "Backspace", "Backspace", "x", UNDO, UNDO, UNDO, UNDO];
-
-/** Presses `key` in whatever holds the page's focus, moving no focus first: a character as typed,
- *  any other key as pressed. */
-async function pressKey(page: Page, key: string): Promise<void> {
-  if (key.length === 1) await page.keyboard.type(key);
-  else await page.keyboard.press(key);
-}
-
-/** `keys` in a plain textarea, on a page no script touches, in the same browser, the box read
- *  after each key. */
-async function plainKeys(browser: Browser, keys: readonly string[]): Promise<Reading[]> {
-  return withPlainTextarea(browser, async (field, page) => {
-    await field.focus();
-    const readings: Reading[] = [];
-    for (const key of keys) {
-      await pressKey(page, key);
-      readings.push(await reading(field));
-    }
-    return readings;
-  });
-}
-
-// Each key typed in one box of an ask's draft wrote the value of the draft's other box, and
-// Chromium ended the run of typing there; Firefox and WebKit keep the run, and their startup
-// probe leaves the guard off, so this row is Chromium's alone. The guard (`shared-draft-guard.ts`)
-// writes the other box inside a selection the box typed in cancels, and empties it before a
-// deletion: a Chromium release that stops honoring either fails this row.
-// SLOW(>=2s): opens the issue's Conversation beside its margin, then types, deletes and undoes a
-// key at a time in the card's box and in a plain textarea.
-test("ask answer shared with the margin: a typed run and a deletion to empty undo as in a plain textarea while the margin's box follows", async ({
-  browser,
-  page,
-}) => {
+/** The two boxes of the host's ask's answer draft, at a width that draws the margin: one on the
+ *  Conversation's card and one on the margin's Needs you card, each shown and empty. */
+async function sharedAnswerBoxes(
+  page: Page
+): Promise<{ readonly other: Locator; readonly typed: Locator }> {
   const world = await seedWritingBoxes();
   await page.setViewportSize(viewportAt(1440));
   await page.goto(`/issues/${world.host}/conversation`);
@@ -577,46 +766,155 @@ test("ask answer shared with the margin: a typed run and a deletion to empty und
     .locator(`[data-margin-item="${world.ask}"][data-margin-section="needs-you"]`)
     .getByTestId(`ask-${world.ask}`)
     .locator("[data-ask-answer]");
-  // One box on the Conversation's card and one on the margin's Needs you card, both shown and
-  // empty, each registered under the ask's answer draft with the guard on.
   for (const box of [typed, other]) {
     await expect(box).toHaveCount(1);
     await expect(box).toBeVisible();
     await expect(box).toHaveValue("");
-    await expect(box).toHaveAttribute(SHARED_DRAFT_GUARD_ATTRIBUTE, "on");
   }
-  const keys = [...TYPED_RUN, ...EMPTIED_RUN];
-  const plain = await plainKeys(browser, keys);
+  return { other, typed };
+}
+
+/** The typed runs of the shared draft's key-by-key row, each by its first and last keys: `abc`,
+ *  `Ze`, and `abc` with a Backspace for each letter and `x`. */
+const SHARED_RUNS: readonly ClaimedRun[] = [
+  [0, 2],
+  [4, 5],
+  [8, 14],
+];
+
+/** One play of the shared draft's key-by-key row: `abc`, End and `Ze`, then two undos; then `abc`,
+ *  a Backspace for each letter and `x`, which are one typed run, then four undos, the last three
+ *  with nothing left to take back. After each key one read of the page takes both boxes, whether
+ *  the card's box holds the focus and when the key's inputs came, so no read between two keys of
+ *  a run holds the next key back. Fails unless the margin's box held the draft after every key and
+ *  the focus never left the card's box. Answers the card's box after each key. */
+async function sharedDraftKeys(page: Page) {
+  const { other, typed } = await sharedAnswerBoxes(page);
+  const { undo } = await chords(page);
+  const keys = [
+    ..."abc",
+    "End",
+    ..."Ze",
+    undo,
+    undo,
+    ..."abc",
+    "Backspace",
+    "Backspace",
+    "Backspace",
+    "x",
+    undo,
+    undo,
+    undo,
+    undo,
+  ];
   await typed.focus();
+  // The box's history groups its inputs by the page's clock, so each input's time is read there.
+  const clock = await typed.evaluateHandle((node) => {
+    const times: number[] = [];
+    const record = () => {
+      times.push(Date.now());
+    };
+    node.addEventListener("input", record, true);
+    return { node, times };
+  });
+  const inputs: number[][] = [];
   const steps: { focused: boolean; key: string; other: string; typed: Reading }[] = [];
   for (const key of keys) {
     await pressKey(page, key);
-    steps.push({
-      focused: await typed.evaluate((node) => node.ownerDocument.activeElement === node),
-      key,
-      other: (await reading(other)).value,
-      typed: await reading(typed),
-    });
+    const { made, ...step } = await typed.or(other).evaluateAll((boxes, { node, times }) => {
+      const peer = boxes.find((box) => box !== node);
+      if (boxes.length !== 2 || !boxes.includes(node) || !(peer instanceof HTMLTextAreaElement)) {
+        throw new Error("The card's box and the margin's box are not the two boxes drawn");
+      }
+      if (!(node instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
+      return {
+        focused: node.ownerDocument.activeElement === node,
+        made: times.splice(0),
+        other: peer.value,
+        typed: { end: node.selectionEnd, start: node.selectionStart, value: node.value },
+      };
+    }, clock);
+    inputs.push(made);
+    steps.push({ ...step, key });
   }
-  expect(steps.map((step) => step.typed)).toEqual(plain);
-  // The margin's box held the draft after every key, and the focus never left the card's box.
+  await clock.dispose();
   expect(steps.filter((step) => !step.focused || step.other !== step.typed.value)).toEqual([]);
+  return { inputs, typed: steps.map((step) => step.typed) };
+}
+
+// Each key typed in one box of an ask's draft writes the draft's other box. The two boxes keep one
+// history, so a typed run, and a run whose deletions empty the box, come back as in a box of its
+// own, the margin's box holds the draft after every key, and the focus never leaves the card's
+// box, in a play whose typed runs each came within a run's pause (`withinRunPause`).
+// Native textarea editing and undo.
+// SLOW(>=2s): opens the issue's Conversation beside its margin, then types, deletes and undoes a
+// key at a time in the card's box, in up to three plays.
+test("ask answer shared with the margin: a typed run and a deletion to empty undo key by key while the margin's box follows @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  const { typed } = await withinRunPause(browser, page, SHARED_RUNS, sharedDraftKeys);
+  expect(typed).toEqual([
+    at("a"),
+    at("ab"),
+    at("abc"),
+    at("abc"),
+    at("abcZ"),
+    at("abcZe"),
+    at("abc"),
+    at(""),
+    at("a"),
+    at("ab"),
+    at("abc"),
+    at("ab"),
+    at("a"),
+    at(""),
+    at("x"),
+    at(""),
+    at(""),
+    at(""),
+    at(""),
+  ]);
+});
+
+// An undo in either box of an ask's draft takes back the draft's newest step, with the caret in
+// the box that holds the focus, and the other box takes the text.
+// Native textarea editing and undo.
+// SLOW(>=2s): opens the issue's Conversation beside its margin, types two runs in the card's box,
+// then undoes one in each box.
+test("ask answer shared with the margin: an undo in either box takes back the draft's newest typed run @webkit @firefox", async ({
+  page,
+}) => {
+  const { other, typed } = await sharedAnswerBoxes(page);
+  const { undo } = await chords(page);
+  await typed.focus();
+  expect(await readKeys(page, typed, [..."abc"])).toEqual([at("a"), at("ab"), at("abc")]);
+  // A pause longer than a run's, on purpose: it ends the typed run, so `de` is the draft's newest
+  // step (R1). The wait is the row's boundary, not a wait for the page.
+  await page.waitForTimeout(RUN_PAUSE + 100);
+  expect(await readKeys(page, typed, [..."de", undo])).toEqual([
+    at("abcd"),
+    at("abcde"),
+    at("abc"),
+  ]);
+  await expect(other).toHaveValue("abc");
+  await other.focus();
+  expect(await readKeys(page, other, [undo])).toEqual([at("")]);
+  await expect(other).toBeFocused();
+  await expect(typed).toHaveValue("");
 });
 
 for (const box of ["comment", "agent live composer"] as const) {
   for (const door of ["[[", "@", "#"] as const) {
-    // A key that filtered the list's last row out took the row off the page and drew the note in
-    // its place, and Chromium ended the run of typing at that key.
-    // SLOW(>=2s): opens the box's page, types until its list empties, and undoes once.
-    test(`${box}: a typed run through a ${door} list that empties is one undo step @webkit @firefox`, async ({
-      browser,
-      page,
-    }) => {
+    const typed = `${door}${QUERY}`;
+    /** One play of the row: the door and the query until the list shows their rows, End, then `Z`,
+     *  which empties the list, and `e`, undone once. */
+    const throughEmptiedList = async (page: Page): Promise<TypedRun> => {
       const field = await listBox(page, box);
       const list = refPicker(page);
-      const steps: ListStep[] = [
+      const run = await typeThroughList(field, [
         {
-          keys: `${door}${QUERY}`,
+          keys: typed,
           until: () => expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS[door]),
         },
         { by: "press", keys: "End" },
@@ -628,24 +926,33 @@ for (const box of ["comment", "agent live composer"] as const) {
           },
         },
         { keys: "e" },
-      ];
-      const run = await typeThroughList(field, steps);
-      expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
+      ]);
+      expect(run.steps).toEqual([at(typed), at(typed), at(`${typed}Z`), at(`${typed}Ze`)]);
+      return run;
+    };
+    // A key that filters the list's last row out takes the row off the page and draws the note in
+    // its place. End ends the first typed run, and `Ze` is one across the note, in a play whose `Z`
+    // and `e` came within a run's pause (`withinRunPause`). Native textarea editing and undo.
+    // SLOW(>=2s): opens the box's page, types until its list empties, and undoes once, in up to
+    // three plays.
+    test(`${box}: a typed run through a ${door} list that empties is one undo step @webkit @firefox`, async ({
+      browser,
+      page,
+    }) => {
+      const run = await withinRunPause(browser, page, [[2, 3]], throughEmptiedList);
+      expect(run.readings).toEqual([at(`${typed}Ze`), at(typed)]);
     });
   }
 
-  // A list that closed took its rows and notes off the page, and Chromium ended the run of typing
-  // at the key that closed it.
-  // SLOW(>=2s): opens the box's page, types until its list closes and opens, and undoes once.
-  test(`${box}: a typed run through a list that closes and opens again is one undo step @webkit @firefox`, async ({
-    browser,
-    page,
-  }) => {
+  const opened = `@${QUERY}`;
+  /** One play of the row: `@` and the query until the list shows their rows, End, then ` q`, which
+   *  closes the list, and ` #` and the query, which open it again, undone once. */
+  const throughReopenedList = async (page: Page): Promise<TypedRun> => {
     const field = await listBox(page, box);
     const list = refPicker(page);
-    const steps: ListStep[] = [
+    const run = await typeThroughList(field, [
       {
-        keys: `@${QUERY}`,
+        keys: opened,
         until: () => expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS["@"]),
       },
       { by: "press", keys: "End" },
@@ -655,19 +962,32 @@ for (const box of ["comment", "agent live composer"] as const) {
         keys: ` #${QUERY}`,
         until: () => expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS["#"]),
       },
-    ];
-    const run = await typeThroughList(field, steps);
-    expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
+    ]);
+    expect(run.steps).toEqual([
+      at(opened),
+      at(opened),
+      at(`${opened} q`),
+      at(`${opened} q #${QUERY}`),
+    ]);
+    return run;
+  };
+  // A list that closes takes its rows and notes off the page. End ends the first typed run, and
+  // the keys after it are one across the list's closing and opening, in a play whose keys each came
+  // within a run's pause of the one before (`withinRunPause`). Native textarea editing and undo.
+  // SLOW(>=2s): opens the box's page, types until its list closes and opens, and undoes once, in up
+  // to three plays.
+  test(`${box}: a typed run through a list that closes and opens again is one undo step @webkit @firefox`, async ({
+    browser,
+    page,
+  }) => {
+    const run = await withinRunPause(browser, page, [[2, 3]], throughReopenedList);
+    expect(run.readings).toEqual([at(`${opened} q #${QUERY}`), at(opened)]);
   });
 }
 
-// A key that narrowed the `/` list took a command's row off the page, and the key that closed it
-// took the list, and Chromium ended the run of typing at each.
-// SLOW(>=2s): opens the live view with two commands, types until its list closes, and undoes.
-test("agent live composer: a typed run through the / list as it narrows and closes is one undo step @webkit @firefox", async ({
-  browser,
-  page,
-}) => {
+/** One play of the `/` list row: `/com` until the list shows both commands, End, then `p`, which
+ *  narrows it, `Q`, which closes it, and `e`, undone once. */
+async function throughSlashList(page: Page): Promise<TypedRun> {
   await seedWritingBoxes();
   await publishAgentStreamFrame(
     SESSION.session_id,
@@ -693,7 +1013,7 @@ test("agent live composer: a typed run through the / list as it narrows and clos
   await expect(field).toBeVisible();
   await expect(field).toHaveValue("");
   const list = page.getByRole("listbox", { name: "Slash commands" });
-  const steps: ListStep[] = [
+  const run = await typeThroughList(field, [
     {
       keys: "/com",
       until: () => expect(list.getByRole("option")).toHaveText([/^\/compact/, /^\/commit/]),
@@ -702,27 +1022,37 @@ test("agent live composer: a typed run through the / list as it narrows and clos
     { keys: "p", until: () => expect(list.getByRole("option")).toHaveText([/^\/compact/]) },
     { keys: "Q", until: () => expect(list).toHaveCount(0) },
     { keys: "e" },
-  ];
-  const run = await typeThroughList(field, steps);
-  expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
-});
+  ]);
+  expect(run.steps).toEqual([at("/com"), at("/com"), at("/comp"), at("/compQ"), at("/compQe")]);
+  return run;
+}
 
-// The live view draws its session's turn state beside the composer only while each part applies:
-// the note that the session reports no turns, the Stop control, and an answer's `writing…` line.
-// The turn's start and end took those nodes off the page, and Chromium ended the run of typing in
-// the composer at the key after each. The frames are the session's own, published between keys.
-// SLOW(>=2s): opens the session's live view, starts and ends a turn between keys, undoes twice.
-test("agent live composer: a typed run while the agent's turn starts and ends is one undo step @webkit @firefox", async ({
+// A key that narrows the `/` list takes a command's row off the page, and the key that closes it
+// takes the list. End ends the first typed run, and the keys after it are one across both changes,
+// in a play whose keys each came within a run's pause of the one before (`withinRunPause`).
+// Native textarea editing and undo.
+// SLOW(>=2s): opens the live view with two commands, types until its list closes, and undoes, in
+// up to three plays.
+test("agent live composer: a typed run through the / list as it narrows and closes is one undo step @webkit @firefox", async ({
   browser,
   page,
 }) => {
+  const run = await withinRunPause(browser, page, [[2, 4]], throughSlashList);
+  expect(run.readings).toEqual([at("/compQe"), at("/com")]);
+});
+
+// The live view draws its session's turn state beside the composer only while each part applies:
+// the note that the session reports no turns, the Stop control and an answer's `writing…` line,
+// and it draws a streaming answer anew as the answer grows, its formatting included. Each turn
+// change below is held on the live socket until `abc` is typed, let through, and seen on the page
+// before `d`: the turn's start, a streaming answer whose bold text becomes a list, and the turn's
+// end with the answer done. One undo then empties the box (R1). Native textarea editing and undo.
+// SLOW(>=2s): opens the session's live view, then holds each of three turn changes, types across
+// it and undoes once, up to five times each.
+test("agent live composer: a typed run while the agent's turn starts, streams and ends is one undo step @webkit @firefox", async ({
+  page,
+}) => {
   await seedWritingBoxes();
-  const answer = (seq: number, id: string, text: string, streaming: boolean) => ({
-    kind: "message",
-    message: { at: 1_000 * seq, id, parts: [{ text, type: "text" }], role: "assistant", streaming },
-    seq,
-    v: 1,
-  });
   // The session's conversation so far, which the live view replays before it draws its state.
   await publishAgentStreamFrame(
     SESSION.session_id,
@@ -740,101 +1070,373 @@ test("agent live composer: a typed run while the agent's turn starts and ends is
           seq: 1,
           v: 1,
         },
-        answer(2, "turn-first", "Starting them now.", false),
+        {
+          kind: "message",
+          message: {
+            at: 2_000,
+            id: "turn-first",
+            parts: [{ text: "Starting them now.", type: "text" }],
+            role: "assistant",
+            streaming: false,
+          },
+          seq: 2,
+          v: 1,
+        },
       ],
       session_id: SESSION.session_id,
       v: 1,
     },
     "replay"
   );
+  const hold = await holdLiveSocket(page);
   await page.goto(`/agents/${SESSION.session_id}/live`);
   const field = liveComposer(page);
   await expect(field).toBeVisible();
   await expect(field).toHaveValue("");
-  const composer = page.getByTestId("agent-composer");
-  const stop = composer.getByRole("button", { exact: true, name: "Stop" });
-  const writing = page.getByTestId("agent-message-running");
   const last = page.getByTestId("agent-message-assistant").last();
   await expect(last).toContainText("Starting them now.");
+  const stop = page
+    .getByTestId("agent-composer")
+    .getByRole("button", { exact: true, name: "Stop" });
+  const writing = page.getByTestId("agent-message-running");
   // Before any turn frame, the composer says that the session reports no turns.
   await expect(page.getByTestId("agent-stop-unavailable")).toBeVisible();
-  const steps: ListStep[] = [
-    {
-      keys: "abc",
-      until: async () => {
-        await publishAgentStreamFrame(SESSION.session_id, {
-          kind: "turn",
-          running: true,
-          seq: 10,
-          stoppable: true,
-          turnId: "turn-1",
-          v: 1,
-        });
-        await publishAgentStreamFrame(
-          SESSION.session_id,
-          answer(11, "turn-answer", "Checking", true)
-        );
-        await expect(stop).toBeVisible();
-        await expect(writing).toBeVisible();
+  // Each frame takes the session's next sequence number, as a live session's frames do, and each
+  // turn and answer an id of its own.
+  let seq = 2;
+  let answerId = "turn-answer-3";
+  const turn = (running: boolean) => {
+    seq += 1;
+    return publishAgentStreamFrame(
+      SESSION.session_id,
+      running
+        ? { kind: "turn", running, seq, stoppable: true, turnId: `turn-${seq}`, v: 1 }
+        : { kind: "turn", reason: "No turn is running.", running, seq, stoppable: false, v: 1 }
+    );
+  };
+  const answer = (text: string, streaming: boolean) => {
+    seq += 1;
+    return publishAgentStreamFrame(SESSION.session_id, {
+      kind: "message",
+      message: {
+        at: 10_000,
+        id: answerId,
+        parts: [{ text, type: "text" }],
+        role: "assistant",
+        streaming,
       },
+      seq,
+      v: 1,
+    });
+  };
+  const bold = "**Checking** the builds";
+  const list = "- Checking\n- the builds";
+  // The turn starts: the note that the session reports no turns leaves the page, and Stop shows.
+  await typeAcrossUpdate(field, hold, {
+    landed: () => shows(stop),
+    reset: async () => {
+      await turn(false);
+      await expect(stop).toBeHidden();
     },
-    {
-      keys: "d",
-      until: async () => {
-        await publishAgentStreamFrame(
-          SESSION.session_id,
-          answer(12, "turn-answer", "Both pass.", false)
-        );
-        await publishAgentStreamFrame(SESSION.session_id, {
-          kind: "turn",
-          reason: "No turn is running.",
-          running: false,
-          seq: 13,
-          stoppable: false,
-          v: 1,
-        });
-        await expect(last).toContainText("Both pass.");
-        await expect(stop).toBeHidden();
-        await expect(writing).toBeHidden();
-      },
+    write: () => turn(true),
+  });
+  // The answer streams in bold, and its next frame draws it as a list.
+  await answer(bold, true);
+  await expect(last.locator("strong")).toHaveText("Checking");
+  await expect(writing).toBeVisible();
+  await typeAcrossUpdate(field, hold, {
+    landed: () => shows(last.getByRole("listitem").first()),
+    reset: async () => {
+      await answer(bold, true);
+      await expect(last.locator("strong")).toHaveText("Checking");
     },
-    { keys: "e" },
-  ];
-  const run = await typeThroughList(field, steps, 2);
-  expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses, 2));
+    write: () => answer(list, true),
+  });
+  // The turn ends with its answer done: Stop and the `writing…` line leave the page.
+  await typeAcrossUpdate(field, hold, {
+    landed: async () => {
+      await hides(stop);
+      await hides(writing);
+    },
+    reset: async () => {
+      answerId = `turn-answer-${seq + 1}`;
+      await turn(true);
+      await answer(list, true);
+      await expect(stop).toBeVisible();
+      await expect(writing).toBeVisible();
+    },
+    write: async () => {
+      await answer("Both pass.", false);
+      await turn(false);
+    },
+  });
 });
 
-// Removing the last written mention took its target list off the page and split the native
-// replacement group between the deletion and the next typed key.
+/** What a row holds back from the page until it lets it through. */
+interface Hold {
+  /** How many messages or answers wait in the hold now. */
+  readonly held: () => number;
+  /** Holds everything that comes from now on. */
+  readonly hold: () => void;
+  /** Hands the page everything held, at once, and holds nothing more. */
+  readonly release: () => Promise<void>;
+}
+
+/** Holds what Dispatch sends the page over its live socket (`Hold`), installed before the page
+ *  loads. */
+async function holdLiveSocket(page: Page): Promise<Hold> {
+  const waiting: (() => void)[] = [];
+  let holding = false;
+  await page.routeWebSocket(isLiveSocketUrl, (route) => {
+    const server = route.connectToServer();
+    server.onMessage((message) => {
+      if (holding) waiting.push(() => route.send(message));
+      else route.send(message);
+    });
+  });
+  return {
+    held: () => waiting.length,
+    hold: () => {
+      holding = true;
+    },
+    release: async () => {
+      holding = false;
+      for (const send of waiting.splice(0)) send();
+    },
+  };
+}
+
+/** Holds the answers to the page's API reads (`Hold`): each read goes to Dispatch at once, and
+ *  its answer waits, so the page takes it with no server time once let through. */
+async function holdReads(page: Page): Promise<Hold> {
+  const waiting: (() => Promise<void>)[] = [];
+  let holding = false;
+  await page.route(/\/api\/v1\//, async (route) => {
+    if (!holding || route.request().method() !== "GET") {
+      await route.fallback();
+      return;
+    }
+    const response = await route.fetch();
+    // A read whose answer came after the release goes to the page at once.
+    if (holding) waiting.push(() => route.fulfill({ response }));
+    else await route.fulfill({ response });
+  });
+  return {
+    held: () => waiting.length,
+    hold: () => {
+      holding = true;
+    },
+    release: async () => {
+      holding = false;
+      await Promise.all(waiting.splice(0).map((answer) => answer()));
+    },
+  };
+}
+
+/** Waits until `locator` shows, read every 16 ms rather than on Playwright's web-first schedule,
+ *  whose waits grow to 500 ms: the read decides how soon the row's next key goes. */
+async function shows(locator: Locator): Promise<void> {
+  await expect.poll(() => locator.isVisible(), { intervals: [16] }).toBe(true);
+}
+
+/** Waits until `locator` no longer shows, read every 16 ms as `shows` reads it: the read decides
+ *  how soon the row's next key goes. */
+async function hides(locator: Locator): Promise<void> {
+  await expect.poll(() => locator.isVisible(), { intervals: [16] }).toBe(false);
+}
+
+/** A page update a row lands between two keys of a typed run. */
+interface PageUpdate {
+  /** Makes the write whose update the hold keeps, the row's `attempt`-th. */
+  readonly write: (attempt: number) => Promise<unknown>;
+  /** Waits until the page shows the `attempt`-th update. */
+  readonly landed: (attempt: number) => Promise<void>;
+  /** Puts the page back where the next write changes it again, before a later attempt. */
+  readonly reset?: () => Promise<void>;
+}
+
+/** How many times `typeAcrossUpdate` arms its update and types across it before it fails for want
+ *  of a try typed within a run's pause. */
+const UPDATE_TRIES = 5;
+
+/** Holds `update`'s write in `hold`, types `abc` into `field`, lets the update through and waits
+ *  until it shows, types `de` and undoes once: one undo empties the box once each key of `abcde`
+ *  came within a run's pause of the one before, the update landing between `c` and `d` (R1). Arms
+ *  afresh until a try types so, and fails when none of `UPDATE_TRIES` does, naming the longest
+ *  pause of each. */
+async function typeAcrossUpdate(field: Locator, hold: Hold, update: PageUpdate): Promise<void> {
+  const page = field.page();
+  const tries: number[] = [];
+  for (let attempt = 0; attempt < UPDATE_TRIES; attempt += 1) {
+    if (attempt > 0) {
+      // A deletion of the selection is a step of its own, so the next try's run starts afresh.
+      await field.focus();
+      await page.keyboard.press(SELECT_ALL);
+      await page.keyboard.press("Delete");
+      await expect(field).toHaveValue("");
+      await update.reset?.();
+    }
+    hold.hold();
+    await update.write(attempt);
+    await expect.poll(hold.held, { intervals: [20] }).toBeGreaterThan(0);
+    // Whatever else the write has the server send waits in the hold too.
+    await page.waitForTimeout(1_000);
+    const run = await typeThroughList(field, [
+      {
+        keys: "abc",
+        until: async () => {
+          await hold.release();
+          await update.landed(attempt);
+        },
+      },
+      { keys: "de" },
+    ]);
+    expect(run.steps).toEqual([at("abc"), at("abcde")]);
+    const longest = longestPause(run.inputs, [[0, 1]]);
+    tries.push(longest);
+    if (longest > RUN_PAUSE) continue;
+    expect(run.readings).toEqual([at("abcde"), at("")]);
+    return;
+  }
+  throw new Error(
+    `no try typed abcde across the update with each key within ${RUN_PAUSE} ms of the one before in ${UPDATE_TRIES} tries: ${tries.join(", ")} ms`
+  );
+}
+
+for (const box of ["comment", "agent live composer"] as const) {
+  // A page update that lands between two keys of a typed run, held back until `abc` is typed and
+  // let through then: in the live composer the session's turn starts, which takes the note that
+  // it reports no turns off the page and draws Stop; in the comment box a cited issue's status
+  // moves into another group, which swaps its mark's nodes. Native textarea editing and undo.
+  // SLOW(>=2s): opens the box's page, then up to five times holds an update, types across it and
+  // undoes once.
+  test(`${box}: a typed run across a page update that lands between two keys is one undo step @webkit @firefox`, async ({
+    page,
+  }) => {
+    if (box === "agent live composer") {
+      await seedWritingBoxes();
+      await publishAgentStreamFrame(
+        SESSION.session_id,
+        {
+          frames: [
+            {
+              kind: "message",
+              message: {
+                at: 1_000,
+                id: "earlier",
+                parts: [{ text: "Starting them now.", type: "text" }],
+                role: "assistant",
+                streaming: false,
+              },
+              seq: 1,
+              v: 1,
+            },
+          ],
+          session_id: SESSION.session_id,
+          v: 1,
+        },
+        "replay"
+      );
+      const hold = await holdLiveSocket(page);
+      await page.goto(`/agents/${SESSION.session_id}/live`);
+      const field = liveComposer(page);
+      await expect(field).toBeVisible();
+      await expect(field).toHaveValue("");
+      await expect(page.getByTestId("agent-message-assistant").last()).toContainText(
+        "Starting them now."
+      );
+      await expect(page.getByTestId("agent-stop-unavailable")).toBeVisible();
+      const stop = page
+        .getByTestId("agent-composer")
+        .getByRole("button", { exact: true, name: "Stop" });
+      let seq = 1;
+      const turn = (running: boolean) => {
+        seq += 1;
+        return publishAgentStreamFrame(
+          SESSION.session_id,
+          running
+            ? { kind: "turn", running, seq, stoppable: true, turnId: `turn-${seq}`, v: 1 }
+            : { kind: "turn", reason: "No turn is running.", running, seq, stoppable: false, v: 1 }
+        );
+      };
+      await typeAcrossUpdate(field, hold, {
+        landed: () => shows(stop),
+        reset: async () => {
+          await turn(false);
+          await expect(stop).toBeHidden();
+        },
+        write: () => turn(true),
+      });
+      return;
+    }
+    const world = await seedWritingBoxes();
+    await patchIssue(world.target, { status: "in_progress" });
+    const citing = await createComment(world.host, {
+      body: `Blocked on dispatch://${world.target}.`,
+    });
+    const hold = await holdReads(page);
+    // Alice has read nothing of the host, so the dwell on its newest card writes her read mark,
+    // which lands before the keys.
+    const readMark = page.waitForResponse(
+      (response) =>
+        response.request().method() === "PUT" &&
+        new URL(response.url()).pathname === `/api/v1/me/issues/${world.host}/state`
+    );
+    await page.goto(`/issues/${world.host}/conversation`);
+    const field = commentBox(page);
+    await expect(field).toBeVisible();
+    await expect(field).toHaveValue("");
+    // The cited issue is named by its key, its status and its title once its summary is read.
+    const cited = (status: string) =>
+      page
+        .locator(`[data-turn="comment:${citing.id}"]`)
+        .getByRole("link", { name: new RegExp(`^${world.target}, ${status}, `) });
+    await expect(cited("In progress")).toBeVisible();
+    await readMark;
+    await expect(shownNewMarks(page)).toHaveCount(0);
+    const move = (attempt: number) =>
+      attempt % 2 === 0
+        ? ({ shown: "Todo", status: "todo" } as const)
+        : ({ shown: "In progress", status: "in_progress" } as const);
+    await typeAcrossUpdate(field, hold, {
+      landed: (attempt) => shows(cited(move(attempt).shown)),
+      write: (attempt) => patchIssue(world.target, { status: move(attempt).status }),
+    });
+  });
+}
+
+// Removing the last written mention takes its target list off the page. A deletion of the
+// selection is a step of its own, so the key after it is a run of its own whose undo leaves the
+// box as the deletion left it. Native textarea editing and undo.
 // SLOW(>=2s): opens the issue's Conversation, replaces a written mention and undoes once.
 test("comment: a typed run that replaces a written mention is one undo step @webkit @firefox", async ({
-  browser,
   page,
 }) => {
   const field = await listBox(page, "comment");
   const targets = page
     .getByRole("form", { name: "Comment composer" })
     .getByRole("list", { name: "Mention targets" });
-  const steps: ListStep[] = [
+  const written = `Ask ${SESSION_MENTION}`;
+  const run = await typeThroughList(field, [
     {
       by: "fill",
-      keys: `Ask ${SESSION_MENTION}`,
+      keys: written,
       until: () => expect(targets.getByRole("listitem")).toHaveCount(1),
     },
-    { by: "press", keys: "ControlOrMeta+a" },
+    { by: "press", keys: SELECT_ALL },
     { by: "press", keys: "Backspace", until: () => expect(targets).toHaveCount(0) },
     { keys: "x" },
-  ];
-  const run = await typeThroughList(field, steps);
-  expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
+  ]);
+  expect(run.steps).toEqual([at(written), at(written, 0, written.length), at(""), at("x")]);
+  expect(run.readings).toEqual([at("x"), at("")]);
 });
 
-// Taking the first of two references out of the draft took its pill off the page once the pills
-// read the draft again, and Chromium ended the run of typing there; each engine ends a run by its
-// own rules. The run starts once both pills are drawn with their targets' answers.
+// Taking the first of two references out of the draft takes its pill off the page once the pills
+// read the draft again. The deletion of the selected line is a step of its own, so the key after
+// it is a run of its own. The run starts once both pills are drawn with their targets' answers.
+// Native textarea editing and undo.
 // SLOW(>=2s): opens the issue's Conversation, takes one of two references out and undoes once.
 test("comment: a typed run that takes one of two references out is one undo step @webkit @firefox", async ({
-  browser,
   page,
 }) => {
   const world = await seedWritingBoxes();
@@ -848,10 +1450,12 @@ test("comment: a typed run that takes one of two references out is one undo step
   // The issue's pill is named by its key, its status and its title once its summary is read.
   const issuePill = pills.getByRole("link", { name: new RegExp(`^${world.target}, `) });
   const sessionPill = pills.getByRole("link", { name: `@${SESSION.title}` });
-  const steps: ListStep[] = [
+  const written = `${world.target}\n${SESSION_MENTION}`;
+  const rest = `\n${SESSION_MENTION}`;
+  const run = await typeThroughList(field, [
     {
       by: "fill",
-      keys: `${world.target}\n${SESSION_MENTION}`,
+      keys: written,
       until: async () => {
         await expect(pills.getByRole("link")).toHaveCount(2);
         await expect(issuePill).toBeVisible();
@@ -870,21 +1474,20 @@ test("comment: a typed run that takes one of two references out is one undo step
       },
     },
     { keys: "x" },
-  ];
-  const run = await typeThroughList(field, steps);
-  expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
+  ]);
+  expect(run.steps).toEqual([
+    at(written),
+    at(written, 0),
+    at(written, 0, world.target.length),
+    at(rest, 0),
+    at(`x${rest}`, 1),
+  ]);
+  expect(run.readings).toEqual([at(`x${rest}`, 1), at(rest, 0)]);
 });
 
-// A pill draws the words the draft wrote until its target answers, then the target's name after
-// its status mark: the answer took the words' node out of the pill, and Chromium ended the run of
-// typing at the key after it; each engine ends a run by its own rules. The answer is the server's
-// own, held until the address is typed and let through between two keys.
-// SLOW(>=2s): opens the issue's Conversation, types an issue's address while its summary is held,
-// lets the summary through between two keys and undoes once.
-test("comment: a typed run through a reference whose target answers between two keys is one undo step @webkit @firefox", async ({
-  browser,
-  page,
-}) => {
+/** One play of the reference row: an issue's address while its target's summary is held, ` now`
+ *  with the summary let through, and ` please`, undone once. Answers the run and the address. */
+async function throughAnswer(page: Page): Promise<TypedRun & { readonly address: string }> {
   const world = await seedWritingBoxes();
   const address = `dispatch://${world.target}`;
   const answer = Promise.withResolvers<void>();
@@ -902,7 +1505,7 @@ test("comment: a typed run through a reference whose target answers between two 
     .getByRole("form", { name: "Comment composer" })
     .getByRole("region", { name: "References" })
     .getByRole("link");
-  const steps: ListStep[] = [
+  const run = await typeThroughList(field, [
     {
       keys: `See ${address}`,
       // An address needs no read to be a pill, which draws it as written while its summary waits.
@@ -920,22 +1523,33 @@ test("comment: a typed run through a reference whose target answers between two 
       },
     },
     { keys: " please" },
-  ];
-  const run = await typeThroughList(field, steps);
-  expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
-});
+  ]);
+  expect(run.steps).toEqual([
+    at(`See ${address}`),
+    at(`See ${address} now`),
+    at(`See ${address} now please`),
+  ]);
+  return { ...run, address };
+}
 
-// A stored reference's status mark swapped its shape's own nodes when its issue's status moved
-// into another group, and Chromium ended the run of typing in the box below at the key after it;
-// each engine ends a run by its own rules. The move is the server's own, written between two keys,
-// from a group whose shape holds a part the next one lacks. The run starts once the read mark has
-// cleared the Conversation's `New` marks, so the status move is the one change between two keys.
-// SLOW(>=2s): opens the issue's Conversation over a comment citing another issue, waits out its
-// read mark, moves that issue's status between two keys and undoes once.
-test("comment: a typed run while a cited issue's status moves between two keys is one undo step @webkit @firefox", async ({
+// A pill draws the words the draft wrote until its target answers, then the target's name after
+// its status mark: the answer takes the words' node out of the pill. The answer is the server's
+// own, held until the address is typed and let through between two keys. The steps are one typed
+// run, in a play whose keys each came within a run's pause of the one before (`withinRunPause`).
+// Native textarea editing and undo.
+// SLOW(>=2s): opens the issue's Conversation, types an issue's address while its summary is held,
+// lets the summary through between two keys and undoes once, in up to three plays.
+test("comment: a typed run through a reference whose target answers between two keys is one undo step @webkit @firefox", async ({
   browser,
   page,
 }) => {
+  const { address, readings } = await withinRunPause(browser, page, [[0, 2]], throughAnswer);
+  expect(readings).toEqual([at(`See ${address} now please`), at("")]);
+});
+
+/** One play of the cited issue's row: `abc`, then `d` with the cited issue's status moved, and
+ *  `e`, undone once. */
+async function acrossStatusMove(page: Page): Promise<TypedRun> {
   const world = await seedWritingBoxes();
   await patchIssue(world.target, { status: "in_progress" });
   const citing = await createComment(world.host, {
@@ -958,7 +1572,7 @@ test("comment: a typed run while a cited issue's status moves between two keys i
   await expect(cited).toHaveAccessibleName(new RegExp(`^${world.target}, In progress, `));
   await readMark;
   await expect(shownNewMarks(page)).toHaveCount(0);
-  const steps: ListStep[] = [
+  const run = await typeThroughList(field, [
     { keys: "abc" },
     {
       keys: "d",
@@ -968,21 +1582,30 @@ test("comment: a typed run while a cited issue's status moves between two keys i
       },
     },
     { keys: "e" },
-  ];
-  const run = await typeThroughList(field, steps);
-  expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
-});
+  ]);
+  expect(run.steps).toEqual([at("abc"), at("abcd"), at("abcde")]);
+  return run;
+}
 
-// The read mark clears each unread card's `New` about a second after the Conversation is on
-// screen: that took the marks off the page, and Chromium ended the run of typing in the box at
-// the key after it; each engine ends a run by its own rules. The mark's write is the page's own,
-// held until the run is under way and let through between two keys.
-// SLOW(>=2s): opens the issue's Conversation with its cards unread, lets the read mark through
-// between two keys and undoes once.
-test("comment: a typed run while the Conversation's New marks clear is one undo step @webkit @firefox", async ({
+// A stored reference's status mark swaps its shape's own nodes when its issue's status moves into
+// another group. The move is the server's own, written between two keys, from a group whose shape
+// holds a part the next one lacks. The run starts once the read mark has cleared the
+// Conversation's `New` marks, so the status move is the one change between two keys. The keys are
+// one typed run, in a play whose keys each came within a run's pause of the one before
+// (`withinRunPause`). Native textarea editing and undo.
+// SLOW(>=2s): opens the issue's Conversation over a comment citing another issue, waits out its
+// read mark, moves that issue's status between two keys and undoes once, in up to three plays.
+test("comment: a typed run while a cited issue's status moves between two keys is one undo step @webkit @firefox", async ({
   browser,
   page,
 }) => {
+  const run = await withinRunPause(browser, page, [[0, 2]], acrossStatusMove);
+  expect(run.readings).toEqual([at("abcde"), at("")]);
+});
+
+/** One play of the `New` marks row: `abc` with the held read mark let through, then `Ze`, undone
+ *  once. */
+async function acrossNewMarks(page: Page): Promise<TypedRun> {
   // Alice has read nothing of the host, whose cards the session and other people wrote.
   const world = await seedWritingBoxes();
   const { held } = await holdFirstRequest(page, /\/api\/v1\/me\/issues\/[^/]+\/state$/, {
@@ -994,7 +1617,7 @@ test("comment: a typed run while the Conversation's New marks clear is one undo 
   await expect(field).toHaveValue("");
   const marks = shownNewMarks(page);
   await expect(marks.first()).toBeVisible();
-  const steps: ListStep[] = [
+  const run = await typeThroughList(field, [
     {
       keys: "abc",
       until: async () => {
@@ -1003,22 +1626,29 @@ test("comment: a typed run while the Conversation's New marks clear is one undo 
       },
     },
     { keys: "Ze" },
-  ];
-  const run = await typeThroughList(field, steps);
-  expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
-});
+  ]);
+  expect(run.steps).toEqual([at("abc"), at("abcZe")]);
+  return run;
+}
 
-// A picture a body embeds draws its version's bytes, and the reference it names in their place
-// once those bytes fail: the failure took the picture's node out of the page, and Chromium ended
-// the run of typing in the box below at the key after it; each engine ends a run by its own
-// rules. The failure is the server's own answer for a version it does not hold, held until the
-// run is under way and let through between two keys.
-// SLOW(>=2s): opens the issue's Conversation over a comment embedding a picture whose bytes are
-// held, lets their answer through between two keys and undoes once.
-test("comment: a typed run while a body's picture fails between two keys is one undo step @webkit @firefox", async ({
+// The read mark clears each unread card's `New` about a second after the Conversation is on
+// screen, which takes the marks off the page. The mark's write is the page's own, held until the
+// run is under way and let through between two keys. The keys are one typed run, in a play whose
+// keys each came within a run's pause of the one before (`withinRunPause`).
+// Native textarea editing and undo.
+// SLOW(>=2s): opens the issue's Conversation with its cards unread, lets the read mark through
+// between two keys and undoes once, in up to three plays.
+test("comment: a typed run while the Conversation's New marks clear is one undo step @webkit @firefox", async ({
   browser,
   page,
 }) => {
+  const run = await withinRunPause(browser, page, [[0, 1]], acrossNewMarks);
+  expect(run.readings).toEqual([at("abcZe"), at("")]);
+});
+
+/** One play of the picture's row: `abc`, then `d` with the held bytes' failure let through, and
+ *  `e`, undone once. */
+async function acrossFailedPicture(page: Page): Promise<TypedRun> {
   const world = await seedWritingBoxes();
   const slug = "absent-layout-png";
   const embedding = await createComment(world.host, {
@@ -1047,7 +1677,7 @@ test("comment: a typed run while a body's picture fails between two keys is one 
   const failed = () =>
     pictures.evaluateAll((drawn) => drawn.every((picture) => picture.closest("[hidden]") !== null));
   expect(await failed()).toBe(false);
-  const steps: ListStep[] = [
+  const run = await typeThroughList(field, [
     { keys: "abc" },
     {
       keys: "d",
@@ -1057,13 +1687,28 @@ test("comment: a typed run while a body's picture fails between two keys is one 
       },
     },
     { keys: "e" },
-  ];
-  const run = await typeThroughList(field, steps);
-  expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses));
+  ]);
+  expect(run.steps).toEqual([at("abc"), at("abcd"), at("abcde")]);
+  return run;
+}
+
+// A picture a body embeds draws its version's bytes, and the reference it names in their place
+// once those bytes fail: the failure takes the picture's node out of the page. The failure is the
+// server's own answer for a version it does not hold, held until the run is under way and let
+// through between two keys. The keys are one typed run, in a play whose keys each came within a
+// run's pause of the one before (`withinRunPause`). Native textarea editing and undo.
+// SLOW(>=2s): opens the issue's Conversation over a comment embedding a picture whose bytes are
+// held, lets their answer through between two keys and undoes once, in up to three plays.
+test("comment: a typed run while a body's picture fails between two keys is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  const run = await withinRunPause(browser, page, [[0, 2]], acrossFailedPicture);
+  expect(run.readings).toEqual([at("abcde"), at("")]);
 });
 
 for (const box of ["comment", "agent live composer"] as const) {
-  // A pick was a write of the box's value, which the browser's undo cannot take back.
+  // A pick is a programmatic edit of the box's own, and a step of its own.
   // SLOW(>=2s): opens the box's page, types a trigger, picks a person and undoes the pick.
   test(`${box}: a picked person is an undo step of its own`, async ({ page }) => {
     const world = await seedWritingBoxes();
@@ -1076,6 +1721,7 @@ for (const box of ["comment", "agent live composer"] as const) {
       field = liveComposer(page);
     }
     await expect(field).toBeVisible();
+    const { undo } = await chords(page);
     const typed = `@${OFF_ISSUE_PERSON}`;
     await field.pressSequentially(typed);
     const row = refPicker(page)
@@ -1086,19 +1732,53 @@ for (const box of ["comment", "agent live composer"] as const) {
     await expect(field).toHaveValue(new RegExp(`dispatch://person/${OFF_ISSUE_PERSON}\\)`));
     const picked = await field.inputValue();
     await field.pressSequentially("next");
-    await field.press(UNDO);
+    await field.press(undo);
     await expect(field).toHaveValue(picked);
-    await field.press(UNDO);
+    await field.press(undo);
     await expect(field).toHaveValue(typed);
   });
 }
 
-// A pick wrote the composer's text from script, which the browser's undo cannot take back.
-// SLOW(>=2s): opens the session's live view, types a command's start, picks it and undoes the pick.
-test("agent live composer: a picked command is an undo step of its own", async ({
+// A pick after typed words is a programmatic edit of the box's own (R2): a step of its own, apart
+// from the typed run before it, whose undo puts back the text and caret the box held just before
+// the pick, and which redo gives back. The pick is the list's Enter, so the focus stays in the box.
+// The words before it are one typed run across the list's opening, in a play whose keys each came
+// within a run's pause of the one before (`withinRunPause`). Native textarea editing and undo.
+// SLOW(>=2s): opens the issue's Conversation, types words and a session's name, picks the session
+// and undoes and redoes the pick, in up to three plays.
+test("comment: a pick after typed words is an undo step of its own that redo gives back @webkit @firefox", async ({
   browser,
   page,
 }) => {
+  const typed = `Ask @${QUERY}`;
+  const picked = `Ask ${SESSION_MENTION}`;
+  const play = await withinRunPause(browser, page, [[0, typed.length - 1]], async (page) => {
+    const world = await seedWritingBoxes();
+    await page.goto(`/issues/${world.host}/conversation`);
+    const field = commentBox(page);
+    await expect(field).toBeVisible();
+    await expect(field).toHaveValue("");
+    const { redo, undo } = await chords(page);
+    // The words a key at a time, the box read after each key, and no undo yet.
+    const run = await typeThroughList(field, [...typed].map((keys) => ({ keys })), 0);
+    expect(run.steps).toEqual([...typed].map((_, index) => at(typed.slice(0, index + 1))));
+    const list = refPicker(page);
+    await expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS["@"]);
+    await expect(highlightedRow(list)).toContainText(SESSION.title);
+    // The box just before the pick, then after the list's Enter, an undo, a redo and two undos.
+    const before = await reading(field);
+    return {
+      inputs: run.inputs,
+      readings: [before, ...(await readKeys(page, field, ["Enter", undo, redo, undo, undo]))],
+    };
+  });
+  expect(play.readings).toEqual([at(typed), at(picked), at(typed), at(picked), at(typed), at("")]);
+});
+
+// A pick of a command writes the composer's text, a programmatic edit of the box's own: a step of
+// its own, whose undo puts back the typed start and the caret after it.
+// SLOW(>=2s): opens the session's live view, types a command's start, picks it and undoes the pick.
+test("agent live composer: a picked command is an undo step of its own", async ({ page }) => {
   await seedWritingBoxes();
   await publishAgentStreamFrame(
     SESSION.session_id,
@@ -1119,26 +1799,25 @@ test("agent live composer: a picked command is an undo step of its own", async (
   await page.goto(`/agents/${SESSION.session_id}/live`);
   const field = liveComposer(page);
   await expect(field).toBeVisible();
+  const { undo } = await chords(page);
   await field.pressSequentially("/com");
   const list = page.getByRole("listbox", { name: "Slash commands" });
   await list.getByRole("option", { name: /^\/compact/ }).click();
   await expect(field).toHaveValue("/compact ");
   const edited = await reading(field);
-  await field.press(UNDO);
-  const plain = await plainEdit(browser, "/com", { end: 4, start: 0, text: "/compact " });
-  expect([edited, await reading(field)]).toEqual(plain);
+  await field.press(undo);
+  expect([edited, await reading(field)]).toEqual([at("/compact "), at("/com")]);
 });
 
-// A mode pick dropped the typed `/name` from script, which the browser's undo cannot take back.
+// A mode pick drops the typed `/name`, a programmatic edit of the box's own: a step of its own,
+// whose undo puts back the typed name and the caret after it.
 // SLOW(>=2s): opens the session's live view, types a mode's start, picks it with Enter and undoes.
-test("agent live composer: a picked delivery mode is an undo step of its own", async ({
-  browser,
-  page,
-}) => {
+test("agent live composer: a picked delivery mode is an undo step of its own", async ({ page }) => {
   await seedWritingBoxes();
   await page.goto(`/agents/${SESSION.session_id}/live`);
   const field = liveComposer(page);
   await expect(field).toBeVisible();
+  const { undo } = await chords(page);
   const mode = page.getByRole("combobox", { name: "Delivery mode" });
   await expect(mode).toHaveValue("steer");
   await field.pressSequentially("/bt");
@@ -1148,18 +1827,17 @@ test("agent live composer: a picked delivery mode is an undo step of its own", a
   await expect(mode).toHaveValue("btw");
   await expect(field).toHaveValue("");
   const edited = await reading(field);
-  await field.press(UNDO);
-  const plain = await plainEdit(browser, "/bt", { end: 3, start: 0, text: "" });
-  expect([edited, await reading(field)]).toEqual(plain);
+  await field.press(undo);
+  expect([edited, await reading(field)]).toEqual([at(""), at("/bt")]);
 });
 
 for (const box of ["comment", "agent live composer", "ask answer", "ask reply"] as const) {
-  // Native insertText, historyUndo and React's recognition of that undo differ by engine.
-  // SLOW(>=2s): uploads to a real draft, compares native undo, then loads the saved draft again.
-  test(`${box}: focused attachment undo survives reload @webkit @firefox`, async ({
-    browser,
-    page,
-  }) => {
+  // An attachment's reference that lands while its box holds the focus is an edit the box makes
+  // itself, a step of its own (R2), whose undo puts back the text and the selection the box held
+  // just before the append, a script's move of the caret among them, and reaches the saved draft.
+  // Native textarea editing and undo.
+  // SLOW(>=2s): uploads to a real draft, undoes the append, then loads the saved draft again.
+  test(`${box}: focused attachment undo survives reload @webkit @firefox`, async ({ page }) => {
     const world = await seedWritingBoxes();
     if (box === "ask reply") {
       await answerAsk(world.ask, { expected_edited_at: null, selected: ["Ship"] });
@@ -1182,6 +1860,7 @@ for (const box of ["comment", "agent live composer", "ask answer", "ask reply"] 
     const field = await open();
     await expect(field).toBeVisible();
     await expect(field).toHaveValue("");
+    const { undo } = await chords(page);
     const typed = "See these notes.";
     await field.pressSequentially(typed);
     const path =
@@ -1197,42 +1876,27 @@ for (const box of ["comment", "agent live composer", "ask answer", "ask reply"] 
     const reference = `dispatch://${owner}/artifact/${picture ? "undo-shot-png" : "undo-notes-md"}`;
     const added = picture ? `![${name}](${reference}@v1)` : reference;
     // The held upload lays a float over the Inbox's reading pane, so its scroller takes room and
-    // gives it back; in Firefox an `::after` that came or went with that room dropped the undo.
+    // gives it back.
     const pane = box === "ask answer" ? paneScroller(page) : undefined;
-    const spacer = () =>
-      pane?.evaluate((scroller) => getComputedStyle(scroller, "::after").content) ?? "";
-    const before = await spacer();
     try {
       if (picture) await pastePicture(field, name);
       else await pasteFile(field, name, "Notes for the review.\n");
       await expect.poll(held.posts).toBe(1);
       await expect(field).toBeFocused();
-      if (pane !== undefined) {
-        await expect(pane).toHaveAttribute(MARK_ATTRIBUTE);
-        expect(await spacer()).toBe(before);
-      }
-      // A native append undoes to its insertion point, not this earlier caret.
+      if (pane !== undefined) await expect(pane).toHaveAttribute(MARK_ATTRIBUTE);
+      // A script moves the caret just before the append lands, so the append's undo puts the
+      // caret back there, where it stood just before the append, not where the typing left it.
       await field.evaluate((node) => {
         if (!(node instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
         node.setSelectionRange(2, 2);
       });
       held.release();
       await expect(field).toHaveValue(`${typed} ${added}`);
-      if (pane !== undefined) {
-        // Undo runs only after the pane has given its room back with its `::after` as it was.
-        await expect(pane).not.toHaveAttribute(MARK_ATTRIBUTE);
-        expect(await spacer()).toBe(before);
-      }
+      // Undo runs only after the pane has given its room back.
+      if (pane !== undefined) await expect(pane).not.toHaveAttribute(MARK_ATTRIBUTE);
       const edited = await reading(field);
-      await field.press(UNDO);
-      const undone = await reading(field);
-      expect(undone.value).toBe(typed);
-      const plain = await plainEdit(browser, typed, {
-        end: typed.length,
-        start: typed.length,
-        text: ` ${added}`,
-      });
-      expect([edited, undone]).toEqual(plain);
+      await field.press(undo);
+      expect([edited, await reading(field)]).toEqual([at(`${typed} ${added}`), at(typed, 2)]);
       // This loads the actual saved draft, not a textarea whose DOM alone undid the append.
       await expect(await open()).toHaveValue(typed);
     } finally {
@@ -1242,14 +1906,19 @@ for (const box of ["comment", "agent live composer", "ask answer", "ask reply"] 
 }
 
 for (const focus of ["another control", "none"] as const) {
-  // A background append must not enter another control's native history in any engine.
-  // SLOW(>=2s): holds a real upload while focus leaves its box, then reloads its saved draft.
-  test(`attachment: ${focus} keeps focus and undo @webkit @firefox`, async ({ page }) => {
+  // An attachment's reference that lands while its box lacks the focus moves no focus and changes
+  // nothing in the element that holds it, and it is one undo step of the box's own history (R2),
+  // which the saved draft follows. Native textarea editing and undo.
+  // SLOW(>=2s): holds a real upload while focus leaves its box, undoes it, then reloads its draft.
+  test(`attachment: an append that lands while ${focus === "none" ? "nothing" : "another control"} holds the focus moves no focus and is one undo step @webkit @firefox`, async ({
+    page,
+  }) => {
     await seedWritingBoxes();
     await page.goto(`/agents/${SESSION.session_id}/live`);
     const field = liveComposer(page);
     await expect(field).toBeVisible();
     await expect(field).toHaveValue("");
+    const { undo } = await chords(page);
     const held = await holdPosts(page, `**/api/v1/agents/${SESSION.session_id}/artifacts`);
     try {
       await field.focus();
@@ -1280,12 +1949,11 @@ for (const focus of ["another control", "none"] as const) {
       await expect(mode).toHaveValue(modeBefore);
       await before.dispose();
       await field.focus();
-      await field.press(UNDO);
-      // The background append was a write of the draft and no edit of the box's own, so with no
-      // typed run before it the undo takes nothing back.
-      await expect(field).toHaveValue(reference);
+      await field.press(undo);
+      // The box was empty before the append, which is its one step.
+      expect(await reading(field)).toEqual(at(""));
       await page.reload();
-      await expect(field).toHaveValue(reference);
+      await expect(field).toHaveValue("");
     } finally {
       held.release();
     }
@@ -1296,12 +1964,13 @@ for (const focus of ["another control", "none"] as const) {
 const BEFORE_QUOTE = "Ship it.  ";
 
 /** A box Quote reply writes into, as a row reaches it. The quote is of `words`, the first text
- *  under `source` that holds them, and makes `edit` of BEFORE_QUOTE (`quoteEdit`): a blank line
- *  over the white space the typed words end with, then the quote and a blank line. */
+ *  under `source` that holds them, and leaves `quoted` in a box that held BEFORE_QUOTE
+ *  (`quoteEdit`): a blank line over the white space the typed words end with, then the quote and
+ *  a blank line. */
 interface QuoteBox {
-  readonly edit: Edit;
   /** Draws the box on its page, after a reload too. */
   readonly open: () => Promise<Locator>;
+  readonly quoted: string;
   readonly source: Locator;
   /** The control that puts the box away with its draft kept, and opens it, where one does. */
   readonly toggle?: Locator;
@@ -1317,7 +1986,7 @@ async function quoteBox(
   // A box that holds a draft makes the page ask before it is left, and each row reloads it.
   page.on("dialog", (dialog) => void dialog.accept());
   const conversation = `/issues/${world.host}/conversation`;
-  let reached: Omit<QuoteBox, "edit">;
+  let reached: Omit<QuoteBox, "quoted">;
   if (box === "comment reply") {
     const turn = page.locator(`[data-turn="comment:${world.comment}"]`);
     reached = {
@@ -1365,26 +2034,26 @@ async function quoteBox(
       words: "Which way does it go?",
     };
   }
-  const start = BEFORE_QUOTE.trimEnd().length;
-  const text = `\n\n> ${reached.words}\n\n`;
-  return { ...reached, edit: { end: BEFORE_QUOTE.length, start, text } };
+  return { ...reached, quoted: `${BEFORE_QUOTE.trimEnd()}\n\n> ${reached.words}\n\n` };
 }
 
-/** Quotes `words`, the first text under `source` that holds them, with `q`, the focus off every
- *  field as a reader's selection leaves it, and reads `field` once it holds `value` and the
- *  focus. */
-async function quoteWords(
+/** Selects `words`, the first text under `source` that holds them, with the focus off every field
+ *  as a reader's selection leaves it, until the selection bar shows: the page as it stands just
+ *  before `q`. */
+async function selectToQuote(
   page: Page,
-  { source, words }: { readonly source: Locator; readonly words: string },
-  field: Locator,
-  value: string
-): Promise<Reading> {
+  { source, words }: { readonly source: Locator; readonly words: string }
+): Promise<void> {
   await page.evaluate(() => {
     const active = document.activeElement;
     if (active instanceof HTMLElement) active.blur();
   });
   await selectWords(source, words);
   await expect(page.locator("[data-selection-bar]")).toBeVisible();
+}
+
+/** Quotes the selection with `q`, and reads `field` once it holds `value` and the focus. */
+async function pressQuote(page: Page, field: Locator, value: string): Promise<Reading> {
   await page.keyboard.press("q");
   await expect(field).toHaveValue(value);
   await expect(field).toBeFocused();
@@ -1392,65 +2061,74 @@ async function quoteWords(
 }
 
 for (const box of ["comment reply", "ask reply", "message reply", "ask answer"] as const) {
-  // Native insertText, historyUndo and React's recognition of that undo differ by engine.
-  // SLOW(>=2s): quotes twice into a real box, compares native undo, then loads its saved draft.
+  // A Quote reply after typed words moves the focus to the box and is a step of its own (R2),
+  // apart from the typed run before it and the key after it, with the caret on the line under the
+  // quote. Its undo puts back the text and the selection the box held just before `q`, once the
+  // reader's selection of the page's words was made, which an engine may move in a box that lacks
+  // the focus, and reaches the saved draft.
+  // Native textarea editing and undo.
+  // SLOW(>=2s): quotes twice into a real box, undoes, then loads its saved draft.
   test(`${box}: a quote after typed words is an undo step of its own @webkit @firefox`, async ({
-    browser,
     page,
   }) => {
     const target = await quoteBox(page, box);
-    const plain = await plainEdit(browser, BEFORE_QUOTE, target.edit);
-    const quoted = BEFORE_QUOTE.trimEnd() + target.edit.text;
     const field = await target.open();
     await expect(field).toBeVisible();
     await expect(field).toHaveValue("");
+    const { undo } = await chords(page);
     await field.pressSequentially(BEFORE_QUOTE);
-    const edited = await quoteWords(page, target, field, quoted);
-    // A key typed after the quote is a step of its own.
+    await selectToQuote(page, target);
+    const before = await reading(field);
+    expect(before.value).toBe(BEFORE_QUOTE);
+    expect(await pressQuote(page, field, target.quoted)).toEqual(at(target.quoted));
+    // A key typed after the quote is a run of its own, and the words typed before it are one more.
     await field.pressSequentially("Z");
-    await field.press(UNDO);
-    await expect(field).toHaveValue(quoted);
-    await field.press(UNDO);
-    expect([edited, await reading(field)]).toEqual(plain);
-    // The words typed before the quote are still in the box's history.
-    await field.press(UNDO);
-    const earlier = await field.inputValue();
-    expect(earlier.length).toBeLessThan(BEFORE_QUOTE.length);
-    expect(BEFORE_QUOTE.slice(0, earlier.length)).toBe(earlier);
+    expect(await readKeys(page, field, [undo, undo, undo])).toEqual([
+      at(target.quoted),
+      before,
+      at(""),
+    ]);
     // An undo that follows the quote straight away reaches the saved draft, not the box alone.
-    await field.fill("");
     await field.pressSequentially(BEFORE_QUOTE);
-    const again = await quoteWords(page, target, field, quoted);
-    await field.press(UNDO);
-    expect([again, await reading(field)]).toEqual(plain);
+    await selectToQuote(page, target);
+    const again = await reading(field);
+    expect(again.value).toBe(BEFORE_QUOTE);
+    expect(await pressQuote(page, field, target.quoted)).toEqual(at(target.quoted));
+    await field.press(undo);
+    expect(await reading(field)).toEqual(again);
     await expect(await target.open()).toHaveValue(BEFORE_QUOTE);
   });
 }
 
-// Native insertText, historyUndo and React's recognition of that undo differ by engine.
+// A Quote reply that opens a box put away with its draft is one step of its own (R2). The box the
+// quote opens is not drawn before it, so it holds no selection to put back, and the undo gives
+// back the words alone: where its caret then stands is the engine's for a box drawn with text.
+// Native textarea editing and undo.
 // SLOW(>=2s): puts a typed reply away, opens its box with a quote, undoes, then loads the draft.
 test("ask reply: a quote that opens the box is one undo step @webkit @firefox", async ({
-  browser,
   page,
 }) => {
   const target = await quoteBox(page, "ask reply");
-  const plain = await plainEdit(browser, BEFORE_QUOTE, target.edit);
   const field = await target.open();
   await expect(field).toBeVisible();
   await expect(field).toHaveValue("");
+  const { undo } = await chords(page);
   await field.pressSequentially(BEFORE_QUOTE);
   await target.toggle?.click();
   await expect(field).toHaveCount(0);
-  const edited = await quoteWords(page, target, field, BEFORE_QUOTE.trimEnd() + target.edit.text);
-  await field.press(UNDO);
-  expect([edited, await reading(field)]).toEqual(plain);
+  await selectToQuote(page, target);
+  expect(await pressQuote(page, field, target.quoted)).toEqual(at(target.quoted));
+  await field.press(undo);
+  await expect(field).toHaveValue(BEFORE_QUOTE);
   await expect(await target.open()).toHaveValue(BEFORE_QUOTE);
 });
 
-// Native insertText, historyUndo and React's recognition of that undo differ by engine.
+// A Quote reply after a reply's prefilled mention writes over the white space the mention ends
+// with, a step of its own (R2), whose undo puts back the prefill and the selection the box held
+// just before `q`, once the reader's selection of the page's words was made.
+// Native textarea editing and undo.
 // SLOW(>=2s): replies to a session's comment on the Conversation tab, quotes it, then undoes.
 test("comment: a quote after a reply's prefilled mention is one undo step @webkit @firefox", async ({
-  browser,
   page,
 }) => {
   const world = await seedWritingBoxes();
@@ -1465,6 +2143,7 @@ test("comment: a quote after a reply's prefilled mention is one undo step @webki
   const field = commentBox(page);
   await expect(field).toBeVisible();
   await expect(field).toHaveValue("");
+  const { undo } = await chords(page);
   const turns = page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li");
   const message = turns.filter({ has: page.getByText("Build is green.", { exact: true }) });
   await expect(message).toContainText(SESSION.title);
@@ -1476,27 +2155,22 @@ test("comment: a quote after a reply's prefilled mention is one undo step @webki
   const prefill = `${SESSION_MENTION} `;
   await expect(field).toHaveValue(prefill);
   await expect(source.getByRole("button", { exact: true, name: "Collapse thread" })).toBeVisible();
-  const text = `\n\n> ${words}\n\n`;
-  const edited = await quoteWords(page, { source, words }, field, SESSION_MENTION + text);
-  await field.press(UNDO);
-  const undone = await reading(field);
-  const plain = await plainEdit(browser, prefill, {
-    end: prefill.length,
-    start: SESSION_MENTION.length,
-    text,
-  });
-  expect([edited, undone]).toEqual(plain);
+  const quoted = `${SESSION_MENTION}\n\n> ${words}\n\n`;
+  await selectToQuote(page, { source, words });
+  const before = await reading(field);
+  expect(before.value).toBe(prefill);
+  expect(await pressQuote(page, field, quoted)).toEqual(at(quoted));
+  await field.press(undo);
+  expect(await reading(field)).toEqual(before);
 });
 
 // ---------------------------------------------------------------------------------------------
-// A read between two keys. Chromium ends a box's run of typing whenever a node leaves the page
-// between two keys, and a read takes nodes away with no press of the reader's: a thread's own
-// read mark once it has dwelled, or another of the reader's sessions reading it. The page keeps
-// each such node mounted and hidden (`components/kept.tsx`), and the Agents page holds its rows'
-// node order while a box holds the focus (`AgentsPage.tsx`'s `WindowedList`). Each row types
-// `abc`, End and `Z`, lets the read go, waits until the node is out of view, types `e` and undoes
-// twice, against a plain textarea of the same browser given the same keys and pauses; each engine
-// ends a run by its own rules.
+// A read between two keys takes a node out of view with no press of the reader's: a thread's own
+// read mark once it has dwelled, or another of the reader's sessions reading it, folds the node,
+// takes it off the page or moves it past the Agents list's window. Each row types `abc`, End and
+// `Z`, lets the read go, waits until the node is out of view, types `e` and undoes twice: End ends
+// the first typed run, and `Ze` is one more, in a play whose typed runs each came within a run's
+// pause (`withinRunPause`).
 // ---------------------------------------------------------------------------------------------
 
 /** The page's read mark of one thread (`useMarkThreadRead`). */
@@ -1542,6 +2216,19 @@ async function expectUnread(threads: readonly string[], issue?: string): Promise
     .toBe(true);
 }
 
+/** One unread reply of the session `sessionID` to the reader, which keeps a row for a session that
+ *  has since left the registry, as `seedUnreadReply` seeds it. Answers the reply's time, which a
+ *  read of it names (`putAgentState`'s `read_through`). */
+async function seedReadableReply(sessionID: string, body = "Done and gone."): Promise<string> {
+  const asked = await createAgentMessage(sessionID, { body: "How far along?", delivery: "aside" });
+  const reply = (await replyToMessageDelivery(
+    asked.id,
+    { attempt: 1, body },
+    { id: sessionID, kind: "session" }
+  )) as Message;
+  return reply.created_at;
+}
+
 /** What a read row's read takes out of view, and how. */
 interface ReadScene {
   /** The box the keys go to. */
@@ -1552,54 +2239,54 @@ interface ReadScene {
   readonly read: () => Promise<unknown>;
   /** Waits for what the page shows once the read has landed. */
   readonly landed?: () => Promise<void>;
-  /** How the node stands once the read has landed: mounted and hidden, or moved by the list's
-   *  order to a place no longer in view, its node still where it stood. */
-  readonly kept: "hidden" | "moved";
 }
 
-/** The read row's run: `abc` a key at a time, End, `Z`, the read let go and waited out, `e`, two
- *  undos, against a plain textarea given the same keys and pauses. Once the read has landed the
- *  node is still in the page, as `kept` says. */
-async function typeAcrossRead(browser: Browser, scene: ReadScene): Promise<void> {
-  const { field, target } = scene;
-  await expect(field).toBeVisible();
-  await field.click();
-  await expect(field).toBeFocused();
-  await expect(field).toHaveValue("");
-  await expect(target.first(), "the node is not in view before the keys").toBeVisible();
-  // The wait above found the node in view, so the handle taken is of that node, which the read's
-  // landing then asks whether it is still on the page.
-  const node = await target.first().elementHandle();
-  if (node === null) throw new Error("the node is not in the page before the keys");
-  const steps: ListStep[] = [
-    { keys: "abc" },
-    { by: "press", keys: "End" },
-    {
-      keys: "Z",
-      until: async () => {
-        await scene.read();
-        await scene.landed?.();
-        if (scene.kept === "hidden") {
-          await expect(
-            target.filter({ visible: true }),
-            "the node is in view after the read"
-          ).toHaveCount(0);
-        }
-        const stands = await node.evaluate((element) => ({
-          connected: element.isConnected,
-          hidden: element.closest("[hidden]") !== null,
-        }));
-        const shown = scene.kept === "hidden" ? "hidden" : "shown";
-        expect(stands, `the node is not on the page and ${shown}`).toEqual({
-          connected: true,
-          hidden: scene.kept === "hidden",
-        });
-      },
-    },
-    { keys: "e" },
-  ];
-  const run = await typeThroughList(field, steps, 2);
-  expect(run.readings).toEqual(await plainThroughList(browser, steps, run.pauses, 2));
+/** The typed runs of a read row: `abc`, and `Ze` across the read. */
+const READ_RUNS: readonly ClaimedRun[] = [
+  [0, 0],
+  [2, 3],
+];
+
+/** The read row's run: `abc` a key at a time, End, `Z`, the read let go and waited out until the
+ *  node is out of view, `e`, then two undos, in a play of the scene `setUp` draws whose typed runs
+ *  each came within a run's pause (`withinRunPause`). */
+async function typeAcrossRead(
+  browser: Browser,
+  page: Page,
+  setUp: (page: Page) => Promise<ReadScene>
+): Promise<void> {
+  const run = await withinRunPause(browser, page, READ_RUNS, async (page) => {
+    const scene = await setUp(page);
+    const { field, target } = scene;
+    await expect(field).toBeVisible();
+    await field.click();
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue("");
+    await expect(target.first(), "the node is not in view before the keys").toBeVisible();
+    const run = await typeThroughList(
+      field,
+      [
+        { keys: "abc" },
+        { by: "press", keys: "End" },
+        {
+          keys: "Z",
+          until: async () => {
+            await scene.read();
+            await scene.landed?.();
+            await expect(
+              target.filter({ visible: true }),
+              "the node is in view after the read"
+            ).toHaveCount(0);
+          },
+        },
+        { keys: "e" },
+      ],
+      2
+    );
+    expect(run.steps).toEqual([at("abc"), at("abc"), at("abcZ"), at("abcZe")]);
+    return run;
+  });
+  expect(run.readings).toEqual([at("abcZe"), at("abc"), at("")]);
 }
 
 /** Three replies of one thread, oldest first: once the thread is read the oldest folds. */
@@ -1609,15 +2296,9 @@ const THREAD_REPLIES = [
   "Reply three: and says so in the log.",
 ] as const;
 
-// A read reply left the shown list for the closed fold, which draws its replies only while it is
-// open: the thread's read mark took the oldest reply's node off the page between two keys.
-// Native textarea editing and undo: the read rows.
-// SLOW(>=2s): seeds a thread of three unread replies, opens it in the Inbox's pane, types across
-// its held read mark, undoes twice, then repeats the keys in a plain textarea.
-test("inbox thread: a typed run while its read folds an earlier reply is one undo step @webkit @firefox", async ({
-  browser,
-  page,
-}) => {
+/** The scene of the Inbox thread's fold row: a thread of three unread replies open in the Inbox's
+ *  pane, whose held read mark folds the oldest reply. */
+async function foldedThreadReply(page: Page): Promise<ReadScene> {
   const issue = await readIssue("Replay window");
   const [oldest, ...later] = THREAD_REPLIES;
   const root = await seedCommentThread(issue, "How far back does a replay go?", oldest);
@@ -1631,23 +2312,29 @@ test("inbox thread: a typed run while its read folds an earlier reply is one und
   const target = pane.locator("[data-inbox-thread-turn]").filter({ hasText: oldest });
   await expect(target).toBeVisible();
   const route = await held();
-  await typeAcrossRead(browser, {
+  return {
     field: pane.getByRole("textbox", { name: "Reply" }),
-    kept: "hidden",
     landed: () => expect(pane.getByRole("button", { name: "Show 1 earlier reply" })).toBeVisible(),
     read: () => route.continue(),
     target,
-  });
-});
+  };
+}
 
-// The same fold in an answered ask's thread: the ask's read took its oldest reply's node off the
-// page between two keys. Native textarea editing and undo: the read rows.
-// SLOW(>=2s): seeds an answered ask with three unread replies, opens it in the Inbox's pane,
-// types across its held read mark, undoes twice, then repeats the keys in a plain textarea.
-test("ask reply: a typed run while the ask's read folds an earlier reply is one undo step @webkit @firefox", async ({
+// A read reply leaves the shown list for the closed fold, which draws its replies only while it is
+// open: the thread's read mark takes the oldest reply out of view between two keys.
+// Native textarea editing and undo.
+// SLOW(>=2s): seeds a thread of three unread replies, opens it in the Inbox's pane, types across
+// its held read mark and undoes twice, in up to three plays.
+test("inbox thread: a typed run while its read folds an earlier reply is one undo step @webkit @firefox", async ({
   browser,
   page,
 }) => {
+  await typeAcrossRead(browser, page, foldedThreadReply);
+});
+
+/** The scene of the answered ask's fold row: an answered ask with three unread replies open in
+ *  the Inbox's pane, whose held read mark folds the oldest reply. */
+async function foldedAskReply(page: Page): Promise<ReadScene> {
   const issue = await readIssue("Replay change");
   const [oldest, ...later] = THREAD_REPLIES;
   const ask = await seedAskThread(issue, "Ship the replay change?", oldest);
@@ -1661,14 +2348,24 @@ test("ask reply: a typed run while the ask's read folds an earlier reply is one 
   const target = thread.locator("[data-reply]").filter({ hasText: oldest });
   await expect(target).toBeVisible();
   const route = await held();
-  await typeAcrossRead(browser, {
+  return {
     field: thread.getByRole("textbox", { exact: true, name: "Reply" }),
-    kept: "hidden",
     landed: () =>
       expect(thread.getByRole("button", { name: "Show 1 earlier reply" })).toBeVisible(),
     read: () => route.continue(),
     target,
-  });
+  };
+}
+
+// The same fold in an answered ask's thread: the ask's read takes its oldest reply out of view
+// between two keys. Native textarea editing and undo.
+// SLOW(>=2s): seeds an answered ask with three unread replies, opens it in the Inbox's pane,
+// types across its held read mark and undoes twice, in up to three plays.
+test("ask reply: a typed run while the ask's read folds an earlier reply is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  await typeAcrossRead(browser, page, foldedAskReply);
 });
 
 /** The Agents page's sessions of the read rows, each a UUID, which Dispatch's agent routes
@@ -1678,19 +2375,12 @@ const LEAVER = "01a03326-0c07-7000-8000-000000000004";
 const KEEPER = "01a03326-0c07-7000-8000-000000000011";
 const REPLIER = "01a03326-0c07-7000-8000-000000000012";
 
-// An ended session's row under Replied, no longer connected left the page once another of the
-// reader's sessions read its reply, and its section with it. Native textarea editing and undo:
-// the read rows.
-// SLOW(>=2s): seeds an ended session with an unread reply, opens a live session's composer on the
-// Agents page, types across another session's read, undoes twice, then repeats the keys in a
-// plain textarea.
-test("agent row composer: a typed run while another session reads an ended agent's reply is one undo step @webkit @firefox", async ({
-  browser,
-  page,
-}) => {
+/** The scene of the ended agent's row: an ended session with an unread reply under Replied, no
+ *  longer connected, and a live session's composer open on the Agents page. */
+async function endedAgentReply(page: Page): Promise<ReadScene> {
   const holder = listedSession(HOLDER, "Holder");
   await setLiveSessions([holder, listedSession(LEAVER, "Leaver")]);
-  const reply = await seedUnreadReply(LEAVER);
+  const readThrough = await seedReadableReply(LEAVER);
   await setSessionLive(LEAVER, false);
   await openAgents(page);
   const target = page
@@ -1700,24 +2390,27 @@ test("agent row composer: a typed run while another session reads an ended agent
   await expect(target).toBeVisible();
   const holderRow = agentRow(page, HOLDER);
   await holderRow.getByRole("button", { exact: true, name: holder.title }).click();
-  await typeAcrossRead(browser, {
+  return {
     field: holderRow.getByRole("textbox", { name: "Comment" }),
-    kept: "hidden",
-    read: () => putAgentState(LEAVER, { read_through: reply.created_at }),
+    read: () => putAgentState(LEAVER, { read_through: readThrough }),
     target,
-  });
-});
+  };
+}
 
-// A thread item of today's Dashboard left the list once another of the reader's sessions read its
-// thread, while another item's box held the focus. Native textarea editing and undo: the read
-// rows.
-// SLOW(>=2s): seeds two unread threads on one issue, opens today's Dashboard, types in one item's
-// box across another session's read of the other, undoes twice, then repeats the keys in a plain
-// textarea.
-test("dashboard thread item: a typed run while another session reads another item's thread is one undo step @webkit @firefox", async ({
+// An ended session's row under Replied, no longer connected leaves the page once another of the
+// reader's sessions reads its reply, and its section with it. Native textarea editing and undo.
+// SLOW(>=2s): seeds an ended session with an unread reply, opens a live session's composer on the
+// Agents page, types across another session's read and undoes twice, in up to three plays.
+test("agent row composer: a typed run while another session reads an ended agent's reply is one undo step @webkit @firefox", async ({
   browser,
   page,
 }) => {
+  await typeAcrossRead(browser, page, endedAgentReply);
+});
+
+/** The scene of the Dashboard row: two unread threads of one issue on today's Dashboard, the keys
+ *  going to one item's box while another session reads the other item's thread. */
+async function dashboardThreadRead(page: Page): Promise<ReadScene> {
   const issue = await readIssue("Ledger rollout");
   const kept = await seedCommentThread(
     issue,
@@ -1732,25 +2425,28 @@ test("dashboard thread item: a typed run while another session reads another ite
   await page.goto(`/issues/${issue}/dashboard`);
   const waiting = waitingOf(page.locator("#issue-dashboard-panel"));
   await expect(countOf(waiting)).toHaveText("2");
-  await typeAcrossRead(browser, {
+  return {
     field: itemOf(waiting, { id: kept, kind: "thread" }).getByRole("textbox", { name: "Reply" }),
-    kept: "hidden",
     landed: () => expect(countOf(waiting)).toHaveText("1"),
     read: () => markThreadRead(read, readThrough),
     target: itemOf(waiting, { id: read, kind: "thread" }),
-  });
-});
+  };
+}
 
-// The opened record's row left Waiting on me once the record's own read mark landed, while the
-// record's foot Reply held the focus; the record stays open. Native textarea editing and undo:
-// the read rows.
-// SLOW(>=2s): seeds an unread thread, opens it from Waiting on me in the new page's Threads view,
-// types in the record's foot across its held read mark, undoes twice, then repeats the keys in a
-// plain textarea.
-test("threads record reply: a typed run while its read takes its row out of Waiting on me is one undo step @webkit @firefox", async ({
+// A thread item of today's Dashboard leaves the list once another of the reader's sessions reads
+// its thread, while another item's box holds the focus. Native textarea editing and undo.
+// SLOW(>=2s): seeds two unread threads on one issue, opens today's Dashboard, types in one item's
+// box across another session's read of the other and undoes twice, in up to three plays.
+test("dashboard thread item: a typed run while another session reads another item's thread is one undo step @webkit @firefox", async ({
   browser,
   page,
 }) => {
+  await typeAcrossRead(browser, page, dashboardThreadRead);
+});
+
+/** The scene of the Threads record row: an unread thread opened from Waiting on me in the new
+ *  page's Threads view, whose held read mark takes its row out of Waiting on me. */
+async function recordThreadRead(page: Page): Promise<ReadScene> {
   const issue = await readIssue("Mirror replay");
   const root = await seedCommentThread(
     issue,
@@ -1767,23 +2463,27 @@ test("threads record reply: a typed run while its read takes its row out of Wait
   await openRow(page, issue, root);
   await expect(choiceButton(page, "waiting")).toHaveAttribute("aria-pressed", "true");
   const route = await held();
-  await typeAcrossRead(browser, {
+  return {
     field: recordBox(page, "foot").getByRole("textbox", { exact: true, name: "Reply" }),
-    kept: "hidden",
     read: () => route.continue(),
     target,
-  });
-});
+  };
+}
 
-// The Inbox's wide bar draws More while it holds Mark all read, its one item there, and More
-// left the page with it once the last unread thread's pane read landed. Native textarea editing
-// and undo: the read rows.
-// SLOW(>=2s): seeds one unread thread, opens it in the Inbox's pane at 1280x720, types across its
-// held read mark, undoes twice, then repeats the keys in a plain textarea.
-test("inbox thread: a typed run while its read empties the wide bar's More is one undo step @webkit @firefox", async ({
+// The opened record's row leaves Waiting on me once the record's own read mark lands, while the
+// record's foot Reply holds the focus; the record stays open. Native textarea editing and undo.
+// SLOW(>=2s): seeds an unread thread, opens it from Waiting on me in the new page's Threads view,
+// types in the record's foot across its held read mark and undoes twice, in up to three plays.
+test("threads record reply: a typed run while its read takes its row out of Waiting on me is one undo step @webkit @firefox", async ({
   browser,
   page,
 }) => {
+  await typeAcrossRead(browser, page, recordThreadRead);
+});
+
+/** The scene of the wide bar's row: one unread thread open in the Inbox's pane at 1280x720, whose
+ *  held read mark empties the wide bar's More. */
+async function wideBarRead(page: Page): Promise<ReadScene> {
   const issue = await readIssue("Replay budget");
   const root = await seedCommentThread(
     issue,
@@ -1796,13 +2496,24 @@ test("inbox thread: a typed run while its read empties the wide bar's More is on
   await page.goto("/");
   await selectRow(page, replyRowId(root));
   const route = await held();
-  await typeAcrossRead(browser, {
+  return {
     field: inboxPane(page).getByRole("textbox", { name: "Reply" }),
-    kept: "hidden",
     landed: () => expect(page.locator("[data-inbox-row] [aria-label='Unread']")).toHaveCount(0),
     read: () => route.continue(),
     target: control(controlRow(page), CONTROL.moreMenu),
-  });
+  };
+}
+
+// The Inbox's wide bar draws More while it holds Mark all read, its one item there, and More
+// leaves the page with it once the last unread thread's pane read lands.
+// Native textarea editing and undo.
+// SLOW(>=2s): seeds one unread thread, opens it in the Inbox's pane at 1280x720, types across its
+// held read mark and undoes twice, in up to three plays.
+test("inbox thread: a typed run while its read empties the wide bar's More is one undo step @webkit @firefox", async ({
+  browser,
+  page,
+}) => {
+  await typeAcrossRead(browser, page, wideBarRead);
 });
 
 /** How many sessions stand in Active before the Replier once it leaves Needs you: enough that its
@@ -1826,44 +2537,20 @@ async function seedNeedsYouMove(): Promise<string> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Ledger rollout" });
   await createAsk(issue.key, { question: "Which build ships first?" }, asSession(keeper));
-  const reply = await seedUnreadReply(REPLIER, "Halfway through the ledger.");
+  const readThrough = await seedReadableReply(REPLIER, "Halfway through the ledger.");
   await Promise.all(
     workers.map((worker) =>
       createComment(issue.key, { body: `${worker.title} checking in.` }, asSession(worker))
     )
   );
-  return reply.created_at;
-}
-
-/** Presses Tab in `field`, which lets the Agents list's hold go before the browser moves the focus
- *  (`AgentsPage.tsx`), and checks the focus moved in the order the page shows: the list's nodes
- *  stand in its own order again, and the control the focus lands on, in view, is the one
- *  Shift+Tab leaves back into `field`, so the two are next to each other in that order. */
-async function tabInShownOrder(page: Page, field: Locator): Promise<void> {
-  await field.press("Tab");
-  await expect(field).not.toBeFocused();
-  await expect(page.locator(":focus")).toBeVisible();
-  const places = await page
-    .locator("[data-agents-list] > li[aria-posinset]")
-    .evaluateAll((items) => items.map((item) => Number(item.getAttribute("aria-posinset"))));
-  expect(places).toEqual([...places].sort((left, right) => left - right));
-  await page.keyboard.press("Shift+Tab");
-  await expect(field).toBeFocused();
+  return readThrough;
 }
 
 for (const place of ["past the window", "into a closed group"] as const) {
-  // React moved a row that left Needs you with `insertBefore`, which takes its node out of the
-  // page for a moment, and the window or a closed group then took it away; both ended the run of
-  // typing in another row's composer. The list holds its nodes' order while the box holds the
-  // focus, and puts them in its own order before the browser acts on Tab. Native textarea editing
-  // and undo: the read rows.
-  // SLOW(>=2s): seeds thirty-four sessions with a question, a reply and thirty-two comments, opens
-  // a row's composer on the Agents page, types across another session's read, undoes twice,
-  // repeats the keys in a plain textarea, then Tabs out and back.
-  test(`agent row composer: a typed run while another row moves out of Needs you ${place} is one undo step, and Tab follows the shown order @webkit @firefox`, async ({
-    browser,
-    page,
-  }) => {
+  /** The scene of the row: thirty-four sessions on the Agents page and the Keeper's composer open,
+   *  where another session's read of the Replier's reply moves the Replier's row out of Needs you,
+   *  past the window or into a closed group. */
+  const movedOutOfNeedsYou = async (page: Page): Promise<ReadScene> => {
     const readThrough = await seedNeedsYouMove();
     await page.setViewportSize(WIDE);
     await openAgents(page);
@@ -1875,17 +2562,28 @@ for (const place of ["past the window", "into a closed group"] as const) {
     await expect(replierRow).toHaveAttribute("data-agent-section", "needs-you");
     if (place === "into a closed group") await toggleAgentGroup(page, "active");
     await keeperRow.getByRole("button", { exact: true, name: "Keeper" }).click();
-    const field = keeperRow.getByRole("textbox", { name: "Comment" });
-    await typeAcrossRead(browser, {
-      field,
-      kept: place === "into a closed group" ? "hidden" : "moved",
-      landed: () => expect(needsYou).toHaveAccessibleName(/^Needs you \(1[,)]/),
+    return {
+      field: keeperRow.getByRole("textbox", { name: "Comment" }),
+      landed: async () => {
+        await expect(needsYou).toHaveAccessibleName(/^Needs you \(1[,)]/);
+        // What decides the row's scope: the moved row is in no part of the page - past the rows
+        // the window draws, or in its closed group.
+        await expect(replierRow).toHaveCount(0);
+      },
       read: () => putAgentState(REPLIER, { read_through: readThrough }),
       target: replierRow,
-    });
-    await tabInShownOrder(page, field);
-    // What decides the row's scope: once the box let the list go, the moved row is in no part of
-    // the page - past the rows the window draws, or in its closed group.
-    await expect(replierRow).toHaveCount(0);
+    };
+  };
+  // A row that leaves Needs you moves past the rows the Agents list's window draws, or into a
+  // closed group, and either way off the page, while another row's composer holds the focus.
+  // Native textarea editing and undo.
+  // SLOW(>=2s): seeds thirty-four sessions with a question, a reply and thirty-two comments, opens
+  // a row's composer on the Agents page, types across another session's read and undoes twice, in
+  // up to three plays.
+  test(`agent row composer: a typed run while another row moves out of Needs you ${place} is one undo step @webkit @firefox`, async ({
+    browser,
+    page,
+  }) => {
+    await typeAcrossRead(browser, page, movedOutOfNeedsYou);
   });
 }
