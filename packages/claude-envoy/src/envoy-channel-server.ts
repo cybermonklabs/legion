@@ -165,6 +165,7 @@ import {
 } from "./legion-claim"
 import {
   createInboxNotifier,
+  INBOX_ATTEMPT_ROWS_VARIABLE,
   INBOX_CAPABILITIES,
   INBOX_STOP_VARIABLE,
   INBOX_VARIABLE,
@@ -301,8 +302,11 @@ export interface ChannelNotification {
   readonly content: string
   /** The envelope this line is, where it is one: the id the Legion bridge answers it by. */
   readonly eventId?: string
-  /** Exact native turn identity when a card replays a person's accepted Send. */
-  readonly dispatchMessageId?: string
+  /** The Dispatch attempt whose native user row this line is: a person's Send, or a card of that
+   *  same attempt. A guarded bridge writes the line under a row id that names the message and the
+   *  attempt (`inboxAttemptUUID`), so it writes one attempt once, and a row of one attempt answers
+   *  for no other; any other bridge writes it under the message's tag alone (`InboxRows`). */
+  readonly nativeAttempt?: { readonly messageId: string; readonly attempt: number }
   /** The Dispatch id of a person's accepted user turn, never the id of a card or notice. */
   readonly messageId?: string
   /** `content` as Claude Code's own blocks, where a line carries more than its text (a person's
@@ -903,7 +907,14 @@ export function createChannelDelivery(input: {
    *  it has one, which is what the Legion bridge answers the line by. */
   const notification = (rendered: RenderInboundResult, content: string): ChannelNotification => ({
     content,
-    ...(isUserTurnCandidate(rendered) ? { dispatchMessageId: rendered.delivery.id } : {}),
+    ...(isUserTurnCandidate(rendered)
+      ? {
+          nativeAttempt: {
+            messageId: rendered.delivery.id,
+            attempt: rendered.delivery.attempt,
+          },
+        }
+      : {}),
     ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
   })
 
@@ -1008,7 +1019,7 @@ export function createChannelDelivery(input: {
         const routing = input.routing?.()
         const state = routing?.state
         if (namedByStops.has(key) || state?.receiptConfirmed(key)) return "withdrawn"
-        if (routing !== undefined && routing.state.withdrawalRestored(key)) {
+        if (routing?.state.withdrawalRestored(key)) {
           const owed = stopAnswerOwed(routing.state.stopAnswerDue(key), routing.state.now())
           return owed ? routing.router : "withdrawn"
         }
@@ -1650,6 +1661,13 @@ export function createChannelDelivery(input: {
               const mayTake = (key: string): boolean =>
                 input.unreadPersonMessages === undefined ||
                 (routing !== undefined && canWithdraw(routing, key))
+              // A Send whose write the bridge's evidence cannot tie to its attempt
+              // (`UserTurnState.writeUnknown`): a row or answer under its message's id alone, or
+              // a guarded bridge's hold of its line, may be the same Send having run. This Stop
+              // neither withdraws it nor names it, with its attempt or with none: a withdrawal
+              // would show a Send that ran as not run, and Dispatch would then store nothing of
+              // its real reply. Recovery answers it instead.
+              let ambiguous = false
               for (const entry of reservations) {
                 if (
                   entry.recipient === input.identity.id &&
@@ -1660,7 +1678,8 @@ export function createChannelDelivery(input: {
                   !entry.state.receiptConfirmed(entry.key) &&
                   mayTake(entry.key)
                 ) {
-                  held.set(entry.key, entry)
+                  if (entry.state.writeUnknown(entry.key)) ambiguous = true
+                  else held.set(entry.key, entry)
                 }
               }
               // A socket can close after the snapshot excluded a live bridge hold. Its frame
@@ -1682,6 +1701,10 @@ export function createChannelDelivery(input: {
                   ) {
                     continue
                   }
+                  if (state.writeUnknown(key)) {
+                    ambiguous = true
+                    continue
+                  }
                   held.set(key, {
                     key,
                     state,
@@ -1697,7 +1720,12 @@ export function createChannelDelivery(input: {
                 }
               }
               if (held.size === 0) {
-                if (!covered.has(id)) unidentified.push(id)
+                if (covered.has(id)) continue
+                if (ambiguous) {
+                  input.stderr(
+                    `envoy-channel: the Legion bridge withdrew a line of message ${id}, whose unsettled attempt the bridge's evidence cannot tie to a write: a row or line under the message's id alone may be it; this Stop neither withdraws nor names it\n`,
+                  )
+                } else unidentified.push(id)
                 continue
               }
               for (const entry of held.values()) {
@@ -3992,8 +4020,13 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // The plugin's own bundle, which Claude Code runs from its plugin cache when installed.
   const bundlePath = process.argv[1] ?? ""
   // One delivery connection carries Envoy deliveries, reminders and notices; Stop and its turn
-  // watch use separate connections so a delivery waiting behind a turn cannot hold them up.
-  const inbox = inboxSocket === undefined ? undefined : createInboxNotifier(inboxSocket)
+  // watch use separate connections so a delivery waiting behind a turn cannot hold them up. A
+  // bridge that guards a Send's own row id against an earlier release's row or line of its
+  // message takes it beside the message's tag; any other bridge takes the message's tag alone.
+  const inbox =
+    inboxSocket === undefined
+      ? undefined
+      : createInboxNotifier(inboxSocket, process.env[INBOX_ATTEMPT_ROWS_VARIABLE])
 
   const server = new Server(MCP_SERVER_INFO, {
     capabilities: { tools: {} },
@@ -4267,8 +4300,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
       state,
       warn: say,
       log: say,
-      // A pane's person message is a line of the bridge's inbox, which makes it a user turn.
-      ...(inbox === undefined ? {} : { inbox: inbox.notification }),
+      // A pane's person message is a line of the bridge's inbox, which makes it a user turn, and
+      // the router reads the bridge's answers under the row ids that inbox writes.
+      ...(inbox === undefined ? {} : { inbox: inbox.notification, inboxRows: inbox.rows }),
     }
     return createUserTurnRouter(options)
   }

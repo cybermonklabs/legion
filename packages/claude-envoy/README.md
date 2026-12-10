@@ -962,10 +962,24 @@ A stored reply remains authoritative.
 
 For receipt-aware accepts, Claude records each native write before posting its receipt.
 If a process dies after the bridge's native write but before that record, the host's own transcript still proves that the session has the Send.
-Restore reads each unresolved reservation's tagged user UUID before publishing routing or allowing a Stop to withdraw it.
-That Send counts as written: no Stop names it, no frame hands it over again, and recovery confirms it only after Dispatch authorizes the attempt, since the row names only the message.
-A tagged user row Claude Code appends after that read counts the same way, at once: the bridge can write a line the dead process handed it after the restarted process read the transcript.
-The tag is the message's (`inboxUserUUID`), not the attempt's, so every restored reserved attempt of a message counts as written once any row of that message is there, also a later attempt's card: such an attempt is neither withdrawn nor named by a Stop, and recovery posts its write receipt once Dispatch authorizes it, although Claude Code got the message only as that card.
+Restore reads each unresolved reservation's user row before publishing routing or allowing a Stop to withdraw it.
+On a bridge that sets `LEGION_CLAUDE_INBOX_ATTEMPT_ROWS` to its own inbox socket, the server writes a person's Send, and a card of that same attempt, under a row id that names the message and the attempt (`inboxAttemptUUID`), with the message's tag beside it as `legacy_uuid`.
+The exact row id is the legacy message UUID with its low 31 bits XORed with the attempt (1 to 2,147,483,647), leaving every other bit, including version and variant, unchanged.
+The bridge can therefore recognize a legacy/exact pair even after a restart: they agree outside those bits, a probabilistic match with 91 random bits for UUIDv4 message ids.
+A family match only holds a line back when one side is legacy; two exact ids of different attempts never block or prove one another, and native-write proof always compares the full exact UUID.
+A row of one attempt is then evidence of that attempt alone: a retry's card never makes an earlier attempt written, and the bridge never answers that attempt's handoff as taken because of the card's row.
+That bridge writes no such line while a row or a queued or sent line of the message's tag, which an earlier release wrote, may be the same Send, and answers `legacy_unknown`; a line of the message's tag that comes after one of the attempt's own id is answered `superseded`.
+On any other bridge the server keeps writing the message's tag alone (`inboxUserUUID`), as an earlier release did, which that bridge deduplicates against an earlier release's row or queued line, so the message is written once.
+A Send with its own row counts as written: no Stop names it, no frame hands it over again, and recovery confirms it only after Dispatch authorizes the attempt.
+A row of its own attempt that Claude Code appends after that read counts the same way, at once: the bridge can write a line the dead process handed it after the restarted process read the transcript.
+For a pending Send too, a pane's native append confirms only the Send whose actual inbox row id it carries, never another attempt whose text happens to match; on an unguarded bridge the actual message tag still needs the authoritative thread check.
+The live view maps restored exact row ids back to their candidate messages even when this process has no pending handoff for them; the exact UUID names the attempt, and `dispatchMessageId` names the message.
+A row under the message's tag alone, from an earlier release or a bridge without the guard, can be any attempt's, a later attempt's card included, and so can such a bridge's answer `taken`.
+Either is an attempt's evidence only where Dispatch's thread of the message holds that one attempt; the session's own reservations and handled attempts do not prove it.
+Otherwise, or where the thread cannot be read, the attempt is unknown: it does not count as written, no frame hands it over or writes it again, and a miss on its own row id writes nothing while that row is there.
+A guarded bridge's `legacy_unknown` or `superseded` answer leaves the attempt unknown the same way, and is no write whatever the thread holds; a row of the message's tag that Claude Code appends afterwards is evidence under the rule above.
+No Stop withdraws an unknown attempt or names it, with its attempt or with `null`: it may have run, and a withdrawal would show it as not run and make Dispatch store nothing of its real reply.
+Where Dispatch holds it accepted and unsettled, recovery answers it with an error that says its delivery cannot be told; an error sets no reply, so a real reply from the session that comes later is stored as the attempt's reply.
 If the transcript is missing or unreadable while a reservation needs that check, restore still builds the router, and only the restored reservations that needed the read wait: no Stop withdraws one, no recovery settles one, and a frame of one returns to the listener without a card or a handoff.
 Every other message, command reply and Stop answer recovers meanwhile.
 Each recovery pass reads the transcript of the same session id again, and the first read that succeeds settles each waiting reservation by the same rule; a read after a `/clear` moved the session reads nothing.

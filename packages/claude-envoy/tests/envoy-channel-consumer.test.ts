@@ -180,7 +180,9 @@ async function heldInbox() {
   return {
     lines,
     path,
-    notifier: createInboxNotifier(path),
+    // A guarded bridge, as the router's default row mode reads its answers: its guard variable
+    // names its own inbox.
+    notifier: createInboxNotifier(path, path),
     close() {
       for (const socket of sockets) socket.destroy()
       server.close()

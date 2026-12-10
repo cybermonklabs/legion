@@ -16,7 +16,7 @@
 // bus holds that token, so a frame saying a person wrote it proves nothing: what makes a turn
 // is Dispatch recording that this session accepted that very attempt, and what it injects is
 // the body Dispatch answers with, never the frame's own text.
-import { comparableLines } from "@legion/contracts"
+import { comparableLines, type MessageRead } from "@legion/contracts"
 import { mayHaveReachedServer } from "@legion/contracts/http-status"
 import type {
   DeliveryReplyArgs,
@@ -63,6 +63,7 @@ import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-str
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
 import { rememberBounded } from "./bounded-set"
 import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
+import { InboxLegacyConflictError, type InboxRows, inboxLineRows } from "./legion-inbox"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import { ComposerSendRefused, type ModSession } from "./mod-session"
 import type { UserTurnState } from "./user-turn-state"
@@ -190,6 +191,18 @@ export function withdrawalNotRecorded(messageId: string, error: unknown): string
 export const STOP_WITHDREW_SEND =
   "Claude Code did not run this message: a Stop withdrew it before it reached the session. Send it again to run it."
 
+/** The error reply of a Send whose write the bridge's evidence cannot tie to its attempt
+ *  (`UserTurnState.writeUnknown`): a row or answer under its message's tag alone, where Dispatch's
+ *  thread of the message holds more than that attempt or cannot be read, or a guarded bridge's
+ *  hold of its line. It goes out once Dispatch answers the attempt accepted and unsettled: whether
+ *  Claude Code has the Send cannot be told, and it is never handed over again. It says only that
+ *  outcome, since its cause is not always known. It is an error, not a body, because the Send may
+ *  have run: an error sets no reply, so Dispatch still stores the session's real reply to the
+ *  attempt as its reply, which moves the attempt from failed to sent
+ *  (`packages/envoy/internal/dispatch/api/message_delivery.go`). */
+export const NATIVE_WRITE_UNKNOWN_REPLY =
+  "Claude Code cannot tell whether this message reached the session. It may already have arrived. It was not sent again."
+
 /** What stderr says when a recovery pass's step for an attempt waits behind another action on
  *  that attempt (`recoverReservations`' `queued`), and when that step has ended. Every host of
  *  this package says it in these words (`./codex/codex-user-turns`), so a test can wait for the
@@ -245,7 +258,7 @@ async function attemptSettledAtDispatch(
     thread.message.id === messageId
       ? thread.message
       : thread.replies?.find((reply) => reply.id === messageId)
-  const delivery = message?.deliveries.find((each) => each.attempt === attempt)
+  const delivery = message?.deliveries?.find((each) => each.attempt === attempt)
   if (delivery === undefined) {
     throw new Error(`Dispatch's read of message ${messageId} holds no attempt ${attempt}`)
   }
@@ -344,11 +357,14 @@ export function answerBtw(
  *  (`handledAttemptKey`). Until the row arrives, the session holds the Send that attempt's frame
  *  handed it, as the mod holds a prompt Claude Code has not written yet. A `/` message has no
  *  such row - the only row it writes is the one Claude Code echoes the command it ran in, which
- *  the live view draws nothing of (`./agent-stream-claude`, `runsCommandRow`). */
+ *  the live view draws nothing of (`./agent-stream-claude`, `runsCommandRow`). In a Legion pane,
+ *  `uuid` is the row id the bridge writes the line under (`inboxLineRows`): only a row of that id
+ *  is this Send's write, whatever another row says. */
 interface AwaitedRow {
   readonly body: string
   readonly messageId: string
   readonly key: string
+  readonly uuid?: string
   readonly written?: () => Promise<void>
 }
 
@@ -375,6 +391,11 @@ export interface UserTurnRouterOptions {
    * turn (`./legion-inbox`). Undefined in a terminal session, where it goes to the mod.
    */
   readonly inbox?: (input: ChannelNotification) => Promise<ChannelNotificationOutcome>
+  /** The row ids that inbox writes a Send's line under (`InboxRows`), as its notifier was made
+   *  for: on a bridge without the guard (`message`), its answer `taken` counts this attempt's
+   *  write only where Dispatch's thread of the message holds this one attempt. `attempt` where
+   *  omitted. */
+  readonly inboxRows?: InboxRows
   /** Refreshes the live view's settings frame, so the header already shows a pick's new value
    *  when the reply naming it arrives. */
   readonly refreshSettings: () => void
@@ -539,6 +560,7 @@ function pickedEffort(value: string): ModEffort | undefined {
 export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRouter {
   const { reply, session, state, warn } = options
   const inPane = options.inbox !== undefined
+  const inboxRows = options.inboxRows ?? "attempt"
   const waitingMs = options.commandWaitingMs ?? COMMAND_WAITING_MS
   /** The pictures this session has been shown, so one is sent once (`withDeliveredPictures`). */
   const shownPictures = new Set<string>()
@@ -557,9 +579,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     body: string,
     messageId: string,
     key: string,
-    written?: () => Promise<void>,
+    uuid: string | undefined,
+    written: (() => Promise<void>) | undefined,
   ): AwaitedRow => {
-    const row = { body, messageId, key, ...(written === undefined ? {} : { written }) }
+    const row = {
+      body,
+      messageId,
+      key,
+      ...(uuid === undefined ? {} : { uuid }),
+      ...(written === undefined ? {} : { written }),
+    }
     awaited.push(row)
     while (awaited.length > AWAITED_ROWS_MAX) awaited.shift()
     return row
@@ -658,6 +687,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     written?: () => Promise<void>,
   ): Promise<PersonWriteOutcome> => {
     const key = handledAttemptKey(delivery.id, delivery.attempt)
+    /** Takes the bridge's evidence of this write, its answer `taken` or the row it wrote: on a
+     *  bridge without the guard, that evidence is message-scoped (`messageTagWrite`). */
+    const bridgeWritten =
+      written !== undefined && options.inbox !== undefined && inboxRows === "message"
+        ? () => messageTagWrite(delivery, written)
+        : written
     /** Read inside an action on the attempt (`actOnAttempt`): the outcome this session saved for
      *  the attempt (`savedSendOutcome`), which the answer from Dispatch this frame acts on may
      *  predate: the Send's native write, whether Dispatch holds its write receipt or not, or this
@@ -695,9 +730,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
      *  session's record of a Stop's withdrawal (`state.withdrawal`), which keeps the Send
      *  unwritten, then each outcome saved for the attempt while the pictures loaded
      *  (`settleSaved`). The mod writes one Envoy event id once, so only these reads keep a frame
-     *  under another event id from writing the Send again. The write's answer is awaited once the
-     *  attempt is free again, since the session takes the message in its own time and nothing may
-     *  wait on the attempt for that. */
+     *  under another event id from writing the Send again. A Send whose write turned unknown
+     *  meanwhile (`state.nativeUnknown`), by a row or answer under its message's id alone, or by
+     *  a guarded bridge's hold of its line, is not written: the frame returns to the listener.
+     *  The write's answer is awaited once the attempt is free again, since the session takes the
+     *  message in its own time and nothing may wait on the attempt for that. */
     const begin = async <T>(
       start: (expected: AwaitedRow) => Promise<T>,
     ): Promise<
@@ -708,10 +745,26 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         if (withdrawal !== undefined) return withdrawnOutcome(withdrawal)
         const saved = settleSaved()
         if (saved !== undefined) return saved
+        if (state.nativeUnknown(key)) {
+          throw new UserTurnAcceptanceUnresolvedError(delivery, nativeUnknownReason(state, key))
+        }
         startHandoff()
         // Set the match before handing the message over: its transcript event may arrive before
-        // the delivery answers. A Stop can still withdraw it before this callback runs.
-        const expected = expectRow(turn.body, turn.messageId, key, written)
+        // the delivery answers. A Stop can still withdraw it before this callback runs. In a
+        // pane, the bridge writes it under the line's own row id.
+        const expected = expectRow(
+          turn.body,
+          turn.messageId,
+          key,
+          options.inbox === undefined
+            ? undefined
+            : inboxLineRows(
+                { nativeAttempt: { messageId: delivery.id, attempt: delivery.attempt } },
+                turn.messageId,
+                inboxRows,
+              ).uuid,
+          bridgeWritten,
+        )
         const writing = start(expected)
         void writing.catch(() => undefined)
         return { expected, writing }
@@ -760,6 +813,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             content: turn.body,
             eventId: turn.messageId,
             messageId: turn.messageId,
+            nativeAttempt: { messageId: delivery.id, attempt: delivery.attempt },
             ...(blocks.length > 1 ? { blocks } : {}),
           }),
         )
@@ -768,8 +822,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         try {
           outcome = await started.writing
         } catch (error) {
-          // The inbox did not take the Send, so no row of it is held: a frame of the attempt
-          // sent again hands it over again.
+          // A guarded bridge held the Send back for an earlier release's row or line of its
+          // message, which may be the same Send: nothing was written, and whether Claude Code has
+          // it cannot be told, so no frame of the attempt hands it over again and recovery
+          // answers it (`UserTurnState.legacyConflict`). Otherwise the inbox did not take the
+          // Send, so no row of it is held: a frame of the attempt sent again hands it over again.
+          if (error instanceof InboxLegacyConflictError) state.legacyConflict(key)
           forgetRow(started.expected)
           throw error
         }
@@ -777,7 +835,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           forgetRow(started.expected)
           return outcome
         }
-        await written?.()
+        await bridgeWritten?.()
       }
       for (const address of pictures.shown) shownPictures.add(address)
       return "taken"
@@ -886,15 +944,146 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     },
   }
 
-  /** The reservations a recovery pass walks: every one but a restored Send whose native write is
-   *  unknown until a read of the transcript succeeds (`UserTurnState.nativeUnknown`), since
-   *  Dispatch's answer alone cannot say whether to confirm its write or leave it for its frame. */
+  /** The reservations a recovery pass walks: every one but a Send whose native write is unknown
+   *  (`UserTurnState.nativeUnknown`), since Dispatch's answer alone cannot say whether to confirm
+   *  its write or leave it for its frame: one a read of the transcript settles, and one the
+   *  bridge's evidence cannot tie to its attempt, which `recoverUnknownWrites` settles. */
   const reconciled: UserTurnReservations = {
     receiptAttempts: () => state.receiptAttempts().filter((key) => !state.nativeUnknown(key)),
     retireReservation: state.retireReservation,
     confirmReceipt: state.confirmReceipt,
     nativeWritten: state.nativeWritten,
     settleNativeWrite: state.settleNativeWrite,
+  }
+
+  /** The error replies of Sends whose write cannot be told (`NATIVE_WRITE_UNKNOWN_REPLY`) posted
+   *  but not yet recorded in the turn file. The next step saves the record alone, so a failed
+   *  save never causes another visible reply. */
+  const unknownReplies = new Set<string>()
+
+  /** Answers the Send whose write cannot be told (`UserTurnState.writeUnknown`), which Dispatch
+   *  holds `accepted` and unsettled, as the attempt's action its caller holds: one error reply,
+   *  `NATIVE_WRITE_UNKNOWN_REPLY`, then its record (`postHeld`). A reply that fails rejects and
+   *  leaves the reservation to the next step. */
+  const answerUnknownWrite = async (
+    accepted: Extract<AcceptedUserTurnDelivery, { receipt: "unwritten" }>,
+  ): Promise<void> => {
+    const { delivery } = accepted
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    if (!state.writeUnknown(key)) return
+    if (unknownReplies.has(key)) {
+      await state.confirmReceipt(key)
+      unknownReplies.delete(key)
+      return
+    }
+    try {
+      await postHeld(delivery, { error: NATIVE_WRITE_UNKNOWN_REPLY })
+    } catch (error) {
+      if (error instanceof ReplyNotRecordedError) unknownReplies.add(key)
+      throw error
+    }
+  }
+
+  /** Whether Dispatch's thread of the message `messageId` holds its attempt `attempt` and no
+   *  other (`threadHoldsOnly`), as the session `actorId` reads it: false where it cannot be read,
+   *  which stderr says. */
+  const threadProves = async (
+    messageId: string,
+    attempt: number,
+    actorId: string,
+  ): Promise<boolean> => {
+    try {
+      const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
+      if (dispatch === undefined) return false
+      const thread = await dispatch.getMessageThread(messageId, actorId)
+      return threadHoldsOnly(thread, { messageId, attempt })
+    } catch (error) {
+      warn(
+        `could not read Dispatch's thread of Claude message ${messageId}, so a row or answer under its message's id proves no write of attempt ${attempt}: ${messageFor(error)}`,
+      )
+      return false
+    }
+  }
+
+  /** Takes Dispatch's thread, which the session `actorId` read holding the attempt `key` names
+   *  alone, as proof that the attempt's message-scoped evidence is its write (`acceptLegacyRow`),
+   *  as one action on the attempt (`actOnAttempt`). The read waited outside it, so the evidence,
+   *  the session and every outcome saved meanwhile are read again first. Answers whether it took
+   *  the proof. */
+  const acceptThreadProof = (key: string, actorId: string): Promise<boolean> =>
+    actOnAttempt(key, () => {
+      if (
+        options.sessionId() !== actorId ||
+        state.withdrawal(key) !== undefined ||
+        !state.legacyUnknown(key)
+      ) {
+        return false
+      }
+      state.acceptLegacyRow(key)
+      return true
+    })
+
+  /**
+   * Settles the Sends whose write cannot be told from what the bridge gave of them
+   * (`UserTurnState.writeUnknown`). Where the evidence is a row or answer under the message's tag
+   * alone (`legacyUnknown`) and Dispatch's thread of the message holds this one attempt, the row
+   * is this attempt's own write (`acceptLegacyRow`), which the walk of reservations confirms once
+   * Dispatch authorizes the attempt, and nothing is handed to Claude Code. Otherwise, a guarded
+   * bridge's hold of the line among them (`legacyConflict`), whether Claude Code has the Send
+   * cannot be told: it is never handed over again, no Stop withdraws or names it, Dispatch's final
+   * refusal retires its reservation, and where Dispatch holds it accepted and unsettled it is
+   * answered with an error that says so (`answerUnknownWrite`).
+   */
+  const recoverUnknownWrites = async (actorId: string): Promise<void> => {
+    for (const key of state.receiptAttempts().filter((key) => state.legacyUnknown(key))) {
+      const parsed = parseAttemptKey(key)
+      if (parsed !== undefined && (await threadProves(parsed.messageId, parsed.attempt, actorId))) {
+        await acceptThreadProof(key, actorId)
+      }
+    }
+    if (options.sessionId() !== actorId) return
+    if (!state.receiptAttempts().some((key) => state.writeUnknown(key))) return
+    await recoverReservations({
+      actorId,
+      dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+      state: {
+        ...reconciled,
+        receiptAttempts: () => state.receiptAttempts().filter((key) => state.writeUnknown(key)),
+      },
+      recovery: { kind: "handoff", handoff: answerUnknownWrite },
+      withdrawals,
+      commandRunning: (key) => state.command(key) === "started",
+      warn: (id, error) => warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
+      queued: (step) => logQueuedRecovery(options.log, step),
+    })
+  }
+
+  /** The reads of Dispatch's thread under way for an answer `taken` of a bridge without the guard
+   *  (`messageTagWrite`), by attempt key, which overlapping calls for one attempt share. */
+  const messageTagWrites = new Map<string, Promise<void>>()
+
+  /** Takes the answer `taken` to a line of the Send `delivery` names, or its row, on a bridge
+   *  that writes each line under its message's tag alone (`InboxRows` `message`). That bridge
+   *  matches the tag against every row and queued line of the message, another attempt's
+   *  included, so the answer is message-scoped evidence (`UserTurnState.legacyAnswer`). It is
+   *  this attempt's write only where Dispatch's thread of the message holds this one attempt
+   *  (`acceptThreadProof`); `write` then records and confirms it under the attempt's owner, and
+   *  otherwise the attempt stays unknown, and recovery answers it (`recoverUnknownWrites`). */
+  const messageTagWrite = (
+    delivery: DispatchDelivery,
+    write: () => Promise<void>,
+  ): Promise<void> => {
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    const pending = messageTagWrites.get(key)
+    if (pending !== undefined) return pending
+    state.legacyAnswer(key)
+    const settling = (async () => {
+      const actorId = options.sessionId()
+      if (!(await threadProves(delivery.id, delivery.attempt, actorId))) return
+      if (await acceptThreadProof(key, actorId)) await write()
+    })().finally(() => messageTagWrites.delete(key))
+    messageTagWrites.set(key, settling)
+    return settling
   }
 
   /** Posts one reply to a delivery, naming on stderr how it ended (`replyWarning`): posted, where
@@ -1253,6 +1442,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           }
           if (options.sessionId() !== actorId) return
           await recoverCommandReplies(options, undefined, actorId)
+          await recoverUnknownWrites(actorId)
+          if (options.sessionId() !== actorId) return
           await recoverReservations({
             actorId,
             dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
@@ -1310,12 +1501,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       if (!isUserTurnCandidate(rendered)) return undefined
       const key = handledAttemptKey(rendered.delivery.id, rendered.delivery.attempt)
       // Whether Claude Code has a restored Send is unknown until a read of its transcript
-      // succeeds (`nativeUnknown`): its frame neither hands the Send over again nor becomes a
-      // card, and returns to the listener, whose next copy finds the read made.
+      // succeeds; where the bridge's only evidence of a Send is a row or answer under its
+      // message's tag, until Dispatch's thread of the message settles it; and where a guarded
+      // bridge held its line back, for good (`nativeUnknown`). Its frame neither hands the Send
+      // over again nor becomes a card, and returns to the listener.
       if (state.nativeUnknown(key)) {
         throw new UserTurnAcceptanceUnresolvedError(
           rendered.delivery,
-          new Error("this session's transcript has not been read since the restore"),
+          nativeUnknownReason(state, key),
         )
       }
       return preparedFrame(frameOptions?.handoffEnds, async (frameEnds) => {
@@ -1351,10 +1544,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // The Claude Code session was handed this event before the router was (`startAgentStream`,
       // `./envoy-channel-server`): its turn tracking must not depend on a router existing.
       if (event.kind !== "append") return
-      // A user row under the Legion bridge's tag of a restored Send's message is Claude Code's
-      // word that it has that Send, also where the bridge wrote it after the restore read the
-      // transcript: recorded at once, before anything waits, so a Stop that follows leaves the
-      // Send alone and no frame hands it over again (`UserTurnState.nativeRow`).
+      // A restored Send's own native row is evidence for that attempt at once, even if it was
+      // appended after the restore read. A message-tag-only row instead leaves the attempt
+      // unknown until Dispatch's thread proves which attempt it was (`UserTurnState.nativeRow`).
       if (event.message.type === "user") state.nativeRow(event.uuid)
       if (event.dispatchMessageId !== undefined) {
         record(event.uuid, event.dispatchMessageId)
@@ -1384,7 +1576,18 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // publish - by a check of its own first (`turnSaysBody` and `rowLines`,
       // `packages/dispatch/web/src/features/agent-view/conversation.ts`).
       const said = comparableLines(rowText(message.content)).join("\n")
-      const index = awaited.findIndex((row) => comparableLines(row.body).join("\n") === said)
+      // In a Legion pane the bridge writes a Send's line under the line's own row id
+      // (`AwaitedRow.uuid`): only a row of that id is that Send's row, tagged as its message and
+      // the bridge's evidence of its write, which `written` weighs, whatever the row says. A row
+      // of another id that says the same words is not that Send's, and the same words do not make
+      // it the same message: it can be another attempt's, or another message's, which the
+      // session tags by its own record (`UserTurnState.messageOf`). The words decide only where
+      // the mod wrote the row, which carries no such id.
+      const index = awaited.findIndex((row) =>
+        row.uuid === undefined
+          ? comparableLines(row.body).join("\n") === said
+          : row.uuid === event.uuid,
+      )
       const row = awaited[index]
       if (row === undefined) return
       awaited.splice(index, 1)
@@ -1394,6 +1597,33 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         .catch((error: unknown) => warn(`could not confirm a native write: ${messageFor(error)}`))
     },
   }
+}
+
+/** Why the frame of the Send `key` names hands nothing to Claude Code
+ *  (`UserTurnState.nativeUnknown`). */
+function nativeUnknownReason(state: UserTurnState, key: string): Error {
+  if (state.legacyUnknown(key)) {
+    return new Error(
+      "the Legion bridge's row or answer of this message carries only the message's id, which cannot be tied to this attempt",
+    )
+  }
+  return new Error(
+    state.writeUnknown(key)
+      ? "the Legion bridge held this attempt back: a row or line an earlier release wrote under this message's id may be the same Send"
+      : "this session's transcript has not been read since the restore",
+  )
+}
+
+/** Whether Dispatch's `thread` of the message `messageId` holds that one attempt of it and no
+ *  other, to every session. A thread that does not hold the message, holds no attempt of it, or
+ *  holds another attempt alone proves nothing. */
+function threadHoldsOnly(
+  thread: MessageRead,
+  { messageId, attempt }: { readonly messageId: string; readonly attempt: number },
+): boolean {
+  const message = [thread.message, ...(thread.replies ?? [])].find(({ id }) => id === messageId)
+  const attempts = new Set((message?.deliveries ?? []).map((delivery) => delivery.attempt))
+  return attempts.size === 1 && attempts.has(attempt)
 }
 
 /** The answer to a returned command, which never runs again. A host that never runs a `/` Send

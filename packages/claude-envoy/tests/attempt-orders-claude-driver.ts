@@ -98,7 +98,7 @@ import {
   CLAUDE_ENVOY_USER_AGENT,
   createChannelDelivery,
 } from "../src/envoy-channel-server"
-import { inboxUserUUID } from "../src/legion-inbox"
+import { inboxLineRows } from "../src/legion-inbox"
 import { type ModSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { TmuxPaneInput } from "../src/session-title"
@@ -205,6 +205,8 @@ interface Prompt {
 interface InboxLine {
   readonly call: HeldCall<ChannelNotificationOutcome>
   readonly messageId: string
+  /** The row id the bridge writes the line under, as the server's inbox names it (`uuid`). */
+  readonly uuid: string
 }
 
 type ModAnswer<N extends ModCallName> = (args: ModCallArguments[N]) => Promise<ModCallResults[N]>
@@ -602,12 +604,19 @@ export class ClaudeOrderDriver implements HostDriver {
       state,
       warn: (text) => warnings.push(text),
       log: (text) => warnings.push(text),
+      // The driver's bridge guards the attempt's own row id, which its fake transcript holds
+      // beside no row an earlier release wrote, so its guard never holds a line back.
       ...(this.mode === "bridge"
         ? {
+            inboxRows: "attempt" as const,
             inbox: (line: ChannelNotification): Promise<ChannelNotificationOutcome> => {
               const call = new HeldCall<ChannelNotificationOutcome>()
               this.nativeInputs.push(line.content)
-              lines.push({ call, messageId: line.messageId ?? "" })
+              lines.push({
+                call,
+                messageId: line.messageId ?? "",
+                uuid: inboxLineRows(line, line.eventId ?? "", "attempt").uuid,
+              })
               return call.promise
             },
           }
@@ -630,7 +639,7 @@ export class ClaudeOrderDriver implements HostDriver {
           // Send shows that attempt.
           const frame = this.#frames.find((sent) => sent.eventId === line.eventId)
           if (frame !== undefined) this.#carded.add(frame.attempt)
-          else if (line.dispatchMessageId === MESSAGE)
+          else if (line.nativeAttempt?.messageId === MESSAGE)
             this.#carded.add(this.dispatch.acceptedAttempt ?? 1)
           return Promise.resolve("taken")
         },
@@ -783,7 +792,7 @@ export class ClaudeOrderDriver implements HostDriver {
     mkdirSync(dirname(file), { recursive: true })
     appendFileSync(
       file,
-      `${JSON.stringify({ type: "user", uuid: inboxUserUUID(line.messageId), message: { role: "user" } })}\n`,
+      `${JSON.stringify({ type: "user", uuid: line.uuid, message: { role: "user" } })}\n`,
     )
     this.#written += 1
   }

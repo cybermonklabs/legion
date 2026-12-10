@@ -12,7 +12,7 @@ import {
   createChannelDelivery,
   startChannelSession,
 } from "../src/envoy-channel-server"
-import { inboxUserUUID } from "../src/legion-inbox"
+import { inboxAttemptUUID } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import {
@@ -38,16 +38,21 @@ const SESSION = "ses_claude"
 const MESSAGE = "native-message-not-a-uuid"
 const KEY = `${MESSAGE}#7`
 /** The restored Send of attempt 7 whose frames the restarted pane's channel takes: a frame names
- *  its Dispatch message by a UUID, which is also the bridge's tag of it (`inboxUserUUID`). */
+ *  its Dispatch message by a UUID, and the bridge's row of the Send names that and the attempt
+ *  (`inboxAttemptUUID`). */
 const SEND = "55555555-5555-4555-8555-555555555555"
 const SEND_KEY = `${SEND}#7`
 /** A person's new Send to the restarted pane, unrelated to anything it restored. */
 const FRESH = "66666666-6666-4666-8666-666666666666"
 
-/** The user row the Legion bridge writes for a line of `messageId`, as Claude Code's transcript
- *  holds it. */
-function bridgeRow(messageId: string): string {
-  return `${JSON.stringify({ type: "user", uuid: inboxUserUUID(messageId), message: { role: "user" } })}\n`
+/** The user row the Legion bridge writes under `uuid`, as Claude Code's transcript holds it. */
+function bridgeRow(uuid: string): string {
+  return `${JSON.stringify({ type: "user", uuid, message: { role: "user" } })}\n`
+}
+
+/** The row the Legion bridge writes for the Send of attempt `attempt` of `messageId`. */
+function sendRow(messageId: string, attempt: number): string {
+  return bridgeRow(inboxAttemptUUID({ messageId, attempt }))
 }
 
 /** A person's Send of attempt `attempt` of `messageId`, as the listener relays it. */
@@ -98,7 +103,7 @@ for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const
     const transcript = join(config, "projects", "project", `${SESSION}.jsonl`)
     await mkdir(dirname(transcript), { recursive: true })
     if (mode === "written") {
-      await writeFile(transcript, bridgeRow(MESSAGE))
+      await writeFile(transcript, sendRow(MESSAGE, 7))
     } else if (mode === "unreadable") {
       await mkdir(transcript)
     }
@@ -350,14 +355,14 @@ async function restartedPane(input: {
 // A process held Send A of attempt 7 reserved and handed it to the Legion bridge, then died
 // before the bridge answered; the bridge keeps the line. The restarted process reads the
 // transcript before the bridge writes A, so the read finds no row of it. The bridge then writes
-// A, and Claude Code's live append of that row carries the bridge's tag of the message
-// (`inboxUserUUID`) and no Dispatch message id. That row counts A written at once, before any
+// A, and Claude Code's live append of that row carries the bridge's id of that attempt
+// (`inboxAttemptUUID`) and no Dispatch message id. That row counts A written at once, before any
 // wait: a Stop that follows neither withdraws nor names A, a frame of attempt 7 that comes back
 // hands the bridge nothing, and recovery confirms A's write once Dispatch authorizes attempt 7.
 test("a restored Send whose tagged row the bridge writes after the restore's transcript read counts written at once, so a Stop leaves it and its frame hands nothing over again", async () => {
   const pane = await restartedPane({
     restored: { handled: [SEND_KEY], receipt_states: [[SEND_KEY, "reserved"]] },
-    rows: ["another-message"],
+    rows: [inboxAttemptUUID({ messageId: FRESH, attempt: 1 })],
   })
   const release = Promise.withResolvers<void>()
   let holding: Promise<unknown> | undefined
@@ -368,11 +373,11 @@ test("a restored Send whose tagged row the bridge writes after the restore's tra
     expect(pane.reads).toEqual(["read"])
     expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
     holding = actOnAttempt(SEND_KEY, () => release.promise)
-    await appendFile(pane.transcript, bridgeRow(SEND))
+    await appendFile(pane.transcript, sendRow(SEND, 7))
 
     const row: ModEvent = {
       kind: "append",
-      uuid: inboxUserUUID(SEND),
+      uuid: inboxAttemptUUID({ messageId: SEND, attempt: 7 }),
       door: "prompt",
       origin: { kind: "user" },
       message: { type: "user", role: "user", content: [{ type: "text", text: "stored words" }] },
@@ -471,7 +476,7 @@ test("a failed transcript read at restore leaves a working router: only the rest
     expect(routing.state.receiptConfirmed(`${FRESH}#1`)).toBe(true)
 
     // Claude Code's transcript is there now, and holds the bridge's row of the restored Send.
-    await writeFile(pane.transcript, bridgeRow(SEND))
+    await writeFile(pane.transcript, sendRow(SEND, 7))
     await routing.router.recover()
     expect(pane.reads.length).toBe(failedReads + 1)
     expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
@@ -513,7 +518,7 @@ for (const moved of [false, true]) {
       recovering = routing.router.recover()
       expect(routing.router.recover()).toBe(recovering)
       if (moved) pane.identity.set("after-clear")
-      read.resolve(new Set([inboxUserUUID(MESSAGE)]))
+      read.resolve(new Set([inboxAttemptUUID({ messageId: MESSAGE, attempt: 7 })]))
       await recovering
       expect(pane.reads).toHaveLength(2)
       expect(routing.state.receiptConfirmed(KEY)).toBe(!moved)

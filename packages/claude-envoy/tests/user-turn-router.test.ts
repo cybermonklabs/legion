@@ -98,6 +98,10 @@ const SESSION = "ses_claude"
 const DIRECT = `notifications.agent.${SESSION}`
 const admissionHome = temporaryDirectory("admission-")
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
+/** The row id a guarded Legion bridge writes MESSAGE's attempt 1 under (`inboxAttemptUUID`):
+ *  MESSAGE with its low 31 bits XORed with the attempt. Fixed here, apart from the code that makes
+ *  it, as the bridge's row of a pane's Send carries it. */
+const MESSAGE_ATTEMPT_1_ROW = "33333333-3333-4333-8333-333333333332"
 const receiptDirectories = temporaryDirectories("claude-native-receipts")
 const REPLY_URL = `https://dispatch.test/api/v1/messages/${MESSAGE}/reply`
 /** A reply to MESSAGE Dispatch made and gave no copy of its answer for: what every reply of a
@@ -2019,17 +2023,20 @@ test("in a Legion pane the person's message goes to the bridge's inbox and its r
   try {
     expect(await session.router.route(frame(personSends("have a look")))).toBe(true)
 
-    expect(lines).toEqual([{ content: "have a look", eventId: MESSAGE, messageId: MESSAGE }])
+    expect(lines.map(({ content, messageId }) => ({ content, messageId }))).toEqual([
+      { content: "have a look", messageId: MESSAGE },
+    ])
     expect(mod.calls).toEqual([])
 
+    // The bridge writes the Send's row under the line's own row id.
     session.observe({
       kind: "append",
-      uuid: "row-9",
+      uuid: MESSAGE_ATTEMPT_1_ROW,
       door: "prompt",
       origin: { kind: "user" },
       message: { type: "user", content: [{ type: "text", text: "have a look" }] },
     })
-    expect(session.state.messageOf("row-9")).toBe(MESSAGE)
+    expect(session.state.messageOf(MESSAGE_ATTEMPT_1_ROW)).toBe(MESSAGE)
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
@@ -2060,12 +2067,12 @@ test("in a Legion pane the row of a message embedding a picture is recognised wi
 
     session.observe({
       kind: "append",
-      uuid: "row-picture",
+      uuid: MESSAGE_ATTEMPT_1_ROW,
       door: "prompt",
       origin: { kind: "user" },
       message: { type: "user", content: [{ type: "text", text: "What colour is this picture? " }] },
     })
-    expect(session.state.messageOf("row-picture")).toBe(MESSAGE)
+    expect(session.state.messageOf(MESSAGE_ATTEMPT_1_ROW)).toBe(MESSAGE)
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
@@ -2105,8 +2112,8 @@ test("in a Legion pane a Send the inbox rejected is handed to the inbox again by
   const sent = frame(personSends("have a look"))
   await expect(session.router.route(sent)).rejects.toBe(refusal)
   expect(await session.router.route(sent)).toBe(true)
-  const line = { content: "have a look", eventId: MESSAGE, messageId: MESSAGE }
-  expect(lines).toEqual([line, line])
+  const line = { content: "have a look", messageId: MESSAGE }
+  expect(lines.map(({ content, messageId }) => ({ content, messageId }))).toEqual([line, line])
   expect(requests).toEqual(["accept", "recover", "written"])
   expect(session.state.receiptAttempts()).toEqual([])
 })

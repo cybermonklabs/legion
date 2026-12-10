@@ -323,7 +323,7 @@ export class CodexOrderDriver implements HostDriver {
           // Send shows that attempt.
           const frame = this.#frames.find((sent) => sent.eventId === line.eventId)
           if (frame !== undefined) this.#carded.add(frame.attempt)
-          else if (line.dispatchMessageId === MESSAGE)
+          else if (line.nativeAttempt?.messageId === MESSAGE)
             this.#carded.add(this.dispatch.acceptedAttempt ?? 1)
           return Promise.resolve()
         },

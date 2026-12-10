@@ -35,6 +35,18 @@ import {
 
 const commandState = temporaryDirectories("claude-envoy-command-state")
 
+/** The row id a guarded Legion bridge writes the Send of attempt 1 of each message these tests
+ *  name under, and a card of that attempt (`inboxAttemptUUID`): the message's tag
+ *  (`inboxUserUUID`) with its low 31 bits XORed with the attempt. Fixed here, apart from the code
+ *  that makes it, so the tests also run against a release that tagged rows by message alone, and
+ *  fail there by their assertions. */
+const FIRST_ATTEMPT_ROW = {
+  "written-message": "42096398-d73f-55df-bf44-becc7e1cc379",
+  "another-message": "39fcda3c-ab22-523b-b4eb-b33ea4b2e290",
+  withdrawn: "fd60c459-d03b-56a8-a00f-5c72ca868c82",
+  own: "5b397565-1c3c-5b92-9044-c096dc30a1c3",
+} as const
+
 test("the record is kept per session id, and a session id that is not a path segment is encoded", () => {
   expect(userTurnStateFile("/data", "ses_a")).toBe("/data/turns/ses_a.json")
   expect(userTurnStateFile("/data", "..")).toBe("/data/turns/...json")
@@ -445,7 +457,7 @@ test("a failed restore read leaves only restored plain reservations unknown unti
     failing = false
     reading = state.readNativeWrites()
     expect(state.readNativeWrites()).toBe(reading)
-    rows.resolve(new Set([inboxUserUUID("written-message")]))
+    rows.resolve(new Set([FIRST_ATTEMPT_ROW["written-message"]]))
     await reading
     expect(reads).toBe(2)
     expect(state.nativeUnknown("written-message#1")).toBe(false)
@@ -453,7 +465,7 @@ test("a failed restore read leaves only restored plain reservations unknown unti
     expect(state.nativeUnknown("absent-message#1")).toBe(false)
     expect(state.nativeWritten("absent-message#1")).toBe(false)
     expect(state.readNativeWrites()).toBeUndefined()
-    // Message-level evidence stays in memory; the next file write keeps the saved reservation.
+    // The row's evidence stays in memory; the next file write keeps the saved reservation.
     await state.handle("other#1")
     expect((await readUserTurnState(file)).receipt_states).toContainEqual([
       "written-message#1",
@@ -465,10 +477,10 @@ test("a failed restore read leaves only restored plain reservations unknown unti
   }
 })
 
-// A user row Claude Code appends under the bridge's tag of a restored reservation's message counts
-// that reservation written at once, also one whose write the failed restore read left unknown,
-// and leaves a withdrawn attempt and an unrelated row alone.
-test("a live user row under a restored reservation's tag counts it written at once, and leaves a withdrawal alone", () => {
+// A user row Claude Code appends under a restored reservation's own row id counts that
+// reservation written at once, also one whose write the failed restore read left unknown, and
+// leaves a withdrawn attempt and an unrelated row alone.
+test("a live user row under a restored reservation's own row id counts it written at once, and leaves a withdrawal alone", () => {
   const state = userTurnState(
     userTurnStateFile(commandState(), "live-native"),
     restoredWithCommandAndWithdrawal,
@@ -479,14 +491,92 @@ test("a live user row under a restored reservation's tag counts it written at on
       },
     },
   )
-  state.nativeRow(inboxUserUUID("another-message"))
+  state.nativeRow(FIRST_ATTEMPT_ROW["another-message"])
   expect(state.nativeUnknown("written-message#1")).toBe(true)
-  state.nativeRow(inboxUserUUID("written-message"))
+  state.nativeRow(FIRST_ATTEMPT_ROW["written-message"])
   expect(state.nativeWritten("written-message#1")).toBe(true)
   expect(state.nativeUnknown("written-message#1")).toBe(false)
   expect(state.nativeUnknown("absent-message#1")).toBe(true)
-  state.nativeRow(inboxUserUUID("withdrawn"))
+  state.nativeRow(FIRST_ATTEMPT_ROW.withdrawn)
   expect(state.nativeWritten("withdrawn#1")).toBe(false)
+})
+
+// A row an earlier release wrote names the message alone, so it can be another attempt's, a
+// retry's card included: read at the restore or appended live, it counts no attempt written and
+// leaves each reserved attempt of the message unknown, which no later read settles. Only
+// Dispatch's word that the message holds this one attempt makes it this attempt's write, and the
+// attempt's own row settles it at once.
+test("a row under a message's tag alone counts no restored attempt written and leaves each unknown until Dispatch's thread or its own row settles it", async () => {
+  const restored = {
+    handled: ["held#1", "held#2", "live#1", "own#1"],
+    commands: [],
+    rows: [],
+    receipt_states: [
+      ["held#1", "reserved"],
+      ["held#2", "reserved"],
+      ["live#1", "reserved"],
+      ["own#1", "reserved"],
+    ] as [string, "reserved"][],
+  }
+  const file = userTurnStateFile(commandState(), "legacy-native")
+  const state = userTurnState(
+    file,
+    restored,
+    undefined,
+    new Set([inboxUserUUID("held"), inboxUserUUID("own")]),
+  )
+  for (const key of ["held#1", "held#2", "own#1"]) {
+    expect(state.nativeWritten(key)).toBe(false)
+    expect(state.legacyUnknown(key)).toBe(true)
+    expect(state.nativeUnknown(key)).toBe(true)
+  }
+  expect(state.readNativeWrites()).toBeUndefined()
+  expect(state.nativeUnknown("live#1")).toBe(false)
+  state.nativeRow(inboxUserUUID("live"))
+  expect(state.nativeWritten("live#1")).toBe(false)
+  expect(state.legacyUnknown("live#1")).toBe(true)
+  state.nativeRow(FIRST_ATTEMPT_ROW.own)
+  expect(state.nativeWritten("own#1")).toBe(true)
+  expect(state.nativeUnknown("own#1")).toBe(false)
+  state.acceptLegacyRow("held#1")
+  expect(state.nativeWritten("held#1")).toBe(true)
+  expect(state.nativeUnknown("held#1")).toBe(false)
+  expect(state.legacyUnknown("held#2")).toBe(true)
+  // The evidence stays in memory: the file still holds each reservation as it was.
+  await state.handle("other#1")
+  expect((await readUserTurnState(file)).receipt_states).toContainEqual(["held#1", "reserved"])
+})
+
+// A guarded bridge's hold of an attempt's line proves no write, written or still waiting: the
+// attempt is unknown, and Dispatch's word that the message holds that one attempt does not make it
+// written. A row of the message's tag that Claude Code then appends is message-scoped evidence,
+// which that word settles; so is a bridge's answer taken to a line under the tag alone.
+test("a guarded bridge's hold leaves an attempt unknown that no thread settles until a row of its message's tag appears, and a taken answer under the tag is message-scoped evidence", async () => {
+  const state = userTurnState(userTurnStateFile(commandState(), "legacy-conflict"), {
+    handled: [],
+    commands: [],
+    rows: [],
+  })
+  await state.handle("held#1")
+  await state.handle("answered#1")
+  expect(state.nativeUnknown("held#1")).toBe(false)
+  state.legacyConflict("held#1")
+  expect(state.nativeUnknown("held#1")).toBe(true)
+  expect(state.writeUnknown("held#1")).toBe(true)
+  expect(state.legacyUnknown("held#1")).toBe(false)
+  state.acceptLegacyRow("held#1")
+  expect(state.nativeWritten("held#1")).toBe(false)
+  expect(state.writeUnknown("held#1")).toBe(true)
+  state.nativeRow(inboxUserUUID("held"))
+  expect(state.legacyUnknown("held#1")).toBe(true)
+  state.acceptLegacyRow("held#1")
+  expect(state.nativeWritten("held#1")).toBe(true)
+  expect(state.nativeUnknown("held#1")).toBe(false)
+  state.legacyAnswer("answered#1")
+  expect(state.legacyUnknown("answered#1")).toBe(true)
+  expect(state.nativeWritten("answered#1")).toBe(false)
+  state.acceptLegacyRow("answered#1")
+  expect(state.nativeWritten("answered#1")).toBe(true)
 })
 
 test("unresolved command replies survive the settled-history bound", async () => {

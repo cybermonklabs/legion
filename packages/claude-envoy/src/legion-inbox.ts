@@ -14,6 +14,38 @@ export const INBOX_VARIABLE = "LEGION_CLAUDE_INBOX"
 /** A bridge reads stop and turns lines only when this variable names its own inbox socket. */
 export const INBOX_STOP_VARIABLE = "LEGION_CLAUDE_INBOX_STOP"
 
+/** A bridge guards a line that carries an attempt's own row id beside its message's tag
+ *  (`legacy_uuid`) only when this variable names its own inbox socket: it writes no such line
+ *  while a row or line of that tag, which an earlier release wrote, may be the same Send. */
+export const INBOX_ATTEMPT_ROWS_VARIABLE = "LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"
+
+/**
+ * The row ids the bridge's line of a person's Send, and of a card of that Send's attempt, carry.
+ * On a bridge that guards them (`INBOX_ATTEMPT_ROWS_VARIABLE`), `attempt`: the attempt's own id
+ * (`inboxAttemptUUID`), with the message's tag beside it as `legacy_uuid`. On any other bridge,
+ * `message`: the message's tag alone (`inboxUserUUID`), as an earlier release wrote it, which that
+ * bridge matches against an earlier release's row or queued line of the message and so writes
+ * once. A row or answer under that tag can be any attempt's of the message.
+ */
+export type InboxRows = "attempt" | "message"
+
+/** The bridge held the line back and wrote nothing: an earlier release's row or line of its
+ *  message, written or still waiting, may be the same Send. A guarded bridge answers so with
+ *  `legacy_unknown` for a line of an attempt's own id, and with `superseded` for a line under the
+ *  message's tag that came after one of an attempt's own id. It proves no write, and whether
+ *  Claude Code has the Send cannot be told (`UserTurnState.legacyConflict`). */
+export class InboxLegacyConflictError extends Error {
+  override readonly name = "InboxLegacyConflictError"
+
+  constructor(
+    id: string,
+    readonly code: string,
+    reason: string,
+  ) {
+    super(`the Legion inbox held delivery ${id} back (${code}): ${reason}`)
+  }
+}
+
 /**
  * The delivery modes a session whose deliveries go to the bridge's inbox advertises. The bridge
  * (`deliver` in `packages/daemon/internal/claudebridge/bridge.go`) starts a turn with a delivery
@@ -99,11 +131,20 @@ function connectInbox(
  * Delivery answers come in input order on a persistent socket, which is reopened on next use
  * after a failure. An answer of `withdrawn` is final like `taken`, and carries the bridge's
  * reason; neither the relay ledger nor the inbox list should record that Claude Code saw the
- * message. Missing and refused answers still reject so the relay can send them again.
+ * message. A guarded bridge's hold of a line for an earlier release's row or line of its message
+ * rejects with `InboxLegacyConflictError`. Missing and refused answers still reject so the relay
+ * can send them again. `attemptRows` is the value of `INBOX_ATTEMPT_ROWS_VARIABLE`: the bridge
+ * takes an attempt's own row ids (`rows`, `InboxRows`) only where it names `socketPath` itself,
+ * since a value inherited from an older bridge's parent advertises nothing.
  */
-export function createInboxNotifier(socketPath: string): {
+export function createInboxNotifier(
+  socketPath: string,
+  attemptRows: string | undefined,
+): {
+  readonly rows: InboxRows
   notification(notification: ChannelNotification): Promise<ChannelNotificationOutcome>
 } {
+  const rows: InboxRows = attemptRows === socketPath ? "attempt" : "message"
   interface Connection {
     readonly socket: Socket
     readonly waiting: {
@@ -132,6 +173,12 @@ export function createInboxNotifier(socketPath: string): {
                 ? reason
                 : "the bridge gave no reason",
           })
+        } else if (
+          answer["ok"] === false &&
+          (answer["code"] === "legacy_unknown" || answer["code"] === "superseded")
+        ) {
+          const reason = typeof answer["error"] === "string" ? answer["error"] : `answered ${line}`
+          pending.settle.reject(new InboxLegacyConflictError(pending.id, answer["code"], reason))
         } else {
           const reason = typeof answer["error"] === "string" ? answer["error"] : `answered ${line}`
           pending.settle.reject(
@@ -149,16 +196,26 @@ export function createInboxNotifier(socketPath: string): {
   }
 
   return {
+    rows,
     notification(notification) {
       const id = notification.eventId ?? randomUUID()
+      let row: ReturnType<typeof inboxLineRows>
+      try {
+        row = inboxLineRows(notification, id, rows)
+      } catch (error) {
+        return Promise.reject(error)
+      }
+      const { uuid, legacy } = row
       const settle = Promise.withResolvers<ChannelNotificationOutcome>()
       const connection = connected()
       connection.waiting.push({ id, settle })
-      // The text stays on every line. Older bridges ignore the optional blocks and message id.
+      // The text stays on every line. Older bridges ignore the optional blocks, message id and
+      // legacy tag.
       connection.socket.write(
         `${JSON.stringify({
           id,
-          uuid: inboxUserUUID(notification.dispatchMessageId ?? id),
+          uuid,
+          ...(legacy === undefined ? {} : { legacy_uuid: legacy }),
           content: notification.content,
           blocks: notification.blocks,
           message: notification.messageId,
@@ -169,7 +226,9 @@ export function createInboxNotifier(socketPath: string): {
   }
 }
 
-/** A Dispatch message UUID stays its native UUID. Other event ids get one stable UUID. */
+/** A Dispatch message UUID stays its native UUID. Other event ids get one stable UUID. A row an
+ *  earlier release wrote for a person's Send, or for a card of one, carries its message's UUID
+ *  alone, which names no attempt. */
 export function inboxUserUUID(id: string): string {
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) {
     return id.toLowerCase()
@@ -179,6 +238,48 @@ export function inboxUserUUID(id: string): string {
   bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80
   const hex = bytes.toString("hex")
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+/** The most attempts of one message Dispatch stores (`message_deliveries.attempt`, a Postgres
+ *  `int`), which is the most the low 31 bits of a row id hold. */
+const ATTEMPT_MAX = 0x7fff_ffff
+
+/**
+ * The native user row id of a person's Send of one Dispatch attempt, and of a card of that same
+ * attempt (`ChannelNotification.nativeAttempt`), on a bridge that guards it (`InboxRows`): its
+ * message's tag (`inboxUserUUID`) with the low 31 bits XORed with the attempt, every other bit,
+ * the version and variant bits among them, as the tag has them. A row of one attempt is then
+ * evidence of no other, and is never the tag itself. Every row id of one message is equal outside
+ * the low 31 bits, which is how a guarded bridge finds an earlier release's row or line of the
+ * message, also after a restart: a match of 91 random bits of a UUIDv4 message id, so another
+ * message's row id matches by chance only. An attempt Dispatch could not store is refused, never
+ * cut down to 31 bits.
+ */
+export function inboxAttemptUUID(
+  attempt: NonNullable<ChannelNotification["nativeAttempt"]>,
+): string {
+  if (!Number.isInteger(attempt.attempt) || attempt.attempt < 1 || attempt.attempt > ATTEMPT_MAX) {
+    throw new RangeError(
+      `attempt ${attempt.attempt} of message ${attempt.messageId} is outside 1..${ATTEMPT_MAX}`,
+    )
+  }
+  const tag = inboxUserUUID(attempt.messageId)
+  const low = (Number.parseInt(tag.slice(-8), 16) ^ attempt.attempt) >>> 0
+  return `${tag.slice(0, -8)}${low.toString(16).padStart(8, "0")}`
+}
+
+/** The row ids the bridge's line of `notification` carries on a bridge that takes `rows`, `id`
+ *  being the id the bridge answers the line by: `uuid`, the row the bridge writes the line under,
+ *  and, beside an attempt's own row id, `legacy`, its message's tag (`inboxUserUUID`). */
+export function inboxLineRows(
+  notification: Pick<ChannelNotification, "nativeAttempt">,
+  id: string,
+  rows: InboxRows,
+): { readonly uuid: string; readonly legacy?: string } {
+  const attempt = notification.nativeAttempt
+  if (attempt === undefined) return { uuid: inboxUserUUID(id) }
+  const legacy = inboxUserUUID(attempt.messageId)
+  return rows === "attempt" ? { uuid: inboxAttemptUUID(attempt), legacy } : { uuid: legacy }
 }
 
 /** Never share a stop's socket with an earlier delivery that is still waiting to be taken. */

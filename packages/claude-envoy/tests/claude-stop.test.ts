@@ -118,7 +118,9 @@ async function bridge(
   const accepted: string[] = []
   const recoveries: string[] = []
   const replies: { id: string; error?: string }[] = []
-  const notifier = createInboxNotifier(socketPath)
+  // A guarded bridge, as the router's default row mode reads its answers: its guard variable
+  // names its own inbox.
+  const notifier = createInboxNotifier(socketPath, socketPath)
   const reply: UserTurnRouterOptions["reply"] = async (delivery, result) => {
     replies.push({ id: delivery.id, ...result })
   }
