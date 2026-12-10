@@ -96,7 +96,9 @@
 # (10 by default) and twice that delay. Existing job/step bounds and rate waits do not change.
 # Results: 0 for complete-command success, including an explicitly handled internal gh failure;
 # 77 for a failed command whose final gh established a permanent refusal; 75 for the existing
-# terminal rate-limit/deadline failure; 1 for unknown failure or an exhausted transient ladder.
+# terminal rate-limit/deadline failure; 1 for unknown failure or an exhausted transient ladder;
+# and _gh_read_block's status (2) when a call whose stdout the caller sent to stderr succeeded
+# but its output could not be written inside a block.
 # Failed stdout is suppressed. Every attempt keeps gh's own stderr, without a classifier line.
 # Retrying callers consume 77 at their retry boundary, not by parsing HTTP diagnostics again.
 # GH_READ_PERMANENT names a private marker throughout the wrapped command, including a nested

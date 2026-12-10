@@ -1029,9 +1029,8 @@ async function drain(
  *  `outside-agent-acceptance.test.ts`, `outside-edge-refusals.test.ts`
  *  (through `outside-edge-refusals-fixtures.ts`), `real-broker-selection.test.ts`,
  *  `replace-blocks-guard.test.ts`, `round-robin-proxy.test.ts` and `unit-repeat.test.ts` - so a
- *  helper that always threw
- *  would fail every row of theirs that reads a refusal. A caller that does refuse a non-zero exit
- *  builds its message from `named`.
+ *  helper that always threw would fail every row of theirs that reads a refusal. A caller that
+ *  does refuse a non-zero exit builds its message from `named`.
  *
  *  The bound covers the whole wait: the child's exit and the end of both pipes, so a process the
  *  child left holding a pipe is stuck as the child itself would be. It holds at any depth, since

@@ -955,6 +955,11 @@ STEP_TRANSITIVE_READS = [
         "the reconciliation cases replay a permanently refused check-run patch",
     ),
     (
+        "//.github/scripts:priority_conflicts_test",
+        ".github/scripts/testdata/gh-read/graphql-not-found-remaining-zero.stderr",
+        "the priority-page cases replay the GraphQL NOT_FOUND response with no budget left",
+    ),
+    (
         "//.github/scripts:cancel_started_act_test",
         ".github/scripts/testdata/gh-read/run-list-runs-403.stderr",
         "the cancel acts replay a permanently refused runs read",
