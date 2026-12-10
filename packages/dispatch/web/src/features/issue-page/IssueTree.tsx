@@ -25,7 +25,7 @@ import {
   whatScrolls,
   whereTheReaderIs,
 } from "../doc/readers-place";
-import { theReaderIsScrolling } from "../doc/readers-scroll";
+import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
@@ -314,6 +314,15 @@ export function IssueTree({
   const reader = principal?.login;
   const body = useRef<HTMLDivElement | null>(null);
   const { paint, pending } = useRowPaint();
+  // The row the reader is at keeps its place on screen for the tree's life, whatever the rows
+  // above it do to their height (`keepTheReadersRow`). It is made before the paint's own keeper
+  // below, so its size observer is called first in a frame where both see a growth: it holds the
+  // reader's row itself, and that keeper then finds the page moved by somebody else and writes
+  // nothing.
+  useEffect(() => {
+    const tree = body.current;
+    if (tree !== null) return keepTheReadersRow(tree);
+  }, []);
   useEffect(() => {
     const tree = body.current;
     if (pending && tree !== null) return keepTheReadersPlace(tree);
@@ -1794,13 +1803,14 @@ function holdInPlaceOf(row: HTMLElement, held: RefObject<AbortController | undef
   held.current = holdOnScreen(row);
 }
 
-/** The row the reader is at as a slice of the outline's rows starts (`readersRow`). */
+/** The row the reader is at as a slice of the outline's rows starts, or as the tree's keeper
+ *  takes it (`readersRow`, `keepTheReadersRow`). */
 interface ReadersRow {
   /** The row: the tree's focused row, or its first drawn row on screen. */
   readonly row: Element;
-  /** The row's top as the slice started. */
+  /** The row's top as it was read. */
   readonly top: number;
-  /** The row of the tree that held the focus as the slice started, or null where none did. */
+  /** The row of the tree that held the focus as it was read, or null where none did. */
   readonly focused: HTMLElement | null;
   /** The box that scrolls the tree - the page itself where null - and how far down it stood. */
   readonly scroller: HTMLElement | null;
@@ -1814,7 +1824,8 @@ interface ReadersRow {
  * where no row's does. Read before the slice where the layout is laid out already, and read again
  * at a scroll or a focus change until the slice starts (`row-paint.ts`'s `aroundSlices` and
  * `readAgain`), its reads lay nothing out, and a scroll the reader made since the last slice is
- * in it, never undone.
+ * in it, never undone. The tree's keeper reads it in the browser's frame, never in a press's own
+ * task (`keepTheReadersRow`).
  */
 function readersRow(tree: HTMLElement | null): ReadersRow | undefined {
   if (tree === null) return undefined;
@@ -1877,6 +1888,134 @@ function holdReadersRow(tree: HTMLElement | null, reader: ReadersRow | undefined
   const offset = whereTheReaderIs(reader.scroller);
   if (offset !== reader.offset && thePageLeftItThere(reader.scroller)) return;
   moveTheScroll(tree, moved);
+}
+
+/** Where `keepTheReadersRow` holds the reader: the row they are at (`readersRow`), and where the
+ *  top of the tree's own box stood then, the box of the rows the hold answers for. */
+interface HeldRow {
+  readonly reader: ReadersRow;
+  readonly treeTop: number;
+}
+
+/**
+ * Keeps the row the reader is at in `tree` (`readersRow`: the row that holds the focus, else the
+ * first row on screen) on the same line of their screen for as long as the tree is drawn,
+ * whatever the rows above it do to their height, while the paint draws them or long after it.
+ * Returns the dispose.
+ *
+ * What grows there is a row the browser skipped: the outline's rows stand at
+ * `contain-intrinsic-block-size`'s 36 px until they near the viewport (`styles.css`), so a key's
+ * move that scrolls the page brings rows above near it, and the browser lays them out at their
+ * own height, hundreds of px each for a long row. Scroll anchoring answers that where the browser
+ * has it, and WebKit has none: there the whole growth carries the row a key placed down the
+ * screen, every slice long drawn. The slices' hold (`holdReadersRow`) answers the rows a slice
+ * draws, inside the slice; this answers any change of a row's height, whenever it comes.
+ *
+ * It answers in a `ResizeObserver` callback on the tree's box, whose height every row's height
+ * makes, and which the browser runs after its layout and before it paints: the row is back in
+ * place in the frame that would have shown it moved, and the boxes read there lay nothing out.
+ * Nothing is read in a press's own task, where every act of this page has its budget: the place
+ * is taken in that callback, after any correction; afresh at each scroll, which the browser tells
+ * in its frame and not in the task that scrolled, as `keepTheReadersPlace` reads it
+ * (`readers-place.ts`); and once the reader's own scroll is over, in the frame that tells it.
+ * That keeper is not run for the tree's life instead: its watch over every mutation of the page
+ * reads boxes in a microtask of whatever task changed it, a press's included, which lays the page
+ * out inside the press, once after each turn of it that changes the page; and it holds the first
+ * block on screen rather than the row the reader is at.
+ *
+ * It corrects the row's move on screen only as far as the rows above it in the tree account for
+ * it, read as how far the row moved against the tree's own top. Where the browser's own scroll
+ * anchoring has already answered the growth the row has not moved, and nothing is written, so
+ * two corrections never add up. What grows above the tree - the header, a failed read's line -
+ * is the page's other keepers' to answer, as it was, and a reader at the top of the page, whom no
+ * row of the tree stands above, is never moved for it. A scroll is never undone: each one takes
+ * the place afresh, a scroll the page made itself to place the reader since the place was taken
+ * is where the reader is (`thePageLeftItThere`), as it is for the slices' hold, and so is a move
+ * of the focus to another row, which makes that row the reader's place where the move left it.
+ * A press in the tree is the reader's own act too: what it reflows above the row - a branch its
+ * fold control folds, which leaves the focus where it was - is theirs, and the place is taken
+ * afresh after it rather than held against it.
+ *
+ * Nothing is written either while the reader's own scroll may still be moving the page
+ * (`readers-scroll.ts`'s `theReaderIsScrolling`), which a script's scroll ends in WebKit, and
+ * once it is over the place is taken afresh from wherever it left them: a key among those inputs
+ * that reflows the rows - the cycle, a zoom - is the reader's own move, not a growth to undo.
+ * One of them scrolls nothing the engine animates: a key that moves the focus to another row,
+ * which the keymap takes from the browser, and whose scroll the browser's focus or the row's own
+ * placing (`bringOnScreen`) makes at once. The rows that scroll brings near the viewport grow in
+ * the frames after it, while the key still counts as the reader's scroll, so a place taken where
+ * such a move left the reader is held through it, until a scroll of the box that carries the tree
+ * that neither a move of the focus nor the page made says the reader is moving it themselves.
+ */
+function keepTheReadersRow(tree: HTMLElement): () => void {
+  let held: HeldRow | undefined;
+  /** Whether `held` was taken where a move of the focus to its row left the reader, while their
+   *  input still counts as their scroll (above). */
+  let placedByAMove = false;
+  const take = () => {
+    const reader = readersRow(tree);
+    held = reader === undefined ? undefined : { reader, treeTop: tree.getBoundingClientRect().top };
+  };
+  const check = () => {
+    const kept = held;
+    if (kept === undefined || !kept.reader.row.isConnected) {
+      take();
+      return;
+    }
+    const { reader } = kept;
+    const focused = focusedRowIn(tree);
+    if (focused !== null && focused !== reader.focused) {
+      placedByAMove = theReaderIsScrolling();
+      take();
+      return;
+    }
+    // The place held before the reader's own scroll stands until that scroll is over.
+    if (theReaderIsScrolling() && !placedByAMove) return;
+    const offset = whereTheReaderIs(reader.scroller);
+    if (offset === reader.offset || !thePageLeftItThere(reader.scroller)) {
+      const moved = reader.row.getBoundingClientRect().top - reader.top;
+      const grew = moved - (tree.getBoundingClientRect().top - kept.treeTop);
+      // The row's move as far as the rows above it account for it: nothing where the two point
+      // different ways, else the shorter of the two.
+      const back =
+        moved > 0 ? Math.max(0, Math.min(moved, grew)) : Math.min(0, Math.max(moved, grew));
+      if (back !== 0) moveTheScroll(tree, back);
+    }
+    take();
+  };
+  const scrolled = (event: Event) => {
+    const kept = held;
+    if (kept !== undefined && event.target === (kept.reader.scroller ?? document)) {
+      const focused = focusedRowIn(tree);
+      if (focused !== null && focused !== kept.reader.focused) {
+        placedByAMove = theReaderIsScrolling();
+      } else if (!thePageLeftItThere(kept.reader.scroller)) {
+        placedByAMove = false;
+      }
+    }
+    take();
+  };
+  // Read at the press itself, before the tree's own handlers reflow anything, and with nothing
+  // but a test of where it landed: the next callback takes the place afresh (`check`).
+  const pressed = (event: Event) => {
+    if (event.target instanceof Node && tree.contains(event.target)) held = undefined;
+  };
+  const sizes = new ResizeObserver(check);
+  sizes.observe(tree);
+  // `capture`, because a column's scroll does not bubble and a press is to be heard before the
+  // tree answers it; `passive`, because this reads the place and moves nothing.
+  window.addEventListener("scroll", scrolled, { capture: true, passive: true });
+  window.addEventListener("click", pressed, { capture: true, passive: true });
+  const releaseTheirScroll = watchTheReadersScroll(() => {
+    placedByAMove = false;
+    take();
+  });
+  return () => {
+    sizes.disconnect();
+    window.removeEventListener("scroll", scrolled, true);
+    window.removeEventListener("click", pressed, true);
+    releaseTheirScroll();
+  };
 }
 
 /** Whether the first line of `row` - the line its bullet stands on - is whole on screen: below
