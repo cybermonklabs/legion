@@ -183,7 +183,6 @@ interface Stubs {
   readonly getIssueDecisions: Mock<typeof api.getIssueDecisions>;
   readonly getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
   readonly getReferences: Mock<typeof api.getReferences>;
-  readonly githubRest: Mock<typeof api.githubRest>;
   readonly listAgents: Mock<typeof api.listAgents>;
   readonly listIssueAsks: Mock<typeof api.listIssueAsks>;
   readonly listPriorities: Mock<typeof api.listPriorities>;
@@ -240,36 +239,6 @@ beforeEach(() => {
     getReferences: spyOn(api, "getReferences").mockResolvedValue({
       edges: [],
       node: graphNode({ id: "ask-1", kind: "ask" }),
-    }),
-    githubRest: spyOn(api, "githubRest").mockImplementation(async (path) => {
-      const answer = (body: unknown) =>
-        new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
-      if (path === "repos/owner/repository/issues/7") {
-        return answer({ state: "open", title: "Ship it" });
-      }
-      // A merged pull request whose one check passed, for its state and its checks' chips.
-      if (path === "repos/owner/repository/pulls/8") {
-        return answer({ head: { sha: "abcdef" }, merged: true, state: "closed", title: "Ship it" });
-      }
-      if (path.startsWith("repos/owner/repository/commits/abcdef/check-runs")) {
-        return answer({
-          check_runs: [
-            {
-              check_suite: { id: 1 },
-              conclusion: "success",
-              id: 1,
-              name: "ci",
-              status: "completed",
-            },
-          ],
-        });
-      }
-      if (path.startsWith("repos/owner/repository/actions/runs")) {
-        return answer({
-          workflow_runs: [{ check_suite_id: 1, event: "pull_request", name: "ci" }],
-        });
-      }
-      throw new Error(`no GitHub answer for ${path}`);
     }),
     listAgents: spyOn(api, "listAgents").mockResolvedValue([
       listed(LIVE_SESSION, "Implementer"),
