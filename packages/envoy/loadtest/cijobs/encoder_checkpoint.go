@@ -30,8 +30,9 @@ type repoStreamCheckpoint struct {
 	ChecksDone bool               `json:"checks_done,omitempty"`
 }
 
-// The evidence of the repository and phase a pause falls in. Record bytes are kept as []byte,
-// which JSON carries exactly, so a resumed line holds the bytes its answer held.
+// The evidence of the repository and phase a pause falls in. Record bytes stay compressed as the
+// pass keeps them (raw_flate), so a checkpoint never holds a plain record; JSON carries them
+// exactly, so a resumed line holds the bytes its answer held.
 type evidenceCheckpoint struct {
 	Name         string                   `json:"name"`
 	Repository   int                      `json:"repository_bytes"`
@@ -59,7 +60,7 @@ type runCheckpoint struct {
 	Attempts  []attemptCheckpoint  `json:"attempts"`
 	Approvals []approvalCheckpoint `json:"approvals"`
 	Source    InputSource          `json:"source"`
-	Raw       []byte               `json:"raw,omitempty"`
+	Raw       keptRecord           `json:"raw_flate,omitempty"`
 }
 
 type jobCheckpoint struct {
@@ -72,7 +73,7 @@ type jobCheckpoint struct {
 	WithoutSteps int         `json:"without_steps"`
 	Source       InputSource `json:"source"`
 	CheckRun     int64       `json:"check_run"`
-	Raw          []byte      `json:"raw,omitempty"`
+	Raw          keptRecord  `json:"raw_flate,omitempty"`
 }
 
 type attemptCheckpoint struct {
@@ -82,7 +83,7 @@ type attemptCheckpoint struct {
 	Status  string      `json:"status"`
 	Size    int         `json:"size"`
 	Source  InputSource `json:"source"`
-	Raw     []byte      `json:"raw,omitempty"`
+	Raw     keptRecord  `json:"raw_flate,omitempty"`
 }
 
 type approvalCheckpoint struct {
@@ -111,7 +112,7 @@ type checkCheckpoint struct {
 	Completed time.Time   `json:"completed"`
 	Size      int         `json:"size"`
 	Source    InputSource `json:"source"`
-	Raw       []byte      `json:"raw,omitempty"`
+	Raw       keptRecord  `json:"raw_flate,omitempty"`
 }
 
 func (r *replayer) checkpoint(streams []*repoStream) (*replayCheckpoint, error) {

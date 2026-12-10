@@ -213,9 +213,10 @@ type repoCounts struct {
 	// table interns the sources that uses, sizeUses, subjectUses and weighted hold.
 	table sourceTable
 	// stream receives each counted message's retained record for the private encoder input; it
-	// is nil outside that pass, which alone keeps record bytes (sizeRaw, raw) past their answer.
+	// is nil outside that pass, which alone keeps record bytes (sizeRaw, raw) past their answer,
+	// each compressed as a keptRecord.
 	stream  *repoStream
-	sizeRaw []byte
+	sizeRaw keptRecord
 	at      time.Time
 }
 
@@ -299,14 +300,17 @@ func (c *repoCounts) bodySize(template, axis string, body int, subject string) {
 }
 
 // record names the retained record a following size sample is of.
-func (c *repoCounts) record(source InputSource, raw []byte) { c.sizeRecord, c.sizeRaw = source, raw }
+func (c *repoCounts) record(source InputSource, raw keptRecord) {
+	c.sizeRecord, c.sizeRaw = source, raw
+}
 
-// keep is a record's own bytes where the encoder-input pass needs them, and nothing otherwise.
-func (c *repoCounts) keep(raw []byte) []byte {
+// keep is a record's own bytes, compressed, where the encoder-input pass needs them, and nothing
+// otherwise.
+func (c *repoCounts) keep(raw []byte) keptRecord {
 	if c.stream == nil {
 		return nil
 	}
-	return raw
+	return c.stream.w.pack(raw)
 }
 
 type sizeRepresentative struct {
@@ -320,14 +324,14 @@ type jobEvidence struct {
 	sizes                       recordSizes
 	source                      InputSource
 	checkRun                    int64
-	raw                         []byte
+	raw                         keptRecord
 }
 type attemptEvidence struct {
 	started, updated time.Time
 	status           string
 	size             int
 	source           InputSource
-	raw              []byte
+	raw              keptRecord
 }
 type runEvidence struct {
 	attempt                   int
@@ -338,7 +342,7 @@ type runEvidence struct {
 	attempts                  map[int]attemptEvidence
 	approvals                 []approvalEntry
 	source                    InputSource
-	raw                       []byte
+	raw                       keptRecord
 }
 type approvalEntry struct {
 	names  []string
@@ -360,7 +364,7 @@ type checkEvidence struct {
 	started, completed time.Time
 	size               int
 	source             InputSource
-	raw                []byte
+	raw                keptRecord
 }
 
 // repoEvidence is what one repository's raw answers hold, kept only as long as a rule needs it.

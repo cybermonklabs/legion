@@ -3,8 +3,10 @@ package cijobs
 import (
 	"bytes"
 	"cmp"
+	"compress/flate"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -377,7 +379,8 @@ func (p *pinnedStream) installationRepositories(id string) (map[string]EncoderRe
 // streamKey is a repository's (private name) action component.
 type streamKey struct{ Repository, Axis, Component string }
 
-// encoderStreamWriter holds one pass's lines, parts and represented mass.
+// encoderStreamWriter holds one pass's lines, parts and represented mass, and the one flate
+// writer and reader, with their buffers, that compress every kept record and read it back.
 type encoderStreamWriter struct {
 	parts       *streamParts
 	ids         *opaqueIDs
@@ -386,6 +389,53 @@ type encoderStreamWriter struct {
 	represented map[streamKey]float64
 	order       []streamKey
 	err         error
+	deflate     *flate.Writer
+	packed      bytes.Buffer
+	inflate     io.ReadCloser
+	kept        bytes.Reader
+	record      bytes.Buffer
+}
+
+// keptRecord is a record's bytes as the stream pass keeps them until its line is written:
+// flate-compressed at level 1. The pass keeps every run of a repository's window until the run is
+// flushed, and a run object compresses about seven times.
+type keptRecord []byte
+
+// pack is raw as the pass keeps it. A failure of the reused writer becomes the writer's error and
+// keeps nothing, so the pass stops before any line or checkpoint could read the record.
+func (w *encoderStreamWriter) pack(raw []byte) keptRecord {
+	if w.err != nil {
+		return nil
+	}
+	w.packed.Reset()
+	if w.deflate == nil {
+		if w.deflate, w.err = flate.NewWriter(&w.packed, flate.BestSpeed); w.err != nil {
+			return nil
+		}
+	} else {
+		w.deflate.Reset(&w.packed)
+	}
+	_, err := w.deflate.Write(raw)
+	if w.err = errors.Join(err, w.deflate.Close()); w.err != nil {
+		return nil
+	}
+	return bytes.Clone(w.packed.Bytes())
+}
+
+// open is kept's record, read back into the writer's reused buffer: the bytes are valid until the
+// next call.
+func (w *encoderStreamWriter) open(kept keptRecord) ([]byte, error) {
+	w.kept.Reset(kept)
+	if w.inflate == nil {
+		w.inflate = flate.NewReader(&w.kept)
+	} else if err := w.inflate.(flate.Resetter).Reset(&w.kept, nil); err != nil {
+		return nil, err
+	}
+	w.record.Reset()
+	if _, err := w.record.ReadFrom(w.inflate); err != nil {
+		return nil, err
+	}
+	return w.record.Bytes(), nil
 }
 
 // repoStream is one repository's view of the writer during replay.
@@ -402,7 +452,7 @@ type repoStream struct {
 
 type streamRepresentative struct {
 	source InputSource
-	raw    []byte
+	raw    keptRecord
 	at     time.Time
 }
 
@@ -435,13 +485,19 @@ func (h *repoStream) skipped() bool {
 }
 
 // emit writes one line for the counted messages of component at axis that the record stands for.
-func (h *repoStream) emit(axis, component string, weight float64, source InputSource, raw []byte, at time.Time, representative bool) {
+// The kept record is read back here alone; a failed read is the writer's error, never a line.
+func (h *repoStream) emit(axis, component string, weight float64, source InputSource, kept keptRecord, at time.Time, representative bool) {
 	w := h.w
 	if h.skipped() || weight <= 0 {
 		return
 	}
-	if len(raw) == 0 {
+	if len(kept) == 0 {
 		w.err = fmt.Errorf("%s %s: the counted record %s holds no retained bytes", h.name, axis, source.Record)
+		return
+	}
+	raw, err := w.open(kept)
+	if err != nil {
+		w.err = fmt.Errorf("%s %s: read back the counted record %s: %w", h.name, axis, source.Record, err)
 		return
 	}
 	kind, action, _ := strings.Cut(axis, ".")
@@ -496,7 +552,7 @@ func (h *repoStream) represent(axis, component string, messages float64) {
 	h.w.represented[key] += messages
 }
 
-func (h *repoStream) representative(axis string, source InputSource, raw []byte, at time.Time) {
+func (h *repoStream) representative(axis string, source InputSource, raw keptRecord, at time.Time) {
 	h.reps[axis] = append(h.reps[axis], streamRepresentative{source: source, raw: raw, at: at})
 }
 
@@ -721,7 +777,9 @@ func compareRepresented(a, b RepresentedMass) int {
 }
 
 // loadStreamProgress reads Out's progress, which must name this pass's identity; with none, Out
-// must be empty, so no earlier file can stand for one this pass has not written.
+// must be empty, so no earlier file can stand for one this pass has not written. The progress is
+// decoded strictly: one of an earlier format, such as a checkpoint whose plain records sit under
+// raw, is refused rather than resumed without the records it holds.
 func loadStreamProgress(dir string, identity streamIdentity) (*streamProgress, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, encoderProgressFile))
 	if errors.Is(err, os.ErrNotExist) {
@@ -734,7 +792,7 @@ func loadStreamProgress(dir string, identity streamIdentity) (*streamProgress, e
 		return nil, err
 	}
 	var p streamProgress
-	if err = json.Unmarshal(raw, &p); err != nil {
+	if err = strictDataRow(raw, &p); err != nil {
 		return nil, fmt.Errorf("decode the stream progress: %w", err)
 	}
 	a, _ := json.Marshal(p.Identity)
@@ -745,26 +803,41 @@ func loadStreamProgress(dir string, identity streamIdentity) (*streamProgress, e
 	return &p, nil
 }
 
-// summarize recomputes the manifest's lines, sources, masses and used inputs from its parts.
+// summarize recomputes the manifest's lines, sources, masses and used inputs from its parts. Only
+// the number of distinct sources is stated, and a large stream has millions of lines, so each set
+// keeps a source's 32-byte digest rather than its strings.
 func (m *EncoderStreamManifest) summarize(dir string) error {
 	type tally struct {
 		lines          int64
-		sources        map[InputSource]struct{}
+		sources        map[[sha256.Size]byte]struct{}
 		mass, implicit float64
 	}
 	kinds := map[string]*tally{}
 	components := map[[3]string]*tally{}
 	get := func(t map[string]*tally, key string) *tally {
 		if t[key] == nil {
-			t[key] = &tally{sources: map[InputSource]struct{}{}}
+			t[key] = &tally{sources: map[[sha256.Size]byte]struct{}{}}
 		}
 		return t[key]
 	}
 	getc := func(key [3]string) *tally {
 		if components[key] == nil {
-			components[key] = &tally{sources: map[InputSource]struct{}{}}
+			components[key] = &tally{sources: map[[sha256.Size]byte]struct{}{}}
 		}
 		return components[key]
+	}
+	// The digest hashes each string field after its length and the sequence at a fixed width, so
+	// no two sources hash the same bytes.
+	var scratch []byte
+	digest := func(s InputSource) [sha256.Size]byte {
+		scratch = binary.BigEndian.AppendUint64(scratch[:0], uint64(len(s.Part)))
+		scratch = append(scratch, s.Part...)
+		scratch = binary.BigEndian.AppendUint64(scratch, uint64(len(s.SHA256)))
+		scratch = append(scratch, s.SHA256...)
+		scratch = binary.BigEndian.AppendUint64(scratch, s.Seq)
+		scratch = binary.BigEndian.AppendUint64(scratch, uint64(len(s.Record)))
+		scratch = append(scratch, s.Record...)
+		return sha256.Sum256(scratch)
 	}
 	for _, kind := range []string{"workflow_job", "check_run", "workflow_run"} {
 		get(kinds, kind)
@@ -772,10 +845,11 @@ func (m *EncoderStreamManifest) summarize(dir string) error {
 	used := map[string]bool{}
 	lines := int64(0)
 	err := WalkEncoderInputs(dir, *m, func(l EncoderInputLine) error {
+		source := digest(l.Source)
 		lines++
 		k := get(kinds, l.Kind)
 		k.lines++
-		k.sources[l.Source] = struct{}{}
+		k.sources[source] = struct{}{}
 		for _, input := range l.Inputs {
 			used[input] = true
 		}
@@ -783,7 +857,7 @@ func (m *EncoderStreamManifest) summarize(dir string) error {
 			k.mass += wt.Messages
 			c := getc([3]string{wt.Repository, wt.Axis, wt.Component})
 			c.lines++
-			c.sources[l.Source] = struct{}{}
+			c.sources[source] = struct{}{}
 			c.mass += wt.Messages
 		}
 		return nil

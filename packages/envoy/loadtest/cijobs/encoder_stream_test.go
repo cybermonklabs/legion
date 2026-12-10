@@ -460,6 +460,37 @@ func TestEncoderStreamResumesFromItsHashBoundCheckpoint(t *testing.T) {
 		})
 	}
 
+	// A progress of the earlier format, whose checkpoint held plain records under "raw", is
+	// refused rather than resumed without its records.
+	earlier := streamOptions(r.dir, out, filepath.Join(t.TempDir(), "earlier"))
+	earlier.Budget = time.Nanosecond
+	progressPath := filepath.Join(earlier.Out, encoderProgressFile)
+	held := func() []byte {
+		b, err := os.ReadFile(progressPath)
+		if err != nil || !bytes.Contains(b, []byte(`"raw_flate":`)) {
+			return nil
+		}
+		return b
+	}
+	for range 1000 {
+		if held() != nil {
+			break
+		}
+		if _, done, err := WriteEncoderStream(earlier); err != nil || done {
+			t.Fatalf("the pass ended before a checkpoint held a record: %v", err)
+		}
+	}
+	saved := held()
+	if saved == nil {
+		t.Fatal("no checkpoint held a record")
+	}
+	if err := os.WriteFile(progressPath, bytes.ReplaceAll(saved, []byte(`"raw_flate":`), []byte(`"raw":`)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := WriteEncoderStream(earlier); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("a progress whose checkpoint holds plain records was resumed: %v", err)
+	}
+
 	// A directory that holds anything but this pass's own progress is no place to resume.
 	stale := filepath.Join(t.TempDir(), "stale")
 	if err := os.MkdirAll(stale, 0o700); err != nil {
